@@ -31,6 +31,8 @@ export const MARK_TO_VISIBLE_RATIO = 0.7;
 export type Rgba = Uint8ClampedArray;
 export interface Bitmap { readonly width: number; readonly height: number; readonly data: Rgba }
 type Point = readonly [number, number];
+/** Typed-array read that is 0 outside the array (keeps index math free of non-null assertions). */
+const at = (array: ArrayLike<number>, index: number): number => array[index] ?? 0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Paths: M/L/H/V/C/Q/A (absolute and relative) and Z, flattened to closed polygons.
@@ -161,9 +163,9 @@ export function rasterize(polygons: readonly (readonly Point[])[], width: number
   const edges: Array<{ x0: number; y0: number; x1: number; y1: number; dir: number }> = [];
   for (const polygon of polygons) {
     for (let k = 0; k < polygon.length; k += 1) {
-      const a = polygon[k]!;
-      const b = polygon[(k + 1) % polygon.length]!;
-      if (a[1] === b[1]) continue;
+      const a = polygon[k];
+      const b = polygon[(k + 1) % polygon.length];
+      if (!a || !b || a[1] === b[1]) continue;
       edges.push(a[1] < b[1] ? { x0: a[0], y0: a[1], x1: b[0], y1: b[1], dir: 1 } : { x0: b[0], y0: b[1], x1: a[0], y1: a[1], dir: -1 });
     }
   }
@@ -179,22 +181,25 @@ export function rasterize(polygons: readonly (readonly Point[])[], width: number
       crossings.sort((p, q) => p.x - q.x);
       let winding = 0;
       for (let c = 0; c < crossings.length - 1; c += 1) {
-        winding += crossings[c]!.dir;
+        const here = crossings[c];
+        const next = crossings[c + 1];
+        if (!here || !next) continue;
+        winding += here.dir;
         if (winding === 0) continue;
-        const from = Math.max(0, crossings[c]!.x);
-        const to = Math.min(width, crossings[c + 1]!.x);
+        const from = Math.max(0, here.x);
+        const to = Math.min(width, next.x);
         if (to <= from) continue;
         const offset = row * width;
         const first = Math.floor(from);
         const last = Math.min(width - 1, Math.floor(to - 1e-9));
         for (let px = first; px <= last; px += 1) {
           const overlap = Math.min(to, px + 1) - Math.max(from, px);
-          if (overlap > 0) coverage[offset + px]! += overlap / SUBSAMPLES;
+          if (overlap > 0) coverage[offset + px] = at(coverage, offset + px) + overlap / SUBSAMPLES;
         }
       }
     }
   }
-  for (let k = 0; k < coverage.length; k += 1) coverage[k] = Math.min(1, coverage[k]!);
+  for (let k = 0; k < coverage.length; k += 1) coverage[k] = Math.min(1, at(coverage, k));
   return coverage;
 }
 
@@ -210,7 +215,7 @@ export function headMask(size: number, markSize: number): Float32Array {
   const scale = markSize / VIEWBOX_SIZE;
   const head = rasterize(transform(flattenPath(GOAT_BOT_HEAD_PATH), scale, size / 2, size / 2), size, size);
   const eyes = rasterize(transform(flattenPath(GOAT2_EYES_PATH), scale, size / 2, size / 2), size, size);
-  for (let k = 0; k < head.length; k += 1) head[k] = head[k]! * (1 - eyes[k]!);
+  for (let k = 0; k < head.length; k += 1) head[k] = at(head, k) * (1 - at(eyes, k));
   return head;
 }
 
@@ -227,7 +232,7 @@ export function headReach(markSize: number): number {
 function hex(color: string): [number, number, number] {
   const m = /^#([0-9a-f]{6})$/i.exec(color);
   if (!m) throw new Error("Expected #RRGGBB: " + color);
-  const v = Number.parseInt(m[1]!, 16);
+  const v = Number.parseInt(m[1] ?? "", 16);
   return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }
 
@@ -242,7 +247,7 @@ export function tint(mask: Float32Array, size: number, color: string): Bitmap {
   const [r, g, b] = hex(color);
   const data = new Uint8ClampedArray(size * size * 4);
   for (let k = 0; k < mask.length; k += 1) {
-    const a = Math.round(mask[k]! * 255);
+    const a = Math.round(at(mask, k) * 255);
     if (a > 0) data.set([r, g, b, a], k * 4);
   }
   return { width: size, height: size, data };
@@ -300,7 +305,8 @@ const n3 = (value: number) => String(Number(value.toFixed(3)));
 export function reversedEyesPath(eyes: string = GOAT2_EYES_PATH): string {
   const capsules = eyes.match(/M[^M]+/g) ?? [];
   return capsules.map((capsule) => {
-    const v = capsule.match(/-?\d*\.?\d+/g)!.map(Number);
+    const v = (capsule.match(/-?\d*\.?\d+/g) ?? []).map(Number);
+    if (v.length !== 18) throw new Error("Unexpected eye capsule: " + capsule);
     // M ax ay A r r 0 0 1 bx by L cx cy A r r 0 0 1 dx dy Z
     const [ax, ay, r, , , , , bx, by, cx, cy, , , , , , dx, dy] = v as [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
     return "M" + n3(dx) + " " + n3(dy) + " A" + n3(r) + " " + n3(r) + " 0 0 0 " + n3(cx) + " " + n3(cy) + " L" + n3(bx) + " " + n3(by) +
@@ -340,7 +346,7 @@ const CRC_TABLE = (() => {
 
 function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
-  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
+  for (const byte of bytes) c = at(CRC_TABLE, (c ^ byte) & 0xff) ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 
@@ -384,7 +390,7 @@ export function decodePng(bytes: Buffer): DecodedPng {
     const type = bytes.toString("ascii", offset + 4, offset + 8);
     const body = bytes.subarray(offset + 8, offset + 8 + length);
     if (crc32(bytes.subarray(offset + 4, offset + 8 + length)) !== bytes.readUInt32BE(offset + 8 + length)) throw new Error("Bad CRC in " + type);
-    if (type === "IHDR") { width = body.readUInt32BE(0); height = body.readUInt32BE(4); bitDepth = body[8]!; colorType = body[9]!; interlace = body[12]!; }
+    if (type === "IHDR") { width = body.readUInt32BE(0); height = body.readUInt32BE(4); bitDepth = at(body, 8); colorType = at(body, 9); interlace = at(body, 12); }
     else if (type === "IDAT") idat.push(body);
     else if (type === "IEND") break;
     offset += 12 + length;
@@ -395,12 +401,12 @@ export function decodePng(bytes: Buffer): DecodedPng {
   const raw = zlib.inflateSync(Buffer.concat(idat));
   const pixels = new Uint8Array(stride * height);
   for (let y = 0; y < height; y += 1) {
-    const filter = raw[y * (stride + 1)]!;
+    const filter = at(raw, y * (stride + 1));
     for (let x = 0; x < stride; x += 1) {
-      const value = raw[y * (stride + 1) + 1 + x]!;
-      const left = x >= channels ? pixels[y * stride + x - channels]! : 0;
-      const up = y > 0 ? pixels[(y - 1) * stride + x]! : 0;
-      const upLeft = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels]! : 0;
+      const value = at(raw, y * (stride + 1) + 1 + x);
+      const left = x >= channels ? at(pixels, y * stride + x - channels) : 0;
+      const up = y > 0 ? at(pixels, (y - 1) * stride + x) : 0;
+      const upLeft = x >= channels && y > 0 ? at(pixels, (y - 1) * stride + x - channels) : 0;
       let predicted = 0;
       if (filter === 1) predicted = left;
       else if (filter === 2) predicted = up;
@@ -415,10 +421,10 @@ export function decodePng(bytes: Buffer): DecodedPng {
   }
   const data = new Uint8ClampedArray(width * height * 4);
   for (let k = 0; k < width * height; k += 1) {
-    data[k * 4] = pixels[k * channels]!;
-    data[k * 4 + 1] = pixels[k * channels + 1]!;
-    data[k * 4 + 2] = pixels[k * channels + 2]!;
-    data[k * 4 + 3] = channels === 4 ? pixels[k * channels + 3]! : 255;
+    data[k * 4] = at(pixels, k * channels);
+    data[k * 4 + 1] = at(pixels, k * channels + 1);
+    data[k * 4 + 2] = at(pixels, k * channels + 2);
+    data[k * 4 + 3] = channels === 4 ? at(pixels, k * channels + 3) : 255;
   }
   return { width, height, data, colorType, bitDepth };
 }
@@ -433,12 +439,12 @@ function over(dst: Bitmap, src: Bitmap, x0: number, y0: number, mask?: (x: numbe
       const dx = x0 + x, dy = y0 + y;
       if (dx < 0 || dy < 0 || dx >= dst.width || dy >= dst.height) continue;
       const s = (y * src.width + x) * 4;
-      const a = (src.data[s + 3]! / 255) * (mask ? mask(x, y) : 1);
+      const a = (at(src.data, s + 3) / 255) * (mask ? mask(x, y) : 1);
       if (a <= 0) continue;
       const d = (dy * dst.width + dx) * 4;
-      const da = dst.data[d + 3]! / 255;
+      const da = at(dst.data, d + 3) / 255;
       const outA = a + da * (1 - a);
-      for (let c = 0; c < 3; c += 1) dst.data[d + c] = Math.round((src.data[s + c]! * a + dst.data[d + c]! * da * (1 - a)) / outA);
+      for (let c = 0; c < 3; c += 1) dst.data[d + c] = Math.round((at(src.data, s + c) * a + at(dst.data, d + c) * da * (1 - a)) / outA);
       dst.data[d + 3] = Math.round(outA * 255);
     }
   }
@@ -456,19 +462,19 @@ function scaled(src: Bitmap, size: number): Bitmap {
     return { width: size, height: size, data };
   }
   for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) {
-    const acc = [0, 0, 0, 0]; let count = 0;
+    let r = 0, g = 0, b = 0, alpha = 0, count = 0;
     for (let sy = Math.floor(y * f); sy < Math.floor((y + 1) * f); sy += 1) for (let sx = Math.floor(x * f); sx < Math.floor((x + 1) * f); sx += 1) {
-      const s = (sy * src.width + sx) * 4; const a = src.data[s + 3]!;
-      acc[0]! += src.data[s]! * a; acc[1]! += src.data[s + 1]! * a; acc[2]! += src.data[s + 2]! * a; acc[3]! += a; count += 1;
+      const s = (sy * src.width + sx) * 4; const a = at(src.data, s + 3);
+      r += at(src.data, s) * a; g += at(src.data, s + 1) * a; b += at(src.data, s + 2) * a; alpha += a; count += 1;
     }
     const d = (y * size + x) * 4;
-    if (acc[3]! > 0) { data[d] = acc[0]! / acc[3]!; data[d + 1] = acc[1]! / acc[3]!; data[d + 2] = acc[2]! / acc[3]!; }
-    data[d + 3] = acc[3]! / count;
+    if (alpha > 0) { data[d] = r / alpha; data[d + 1] = g / alpha; data[d + 2] = b / alpha; }
+    data[d + 3] = count > 0 ? alpha / count : 0;
   }
   return { width: size, height: size, data };
 }
 
-const shapeMasks: Record<string, (u: number, v: number) => boolean> = {
+const shapeMasks: Record<"circle" | "squircle" | "rounded", (u: number, v: number) => boolean> = {
   circle: (u, v) => u * u + v * v <= 1,
   squircle: (u, v) => Math.abs(u) ** 4 + Math.abs(v) ** 4 <= 1,
   rounded: (u, v) => { const r = 0.36; const ax = Math.max(0, Math.abs(u) - (1 - r)); const ay = Math.max(0, Math.abs(v) - (1 - r)); return ax * ax + ay * ay <= r * r; },
@@ -480,15 +486,15 @@ export function previewRow(layers: { foreground: Bitmap; background: Bitmap; spl
   const width = gap + 5 * (tile + gap);
   const out: Bitmap = { width, height: tile + 2 * gap, data: new Uint8ClampedArray(width * (tile + 2 * gap) * 4) };
   for (let k = 0; k < out.width * out.height; k += 1) out.data.set([0x5b, 0x5f, 0x66, 255], k * 4);
-  over(out, scaled(ios, tile), gap, gap, (x, y) => (shapeMasks.rounded!((x + 0.5) / (tile / 2) - 1, (y + 0.5) / (tile / 2) - 1) ? 1 : 0));
+  over(out, scaled(ios, tile), gap, gap, (x, y) => (shapeMasks.rounded((x + 0.5) / (tile / 2) - 1, (y + 0.5) / (tile / 2) - 1) ? 1 : 0));
   // A launcher draws the 72 dp visible part of the 108 dp layers at the tile size.
   const visible = Math.round(tile * (ADAPTIVE.canvasDp / ADAPTIVE.visibleDp));
   const inset = Math.round((visible - tile) / 2);
   const fg = scaled(layers.foreground, visible);
   const bg = scaled(layers.background, visible);
-  ["circle", "squircle", "rounded"].forEach((shape, index) => {
+  (["circle", "squircle", "rounded"] as const).forEach((shape, index) => {
     const x0 = gap + (index + 1) * (tile + gap) - inset;
-    const m = (x: number, y: number) => (shapeMasks[shape]!((x - inset + 0.5) / (tile / 2) - 1, (y - inset + 0.5) / (tile / 2) - 1) ? 1 : 0);
+    const m = (x: number, y: number) => (shapeMasks[shape]((x - inset + 0.5) / (tile / 2) - 1, (y - inset + 0.5) / (tile / 2) - 1) ? 1 : 0);
     over(out, bg, x0, gap - inset, m);
     over(out, fg, x0, gap - inset, m);
   });
@@ -497,7 +503,7 @@ export function previewRow(layers: { foreground: Bitmap; background: Bitmap; spl
   const sInset = Math.round((splashSize - tile) / 2);
   const sx = gap + 4 * (tile + gap);
   over(out, solid(tile, layers.splashBackground), sx, gap);
-  over(out, scaled(layers.splash, splashSize), sx - sInset, gap - sInset, (x, y) => (shapeMasks.circle!((x - sInset + 0.5) / (tile / 2) - 1, (y - sInset + 0.5) / (tile / 2) - 1) ? 1 : 0));
+  over(out, scaled(layers.splash, splashSize), sx - sInset, gap - sInset, (x, y) => (shapeMasks.circle((x - sInset + 0.5) / (tile / 2) - 1, (y - sInset + 0.5) / (tile / 2) - 1) ? 1 : 0));
   return out;
 }
 
