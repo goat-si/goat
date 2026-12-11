@@ -71,6 +71,10 @@ Regression tests (each counts timer wakeups or polls; "before" is the same test 
 
 Gate commands and their results on the final head are in the PR body.
 
+Load proof for the real-time forge tests (they spawn real `git`): 50 of 50 runs of
+`vcs_broadcaster::idle_tests` passed with `RUST_TEST_THREADS=4` and four busy loops on a 16-core Linux lane
+machine. The paused-clock tests use no wall time.
+
 ## Review
 
 Round 1 (Codex `gpt-6.1-terra`, high): APPROVE, no P0/P1. Its three P2s were fixed before the PR: the card-hold loop
