@@ -237,3 +237,52 @@ fn a_large_raw_stream_referenced_many_times_stops_at_the_budget_without_re_readi
     );
     assert!(out.truncated);
 }
+
+fn mapped_pdf(cmap: &str, content: &[u8]) -> Vec<u8> {
+    pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>".to_vec()),
+        (5, stream(cmap.as_bytes())),
+        (6, stream(content)),
+    ])
+}
+
+#[test]
+fn a_cmap_range_whose_destination_is_very_long_is_not_expanded_into_every_code() {
+    let dst = "0041".repeat(4_000);
+    let cmap = format!(
+        "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange\n<0000> <FFFF> <{dst}>\nendbfrange\nendcmap"
+    );
+    let started = Instant::now();
+    let out = extract(&mapped_pdf(&cmap, b"BT /F1 12 Tf <0001> Tj ET"), false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(out.truncated);
+}
+
+#[test]
+fn a_mapped_string_shown_many_times_stops_at_the_output_cap_while_it_is_decoded() {
+    let dst = "0041".repeat(250);
+    let cmap = format!(
+        "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar\n<0001> <{dst}>\nendbfchar\nendcmap"
+    );
+    let mut content = b"BT /F1 12 Tf (".to_vec();
+    for _ in 0..1_500_000 {
+        content.extend_from_slice(&[0, 1]);
+    }
+    content.extend_from_slice(b") Tj ET");
+    let started = Instant::now();
+    let out = extract(&mapped_pdf(&cmap, &content), false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(out.truncated);
+    assert!(out.text.encode_utf16().count() <= super::MAX_TEXT_CHARS);
+}

@@ -11,7 +11,7 @@ import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/Au
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import type { DomSnapshot } from "../preview/automation/ObservationDraftBuilder.ts";
-import { extractPdfText, scanPdfText } from "./PdfText.ts";
+import { extractPdfText, PDF_TEXT_LIMITS, scanPdfText } from "./PdfText.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 /** A PDF's readable text, or null when it gives none (the contract the inline PDF read kept before PdfText.ts). */
@@ -385,5 +385,41 @@ test("the print scan is incomplete when content, forms, glyphs or objects could 
   assert.equal(scanPdfText(page("BT (Fine) Tj ET", [[7, "<< /Length 4 /Broken [ >>"]])).complete, false, "unparsed object");
   // A clean print is complete.
   assert.equal(scanPdfText(page("BT (Fine) Tj ET")).complete, true);
+});
+
+
+// ---- Review round 3: CMap output size and decoded output are bounded before they are built ----
+
+function mappedPdf(cmap: string, content: Buffer): Buffer {
+  return pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>"],
+    [5, "<< /Length " + cmap.length + " >>\nstream\n" + cmap + "\nendstream"],
+    [6, Buffer.concat([Buffer.from("<< /Length " + content.length + " >>\nstream\n", "latin1"), content, Buffer.from("\nendstream", "latin1")])],
+  ]);
+}
+
+test("a CMap range whose destination is very long is not expanded into every code", () => {
+  const dst = "0041".repeat(4_000);
+  const cmap = "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange\n<0000> <FFFF> <" + dst + ">\nendbfrange\nendcmap";
+  const started = performance.now();
+  const result = extractPdfText(mappedPdf(cmap, Buffer.from("BT /F1 12 Tf <0001> Tj ET", "latin1")));
+  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  assert.equal(result.truncated, true);
+});
+
+test("a mapped string shown many times stops at the output cap while it is decoded", () => {
+  const dst = "0041".repeat(250);
+  const cmap = "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar\n<0001> <" + dst + ">\nendbfchar\nendcmap";
+  const codes = Buffer.alloc(3_000_000);
+  for (let i = 1; i < codes.length; i += 2) codes[i] = 1;
+  const content = Buffer.concat([Buffer.from("BT /F1 12 Tf (", "latin1"), codes, Buffer.from(") Tj ET", "latin1")]);
+  const started = performance.now();
+  const result = extractPdfText(mappedPdf(cmap, content));
+  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+  assert.equal(result.truncated, true);
+  assert.ok(result.text.length <= PDF_TEXT_LIMITS.maxTextChars);
 });
 
