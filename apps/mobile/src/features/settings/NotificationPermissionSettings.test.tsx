@@ -50,7 +50,6 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
 vi.mock("../agent-awareness/pushChannelsReady", () => ({ pushChannelsReadyWithin: async () => true }));
 vi.mock("../agent-awareness/hostNotificationSettingsReader", () => ({
   callGoat2NotificationsCommand: {},
-  forgetHostNotificationSettings: () => {},
 }));
 vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => ({
   ...(await importOriginal<object>()),

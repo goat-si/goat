@@ -12,10 +12,7 @@ import { useEffect, useState } from "react";
 import { Text } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
-import {
-  callGoat2NotificationsCommand,
-  forgetHostNotificationSettings,
-} from "../agent-awareness/hostNotificationSettingsReader";
+import { callGoat2NotificationsCommand } from "../agent-awareness/hostNotificationSettingsReader";
 import { askForNotificationsIfNeverAsked } from "../agent-awareness/notificationPermissionPrompt";
 import { useEnvironments } from "../../state/environments";
 import { mobileGoatBotHomeEnvironmentIdAtom } from "../../state/goatBotHomeEnvironment";
@@ -117,7 +114,6 @@ export function HostNotificationSettingsSection() {
     const parsed = AsyncResult.isSuccess(res) ? asUpdateResult(res.value) : null;
     if (parsed?.ok) {
       setSettings(parsed.notifications);
-      forgetHostNotificationSettings(environmentId);
       // These settings decide what reaches this phone; a phone that never asked would show none of it.
       void askForNotificationsIfNeverAsked().catch((cause) =>
         console.warn("Could not ask for notification permission", cause),

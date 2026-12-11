@@ -14,7 +14,7 @@ defect with a regression that failed first.
 
 | Platform | Area | Finding | Result |
 |---|---|---|---|
-| iOS, Android | Local alerts from GOAT 2 computers | `goatBotLocalAlerts.ts` started only when a computer advertised `goatBotAttention`; the GOAT 2 session (`packages/client-runtime/src/goat2/session.ts` initial config) never advertises it and has no `channel.listBotAttention`, so a phone paired to a GOAT 2 computer posted no local alert at all. | FIXED: alerts from the live GOAT 2 thread list (`apps/mobile/src/features/agent-awareness/liveThreadAlerts.ts`) |
+| iOS, Android | Local alerts from GOAT 2 computers | `goatBotLocalAlerts.ts` started only when a computer advertised `goatBotAttention`; the GOAT 2 session (`packages/client-runtime/src/goat2/session.ts` initial config) never advertises it and has no `channel.listBotAttention`, so a phone paired to a GOAT 2 computer posted no local alert at all. | FIXED: the computer decides each phone alert and sends it on the phone socket (phone_alerts/1); the phone shows it |
 | iOS, Android | First permission prompt | The prompt ran only while pairing, when the computer advertised a push gateway (`penPushRuntime.ts`), or from the bot alert switch; local alerts checked `granted` and returned. | FIXED: asked once when a paired computer is connected with the app in front (`notificationPermissionPrompt.ts`) |
 | iOS, Android | Settings status | `useNotificationPermissionStatus.ts` reported a never-asked phone as `disabled`, so Settings sent the person to system settings, where iOS does not list the app until it asks. | FIXED: `undetermined` status with Allow notifications |
 | iOS, Android | Computer delivery settings | Saving them on the phone never asked for OS permission. | FIXED: asks when the phone never asked |
@@ -30,19 +30,17 @@ defect with a regression that failed first.
 
 ## Decisions
 
-- Mobile alert policy mirrors the web coordinator: needs-you always (bot asks follow the bot alert mode), finished turns
-  follow `turnCompleteMode` (`long_only` = 60 s), bot results only with `needs_you_and_results`, quiet hours via
-  `isMutedByQuietHours`. When the computer does not answer, its defaults apply and bot results stay off.
-- The first list of each connection is a baseline: opening the app never replays old work.
-- Review rounds 1 and 2 (two P1s each): local alerts stand down for a computer that advertised its own push gateway
-  and holds this phone's registration (the app's fallback push account does not count), since its pushes already
-  follow the computer's holds and presence. Without push, alerts with the app in front post now (the person is on the
-  phone). In the background the phone waits as the computer would for a person at the desktop, then checks what the
-  computer reports: an ask waits out `heldEscalationSecs` and posts only if the same request still waits; with
-  `phoneOnlyWhenAway` other alerts wait `awayAfterSecs` and post only if the thread is still unseen
-  (`hasUnseenCompletion`), since reading it on the desktop means the person is there. A held alert rechecks push
-  ownership and permission when it fires and is cancelled when the connection drops. Stopped (fenced), archived and
-  snoozed threads never report a finished turn, like the computer's `quiet_or_archived` rule.
+- Phone alerts are the computer's decision (review rounds 1 to 3 showed the phone cannot rebuild it: it cannot see
+  desktop presence, a failed turn without output leaves no unread mark, and a stored push registration can be stale).
+  The doorbell now always runs: with a push relay it pushes as before, and every alert it admits (output gate, bot
+  alerts, finished-turn mode, quiet hours, desktop hold and presence) is also published to paired phones' live sockets
+  as an unsolicited HostFrame::PhoneAlert (capability phone_alerts/1), after the push attempt, with pushed true only
+  when the relay accepted it for every device. Without a relay the same admission runs and only the socket gets it.
+  goat2-host-core is unchanged: the hub is created in goat2-host and handed to the doorbell (goat2-host-ports) and the
+  Pen phone router (goat2-host-ws WsOptions, which lost Copy).
+- The phone shows each alert as a push doorbell unless pushed is true and this app run confirmed its registration with
+  that computer's own push account using the current token. Older computers without phone_alerts/1 send nothing new,
+  and the phone shows nothing extra for them. Desktop and web connections never get the frame.
 - Computers that serve the older attention feed keep it alone, so one bot event never alerts twice.
 - The `OS-NOTIFY` allowlist entry for `apps/web/src/NotificationSettingsScreen.tsx` grew from 3 to 5 for the test
   notification banner and its prompt, both from the person's button.
@@ -52,10 +50,10 @@ defect with a regression that failed first.
 - `StartupWMClass` in the Linux entry still names the runtime app name; window grouping now matches through the
   desktop file id. Aligning it changes an existing test expectation, so it is left for its owner.
 - Local alerts run only while the app's JavaScript runs; alerts with the app closed still need the push relay.
-- The GOAT 2 shell projection carries no run outcome, so a turn the person stopped without a fence reads as finished;
-  projecting `latestRunOutcome` would let the phone say "Stopped" as the web announcer does.
 - Local needs-you doorbells carry no request id (the doorbell decoder reads none), so dismissing one of several asks
   on one thread leaves the others' banners until the thread has no open ask.
+- Pre-existing on goat2 (arrived with #5279, untouched here): the mobile React Compiler coverage test fails on
+  apps/mobile/src/features/media-gen/MobileMediaProvidersSheet.tsx.
 
 ## Verification
 

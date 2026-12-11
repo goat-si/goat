@@ -328,7 +328,7 @@ describe("alerts a GOAT 2 computer decides", () => {
     mocks.pushes.value = false;
     deliver(ask({ eventId: "evt-unconfirmed", pushed: true }));
     await settle();
-    expect(mocks.scheduleNotificationAsync.mock.calls.map((call) => (call[0] as { identifier: string }).identifier)).toEqual([
+    expect((mocks.scheduleNotificationAsync.mock.calls as unknown as Array<[{ identifier: string }]>).map(([request]) => request.identifier)).toEqual([
       "local-" + ENV + "-evt-missed",
       "local-" + ENV + "-evt-unconfirmed",
     ]);

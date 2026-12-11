@@ -142,6 +142,10 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
   // Last relay entitlement per push account and signing key. Kept after a machine is forgotten so its removal can
   // still be authorized in this app run.
   const entitlements = new Map<string, string>();
+  // Push accounts whose registration this app run confirmed with the current native token (the fingerprint matched or
+  // the gateway took it). A persisted record alone may be stale: a refreshed token it failed to register, or a token
+  // the phone could not read.
+  const confirmed = new Set<string>();
 
   const load = async (): Promise<State> => {
     if (state === null) {
@@ -221,6 +225,7 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
         continue;
       }
       delete current.registrations[key];
+      confirmed.delete(key);
       await save(current);
     }
     if (desired.size === 0) return;
@@ -228,14 +233,21 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
     const pushToken = observedToken
       ? { platform: (await deps.readPushToken())?.platform, token: observedToken }
       : await deps.readPushToken();
-    if (!pushToken?.platform || !pushToken.token) return;
+    if (!pushToken?.platform || !pushToken.token) {
+      confirmed.clear();
+      return;
+    }
     const deviceId = await deps.deviceId();
     const environment = deps.environment();
     for (const [key, target] of desired) {
       const fingerprint = await deps.digest(
         [target.baseUrl, target.accountId, deviceId, pushToken.platform, pushToken.token, environment, target.phoneKeyRef].join("\n"),
       );
-      if (current.registrations[key]?.fingerprint === fingerprint) continue;
+      if (current.registrations[key]?.fingerprint === fingerprint) {
+        confirmed.add(key);
+        continue;
+      }
+      confirmed.delete(key);
       const noiseKey = await deps.loadNoiseKey(target.phoneKeyRef);
       if (noiseKey === null) {
         deps.warn("Pen push registration skipped; the machine key is missing");
@@ -263,20 +275,23 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
         phoneKeyRef: target.phoneKeyRef,
         fingerprint,
       };
+      confirmed.add(key);
       await save(current);
     }
   };
 
   return {
     /**
-     * Whether the machine advertised its own push gateway and that gateway holds this phone's registration, so the
-     * machine's pushes reach it. The app's fallback account does not count: a machine that advertises none may send
-     * nothing.
+     * Whether the machine advertised its own push gateway and this app run confirmed this phone's registration there
+     * with its current token, so the machine's pushes reach it. The app's fallback account does not count (a machine
+     * that advertises none may send nothing), nor does a stored registration this run has not confirmed.
      */
     async pushesTo(environmentId: string): Promise<boolean> {
       const current = await load();
       const target = current.environments[environmentId]?.push;
-      return target !== undefined && current.registrations[accountKey(target)] !== undefined;
+      if (target === undefined) return false;
+      const key = accountKey(target);
+      return current.registrations[key] !== undefined && confirmed.has(key);
     },
     /** A machine's push advertisement from its phone_hello (null when it has none). */
     setEnvironmentTarget(

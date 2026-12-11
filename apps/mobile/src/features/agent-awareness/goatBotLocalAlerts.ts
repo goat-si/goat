@@ -15,21 +15,16 @@ import { serverEnvironment } from "../../state/server";
 import { channelEnvironment } from "../../state/channels";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
-import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { postAndroidLocalAlert } from "./androidNotifications";
-import { readHostNotificationSettings } from "./hostNotificationSettingsReader";
+import { watchHostPhoneAlerts } from "./hostPhoneAlerts";
 import {
-  allowsLiveThreadAlert,
-  createLiveThreadAlertTracker,
-  heldAlertStands,
-  liveAlertChannelId,
-  liveAlertCopy,
-  liveAlertNotification,
-  localAlertTiming,
-  type LiveThreadAlert,
-  type LiveThreadShellLike,
-} from "./liveThreadAlerts";
+  phoneAlertChannelId,
+  phoneAlertCopy,
+  phoneAlertNotification,
+  phoneShowsAlert,
+  type PhoneAlert,
+} from "./phoneAlerts";
 import { promptForNotificationsOnce, type PromptOutcome } from "./notificationPermissionPrompt";
 import { machinePushesToThisPhone } from "./penPushRuntime";
 
@@ -71,97 +66,55 @@ function startFirstNotificationPrompt(registry: AtomRegistry.AtomRegistry): () =
 }
 
 /**
- * Local alerts from a GOAT 2 computer, read from its live thread list (liveThreadAlerts.ts). Computers that serve the
- * older bot attention feed keep that feed alone, and computers whose pushes reach this phone keep their pushes alone
- * (those follow the computer's holds and presence), so the phone never alerts twice for one event.
+ * Alerts from a GOAT 2 computer: the computer decides each one with its full rules (output gate, bot alert mode,
+ * finished-turn mode, quiet hours, desktop hold and presence) and sends it to this phone's socket (phone_alerts/1,
+ * hostPhoneAlerts.ts); the phone only shows it. When the computer's push relay delivered it to every registered
+ * device and this phone's registration was confirmed in this app run, the push shows it instead. Computers that serve
+ * the older bot attention feed keep that feed alone.
  */
-function watchLiveThreadAlerts(
+function watchComputerAlerts(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   locale: () => string,
 ): () => void {
-  const tracker = createLiveThreadAlertTracker();
-  const ready = Atom.make((get) => {
-    const config = get(environmentPresentations.presentationAtom(environmentId))?.serverConfig;
-    if (config == null || config.environment.capabilities.goatBotAttention === true) return false;
-    return get(environmentShell.stateValueAtom(environmentId)).status === "live";
-  });
   let stopped = false;
-  const holds = new Set<ReturnType<typeof setTimeout>>();
-  const post = async (alert: LiveThreadAlert, copy: ReturnType<typeof liveAlertCopy>) => {
-    const notification = liveAlertNotification(alert, copy);
+  const show = async (alert: PhoneAlert) => {
+    if (stopped || !localAlertsOn(registry)) return;
+    if (!phoneShowsAlert(alert, alert.pushed && (await machinePushesToThisPhone(environmentId)))) return;
+    if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
+    const thread = registry
+      .get(environmentThreadShells.quietThreadShellsAtom)
+      .find((shell) => shell.environmentId === environmentId && shell.id === alert.threadId);
+    const notification = phoneAlertNotification(environmentId, alert, thread?.title ?? "", phoneAlertCopy(locale()));
     await Notifications.scheduleNotificationAsync({
       identifier: notification.identifier,
       content: { title: notification.title, body: notification.body, data: notification.data },
-      trigger: Platform.OS === "android" ? { channelId: liveAlertChannelId(alert.kind) } : null,
+      trigger: Platform.OS === "android" ? { channelId: phoneAlertChannelId(alert.kind) } : null,
     });
   };
-  const cancelHolds = () => {
-    for (const timer of holds) clearTimeout(timer);
-    holds.clear();
-  };
-  // A held alert posts only if it still stands (heldAlertStands), alerts are still on and the computer still does not
-  // push to this phone; a lost connection cancels it (cancelHolds).
-  const postHeld = async (alert: LiveThreadAlert, until: "answered" | "seen", copy: ReturnType<typeof liveAlertCopy>) => {
-    if (stopped || !localAlertsOn(registry)) return;
-    const shell = shellsNow().find((candidate) => candidate.id === alert.threadId);
-    if (!heldAlertStands(alert, until, shell)) return;
-    if (await machinePushesToThisPhone(environmentId)) return;
-    if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
-    await post(alert, copy);
-  };
-  const present = async (shells: ReadonlyArray<LiveThreadShellLike>) => {
-    const alerts = tracker.observe(environmentId, shells);
-    if (alerts.length === 0 || !localAlertsOn(registry)) return;
-    if (await machinePushesToThisPhone(environmentId)) return;
-    if (!(await Notifications.getPermissionsAsync()).granted || stopped) return;
-    const settings = await readHostNotificationSettings(registry, environmentId);
-    const copy = liveAlertCopy(locale());
-    const appActive = AppState.currentState === "active";
-    for (const alert of alerts) {
-      if (stopped || !allowsLiveThreadAlert(alert, settings, new Date())) continue;
-      const timing = localAlertTiming(alert, settings, appActive);
-      if (timing.kind === "hold") {
-        const timer = setTimeout(() => {
-          holds.delete(timer);
-          void postHeld(alert, timing.until, copy).catch((cause) => console.warn("GOAT could not post an alert", cause));
-        }, timing.ms);
-        holds.add(timer);
-        continue;
-      }
-      await post(alert, copy);
-    }
-  };
-  const shellsNow = () =>
-    registry
-      .get(environmentThreadShells.quietThreadShellsAtom)
-      .filter((shell) => shell.environmentId === environmentId) as unknown as ReadonlyArray<LiveThreadShellLike>;
-  let stopShells = () => {};
-  const stopReady = registry.subscribe(
-    ready,
-    (live) => {
-      stopShells();
-      cancelHolds();
-      tracker.forget(environmentId);
-      if (!live) {
-        stopShells = () => {};
-        return;
-      }
-      stopShells = registry.subscribe(
-        environmentThreadShells.quietThreadShellsAtom,
-        () => {
-          void present(shellsNow()).catch((cause) => console.warn("GOAT could not post an alert", cause));
-        },
-        { immediate: true },
-      );
+  // The older attention feed serves its computers' bot alerts (startMobileBotAttention below); everything else
+  // reads the computer's own alert decisions.
+  const goat2 = Atom.make((get) => {
+    const config = get(environmentPresentations.presentationAtom(environmentId))?.serverConfig;
+    return config != null && config.environment.capabilities.goatBotAttention !== true;
+  });
+  let stopAlerts = () => {};
+  const stopGoat2 = registry.subscribe(
+    goat2,
+    (served) => {
+      stopAlerts();
+      stopAlerts = served
+        ? watchHostPhoneAlerts(registry, environmentId, (alert) => {
+            void show(alert).catch((cause) => console.warn("GOAT could not show an alert", cause));
+          })
+        : () => {};
     },
     { immediate: true },
   );
   return () => {
     stopped = true;
-    cancelHolds();
-    stopReady();
-    stopShells();
+    stopGoat2();
+    stopAlerts();
   };
 }
 
@@ -227,7 +180,7 @@ export function startMobileBotAttention(
       },
       { immediate: true },
     );
-    const stopLive = watchLiveThreadAlerts(registry, environmentId, locale);
+    const stopLive = watchComputerAlerts(registry, environmentId, locale);
     return () => {
       unsubscribe();
       stop();
