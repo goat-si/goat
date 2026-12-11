@@ -47,6 +47,12 @@ struct Fake {
     valid_refresh: Mutex<String>,
     issued: AtomicUsize,
     upstream_auth_seen: Mutex<Vec<String>>,
+    /// Leaves the refresh token out of every token response.
+    omit_refresh: AtomicBool,
+    /// Holds the next authorization-code exchange until the sender fires.
+    code_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Signalled when an authorization-code exchange reaches the token endpoint.
+    code_entered: tokio::sync::Notify,
 }
 
 type S = Arc<Fake>;
@@ -164,20 +170,28 @@ fn issue(s: &S) -> Response {
     let refresh = format!("rt-{n}");
     *s.valid_access.lock().unwrap() = access.clone();
     *s.valid_refresh.lock().unwrap() = refresh.clone();
-    axum::Json(json!({
+    let mut body = json!({
         "access_token": access,
         "token_type": "Bearer",
         "refresh_token": refresh,
         "expires_in": *s.expires_in.lock().unwrap(),
         "scope": "mcp:read",
-    }))
-    .into_response()
+    });
+    if s.omit_refresh.load(Ordering::SeqCst) {
+        body.as_object_mut().unwrap().remove("refresh_token");
+    }
+    axum::Json(body).into_response()
 }
 
 async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Response {
     match f.get("grant_type").map(String::as_str) {
         Some("authorization_code") => {
             s.code_exchanges.fetch_add(1, Ordering::SeqCst);
+            let gate = s.code_gate.lock().unwrap().take();
+            s.code_entered.notify_one();
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let Some((challenge, client, redirect)) = s.codes.lock().unwrap().remove(&f["code"])
             else {
                 return (
@@ -1065,4 +1079,109 @@ async fn sign_out_during_a_refresh_stays_signed_out() {
     let _ = refreshing.await.unwrap();
     assert_eq!(state_of(&e), McpOAuthState::SignedOut);
     assert!(e.broker.access_token("fake").await.is_err());
+}
+
+/// Starts a sign-in whose code exchange is held at the token endpoint until the returned sender
+/// fires; returns once the exchange has reached the endpoint.
+async fn held_exchange(
+    e: &Env,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<String, McpOAuthErrorCode>>,
+) {
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *e.fake.code_gate.lock().unwrap() = Some(gate);
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let cb = browser(&started.authorization_url).await;
+    let b = e.broker.clone();
+    let exchange = tokio::spawn(async move { b.complete_login(cb).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        e.fake.code_entered.notified(),
+    )
+    .await
+    .expect("the code exchange reaches the token endpoint");
+    (release, exchange)
+}
+
+#[tokio::test]
+async fn sign_out_during_a_code_exchange_stays_signed_out() {
+    let e = env().await;
+    let (release, exchange) = held_exchange(&e).await;
+    e.broker.revoke("fake").await.unwrap();
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert_eq!(state_of(&e), McpOAuthState::SignedOut);
+    assert!(e.broker.access_token("fake").await.is_err());
+}
+
+#[tokio::test]
+async fn an_older_code_exchange_never_overwrites_a_newer_sign_in() {
+    let e = env().await;
+    let (release, older) = held_exchange(&e).await;
+    // A second sign-in finishes while the first exchange is still waiting.
+    signed_in(&e).await;
+    let newer = e.broker.access_token("fake").await.unwrap();
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), older)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+    assert_eq!(e.broker.access_token("fake").await.unwrap(), newer);
+}
+
+#[tokio::test]
+async fn a_short_lived_token_without_a_refresh_token_is_used_until_it_expires() {
+    let e = env().await;
+    *e.fake.expires_in.lock().unwrap() = 30;
+    e.fake.omit_refresh.store(true, Ordering::SeqCst);
+    signed_in(&e).await;
+    assert_eq!(e.broker.access_token("fake").await.unwrap(), "at-1");
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn short_lived_tokens_are_not_refreshed_on_every_call() {
+    let e = env().await;
+    *e.fake.expires_in.lock().unwrap() = 30;
+    signed_in(&e).await;
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let b = e.broker.clone();
+        tasks.push(tokio::spawn(async move { b.access_token("fake").await }));
+    }
+    for t in tasks {
+        assert_eq!(t.await.unwrap().unwrap(), "at-1");
+    }
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn an_older_exchange_that_finishes_first_loses_to_a_newer_started_sign_in() {
+    let e = env().await;
+    let (release, older) = held_exchange(&e).await;
+    // A newer sign-in starts and its browser step finishes before the older exchange answers.
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let newer_cb = browser(&started.authorization_url).await;
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), older)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert!(
+        e.broker.access_token("fake").await.is_err(),
+        "the older tokens were not stored"
+    );
+    assert_eq!(e.broker.complete_login(newer_cb).await.unwrap(), "fake");
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+    let newer = e.broker.access_token("fake").await.unwrap();
+    assert_eq!(newer, *e.fake.valid_access.lock().unwrap());
 }

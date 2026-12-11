@@ -197,3 +197,20 @@ describe("latestReadUserMessageId", () => {
     expect(botAnswers([notice(1, "routine"), notice(2, "watchdog")])).toEqual([]);
   });
 });
+
+describe("botAnswers placeholders", () => {
+  const at = (seq: number) => "2026-11-30T00:00:0" + seq + ".000Z";
+  const answer = (seq: number, id: string, text: string) =>
+    makeLine(seq, at(seq), { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+
+  it("leaves out a whole-reply placeholder (NO_REPLY, No response.) so Copy and Reply never offer it", () => {
+    const answers = botAnswers([
+      answer(1, "a-1", "NO_REPLY"),
+      answer(2, "a-2", "  No response.  "),
+      makeLine(3, at(3), { type: "user.notified", runId: "r", kind: "result", source: "session", text: "(no response)" }),
+      answer(4, "a-3", "Done: the build is green."),
+    ]);
+    expect(answers.map((a) => a.text)).toEqual(["Done: the build is green."]);
+  });
+});
+

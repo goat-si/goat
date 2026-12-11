@@ -65,6 +65,7 @@ import {
   applyTextAppendUpdate,
   classifyChildCompletionWake,
   finishToolOutputMap,
+  isBotNoReplyPlaceholder,
   keepTail,
   mergeLines,
   newestRunId,
@@ -1348,6 +1349,9 @@ export function projectGoat2Thread(
   // After a run's delivered result its assistant text is turn-closing chatter: completed ones met after the result,
   // and live ones while the run's result stands (no steer since).
   const hiddenAfterResult = (key: string) => isBotThread && postResultCompletedKeys.has(key);
+  // A whole-reply placeholder ("NO_REPLY", "No response.") says nothing for the person: never a bot bubble, as on Web.
+  const placeholderAnswer = (item: TurnItem) =>
+    isBotThread && isKnownTurnItem(item) && item.type === "assistant_message" && isBotNoReplyPlaceholder(item.text);
   // Every line is in: a carried seed the replay never passed joins now (threadProjectionUserNotified.ts).
   resultWatermarks.settle();
   const liveAfterResult = (runId: string | null) => isBotThread && resultWatermarks.hides(runId);
@@ -1357,6 +1361,7 @@ export function projectGoat2Thread(
     for (const [key, entry] of completedByKey) {
       if (hiddenAfterResult(key)) continue;
       if (!isKnownTurnItem(entry.item) || entry.item.type !== "assistant_message") continue;
+      if (placeholderAnswer(entry.item)) continue;
       const trimmed = entry.item.text.trim();
       if (trimmed.length === 0) continue;
       const bucket = completedAssistantTextsByRun.get(entry.runId);
@@ -1400,7 +1405,7 @@ export function projectGoat2Thread(
     | { readonly kind: "session_cleared"; readonly seq: number; readonly reason: "user_clear" | "bot_session_reset"; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
     ...[...completedByKey]
-      .filter(([key]) => !hiddenAfterResult(key))
+      .filter(([key, e]) => !hiddenAfterResult(key) && !placeholderAnswer(e.item))
       .map(([, e]) => ({ kind: "completed" as const, ...e })),
     ...[...inputs.values()]
       .filter(

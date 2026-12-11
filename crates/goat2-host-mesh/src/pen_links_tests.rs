@@ -382,6 +382,8 @@ async fn relay_samples_follow_current_bindings_and_keep_the_last_sample_on_failu
     offline.online = false;
     let mut offline_a = member(A);
     offline_a.online = false;
+    // The relay figure is only served on fleet feeds, which hold an observer (Perf-R7).
+    let _observer = pen.acquire_observer();
     pen.sync(&[offline_a, offline]);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {

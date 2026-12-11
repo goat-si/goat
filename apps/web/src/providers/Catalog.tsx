@@ -5,6 +5,7 @@ import type { ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
 import { catalog, type CatalogFilter, type CatalogItem } from "./view.ts";
 import { addCustomAcpAgent, isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
+import { useCatalogRecheck } from "./catalogRecheck.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, LinkButton, Logo, MUTED, Plus, Row, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -38,6 +39,10 @@ export function Catalog({
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
   const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden, locale]);
+  // Whether any built-in CLI is missing here, whatever the search and filter show: a CLI installed in a terminal
+  // meanwhile is picked up when the catalog opens or the window comes back.
+  const missing = catalog(entries, keptOff, [], "all", "", hidden).some((i) => i.recheck);
+  const recheck = useCatalogRecheck(missing);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
   const firstAction = items.find(isAddableCatalogItem)?.key;
@@ -81,9 +86,9 @@ export function Catalog({
           </button>
         ))}
       </div>
-      <ErrorLine error={error} />
-      {mac.length > 0 ? <Group title={tr("providers.catalog.groupMac")} first items={mac} primary={firstAction} busy={busy} copied={copied} onAct={perform} onCopy={copyHint} /> : null}
-      {more.length > 0 ? <Group title={tr("providers.catalog.groupMore")} items={more} primary={firstAction} busy={busy} copied={copied} onAct={perform} onCopy={copyHint} /> : null}
+      <ErrorLine error={error ?? recheck.error} />
+      {mac.length > 0 ? <Group title={tr("providers.catalog.groupMac")} first items={mac} primary={firstAction} busy={busy} copied={copied} recheck={recheck} onAct={perform} onCopy={copyHint} /> : null}
+      {more.length > 0 ? <Group title={tr("providers.catalog.groupMore")} items={more} primary={firstAction} busy={busy} copied={copied} recheck={recheck} onAct={perform} onCopy={copyHint} /> : null}
       {items.length === 0 ? <div style={{ ...text(13, MUTED), marginTop: 16 }}>{query ? tr("providers.catalog.noMatchQuery", { query }) : tr("providers.catalog.noMatchFilter")}</div> : null}
       {registryError ? <div style={{ ...text(12, FAINT), marginTop: 8 }}>{tr("providers.catalog.registryUnavailable", { reason: registryError })}</div> : null}
       <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14, paddingInline: 4 }}>
@@ -120,9 +125,12 @@ export function Catalog({
   );
 }
 
-function Group({ title, items, first, primary, busy, copied, onAct, onCopy }: {
-  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void;
+type Recheck = { checking: boolean; check: () => void };
+
+function Group({ title, items, first, primary, busy, copied, recheck, onAct, onCopy }: {
+  title: string; items: CatalogItem[]; first?: boolean; primary: string | undefined; busy: string | null; copied: string | null; recheck: Recheck; onAct: (i: CatalogItem) => void; onCopy: (key: string, text: string) => void;
 }) {
+  const tr = useWebT();
   return (
     <section aria-label={title} style={{ marginTop: first ? 16 : 14 }}>
       <div style={{ paddingBlock: 6, paddingInline: 4 }}>
@@ -136,6 +144,11 @@ function Group({ title, items, first, primary, busy, copied, onAct, onCopy }: {
             <div style={text(12, MUTED)}>{i.blurb}</div>
           </div>
           <div style={text(12, i.added ? FAINT : MUTED, 500)}>{i.badge}</div>
+          {i.recheck ? (
+            <Button actionId="catalog-check" disabled={recheck.checking} onClick={recheck.check}>
+              {recheck.checking ? tr("providers.action.checking") : tr("providers.action.check")}
+            </Button>
+          ) : null}
           <ItemAction i={i} primary={primary === i.key} busy={busy === i.key} locked={busy !== null} copied={copied === i.key} onAct={onAct} onCopy={onCopy} />
         </div>
       ))}

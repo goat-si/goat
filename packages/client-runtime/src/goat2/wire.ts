@@ -57,6 +57,8 @@ export type NotificationDismissedFrame = Extract<HostFrame, { type: "notificatio
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
+export type AppearanceUpdatedFrame = Extract<HostFrame, { type: "appearance_updated" }>;
+type AppearanceWatcher = { receive: (frame: AppearanceUpdatedFrame) => void; close: (error: Goat2WireClosedError) => void };
 type ComputerUseStateWatcher = { receive: (frame: ComputerUseStateFrame) => void; close: (error: Goat2WireClosedError) => void };
 type LiveViewControlWatcher = { receive: (frame: LiveViewControlChangedFrame) => void; close: (error: Goat2WireClosedError) => void };
 type NotificationDismissedWatcher = { receive: (frame: NotificationDismissedFrame) => void; close: (error: Goat2WireClosedError) => void };
@@ -90,6 +92,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
   const computerUseStateWatchers = new Set<ComputerUseStateWatcher>();
+  const appearanceWatchers = new Set<AppearanceWatcher>();
+  /** host_status.appearanceReview: this host lets a phone read the appearance and answer a review (themeAction). */
+  let appearanceReview = false;
+  /** Waiters for the first host_status that advertises appearanceReview (or the wire closing). */
+  const appearanceReadyWaiters = new Set<() => void>();
   const liveViewControlWatchers = new Set<LiveViewControlWatcher>();
   const notificationDismissedWatchers = new Set<NotificationDismissedWatcher>();
   const earlyNotificationDismissals: Array<NotificationDismissedFrame> = [];
@@ -138,6 +145,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const p of requests.values()) p.close(error);
     for (const s of subscriptions.values()) s.close(error);
     for (const w of computerUseStateWatchers) w.close(error);
+    for (const w of appearanceWatchers) w.close(error);
+    appearanceWatchers.clear();
+    appearanceReview = false;
+    for (const waiter of appearanceReadyWaiters) waiter();
+    appearanceReadyWaiters.clear();
     for (const w of liveViewControlWatchers) w.close(error);
     for (const w of notificationDismissedWatchers) w.close(error);
     requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); liveViewControlWatchers.clear(); notificationDismissedWatchers.clear(); earlyNotificationDismissals.length = 0; helloWaiters.clear(); closeWaiters.clear();
@@ -174,6 +186,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       // Status waiters run with the new remote caps and methods and the previous other flags, as before.
       flags = { ...flags, remoteCaps: next.remoteCaps, pullRequestMethods: next.pullRequestMethods };
       receivedHostStatus = true;
+      appearanceReview = (frame as { readonly appearanceReview?: unknown }).appearanceReview === true;
+      if (appearanceReview) {
+        for (const waiter of appearanceReadyWaiters) waiter();
+        appearanceReadyWaiters.clear();
+      }
       lanConnections = { known: true, lan: readLanConnections(frame) };
       for (const waiter of statusWaiters) waiter();
       statusWaiters.clear();
@@ -184,6 +201,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       latestComputerUseState = frame;
       for (const watcher of computerUseStateWatchers) watcher.receive(frame);
       return;
+    }
+    if (frame.type === "appearance_updated") {
+      // Host pushes (no subId) go to the appearance watchers; a frame with a subId still reaches its subscription below.
+      for (const watcher of appearanceWatchers) watcher.receive(frame);
     }
     if (frame.type === "live_view_control_changed") {
       for (const watcher of liveViewControlWatchers) watcher.receive(frame);
@@ -435,6 +456,41 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
+  // The host's appearance pushes (appearance_updated) from now on; read the current value with read_appearance.
+  const appearanceUpdates = Stream.callback<AppearanceUpdatedFrame, Failure>(queue => Effect.gen(function*() {
+    yield* hello;
+    if (closedError) return yield* Effect.fail(firstError ?? closedError);
+    const watcher: AppearanceWatcher = {
+      receive: frame => { Queue.offerUnsafe(queue, frame); },
+      close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); },
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => { appearanceWatchers.add(watcher); }),
+      () => Effect.sync(() => { appearanceWatchers.delete(watcher); }),
+    );
+  }), { bufferSize: Infinity });
+  // Every appearance push to `receive` from now on; `close` hears the wire end. Returns the unsubscribe.
+  const onAppearanceUpdate = (
+    receive: (frame: AppearanceUpdatedFrame) => void,
+    close: (error: Goat2WireClosedError) => void,
+  ): (() => void) => {
+    if (closedError) {
+      close(closedError);
+      return () => {};
+    }
+    const watcher: AppearanceWatcher = { receive, close };
+    appearanceWatchers.add(watcher);
+    return () => { appearanceWatchers.delete(watcher); };
+  };
+  // Resolves once a host_status advertises appearanceReview (never times out: an older host simply never does);
+  // fails when the wire closes first.
+  const appearanceReady = Effect.callback<void, Failure>(resume => {
+    if (closedError) return resume(Effect.fail(firstError ?? closedError));
+    if (appearanceReview) return resume(Effect.void);
+    const waiter = () => resume(closedError ? Effect.fail(firstError ?? closedError) : Effect.void);
+    appearanceReadyWaiters.add(waiter);
+    return Effect.sync(() => { appearanceReadyWaiters.delete(waiter); });
+  });
   const liveViewControlChanges = Stream.callback<LiveViewControlChangedFrame, Failure>(queue => Effect.gen(function*() {
     yield* hello;
     if (closedError) return yield* Effect.fail(firstError ?? closedError);
@@ -487,7 +543,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     earlyNotificationDismissalsOverflowed = false;
     return overflowed;
   };
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, liveViewControlChanges, notificationDismissals, consumeNotificationDismissalsOverflow, get notificationDismissalsOverflowed() { return earlyNotificationDismissalsOverflowed; }, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, lanConnections: () => lanConnections, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, appearanceUpdates, onAppearanceUpdate, appearanceReady, appearanceReview: () => appearanceReview, liveViewControlChanges, notificationDismissals, consumeNotificationDismissalsOverflow, get notificationDismissalsOverflowed() { return earlyNotificationDismissalsOverflowed; }, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, lanConnections: () => lanConnections, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

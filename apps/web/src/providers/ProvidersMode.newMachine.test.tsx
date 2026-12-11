@@ -77,8 +77,10 @@ describe("Providers on a newly joined machine (#4258)", () => {
   it("shows a provider GOAT switched off as not installed, with how to install it, in Add a provider", () => {
     const container = mountProviders({ settingsSearch: { view: "add" } });
     const item = (key: string) => container.querySelector<HTMLElement>("[data-catalog-item=\"" + key + "\"]")?.textContent ?? "";
-    expect(item("antigravity")).toContain("Not installed");
-    expect(item("antigravity")).toContain("then refresh");
+    // Every built-in provider installs from GOAT now, Antigravity included; a CLI installed by hand is found on Check.
+    expect(item("antigravity")).toContain("1-click install");
+    expect(item("antigravity")).toContain("Install and add");
+    expect(item("antigravity")).toMatch(/Check/);
     expect(item("antigravity")).not.toContain("Not checked");
     // One-click install where GOAT can install it.
     expect(item("muse")).toContain("1-click install");

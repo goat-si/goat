@@ -77,6 +77,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   const seqRef = useRef(0);
   const scopeRef = useRef<{ readonly client: typeof client; readonly blocked: boolean; readonly nodeId: string | undefined } | null>(null);
   const needsReloadRef = useRef(false);
+  // Counts finished status reads, so a failed read still schedules the next poll while pending.
+  const [statusReads, setStatusReads] = useState(0);
 
   const run = (action: ForgeGithubAppAction, host?: string) => {
     const seq = ++seqRef.current;
@@ -88,6 +90,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
         if (!mountedRef.current || seq !== seqRef.current) return;
         setLoading(false);
         setBusyHost(null);
+        setStatusReads((n) => n + 1);
         if (res.ok && res.value?.forgeGithubApp) {
           needsReloadRef.current = false;
           setStatus(res.value.forgeGithubApp);
@@ -102,6 +105,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
         setLoading(false);
         setBusyHost(null);
         needsReloadRef.current = true;
+        setStatusReads((n) => n + 1);
         setError(webT("app.hostRefused"));
       });
   };
@@ -157,7 +161,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
     if (!pending || blocked) return;
     const timer = setTimeout(() => void run("status"), GITHUB_APP_PENDING_POLL_MS);
     return () => clearTimeout(timer);
-  }, [pending, status, blocked]);
+  }, [pending, status, statusReads, blocked]);
 
   const copy = (code: string) => {
     void navigator.clipboard
@@ -208,8 +212,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
       ) : null}
 
       {!blocked && error ? (
-        <div role="alert" style={{ ...ROW_BETWEEN, gap: 10 }}>
-          <span style={text(12, DANGER)}>{error}</span>
+        <div style={{ ...ROW_BETWEEN, gap: 10 }}>
+          <span role="alert" style={text(12, DANGER)}>{error}</span>
           <button
             type="button"
             data-github-app-retry=""

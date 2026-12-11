@@ -185,8 +185,19 @@ vi.mock("@legendapp/list/react-native", () => ({
     ListEmptyComponent?: ReactNode;
     renderItem: (info: { item: A; index: number }) => ReactNode;
     keyExtractor: (item: A) => string;
+    refreshing?: boolean;
+    onRefresh?: () => void;
   }) => (
     <section data-testid="home-thread-list">
+      {/* The native refresh control: a spinner above the rows while refreshing. */}
+      {props.onRefresh ? (
+        <div data-testid="home-refresh-control">
+          {props.refreshing ? <span role="progressbar">Refreshing</span> : null}
+          <button type="button" onClick={props.onRefresh}>
+            Pull down
+          </button>
+        </div>
+      ) : null}
       <div data-testid="home-list-header">{props.ListHeaderComponent}</div>
       {props.data.length > 0
         ? props.data.map((item, index) => (
@@ -331,6 +342,10 @@ vi.mock("../workspace/navigation-tabs", () => ({
 }));
 vi.mock("../workspace/navigation-tab-order", () => ({ resolveSelectedNavigationTab: () => null }));
 vi.mock("../workspace/WorkspaceSearchField", () => ({ WorkspaceSearchField: () => null }));
+vi.mock("expo-haptics", () => ({
+  impactAsync: async () => {},
+  ImpactFeedbackStyle: { Light: "light" },
+}));
 
 import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
 vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
@@ -342,6 +357,7 @@ import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-heade
 import { HomeScreen } from "./HomeScreen";
 import { WorkspaceConnectionStatusProvider } from "./WorkspaceConnectionTitle";
 import { QUIET_RESUME_MS, SYNC_STATUS_DELAY_MS } from "./workspace-connection-status";
+import { usePullRefresh, type PullRefreshOutcome } from "../../state/use-environment-pull-refresh";
 
 function makeWorkspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
   return {
@@ -454,7 +470,9 @@ function PhoneThreadsHomeHarness(props: {
   readonly catalogState: WorkspaceState;
   readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly onSelectThread?: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
+  readonly pullRun?: (signal: AbortSignal) => Promise<PullRefreshOutcome>;
 }) {
+  const pullRefresh = usePullRefresh(props.pullRun ?? null);
   const workspaceValue = {
     state: initialWorkspaceTabsState("threads"),
     dispatch: noop,
@@ -474,6 +492,7 @@ function PhoneThreadsHomeHarness(props: {
             <HomeScreen
               {...makeHomeProps(props.catalogState, props.threads)}
               {...(props.onSelectThread ? { onSelectThread: props.onSelectThread } : {})}
+              pullRefresh={pullRefresh}
             />
           </WorkspaceTabHeaderAboveContext>
         </div>
@@ -820,5 +839,106 @@ describe("Bots · N running on the phone Threads home", () => {
     expect(foldHeader()).toBeNull();
     expect(container.textContent).not.toContain("Bots ·");
     expect(onSelectThread).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A person pulls the thread list down to check the connected machines now. The spinner shows
+// for that pull only, stays until the check ends (at least a short beat), and background sync
+// keeps using the header indicator instead.
+describe("Pull to refresh on the phone Threads home", () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = null;
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  const spinner = () => container.querySelector('[data-testid="home-refresh-control"] [role="progressbar"]');
+  const pull = () =>
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="home-refresh-control"] button')!
+        .click(),
+    );
+
+  it("shows the spinner while the pull checks and hides it once the check ends", async () => {
+    fixture.catalogState = makeWorkspaceState();
+    let finish!: (outcome: PullRefreshOutcome) => void;
+    const pullRun = vi.fn(() => new Promise<PullRefreshOutcome>((resolve) => (finish = resolve)));
+    act(() => root!.render(<PhoneThreadsHomeHarness catalogState={fixture.catalogState} pullRun={pullRun} />));
+    expect(container.querySelector('[data-testid="home-refresh-control"]')).not.toBeNull();
+    expect(spinner()).toBeNull();
+
+    pull();
+    expect(spinner()?.textContent).toBe("Refreshing");
+    // A second pull while the first runs joins it.
+    pull();
+    expect(pullRun).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(spinner()).not.toBeNull();
+
+    await act(async () => {
+      finish("live");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(spinner()).toBeNull();
+    // The rows stay on screen throughout.
+    expect(container.textContent).toContain("Main thread");
+  });
+
+  it("keeps an instant answer on screen briefly so the spinner is seen to finish", async () => {
+    fixture.catalogState = makeWorkspaceState();
+    act(() =>
+      root!.render(
+        <PhoneThreadsHomeHarness
+          catalogState={fixture.catalogState}
+          pullRun={() => Promise.resolve("live")}
+        />,
+      ),
+    );
+    pull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(spinner()).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it("never shows the pull spinner for background sync", async () => {
+    fixture.catalogState = makeWorkspaceState({
+      hasReadyEnvironment: true,
+      hasSyncingConnectedEnvironment: true,
+      hasPendingShellSnapshot: true,
+    });
+    act(() =>
+      root!.render(
+        <PhoneThreadsHomeHarness
+          catalogState={fixture.catalogState}
+          pullRun={() => Promise.resolve("live")}
+        />,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SYNC_STATUS_DELAY_MS + QUIET_RESUME_MS + 600);
+    });
+    const header = container.querySelector('[data-testid="workspace-tab-header"]')!;
+    expect(header.querySelector('button[aria-label="Syncing…"]')).not.toBeNull();
+    expect(spinner()).toBeNull();
   });
 });

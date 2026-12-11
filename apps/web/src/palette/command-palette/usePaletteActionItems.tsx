@@ -1,4 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
+import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
+import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
@@ -32,6 +34,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  UndoIcon as ResetAppearanceIcon,
 } from "../../components/solar";
 import { requestSshThreadHandoff } from "../../components/chat/sshThreadHandoffActionBus";
 import { usePreviewFindAvailable } from "../../components/preview/findAvailability";
@@ -58,6 +61,7 @@ import { toastManager } from "../../components/ui/toast";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { useWebT } from "../../i18n/index.ts";
+import { resetAppearanceToDefault } from "../../appearance/appearanceRecovery.ts";
 import { useSyncExternalStore } from "react";
 import { getArtifactPaletteTarget, openArtifactsStudio, subscribeArtifactPaletteTarget, type ArtifactPaletteAction } from "../artifactPalette.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
@@ -566,6 +570,17 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   actionItems.push(changeAppearanceItem);
   if (changeStyleItem !== null) actionItems.push(changeStyleItem);
   actionItems.push(themeEditorItem);
+  // Appearance recovery (Layer 2): back to the default look; the current look stays in Recent themes.
+  actionItems.push({
+    kind: "action",
+    value: "action:reset-appearance",
+    searchTerms: ["reset appearance", "default theme", "safe", "undo theme", "layout", "broken"],
+    title: tr("settings.appearance.palette.resetAppearance"),
+    icon: <ResetAppearanceIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await resetAppearanceToDefault();
+    },
+  });
   if (
     environments.some(
       (environment) => environment.serverConfig?.environment.capabilities.pullRequests === true,
@@ -657,6 +672,23 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       openShortcutsHelp();
     },
   });
+  // The far-left rail's destinations with their Cmd+Option+1..9 chords (Ctrl+Alt+1..9 off macOS), read from the rail
+  // the person sees, so a customized rail lists its own order.
+  for (const slot of railSlotEntries(typeof document === "undefined" ? null : document)) {
+    const command = RAIL_JUMP_KEYBINDING_COMMANDS[slot.index];
+    if (!command) continue;
+    actionItems.push({
+      kind: "action",
+      value: `action:rail-jump-${slot.index + 1}`,
+      searchTerms: ["rail", "go", "jump", slot.name],
+      title: tr("shortcuts.railJump.palette", { name: slot.name }),
+      icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: command,
+      run: async () => {
+        railSlotElement(typeof document === "undefined" ? null : document, slot.index)?.click();
+      },
+    });
+  }
   // Every group, so an archived project's thread still opens its own settings.
   const currentProjectGroup =
     (contextualProjectRef

@@ -313,7 +313,16 @@ export function ThemeAppearanceSection() {
     themeIds,
     themeMode,
     systemColorsAvailable,
+    hostAppearance = null,
+    hostAppearanceAction,
   } = useAppearancePreferences();
+  // The focused machine shows an agent theme or layout: offer the host's Reset to default (it keeps the current look
+  // in Recent themes on that machine, so it can be restored from GOAT on the desktop).
+  const hostCustomized =
+    hostAppearance !== null &&
+    ((hostAppearance.environmentTheme !== undefined &&
+      hostAppearance.themeId === hostAppearance.environmentTheme.id) ||
+      (hostAppearance.layout !== undefined && Object.keys(hostAppearance.layout).length > 0));
 
   return (
     <View className="gap-6">
@@ -353,6 +362,23 @@ export function ThemeAppearanceSection() {
           ))}
         </View>
       </View>
+
+      {hostCustomized ? (
+        <View className="gap-2">
+          <SectionLabel>{gt("Agent theme")}</SectionLabel>
+          <Pressable
+            testID="host-appearance-reset"
+            accessibilityRole="button"
+            onPress={() => void hostAppearanceAction({ kind: "resetToDefault" })}
+            className="rounded-xl border border-composer-border px-4 py-3"
+          >
+            <Text className="text-sm font-goat-medium text-foreground">{gt("Reset to default")}</Text>
+            <Text className="text-xs text-foreground-muted">
+              {gt("Removes the theme and layout an agent set on this machine.")}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }

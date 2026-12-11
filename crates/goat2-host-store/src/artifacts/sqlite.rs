@@ -120,7 +120,28 @@ pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
         .map_err(sql)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(sql)?;
+    // The list keeps one statement per filter combination (16) besides the reads' own.
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     Ok(())
+}
+
+/// Statements each connection keeps prepared ([Connection::prepare_cached]).
+const STATEMENT_CACHE: usize = 64;
+
+/// Indexes outside the versioned schema (Perf-R8): `list` reads one of them in its own order and
+/// stops at the page end, where it used to scan and sort the whole table for every page. They are
+/// created when missing, with no schema version step, so an older build still opens the database
+/// (SQLite keeps every index current on its writes too).
+const LIST_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at_ms, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_thread_created ON artifacts(thread_id, created_at_ms, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at_ms, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created ON artifacts(kind, created_at_ms, artifact_id);
+";
+
+/// Creates [LIST_INDEXES] when missing (after [migrate]).
+pub(super) fn ensure_list_indexes(conn: &Connection) -> Result<(), ArtifactStoreError> {
+    conn.execute_batch(LIST_INDEXES).map_err(sql)
 }
 
 const SCHEMA_V1: &str = "

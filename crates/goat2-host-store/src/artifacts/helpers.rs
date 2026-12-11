@@ -183,6 +183,48 @@ pub(super) fn decode_cursor(cursor: &str) -> Result<(u64, ArtifactId), ArtifactS
         .ok_or_else(|| err(Code::InvalidRequest, "invalid artifact list cursor"))
 }
 
+/// The SQL of one `list` page of at most `limit` artifacts (one more is read to know whether
+/// another page follows) and its arguments, in order. Only the set filters are in it, and the
+/// cursor is one row-value comparison, so SQLite searches one of the list indexes
+/// (sqlite::LIST_INDEXES) in order and stops at the page end. A `?n IS NULL OR` per filter, as
+/// before Perf-R8, kept every page from using an index: it scanned and sorted the whole table.
+pub(super) fn list_sql(
+    query: &ListArtifacts,
+    limit: u32,
+) -> Result<(String, Vec<rusqlite::types::Value>), ArtifactStoreError> {
+    use rusqlite::types::Value as Arg;
+    let mut filters = Vec::new();
+    let mut args = Vec::new();
+    if let Some(thread) = &query.thread_id {
+        filters.push("thread_id = ?");
+        args.push(Arg::Text(thread.as_str().to_owned()));
+    }
+    if let Some(project) = &query.project_id {
+        filters.push("project_id = ?");
+        args.push(Arg::Text(project.clone()));
+    }
+    if let Some(kind) = &query.kind {
+        filters.push("kind = ?");
+        args.push(Arg::Text(kind.as_str().to_owned()));
+    }
+    if let Some(cursor) = query.cursor.as_deref() {
+        let (ms, id) = decode_cursor(cursor)?;
+        // Both columns are NOT NULL: the same rows as `created_at_ms < ms OR (created_at_ms = ms
+        // AND artifact_id < id)`, read as one index range.
+        filters.push("(created_at_ms, artifact_id) < (?, ?)");
+        args.push(Arg::Integer(to_i64(ms)));
+        args.push(Arg::Text(id.as_str().to_owned()));
+    }
+    let mut text = format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts");
+    for (n, filter) in filters.iter().enumerate() {
+        text.push_str(if n == 0 { " WHERE " } else { " AND " });
+        text.push_str(filter);
+    }
+    text.push_str(" ORDER BY created_at_ms DESC, artifact_id DESC LIMIT ?");
+    args.push(Arg::Integer(i64::from(limit) + 1));
+    Ok((text, args))
+}
+
 /// Decodes and verifies a version's text: the decode guard, its recorded length, hash and UTF-8.
 pub(super) fn decode_text(
     limits: &ArtifactLimits,
@@ -428,15 +470,27 @@ pub(super) fn load_artifact(
     artifact_id: &ArtifactId,
 ) -> Result<Option<ArtifactRecord>, ArtifactStoreError> {
     let row = conn
-        .query_row(
-            &format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?1"),
-            params![artifact_id.as_str()],
-            row_to_artifact,
-        )
+        .prepare_cached(&LOAD_ARTIFACT)
+        .and_then(|mut stmt| stmt.query_row(params![artifact_id.as_str()], row_to_artifact))
         .optional()
         .map_err(sql)?;
     row.map(with_capabilities).transpose()
 }
+
+/// The statements read most, prepared once per connection ([Connection::prepare_cached]).
+static LOAD_ARTIFACT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?1")
+});
+static LOAD_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2"
+    )
+});
+static LOAD_VERSIONS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 ORDER BY version"
+    )
+});
 
 pub(super) const VERSION_COLUMNS: &str = "artifact_id, version, version_id, blob_sha256, raw_bytes, stored_bytes, pinned, change, created_at_ms";
 
@@ -461,24 +515,17 @@ pub(super) fn load_version(
     artifact_id: &ArtifactId,
     version: u32,
 ) -> Result<Option<ArtifactVersionRecord>, ArtifactStoreError> {
-    conn.query_row(
-        &format!("SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 AND version = ?2"),
-        params![artifact_id.as_str(), version],
-        row_to_version,
-    )
-    .optional()
-    .map_err(sql)
+    conn.prepare_cached(&LOAD_VERSION)
+        .and_then(|mut stmt| stmt.query_row(params![artifact_id.as_str(), version], row_to_version))
+        .optional()
+        .map_err(sql)
 }
 
 pub(super) fn load_versions(
     conn: &Connection,
     artifact_id: &ArtifactId,
 ) -> Result<Vec<ArtifactVersionRecord>, ArtifactStoreError> {
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {VERSION_COLUMNS} FROM artifact_versions WHERE artifact_id = ?1 ORDER BY version"
-        ))
-        .map_err(sql)?;
+    let mut stmt = conn.prepare_cached(&LOAD_VERSIONS).map_err(sql)?;
     stmt.query_map(params![artifact_id.as_str()], row_to_version)
         .map_err(sql)?
         .collect::<Result<_, _>>()
@@ -495,11 +542,15 @@ pub(super) fn ledger_row(
     limits: &ArtifactLimits,
 ) -> Result<Option<Result<String, ArtifactStoreError>>, ArtifactStoreError> {
     let row: Option<(String, String, i64)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT payload_sha256, result_json, created_at_ms FROM request_ledger WHERE host_id = ?1 AND caller_scope = ?2 AND op_kind = ?3 AND client_request_id = ?4",
-            params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
+        .and_then(|mut stmt| {
+            stmt.query_row(
+                params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+        })
         .optional()
         .map_err(sql)?;
     let Some((stored_payload, result_json, created)) = row else {
