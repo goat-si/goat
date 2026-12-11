@@ -446,12 +446,18 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
     let Some(&(first_x, first_y)) = candidates.first() else {
         return ViewportScale::Invalid;
     };
-    // Fail closed when multiple viewport/scale metadata fields disagree materially.
-    const MAX_RELATIVE_SCALE_DRIFT: f64 = 0.05;
+    // Fail closed when multiple viewport/scale metadata fields disagree by more than 1 pixel
+    // across the image dimensions (even a few percent drift can shift coordinates by tens of
+    // pixels on high-resolution screens, exceeding blackout padding).
+    const MAX_PIXEL_DISAGREEMENT: f64 = 1.0;
     for &(sx, sy) in &candidates[1..] {
-        let dx = (sx - first_x).abs() / first_x.max(sx);
-        let dy = (sy - first_y).abs() / first_y.max(sy);
-        if dx > MAX_RELATIVE_SCALE_DRIFT || dy > MAX_RELATIVE_SCALE_DRIFT {
+        let px_drift_x = (sx - first_x).abs() * (f64::from(img_w) / first_x.min(sx));
+        let px_drift_y = (sy - first_y).abs() * (f64::from(img_h) / first_y.min(sy));
+        if !px_drift_x.is_finite()
+            || !px_drift_y.is_finite()
+            || px_drift_x > MAX_PIXEL_DISAGREEMENT
+            || px_drift_y > MAX_PIXEL_DISAGREEMENT
+        {
             return ViewportScale::Invalid;
         }
     }
@@ -836,5 +842,20 @@ mod tier_b_tests {
         attach_observe_image(&mut mismatch, true, clear, clear, 512 * 1024).unwrap();
         assert_eq!(mismatch.value["imageIncluded"], json!(false));
         assert!(mismatch.image.is_none());
+
+        // 6) Even a small (4%) scale disagreement on a 1000x1000 image shifts coordinates by
+        //    ~40px (> 1px budget) and MUST fail closed.
+        let b64_1000 = make_red_png_base64(1000, 1000);
+        let mut subtle_drift = base_reply(&b64_1000);
+        subtle_drift.value["viewportWidth"] = json!(1000.0);
+        subtle_drift.value["viewportHeight"] = json!(1000.0);
+        subtle_drift.value["scaleFactor"] = json!(0.96);
+        subtle_drift.value["maskedRegions"] =
+            json!([{ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 }]);
+        subtle_drift.value["elements"][1]["bounds"] =
+            json!({ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 });
+        attach_observe_image(&mut subtle_drift, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(subtle_drift.value["imageIncluded"], json!(false));
+        assert!(subtle_drift.image.is_none());
     }
 }
