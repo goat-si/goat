@@ -20,7 +20,8 @@ import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { HubCard } from "../bot-home/ConnectHub.tsx";
 import { ServerChromeIcon } from "../bot-home/BotChromeChips.tsx";
 import { ArtifactKindIcon, ArtifactsIcon } from "./ArtifactIcons.tsx";
-import { matchesArtifactQuery, relativeTime } from "./artifactGroups.ts";
+import { relativeTime } from "./artifactGroups.ts";
+import { filterArtifacts, type ArtifactFilters } from "./artifactFilters.ts";
 import { useArtifactMachines } from "./artifactMachines.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } from "./navigation.ts";
 import { useArtifactScopes } from "./useArtifacts.ts";
@@ -42,10 +43,9 @@ interface ProjectRows {
   readonly artifacts: readonly ArtifactRecord[];
 }
 
-function byProject(artifacts: readonly ArtifactRecord[], query: string): ProjectRows[] {
+function byProject(artifacts: readonly ArtifactRecord[], filters: ArtifactFilters): ProjectRows[] {
   const groups = new Map<string | null, ArtifactRecord[]>();
-  for (const artifact of artifacts) {
-    if (!matchesArtifactQuery(artifact, query)) continue;
+  for (const artifact of filterArtifacts(artifacts, filters)) {
     const key = artifact.projectId ?? null;
     const list = groups.get(key);
     if (list) list.push(artifact); else groups.set(key, [artifact]);
@@ -58,7 +58,7 @@ interface MachineSectionProps {
   /** The machine's list as the feed published it; the same object while it does not change. */
   readonly scope: ArtifactsScopeList | undefined;
   readonly showLabel: boolean;
-  readonly query: string;
+  readonly filters: ArtifactFilters;
   /** Minutes since the epoch, for "3 min ago": a section re-renders at most once a minute for it. */
   readonly minute: number;
   /** The artifact open in the page's panel when it is on this machine. */
@@ -72,7 +72,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   const webT = useWebT();
   const locale = useWebLocale();
   const { machine, scope } = props;
-  const projects = byProject(scope?.artifacts ?? [], props.query)
+  const projects = byProject(scope?.artifacts ?? [], props.filters)
     .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }))
     .sort((a, b) => (a.projectId === null ? 1 : b.projectId === null ? -1 : (a.title ?? a.projectId).localeCompare(b.title ?? b.projectId)));
   const count = projects.reduce((n, p) => n + p.artifacts.length, 0);
@@ -87,7 +87,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
       {count === 0 ? (
         status === "loading" ? <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>
           : status === "unavailable" ? <div className="artifact-list-state" role="status">{scope?.message ?? webT("artifacts.list.unavailable")}</div>
-          : <div className="artifact-list-state">{props.query ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
+          : <div className="artifact-list-state">{props.filters.query || props.filters.kind || props.filters.project || props.filters.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
       ) : projects.map((project) => (
         <div key={project.projectId ?? ""} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           <div className="artifact-list-project-label">{project.projectId === null ? webT("artifacts.list.noProject") : (project.title ?? project.projectId)}</div>
@@ -124,16 +124,24 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const machines = useArtifactMachines();
   const feed = useArtifactScopes(client, machines);
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  const [project, setProject] = useState("");
+  const [machineKey, setMachineKey] = useState("");
+  const [starred, setStarred] = useState(false);
+  const [sort, setSort] = useState<ArtifactFilters["sort"]>("updated");
   const [row, setRow] = useState<HTMLDivElement | null>(null);
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
   const panel = useThreadRightPanel(ARTIFACTS_PAGE_PANEL_ID);
   const active = useThreadPanelArtifact(ARTIFACTS_PAGE_PANEL_ID);
   const projectTitle = useLatest(props.projectTitle);
   const onOpen = useLatest((target: ArtifactDestination) => openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));
-  const shown = feed.remote ? machines : LOCAL_ONLY;
+  const allMachines = feed.remote ? machines : LOCAL_ONLY;
+  const shown = allMachines.filter((machine) => !machineKey || (machine?.nodeId ?? "local") === machineKey);
   const minute = Math.floor(props.now().getTime() / 60_000);
   const scopeOf = (machine: MachineRef | null) => feed.scopes[artifactsScopeKey(machine)];
-  const total = shown.reduce((n, m) => n + (scopeOf(m)?.artifacts.filter((a) => matchesArtifactQuery(a, query)).length ?? 0), 0);
+  const filters: ArtifactFilters = { query, kind, project, starred, sort };
+  const total = shown.reduce((n, m) => n + filterArtifacts(scopeOf(m)?.artifacts ?? [], filters).length, 0);
+  const projects = [...new Set(allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).flatMap((artifact) => artifact.projectId ? [artifact.projectId] : [])))].sort();
   const answered = shown.filter((m) => scopeOf(m)?.status === "ready").length;
   const [activeNode, activeId] = active === null ? [null, null] : (active.split("\u0000") as [string, string]);
 
@@ -148,7 +156,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         machine={machine}
         scope={scopeOf(machine)}
         showLabel={showLabel}
-        query={query}
+        filters={filters}
         minute={minute}
         activeId={(machine?.nodeId ?? "local") === activeNode ? activeId : null}
         onOpen={onOpen}
@@ -185,6 +193,25 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }}
           />
+        </div>
+        <div className="artifact-list-filters">
+          <select aria-label={webT("artifacts.filters.kind")} value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="">{webT("artifacts.filters.allKinds")}</option>
+            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.kind.${value}`)}</option>)}
+          </select>
+          <select aria-label={webT("artifacts.filters.project")} value={project} onChange={(e) => setProject(e.target.value)}>
+            <option value="">{webT("artifacts.filters.allProjects")}</option>
+            {projects.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+          {allMachines.length > 1 ? <select aria-label={webT("artifacts.filters.machine")} value={machineKey} onChange={(e) => setMachineKey(e.target.value)}>
+            <option value="">{webT("artifacts.filters.allMachines")}</option>
+            {allMachines.map((machine) => <option key={machine?.nodeId ?? "local"} value={machine?.nodeId ?? "local"}>{machine?.name || machine?.nodeId || webT("artifacts.list.thisMachine")}</option>)}
+          </select> : null}
+          <select aria-label={webT("artifacts.filters.sort")} value={sort} onChange={(e) => setSort(e.target.value as ArtifactFilters["sort"])}>
+            {(["updated", "created", "title", "kind"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.filters.${value}`)}</option>)}
+          </select>
+          <label><input type="checkbox" checked={starred} onChange={(e) => setStarred(e.target.checked)} /> {webT("artifacts.filters.starred")}</label>
+          {query || kind || project || machineKey || starred || sort !== "updated" ? <button type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button> : null}
         </div>
         <div className="artifact-list-heading">
           <span>{webT("artifacts.list.heading")}</span>
