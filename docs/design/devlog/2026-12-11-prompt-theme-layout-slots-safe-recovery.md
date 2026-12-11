@@ -186,6 +186,13 @@ own MCP. Adding a remote Appearance page is a separate change.
 
 ## Review log
 
+- C-Gate round 2 (on `3b457522b7`): APPROVE, 0 P0/P1; each round-1 P1 verified.
+- C-Gate round 1 (codex gpt-6.1-terra high, on `11df11063c`): BLOCK, 4 P1, fixed in `3b457522b7`: a window's first-sync
+  upload no longer treats a host with an agent layout, review or history as fresh (it would have closed the review as
+  a person's choice); `parseAppearanceRead` kept only the old fields, so a window opened mid-review lost layout and
+  review until the next push (found while proving the first fix; now kept); the phone feed waits for
+  `host_status.appearanceReview` and subscribes before its first read; the review timer retries with backoff while a
+  review is open instead of stopping after 12 failures.
 - A-Gate round 2 (on `4be3be8e05`): BLOCK, 3 P1, fixed here: hard deadline + settle-before-write (D3), review bound
   to its applied state (D3), phone scopes `orchestration:read` / `settings:write` with tests (D8), mobile simulator
   evidence in the verification plan. Two plan rounds used (AGENTS.md cap); the final C-Gate re-checks these.
@@ -262,6 +269,10 @@ Observed on the branch (Linux lane machine):
 
 Not RED-first: the contract and kit tests were written with the types in the same step (the host-level tests and the
 mutation check above are the red/green proof).
+
+Failures that came from `origin/goat2`, not this branch: mobile `SettingsGoatBotRouteScreen.test.tsx` (`__DEV__`
+undefined at import; reproduced with goat2's own `apps/mobile`) and two React Compiler coverage entries
+(`useMobileBotAvatarActions.ts`, `MobileMediaProvidersSheet.tsx`) that goat2 fixed in #5296, merged in afterwards.
 
 NOT RUN: iOS Simulator / Android emulator paired E2E (this Linux machine has none; see Open Gaps), cross-platform full CI.
 
