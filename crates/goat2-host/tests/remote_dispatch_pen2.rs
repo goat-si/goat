@@ -22,6 +22,8 @@ mod delegation_delivery;
 mod fleet_update_apply;
 #[path = "remote_dispatch_pen2/fleet_update_report.rs"]
 mod fleet_update_report;
+#[path = "remote_dispatch_pen2/launch_send_fence.rs"]
+mod launch_send_fence;
 #[path = "remote_dispatch_pen2/origin_wake_gate.rs"]
 mod origin_wake_gate;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]

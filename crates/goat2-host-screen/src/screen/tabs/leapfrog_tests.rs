@@ -87,6 +87,55 @@ async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_on
     );
 }
 
+// The DOM chain starts from [document]; the evaluate guard reads a list holding document as document
+// itself, so the chain script must never index into that list (nth, first, last, filter, count, text).
+#[tokio::test]
+async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, |req| match req {
+        ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
+            json!({"result": {"status": "ok", "selector": "html > :nth-child(2)", "count": 2, "text": "Row"}}),
+        ))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-locator-nth",
+        "c-locator-nth",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const a = await t.locator('li').nth(1).text();
+            const b = await t.getByText('Row').first().text();
+            const c = await t.locator('ul').getByText('Row').last().count();
+            const d = await t.locator('li').filter({ hasText: 'Row' }).nth(-1).text();
+            return { a, b, c, d };
+            "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!({"a": "Row", "b": "Row", "c": 2, "d": "Row"})
+    );
+    let seen = seen.lock().unwrap().clone();
+    let expressions: Vec<&str> = seen
+        .iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect();
+    assert_eq!(expressions.len(), 4, "{seen:?}");
+    assert!(expressions[0].contains(r#"{"kind":"nth","index":1}"#));
+    assert!(
+        expressions[3].contains(r#"{"kind":"filter","hasText":"Row"},{"kind":"nth","index":-1}"#)
+    );
+    for expression in &expressions {
+        assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
+            expression
+        ));
+    }
+}
+
 #[tokio::test]
 async fn open_tab_with_a_profile_uses_its_own_op_and_refuses_ambiguous_choices_unsent() {
     let relay = relay();

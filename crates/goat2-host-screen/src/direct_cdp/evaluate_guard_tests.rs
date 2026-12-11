@@ -122,6 +122,8 @@ fn typescript_cases() {
         "const d = document; d.title",
         "window[0]",
         "const items = document.querySelectorAll('li'); items[i].textContent",
+        // The screen.tab() locator chain seeds [document] and never indexes into it.
+        "let nodes = [document]; nodes = nodes.slice(i, i + 1); const [only] = nodes; only.querySelectorAll('a').length",
     ];
     for expr in cases {
         let v = check_blocked_evaluate_expression(expr);

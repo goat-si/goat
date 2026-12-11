@@ -891,6 +891,51 @@ async fn bot_turn_waits_without_starting_engines_while_reset_in_progress() {
     host.shutdown().await;
 }
 
+/// #5253 review P2: a session that finishes starting after a bot memory reset is stale and is shut
+/// down unregistered. That shutdown may wait on the provider, so it must not hold the memory send
+/// fence: a memory or capability change (`send_fence_pause`, bounded at 5 s) would otherwise be
+/// refused for as long as the engine takes to stop.
+#[tokio::test]
+async fn a_stale_start_shuts_down_its_engine_without_holding_the_memory_send_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = open_host(dir.path()).await;
+    let bot_thread = host
+        .bot(&BotId::new("goat"))
+        .expect("main bot")
+        .session_thread_id;
+    fake.hold_starts(true);
+    send_message(&host, &bot_thread, "held", "Hello while the start is held").await;
+    assert!(
+        wait_for(Duration::from_secs(10), || fake.starts_in_flight() == 1).await,
+        "the bot session start waits for its engine"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        host.command(ClientFrame::ResetBotMemory {
+            req_id: "r-stale-start".into(),
+            client_request_id: "c-stale-start".into(),
+            bot_id: BotId::new("goat"),
+            machine: None,
+        }),
+    )
+    .await
+    .expect("the reset does not wait for the held start")
+    .expect("reset_bot_memory succeeds");
+    // The engine started under the pre-reset memory: the actor shuts it down, and that shutdown
+    // never finishes.
+    fake.hang_shutdown(&bot_thread);
+    fake.hold_starts(false);
+    tokio::time::timeout(Duration::from_secs(10), fake.shutdown_hanging(&bot_thread))
+        .await
+        .expect("the stale session's shutdown began");
+    let pause = host.memory_service().send_fence_pause().await;
+    assert!(
+        pause.is_some(),
+        "a policy change was refused while a stale engine shutdown held the send fence"
+    );
+    // The actor still waits on the hanging shutdown, so the host is dropped with the runtime.
+}
+
 #[tokio::test]
 async fn startup_recovery_keeps_the_fence_when_the_interrupted_wipe_is_refused() {
     let dir = tempfile::tempdir().unwrap();

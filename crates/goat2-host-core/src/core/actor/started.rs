@@ -87,8 +87,9 @@ impl Actor {
                     || !capability_policy_current(&self.host, &self.id, capabilities.policy)
                 {
                     self.memory_reset_pending = false;
-                    handle.session.shutdown().await;
+                    // Nothing of it is admitted: a policy change never waits on its engine's stop.
                     drop(policy_fence);
+                    handle.session.shutdown().await;
                     drop(permit);
                     self.maybe_start();
                     return;
@@ -107,6 +108,7 @@ impl Actor {
                     .register_session(&self.id, start, pgen, session.clone())
                 {
                     // The host is shutting down: this engine is not registered, it stops.
+                    drop(policy_fence);
                     session.shutdown().await;
                     drop(permit);
                     self.workspace_hold = None;

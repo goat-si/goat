@@ -38,6 +38,12 @@ struct FakeSidecarState {
     locked: AtomicBool,
     secure_screen: AtomicBool,
     include_secure_box: AtomicBool,
+    /// When set, background (`background: true`) probes answer without an `elements` array.
+    omit_bg_elements: AtomicBool,
+    /// When set, background probes answer with these elements instead of the screen's.
+    bg_elements_override: Mutex<Option<Value>>,
+    /// When set, background probes are marked `truncated: true`.
+    bg_truncated: AtomicBool,
     active_snapshot: Mutex<Option<String>>,
     next_interactive_seq: AtomicUsize,
     next_bg_seq: AtomicUsize,
@@ -89,6 +95,9 @@ impl FakeSidecarState {
             locked: AtomicBool::new(false),
             secure_screen: AtomicBool::new(false),
             include_secure_box: AtomicBool::new(false),
+            omit_bg_elements: AtomicBool::new(false),
+            bg_elements_override: Mutex::new(None),
+            bg_truncated: AtomicBool::new(false),
             active_snapshot: Mutex::new(None),
             next_interactive_seq: AtomicUsize::new(0),
             next_bg_seq: AtomicUsize::new(0),
@@ -259,6 +268,16 @@ fn spawn_fake_sidecar_at(
                         });
                         if let Some(b) = fg {
                             detail["foregroundBundle"] = Value::String(b);
+                        }
+                        if is_bg && st.omit_bg_elements.load(Ordering::SeqCst) {
+                            detail.as_object_mut().unwrap().remove("elements");
+                        }
+                        if is_bg && let Some(els) = st.bg_elements_override.lock().unwrap().clone()
+                        {
+                            detail["elements"] = els;
+                        }
+                        if is_bg && st.bg_truncated.load(Ordering::SeqCst) {
+                            detail["truncated"] = json!(true);
                         }
                         json!({
                             "id": id,
@@ -2783,4 +2802,243 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
         assert_eq!(calls[1]["event"]["x"], 220.0);
         assert_eq!(calls[1]["event"]["y"], 70.0);
     }
+}
+
+/// A secure box from the caller's last observation stops screening swipes once a fresh probe shows
+/// a complete element tree without it, on the default flick and the atomic place paths alike. A
+/// probe without an element tree cannot prove the box is gone and keeps it, a box that comes back
+/// is caught again, and after an app switch the refusal names the switch, not the old box.
+#[tokio::test]
+async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_it() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let crossing = |motion, edge| SwipeRequest {
+        start_x: 20.0,
+        start_y: 70.0,
+        end_x: 220.0,
+        end_y: 70.0,
+        duration_ms: 200,
+        motion,
+        edge,
+    };
+    let srv = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            atomic_swipe_secure_screening: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv.state.include_secure_box.store(true, Ordering::SeqCst);
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    // The password screen is gone, but the probe carries no element tree: the box stays.
+    srv.state.include_secure_box.store(false, Ordering::SeqCst);
+    srv.state.omit_bg_elements.store(true, Ordering::SeqCst);
+    let kept = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(
+        kept.error_code.as_deref(),
+        Some("policy_denied"),
+        "{kept:?}"
+    );
+    assert!(kept.nothing_sent);
+
+    // A complete probe without a secure element clears the stale box.
+    srv.state.omit_bg_elements.store(false, Ordering::SeqCst);
+    for (motion, edge) in [
+        (SwipeMotion::Flick, DigitizerEdge::None),
+        (SwipeMotion::Place, DigitizerEdge::Bottom),
+    ] {
+        let sent = adapter
+            .swipe_with_options(target.clone(), crossing(motion, edge))
+            .await;
+        assert_eq!(
+            sent.verdict,
+            CommandVerdict::Confirmed,
+            "{motion:?} swipe after a cleared probe: {sent:?}"
+        );
+    }
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
+
+    // The box comes back without a new observe(): the next probe screens it again.
+    srv.state.include_secure_box.store(true, Ordering::SeqCst);
+    let again = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(
+        again.error_code.as_deref(),
+        Some("policy_denied"),
+        "{again:?}"
+    );
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
+
+    // Another app comes to the front: the swipe is refused for the switch, so the agent re-observes.
+    srv.state.include_secure_box.store(false, Ordering::SeqCst);
+    *srv.state.live_bundle.lock().unwrap() = Some("com.example.mail".to_owned());
+    let switched = adapter
+        .swipe_with_options(
+            target.clone(),
+            crossing(SwipeMotion::Flick, DigitizerEdge::None),
+        )
+        .await;
+    assert_eq!(
+        switched.error_code.as_deref(),
+        Some("foreground_changed"),
+        "{switched:?}"
+    );
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
+}
+
+/// Completeness flags must be explicit booleans: a string or null `truncated` /
+/// `elementsMalformed`, or an element whose `isSecure` is null or missing, cannot prove that no
+/// secure element is hidden. A tree with explicit `false` flags and boolean `isSecure` is complete.
+#[test]
+fn secure_box_completeness_needs_explicit_boolean_flags() {
+    use crate::swipe::parse_cached_observation;
+    let receipt = |detail: Value| crate::CommandReceipt {
+        verdict: CommandVerdict::Confirmed,
+        effect: ActionEffect::Done,
+        snapshot_id: None,
+        error_code: None,
+        nothing_sent: false,
+        detail,
+    };
+    let field = |is_secure: Value| {
+        let mut el = json!({ "role": "text_field", "label": "Name",
+            "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 } });
+        if !is_secure.is_null() {
+            el["isSecure"] = is_secure;
+        }
+        el
+    };
+    let complete = |detail: Value| parse_cached_observation(&receipt(detail)).secure_boxes_complete;
+
+    assert!(complete(
+        json!({ "elements": [field(json!(false))], "truncated": false })
+    ));
+    assert!(complete(json!({ "elements": [field(json!(true))] })));
+    for (name, detail) in [
+        (
+            "truncated string",
+            json!({ "elements": [field(json!(false))], "truncated": "true" }),
+        ),
+        (
+            "truncated null",
+            json!({ "elements": [field(json!(false))], "truncated": null }),
+        ),
+        (
+            "malformed string",
+            json!({ "elements": [field(json!(false))], "elementsMalformed": "yes" }),
+        ),
+        (
+            "isSecure null",
+            json!({ "elements": [{ "role": "text_field", "isSecure": null,
+            "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 } }] }),
+        ),
+        (
+            "isSecure missing",
+            json!({ "elements": [field(Value::Null)] }),
+        ),
+    ] {
+        assert!(
+            !complete(detail),
+            "{name} must not count as a complete tree"
+        );
+    }
+}
+
+/// A swipe that needs fresh secure boxes is refused when the probe cannot account for every
+/// element (no tree, a null entry, a malformed isSecure flag, a truncated tree): an unread
+/// element could be a password field that just appeared. Nothing is sent, crossing or not.
+#[tokio::test]
+async fn an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let swipe = |start_y: f64| SwipeRequest {
+        start_x: 20.0,
+        start_y,
+        end_x: 220.0,
+        end_y: start_y,
+        duration_ms: 200,
+        motion: SwipeMotion::Flick,
+        edge: DigitizerEdge::None,
+    };
+    let srv = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            atomic_swipe_secure_screening: false,
+            background_observe: true,
+        },
+        true,
+    );
+    srv.state.include_secure_box.store(true, Ordering::SeqCst);
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    srv.state.include_secure_box.store(false, Ordering::SeqCst);
+
+    let null_entry = json!([null]);
+    let bad_flag = json!([{
+        "elementRef": { "snapshotId": "bg", "refId": "@e1" },
+        "role": "secure_text_field", "label": "Password", "isSecure": "yes",
+        "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
+    }]);
+    let null_flag = json!([{
+        "elementRef": { "snapshotId": "bg", "refId": "@e1" },
+        "role": "secure_text_field", "label": "Password", "isSecure": null,
+        "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
+    }]);
+    let no_flag = json!([{
+        "elementRef": { "snapshotId": "bg", "refId": "@e1" },
+        "role": "secure_text_field", "label": "Password",
+        "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
+    }]);
+    let cases: [(&str, Option<Value>, bool); 5] = [
+        ("null entry", Some(null_entry), false),
+        ("malformed isSecure", Some(bad_flag), false),
+        ("null isSecure", Some(null_flag), false),
+        ("missing isSecure", Some(no_flag), false),
+        ("truncated", None, true),
+    ];
+    for (name, elements, truncated) in cases {
+        *srv.state.bg_elements_override.lock().unwrap() = elements;
+        srv.state.bg_truncated.store(truncated, Ordering::SeqCst);
+        // y = 70 crosses the box observed earlier; y = 300 crosses nothing known.
+        for y in [70.0, 300.0] {
+            let refused = adapter.swipe_with_options(target.clone(), swipe(y)).await;
+            assert_eq!(
+                refused.error_code.as_deref(),
+                Some("policy_denied"),
+                "{name}, y {y}: {refused:?}"
+            );
+            assert!(refused.nothing_sent, "{name}");
+        }
+    }
+    assert!(srv.state.act_calls.lock().unwrap().is_empty());
+
+    // A complete probe afterwards still sees the earlier box was never cleared by those probes:
+    // only now, with the whole tree read and no secure element on it, the crossing swipe goes.
+    *srv.state.bg_elements_override.lock().unwrap() = None;
+    srv.state.bg_truncated.store(false, Ordering::SeqCst);
+    let sent = adapter
+        .swipe_with_options(target.clone(), swipe(70.0))
+        .await;
+    assert_eq!(sent.verdict, CommandVerdict::Confirmed, "{sent:?}");
+    assert_eq!(srv.state.act_calls.lock().unwrap().len(), 1);
 }

@@ -33,6 +33,8 @@ mod wait_auth_tests;
 #[cfg(all(test, unix))]
 mod wait_sidecar_tests;
 #[cfg(test)]
+mod wait_stable_tests;
+#[cfg(test)]
 mod wait_tests;
 
 pub use adapter::{
