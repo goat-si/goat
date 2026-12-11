@@ -2,7 +2,7 @@
 // the transcript and the inspector keep their exact slots, so the composer never moves, and the rows only fade in after
 // a short delay, so a fast switch shows a still, empty column instead of a flash of bars (UX-STATE-01: skeleton for a
 // known structure, no fake content).
-import "../motion/motion.css";
+import "../motion/microMotion.css";
 import "./botChatPolish.css";
 import { useBotHomeCopy } from "./copy.ts";
 

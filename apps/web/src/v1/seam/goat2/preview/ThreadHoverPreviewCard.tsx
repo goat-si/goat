@@ -13,7 +13,7 @@ import { FaviconImage } from "../../components/preview/PreviewFaviconIcon";
 import { getCuaCopy } from "../cua/cuaCopy";
 import { spaceThreadKey, type ThreadSpacePreview } from "./spacePreviewModel";
 // The card's enter motion (opacity + a 3 px grow out of its row, off under reduced motion) lives with the shared motion.
-import "../../../../motion/motion.css";
+import "../../../../motion/microMotion.css";
 
 export interface HoverAnchorRect {
   readonly left: number;

@@ -12,7 +12,7 @@ import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { ThreadHoverPreviewCard } from "../preview/ThreadHoverPreviewCard.tsx";
 import { FallbackToastProviders } from "../V1AppRootOverlay.tsx";
 import { toastManager } from "../../../components/ui/toast.tsx";
-import "../../../../motion/motion.css";
+import "../../../../motion/microMotion.css";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 30_000 });

@@ -10,7 +10,7 @@ import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
 import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
-import "../motion/motion.css";
+import "../motion/microMotion.css";
 
 export interface BotChatPolish {
   readonly threadId: string | null;
