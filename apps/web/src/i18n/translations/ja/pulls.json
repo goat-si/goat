@@ -98,5 +98,6 @@
   "pulls.sortAria": "プルリクエストを並べ替え",
   "pulls.stateFilterAria": "状態で絞り込み",
   "pulls.unavailableDescription": "このホストでは Git サービス連携が有効になっていません。",
-  "pulls.unavailableTitle": "プルリクエストを利用できません"
+  "pulls.unavailableTitle": "プルリクエストを利用できません",
+  "pulls.viewAria": "プルリクエストまたは Issues"
 }
