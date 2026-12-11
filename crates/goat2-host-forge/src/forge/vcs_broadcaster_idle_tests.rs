@@ -27,6 +27,7 @@ async fn wait_for_poll(
             if polls > after {
                 return polls;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (LIVE_EVENT_TIMEOUT cap) of a counter; nothing is read after a fixed wait
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -63,13 +64,12 @@ async fn degraded_polls_back_off_while_quiet_and_a_host_mutation_is_published_at
         polls = wait_for_poll(&broadcaster, dir.path(), polls).await;
     }
     let quiet_start = broadcaster.status_resync_polls(dir.path());
+    // discipline-allow: test-fixed-sleep measures the poll rate over a real window; only an upper bound is asserted, and load can only lower the count
     tokio::time::sleep(PERIOD * 12).await;
     let quiet = broadcaster.status_resync_polls(dir.path()) - quiet_start;
-    // A fixed poll (before Perf-R7) ran about 12 times here; the idle cadence runs about twice.
-    assert!(
-        (1..=3).contains(&quiet),
-        "{quiet} polls in 12 quiet periods"
-    );
+    // A fixed poll (before Perf-R7) ran 12 times here; the idle cadence runs about twice. Polling goes on
+    // (the degraded contract): the next wait_for_poll proves it.
+    assert!(quiet <= 3, "{quiet} polls in 12 quiet periods");
 
     // Right after an idle poll the next one is six periods away: a host mutation must not wait for it.
     let polled = wait_for_poll(

@@ -8,6 +8,12 @@ use super::*;
 const VERSION: &str = "pen 0.1.0-nightly.20261205.6";
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// Lets the paused clock run `d` forward, firing every timer due on the way.
+async fn run_for(d: Duration) {
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+    tokio::time::sleep(d).await;
+}
+
 struct CountingProbe {
     alive: AtomicBool,
     checks: AtomicUsize,
@@ -86,14 +92,14 @@ async fn a_healthy_external_pen_is_probed_at_the_idle_cadence_and_a_wedge_is_sti
 
     // Before Perf-R7: one probe every 5 s, 12 a minute. Now three at 5 s, then one every 30 s.
     let start = probe.checks();
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     let healthy_minute = probe.checks() - start;
     assert!(
         (4..=5).contains(&healthy_minute),
         "{healthy_minute} probes in a healthy minute"
     );
     let start = probe.checks();
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     assert_eq!(probe.checks() - start, 2, "an idle minute is two probes");
 
     // probe_now cuts the idle wait at once.
@@ -105,7 +111,7 @@ async fn a_healthy_external_pen_is_probed_at_the_idle_cadence_and_a_wedge_is_sti
     // The daemon wedges: the first failed probe (here woken at once; probes are never closer than one interval)
     // brings back the 5 s cadence, so the second failure, and the fall-through to a managed child, come one
     // interval later.
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    run_for(Duration::from_secs(10)).await;
     probe.alive.store(false, Ordering::SeqCst);
     let wedged_at = tokio::time::Instant::now();
     sup.probe_now();
@@ -133,7 +139,7 @@ async fn a_stopped_pen_in_standby_backs_off_and_probe_now_attaches_a_returning_p
     settle().await;
 
     let start = probe.checks();
-    tokio::time::sleep(MINUTE * 2).await;
+    run_for(MINUTE * 2).await;
     let standby = probe.checks() - start;
     // Before Perf-R7: 24 probes in two minutes.
     assert!(

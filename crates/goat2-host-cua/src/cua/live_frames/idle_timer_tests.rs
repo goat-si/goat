@@ -13,6 +13,12 @@ use super::*;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// Lets the paused clock run `d` forward, firing every timer due on the way.
+async fn run_for(d: Duration) {
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+    tokio::time::sleep(d).await;
+}
+
 fn wakes(hub: &LiveFramesHub) -> u64 {
     hub.timer_wakes.load(Ordering::Relaxed)
 }
@@ -31,7 +37,7 @@ async fn an_idle_hub_takes_no_timer_wakeups_and_a_viewer_is_served_at_once() {
     let hub = hub_with(source.clone());
 
     // Before Perf-R7 the fixed 1 s retry tick and 5 s reconcile tick woke an idle hub 72 times a minute.
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     assert_eq!(wakes(&hub), 0, "an idle hub woke on a timer");
 
     let start = Instant::now();
@@ -45,7 +51,7 @@ async fn an_idle_hub_takes_no_timer_wakeups_and_a_viewer_is_served_at_once() {
 
     // While a viewer watches, the periodic reconcile keeps its 5 s cadence and nothing else ticks.
     let before = wakes(&hub);
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     let watching = wakes(&hub) - before;
     assert!(
         (11..=12).contains(&watching),
@@ -53,9 +59,9 @@ async fn an_idle_hub_takes_no_timer_wakeups_and_a_viewer_is_served_at_once() {
     );
 
     drop(sub);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    run_for(Duration::from_secs(1)).await;
     let before = wakes(&hub);
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     assert_eq!(
         wakes(&hub) - before,
         0,
@@ -79,7 +85,7 @@ async fn a_failed_capture_retries_after_retry_ms_and_then_the_retry_timer_stops(
 
     // The retry succeeded: only the viewer's 5 s reconcile remains.
     let before = wakes(&hub);
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     let watching = wakes(&hub) - before;
     assert!(
         (11..=12).contains(&watching),

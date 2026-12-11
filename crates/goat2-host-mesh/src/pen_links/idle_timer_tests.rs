@@ -6,6 +6,12 @@ use super::*;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// Lets the paused clock run `d` forward, firing every timer due on the way.
+async fn run_for(d: Duration) {
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+    tokio::time::sleep(d).await;
+}
+
 fn session(dir: &std::path::Path) -> (Arc<PenLinks>, PenNode) {
     let node = PenNode::locate(Some(dir.to_str().unwrap()), dir, dir, PenChannel::Dev);
     let links = PenLinks::with_transport(
@@ -41,7 +47,7 @@ async fn an_unobserved_session_takes_no_timer_wakeups_and_an_observer_wakes_it_a
 
     // Before Perf-R7 the 30 s reaper, the 15 s unlinked probe and the 2 min relay sample woke this
     // headless, unlinked session on fixed timers.
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     assert_eq!(wakes(&links), 0, "an unobserved session woke on a timer");
     assert_eq!(samples(&links), 0, "nobody can see the relay figure");
 
@@ -54,7 +60,7 @@ async fn an_unobserved_session_takes_no_timer_wakeups_and_an_observer_wakes_it_a
 
     // While observed, the unlinked probe keeps its 15 s sweep.
     let before = wakes(&links);
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     let observed = wakes(&links) - before;
     assert!(
         (3..=4).contains(&observed),
@@ -65,10 +71,10 @@ async fn an_unobserved_session_takes_no_timer_wakeups_and_an_observer_wakes_it_a
     drop(observer);
     settle().await;
     let before = wakes(&links);
-    tokio::time::sleep(MINUTE * 3).await;
+    run_for(MINUTE * 3).await;
     assert!(wakes(&links) - before <= 1);
     let before = wakes(&links);
-    tokio::time::sleep(MINUTE).await;
+    run_for(MINUTE).await;
     assert_eq!(
         wakes(&links) - before,
         0,
