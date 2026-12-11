@@ -294,12 +294,19 @@ pub(super) async fn launch_on_remote_peer(
     let target_title = title.clone();
     // Vouch for a person's own unrestricted thread only (requires_remote_session_capabilities
     // refuses bots, workers, side chats, forks, launched threads and any capability below
-    // personal); an outside MCP client has no caller card. Checked again on the live card here,
-    // after the dial and the file transfer, so a restriction that arrived meanwhile withholds
-    // the vouch. An older peer gets no field and records no personal origin.
-    let personal_origin = client.supports_personal_origin
-        && !requires_session_caps
-        && caller_card.is_some()
+    // personal); an outside MCP client has no caller card. An older peer gets no field and
+    // records no personal origin. The live card is checked again under the capability send
+    // fence, held until the peer answers the launch: a bot capability, memory or ceiling change
+    // takes that fence exclusively (`send_fence_pause`), so no restriction lands between this
+    // check and the frame that carries the vouch (the local launch holds it across creation).
+    let may_vouch =
+        client.supports_personal_origin && !requires_session_caps && caller_card.is_some();
+    let capability_fence = if may_vouch {
+        Some(host.inner.secrets.memory().send_fence_read().await)
+    } else {
+        None
+    };
+    let personal_origin = may_vouch
         && host
             .inner
             .store
@@ -335,7 +342,9 @@ pub(super) async fn launch_on_remote_peer(
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
-    let (resp, peer_node_id, peer_name) = match send_peer_rpc(client, body).await {
+    let sent = send_peer_rpc(client, body).await;
+    drop(capability_fence);
+    let (resp, peer_node_id, peer_name) = match sent {
         Ok(ok) => ok,
         Err(err) => {
             // The provisional ledger remains on uncertain outcomes. The caller saw an error, so it

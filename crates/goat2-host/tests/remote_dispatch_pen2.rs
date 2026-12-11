@@ -2337,6 +2337,43 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         refused.message,
         "This thread cannot receive personal context."
     );
+    // The vouch is checked and sent under the capability send fence: while a capability change
+    // holds it exclusively on the launching machine, a personal launch waits (a launch that does
+    // not vouch goes through), and it goes out once the change is stored.
+    let pause = peer_a
+        .host
+        .secrets_state()
+        .memory()
+        .send_fence_pause()
+        .await
+        .expect("the fence is free");
+    let unvouched = tokio::time::timeout(
+        Duration::from_secs(10),
+        launch(
+            "unvouched-during-pause",
+            Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES),
+        ),
+    )
+    .await
+    .expect("a launch without the vouch does not wait for the fence");
+    assert!(peer_b.host.store().card(&unvouched).is_some());
+    let mut fenced = tokio::spawn(launch("personal-during-pause", None));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut fenced)
+            .await
+            .is_err(),
+        "the vouching launch waits while a capability change holds the fence"
+    );
+    drop(pause);
+    let fenced = tokio::time::timeout(Duration::from_secs(10), fenced)
+        .await
+        .expect("the launch goes out once the change is stored")
+        .unwrap();
+    peer_b
+        .host
+        .command(mention(&fenced, "mention-fenced"))
+        .await
+        .expect("the launch that waited still vouches");
     peer_b.access.set_member_role("peer-a", PeerRole::Worker);
     let from_worker = launch("worker-origin-launch", None).await;
     let refused = peer_b

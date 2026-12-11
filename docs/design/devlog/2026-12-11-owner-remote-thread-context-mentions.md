@@ -48,7 +48,10 @@ Baseline `origin/goat2` 115562beec (2026-12-11).
   thread at the start of the launch and again on the live card right before the frame is built
   (a person's top-level thread with every personal capability and no requested restriction).
   Bots, workers, side chats, forks, launched threads, outside MCP clients and requests below
-  personal capabilities never vouch.
+  personal capabilities never vouch. The live check and the send run under the memory service's
+  capability send fence (read side, held until the peer answers); bot capability, memory and
+  ceiling changes take it exclusively (`send_fence_pause`), so no restriction lands between the
+  check and the frame. Only a vouching launch takes the fence.
 - Wire: new handshake capability `remote_dispatch.personal_origin/1` and optional
   `launch_thread.personalOrigin` (omitted when false, sent only to peers that advertise it).
   Stored on `RemoteOriginBinding.personalOrigin` (default false) and folded into the keyed-launch
@@ -60,7 +63,9 @@ Baseline `origin/goat2` 115562beec (2026-12-11).
 - Why provenance over a receiver-only rule: review r1 (Codex `gpt-6.1-terra`, high) found that a
   receiver-only rule would let a restricted launcher (organization bot, `contextAwareness: false`)
   receive a person's mentioned content through its launched thread. Review r2 found that a Worker
-  peer could vouch falsely and that the sender's check could be stale; both were fixed.
+  peer could vouch falsely and that the sender's check could be stale; the Worker case was fixed
+  by the `ControlThreads` check, and the stale check first by a live recheck, then (fix check:
+  a change could still land between recheck and send) by holding the capability send fence.
 
 ## Active Branches/SHAs
 
@@ -78,7 +83,8 @@ Baseline `origin/goat2` 115562beec (2026-12-11).
 - Two-host test `cargo test -p goat2-host --test remote_dispatch_pen2
   a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_origin`: a launch from a
   personal thread accepts the mention; a launch with `contextAwareness: false` and a launch from a
-  Worker-role peer refuse it.
+  Worker-role peer refuse it; while a capability change holds the send fence, a launch without the
+  vouch completes and a vouching launch waits until the change is stored.
 - Wire test `goat2-host-peer` `launch_thread_personal_origin_is_optional_false_by_default_and_advertised`.
 - Suites, `cargo fmt --all --check`, `cargo clippy -D warnings` on the touched crates,
   `node scripts/check-discipline.ts` and `pnpm check:ratchets`: results in the PR description.
