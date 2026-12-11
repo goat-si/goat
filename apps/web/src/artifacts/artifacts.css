@@ -535,7 +535,8 @@
   box-shadow: var(--goat2-overlay-shadow);
   inset: auto;
   padding: 0;
-  width: 15rem;
+  /* Aligned to the filter button at the sidebar's right edge: narrow enough to stay over the sidebar, off the rail. */
+  width: 13rem;
 }
 .artifact-filter-popover .artifact-list-filters { gap: 0.125rem; padding: 0.625rem; }
 .artifact-filter-label { color: var(--fg-muted); font-size: 0.6875rem; font-weight: 600; padding: 0.25rem 0.5rem; }

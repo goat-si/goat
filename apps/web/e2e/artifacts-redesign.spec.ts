@@ -12,13 +12,14 @@ test("compact sidebar keeps filters in a popover and resets their badge", async 
   expect(rowBounds!.y - sidebarBounds!.y).toBeLessThanOrEqual(88);
   const filter = sidebar.getByRole("button", { name: "Filters", exact: true });
   await filter.click();
-  const popover = sidebar.locator(".artifact-filter-popover");
+  // The popover renders in a portal (outside the sidebar's DOM) but must stay inside the sidebar's bounds.
+  const popover = page.locator(".artifact-filter-popover");
   const popoverBounds = await popover.boundingBox();
   expect(popoverBounds!.x).toBeGreaterThanOrEqual(sidebarBounds!.x);
   expect(popoverBounds!.x + popoverBounds!.width).toBeLessThanOrEqual(sidebarBounds!.x + sidebarBounds!.width);
-  await sidebar.locator('[data-artifact-kind-filter="markdown"]').click();
+  await popover.locator('[data-artifact-kind-filter="markdown"]').click();
   await expect(filter.locator("[data-artifact-filter-badge]")).toBeVisible();
-  await sidebar.getByRole("button", { name: "Reset filters" }).click();
+  await popover.getByRole("button", { name: "Reset filters" }).click();
   await expect(filter.locator("[data-artifact-filter-badge]")).toHaveCount(0);
   await expect(sidebar.locator("[data-artifact-row]")).toHaveCount(4);
 });
