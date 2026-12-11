@@ -83,13 +83,13 @@ pub(super) async fn cards(
                 None => {}
                 Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
                     client.local_live(card.card_seq);
-                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()));
+                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
                 }
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
                 // ahead of it.
                 Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
-                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()));
+                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
                 }
                 Some(Ok(CardUpdate::Removed {
                     thread_id,

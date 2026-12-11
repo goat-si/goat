@@ -19,6 +19,11 @@ pub(super) fn send_whole_if_large(tx: &Tx, full: &Tx, frame: impl serde::Seriali
         tracing::error!("a frame failed to serialize and was not sent");
         return;
     };
+    send_text_whole_if_large(tx, full, text);
+}
+
+/// [send_whole_if_large] for a frame already serialized.
+pub(super) fn send_text_whole_if_large(tx: &Tx, full: &Tx, text: String) {
     if text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room() {
         send_text(full, text);
         tx.burst_done();
