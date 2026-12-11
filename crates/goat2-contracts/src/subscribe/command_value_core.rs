@@ -575,6 +575,24 @@ macro_rules! command_value_core {
             #[ts(optional)]
             #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
             pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+            /// `workspace_create_directory`: the folder was made.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::workspace_files::WorkspaceDirectoryCreated")]
+            pub workspace_directory_created: Option<crate::workspace_files::WorkspaceDirectoryCreated>,
+            /// `create_directory`: the folder that was made, by name and full path.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::browse::DirectoryBrowseEntry")]
+            pub directory_created: Option<crate::browse::DirectoryBrowseEntry>,
             /// `workspace_git_status`: the workspace's changed paths.
             #[serde(
                 default,

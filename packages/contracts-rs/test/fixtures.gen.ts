@@ -1200,6 +1200,18 @@ export const client_frame__create_bot = {
   "type": "create_bot"
 } satisfies ClientFrame;
 
+export const client_frame__create_directory = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "cc-07",
+    "nodeId": "cc-07"
+  },
+  "name": "new-app",
+  "parentPath": "~/Developer/",
+  "reqId": "r",
+  "type": "create_directory"
+} satisfies ClientFrame;
+
 export const client_frame__create_phone_invite = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -4019,6 +4031,15 @@ export const client_frame__workspace_asset_url = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "workspace_asset_url"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_create_directory = {
+  "clientRequestId": "c",
+  "cwd": "/Users/demo/Developer/web",
+  "relativePath": "src/components",
+  "reqId": "r",
+  "threadId": "thr_1",
+  "type": "workspace_create_directory"
 } satisfies ClientFrame;
 
 export const client_frame__workspace_git_status = {

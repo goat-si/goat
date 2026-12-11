@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "Nueva carpeta “{name}”",
+  "newThread.addProject.newFolderFailed": "No se pudo crear la carpeta",
+  "newThread.addProject.newFolderIn": "Crearla en {parent} y abrirla",
   "newThread.addProject.remoteOutdated": "{name} usa una versión anterior de GOAT 2 que no puede añadir proyectos desde otra máquina. Actualízala desde Flota o abre GOAT en {name} para añadir el proyecto allí.",
   "newThread.addProject.remoteUnknown": "{name} aún no ha respondido, así que no se puede añadir un proyecto allí desde aquí. Espera a que se conecte y vuelve a intentarlo.",
   "newThread.addProject.sourcesOn": "Añadir proyecto en {name}",

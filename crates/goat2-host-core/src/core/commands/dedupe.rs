@@ -379,7 +379,7 @@ pub(super) fn replay_client_settings(host: &Host, reply: CommandReply) -> Comman
 /// A file save's reply without its path, for the dedupe cache.
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
 pub(super) fn without_saved_path(reply: &CommandReply) -> CommandReply {
-    reply.clone().map(|mut value| {
+    goat2_host_ports::core::command_receipts::without_folder_path(reply.clone()).map(|mut value| {
         if let Some(written) = value.workspace_file_written.as_mut() {
             written.relative_path.clear();
         }
@@ -392,7 +392,8 @@ pub(super) fn without_saved_path(reply: &CommandReply) -> CommandReply {
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
 pub(super) fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
     let Command::WorkspaceWriteFile { relative_path, .. } = frame else {
-        return reply;
+        let args = serde_json::to_value(frame).unwrap_or_default();
+        return goat2_host_ports::core::command_receipts::with_folder_path(reply, &args);
     };
     reply.map(|mut value| {
         if let Some(written) = value.workspace_file_written.as_mut()

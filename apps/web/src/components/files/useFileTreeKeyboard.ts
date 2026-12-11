@@ -88,6 +88,8 @@ export function useFileTreeKeyboard(input: {
   // Capture runs before the rows' own handlers in the tree's shadow root, which
   // treat Alt and Cmd/Ctrl arrows as plain arrows and stop them.
   const handleShortcut = useStableCallback((event: KeyboardEvent) => {
+    // GOAT 2: the New folder name field keeps its keys (copy, select all, Escape) to itself.
+    if (event.target instanceof Element && event.target.closest("[data-new-folder-field]") !== null) return;
     const command = fileViewCommandForEvent(event, keybindings, [
       ...FILE_TREE_COMMANDS,
       ...FILE_ITEM_COMMANDS,

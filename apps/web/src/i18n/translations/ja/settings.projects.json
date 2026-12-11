@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "新しいプロジェクト名",
   "settings.projects.add.nameOptionalLabel": "プロジェクト名（任意）",
   "settings.projects.add.nameOptionalPlaceholder": "フォルダー名から自動で設定",
+  "settings.projects.add.newFolder": "新規フォルダー",
   "settings.projects.add.suggestionsAria": "フォルダーの候補",
   "settings.projects.add.title": "プロジェクトを追加",
   "settings.projects.add.titleAria": "新しいプロジェクトのタイトル",
