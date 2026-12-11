@@ -27,6 +27,8 @@ class ArtifactHost implements Transport {
     if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
     else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
     else if (frame.type === "artifact_delete") reply({ artifactDeleted: { artifact: record, replayed: false } });
+    else if (frame.type === "artifact_set_starred") reply({ artifactDetail: { artifact: { ...record, starred: frame.starred }, versions: this.versions } });
+    else if (frame.type === "artifact_update") this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "conflict", reason: "version_conflict", message: "conflict", retryable: false } } as HostFrame);
     else if (frame.type === "artifact_set_pinned") {
       if (this.refusePin) {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: this.refusePin, reason: this.refusePin, message: "refused", retryable: false } } as HostFrame);
@@ -68,6 +70,36 @@ async function render(host: ArtifactHost, deleted = false) {
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("stars the artifact through the host", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-star]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_set_starred")).toMatchObject([{ artifactId: "art_1", starred: true }]);
+  });
+  it("keeps a draft visible when saving a stale version conflicts", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const code = container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]');
+    act(() => { code?.click(); });
+    await flush();
+    const edit = container.querySelector<HTMLButtonElement>("[data-artifact-edit]");
+    expect(edit).not.toBeNull();
+    act(() => { edit?.click(); });
+    const draft = container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]");
+    expect(draft?.value).toBe("# Plan");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
+    await flush();
+    expect(container.querySelector("[data-artifact-conflict]")).not.toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
+    await flush();
+    expect(container.querySelector("[data-artifact-conflict]")).toBeNull();
+    expect(container.querySelector("pre")?.textContent).toBe("# Plan");
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+  });
   it("opens inline rename on double click and rejects an empty title", async () => {
     const container = await render(new ArtifactHost());
     act(() => { container.querySelector("[data-artifact-title]")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });

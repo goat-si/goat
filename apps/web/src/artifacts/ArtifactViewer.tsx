@@ -9,7 +9,7 @@ import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
-import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, setArtifactVersionPinned, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
@@ -83,6 +83,7 @@ function useVersionText(client: HostClient, artifact: ArtifactRef, version: numb
   const key = artifact.artifactId + "@" + (artifact.machine?.nodeId ?? "") + "#" + String(version);
   // key names the artifact, machine and version: a new artifact object for the same one reads nothing again.
   const artifactRef = useLatestRef(artifact);
+
   // oxlint-disable-next-line goat/react-effect-budget -- Reads one version's text from the host (or another machine) when a tab needs it.
   useEffect(() => {
     if (!wanted || version === null) return;
@@ -117,12 +118,20 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletedLocally, setDeletedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [starOverride, setStarOverride] = useState<boolean | null>(null);
+  const [draft, setDraft] = useState<{ readonly text: string; readonly base: number } | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [latestText, setLatestText] = useState<string | null>(null);
+  const updateKey = useRef<string | null>(null);
   const deleteKey = useRef<string | null>(null);
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
   const machineKey = artifact.machine?.nodeId ?? "";
   const liveVersion = record?.latestVersion ?? null;
   // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
   const artifactRef = useLatestRef(artifact);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- A feed update supersedes the optimistic star shown after a command.
+  useEffect(() => { setStarOverride(null); }, [record?.starred, artifact.artifactId, machineKey]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Reads the artifact's versions again whenever the live feed reports a new latest version.
   useEffect(() => {
@@ -204,6 +213,38 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     if (answer.ok) setDeletedLocally(true);
     else { setNotice(answer.message); if (answer.reason === "version_conflict") deleteKey.current = null; }
   };
+  const toggleStar = async () => {
+    if (busy) return;
+    const starred = !(starOverride ?? current.starred ?? false);
+    setBusy(true);
+    const answer = await setArtifactStarred(client, artifact, starred);
+    setBusy(false);
+    if (answer.ok) { setStarOverride(starred); setDetail(answer.value); }
+    else setNotice(answer.message);
+  };
+  const saveDraft = async () => {
+    if (!draft || busy) return;
+    updateKey.current ??= newRequestKey();
+    setBusy(true);
+    const answer = await updateArtifactText(client, artifact, draft.base, draft.text, updateKey.current);
+    setBusy(false);
+    if (answer.ok) {
+      setDetail((d) => d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions] } : d);
+      setDraft(null); setConflict(false); setLatestText(null); setSelected(null); updateKey.current = null;
+    } else if (answer.reason === "version_conflict") { setConflict(true); setLatestText(null); updateKey.current = null; }
+    else setNotice(answer.message);
+  };
+  const openLatest = async () => {
+    const answer = await getArtifact(client, artifact);
+    if (!answer.ok) { setNotice(answer.message); return; }
+    const latestAnswer = await readArtifactText(client, artifact, answer.value.artifact.latestVersion);
+    if (!latestAnswer.ok) { setNotice(latestAnswer.message); return; }
+    setDetail(answer.value);
+    setSelected(null);
+    setDraft((d) => d ? { ...d, base: answer.value.artifact.latestVersion } : d);
+    setLatestText(latestAnswer.value.text);
+    setConflict(false);
+  };
 
   // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
   const pin = shown === null || versions.length === 0 ? null : artifactPinToggle(versions, shown, !offline);
@@ -226,7 +267,15 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     body = <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />;
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;
-  else if (tab === "diff") {
+  else if (tab === "code" && draft) {
+    body = <div className="artifact-viewer-scroll artifact-edit">
+      {conflict ? <div data-artifact-conflict="" role="status">{webT("artifacts.viewer.restoreConflict")} <button className="artifact-action" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button></div> : null}
+      {latestText !== null ? <div><strong>{webT("artifacts.actions.latestContent")}</strong><pre>{latestText}</pre></div> : null}
+      <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} value={draft.text} onChange={(e) => { setDraft({ ...draft, text: e.target.value }); updateKey.current = null; }} />
+      <button className="artifact-action" type="button" data-artifact-save="" disabled={busy || conflict} onClick={() => void saveDraft()}>{webT("artifacts.actions.save")}</button>
+      <button className="artifact-action" type="button" onClick={() => { setDraft(null); setConflict(false); updateKey.current = null; }}>{webT("artifacts.actions.cancel")}</button>
+    </div>;
+  } else if (tab === "diff") {
     body = diffBase === null
       ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.noOlderVersion")}</div>
       : !baseText ? <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>
@@ -238,6 +287,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     const markdown = tab === "preview" ? previewMarkdown(kind, text.text) : null;
     body = (
       <div className="artifact-viewer-scroll" data-artifact-text="">
+        {tab === "code" && shown !== null ? <button className="artifact-action" type="button" data-artifact-edit="" onClick={() => { setDraft({ text: text.text, base: shown }); setConflict(false); }}>{webT("artifacts.actions.edit")}</button> : null}
         {props.renderMarkdown(markdown ?? fenced(text.text, codeLanguage(kind)))}
       </div>
     );
@@ -257,6 +307,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           )}
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <button className="artifact-action" type="button" onClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{webT("artifacts.actions.rename")}</button>
+          <button className="artifact-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} disabled={busy} onClick={() => void toggleStar()}>{webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
           {props.actions}
         </div>

@@ -368,6 +368,17 @@
   color: var(--signal-danger-text);
 }
 
+.artifact-edit textarea {
+  background: var(--surface-code-well);
+  border: 0.0625rem solid var(--border-subtle);
+  color: var(--fg-primary);
+  display: block;
+  font: inherit;
+  line-height: 1.5;
+  min-height: 16rem;
+  width: 100%;
+}
+
 .artifact-list-search input {
   background: transparent;
   border: 1px solid transparent;
