@@ -70,7 +70,7 @@ the same time).
 
 ## Verification
 
-Exact head `d901f42e29` (code; this devlog commit follows it), merged with `origin/goat2` `3393ca9e2b`:
+Exact head `4b794688b8` (code; this devlog commit follows it), merged with `origin/goat2` `3b22177d7b`:
 
 - `cargo fmt --all --check`: pass.
 - `cargo check --workspace --all-targets`: pass.
@@ -78,22 +78,23 @@ Exact head `d901f42e29` (code; this devlog commit follows it), merged with `orig
   pass.
 - `cargo test -p goat2-host-bot`: 168 passed, 0 failed, 0 ignored.
 - `cargo test -p goat2-host-mcp-dispatch`: 521 passed, 0 failed, 1 ignored.
-- `cargo test -p goat2-host-core`: 773 passed, 0 failed, 2 ignored. In earlier full runs
+- `cargo test -p goat2-host-core`: 777 passed, 0 failed, 2 ignored. In earlier full runs
   `scheduled_tasks::cadence_tests::ticker_loop_backs_off_...` sometimes missed its 500 ms shutdown bound; it fails
   the same way on `origin/goat2` (3 of 3 runs of `--lib scheduled_tasks` at `b3c136faac`) and passes alone.
-- `cargo test -p goat2-host`: 1723 passed, 4 failed, 9 ignored. Run alone, `core_behaviour` (330/0) and
-  `phone_ws` (22/0) pass: load timing. `forge_wiring::vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval`
+- `cargo test -p goat2-host`: 1724 passed, 4 failed, 9 ignored. `code_mode` passes alone (8/0): load timing.
+  `core_behaviour`'s shutdown-budget tests are flaky on `origin/goat2` `3b22177d7b` (10 runs of `shutdown_`: 4 with a
+  failure) and passed 10 of 10 on this branch. `forge_wiring::vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval`
   and `remote_panels::remote_subscribe_vcs_status_branch_and_refresh_upstream_stream_live` fail alone on this branch and
-  on `origin/goat2` `3393ca9e2b` (same assertion: nested probe in worktree status). `bot_runtime` is timing-flaky on
-  `origin/goat2` too (1 failure in 2 of 3 runs at `adc8c9e2f4`); it passed in the final run.
-- Test inventory: 3,215 `#[test]`/`#[tokio::test]` functions across host-core, mcp-dispatch, host-bot and the facade on
+  on `origin/goat2` `3393ca9e2b` (same assertion: nested probe in worktree status). `bot_runtime` passed; it is
+  timing-flaky on `origin/goat2` too (1 failure in 2 of 3 runs at `adc8c9e2f4`).
+- Test inventory: 3,220 `#[test]`/`#[tokio::test]` functions across host-core, mcp-dispatch, host-bot and the facade on
   both `origin/goat2` and this branch, none missing by name; `#[ignore]` 12 = 12.
 - `python3 scripts/check-layers.py --manifests` and the `cargo metadata` form: ok, 54 crates, 0 violations.
-- `pnpm check:ratchets`: pass (`host-core-src-lines` 119,270 / 119,270). `pnpm check:parity`: 0 findings.
+- `pnpm check:ratchets`: pass (`host-core-src-lines` 119,457 / 119,457). `pnpm check:parity`: 0 findings.
 - `node --experimental-strip-types scripts/check-discipline.ts <merge-base> HEAD`: 0 findings.
 - Largest file in `crates/goat2-host-bot`: 981 lines.
 - Review: Codex `gpt-6.1-terra` high, full review APPROVE (0 P0/P1) at `a3b708411e`; delta review of
-  `a3b708411e..d901f42e29` APPROVE (no findings).
+  `a3b708411e..d901f42e29` APPROVE (no findings). After it only a clean merge of `origin/goat2` and the ratchet value.
 - NOT RUN: `cargo test --workspace`; other OS (Linux/Windows); a live packaged-app run.
 
 ## Open
