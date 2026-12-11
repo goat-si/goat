@@ -15,6 +15,8 @@ Never replay a failed debugger command. Forget an attachment when the debugger A
 `goat2_pr074-cua-tcc-preflight-mv3-recovery`: test `1aa1395ace7`, partial fix `d0074d4276d`.
 
 ## Verification Proofs
+`cargo test -p goat2-host-cua automation_probe_does_not_block_status_when_slow` on the inherited implementation with the new test: FAILED, 0 passed; 1 failed. The assertion reported `slow automation probe blocked the status answer`. The fake signals startup before the paused clock is advanced; it makes no OS permission probe.
+
 On `1aa1395ace7`, `pnpm --filter @goat2/chrome-extension exec vitest run src/__tests__/debugger.test.ts -t 'forgets a lost attachment'` failed: expected `isAttached` false, received true.
 
 On `d0074d4276d`, `pnpm --filter @goat2/chrome-extension test` passed: 7 files, 44 tests. `pnpm --filter @goat2/chrome-extension typecheck` passed. `node scripts/check-discipline.ts origin/goat2 HEAD` reported 0 findings.

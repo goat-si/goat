@@ -614,6 +614,30 @@ async fn helper_probe_skips_host_automation_tcc_probe() {
     assert!(finalized_direct.automation.is_some());
 }
 
+#[tokio::test(start_paused = true)]
+async fn automation_probe_does_not_block_status_when_slow() {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let mut initial = status(true, true, 500);
+    initial.input_monitoring = Some(false);
+    let task = tokio::spawn(finalize_probe_status(
+        initial, None, false, "macos", move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            super::super::permissions::AutomationDiagnostics::default()
+        },
+    ));
+    started_rx.await.expect("probe started");
+    let bounded = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(5), task).await
+    });
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    let result = bounded.await.expect("timeout task");
+    release_tx.send(()).expect("release probe");
+    assert!(result.is_ok(), "slow automation probe blocked the status answer");
+}
+
 #[test]
 fn cross_os_serves_and_panes_avoid_macos_urls_on_windows_and_linux() {
     assert!(serves_for_os("macos"));
