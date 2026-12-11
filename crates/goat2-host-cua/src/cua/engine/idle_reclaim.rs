@@ -1,6 +1,6 @@
 //! Reclaim a healthy driver after uninterrupted inactivity.
 use super::*;
-use crate::cua::leases::{DEFAULT_IDLE_RECLAIM_GRACE, IdleReclaimTracker};
+use crate::cua::leases::IdleReclaimTracker;
 
 pub(super) struct ReclaimActivity {
     calls: std::sync::Mutex<usize>,
@@ -206,7 +206,7 @@ impl CuaAppEngine {
                     continue;
                 }
                 drop(guard);
-                let deadline = tracker.idle_since().map(|since| tokio::time::Instant::from_std(since + DEFAULT_IDLE_RECLAIM_GRACE));
+                let deadline = tracker.deadline().map(tokio::time::Instant::from_std);
                 let next = match (deadline, expiry) {
                     (Some(a), Some(b)) => Some(a.min(b + Duration::from_millis(1))),
                     (a, b) => a.or(b.map(|v| v + Duration::from_millis(1))),

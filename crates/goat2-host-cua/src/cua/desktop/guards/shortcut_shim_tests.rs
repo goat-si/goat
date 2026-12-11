@@ -1,5 +1,5 @@
-use super::*;
 use super::shortcuts::{HostOs, destructive_action_on};
+use super::*;
 use serde_json::json;
 
 const EVERY_OS: [HostOs; 3] = [HostOs::MacOs, HostOs::Windows, HostOs::Linux];
@@ -294,7 +294,10 @@ fn system_shortcuts_are_refused_on_every_os() {
         ("ctrl+alt+f2", &[]),
         ("Print", &["alt"]),
     ] {
-        assert!(blocked_on(HostOs::Linux, key, mods), "Linux {key:?} {mods:?}");
+        assert!(
+            blocked_on(HostOs::Linux, key, mods),
+            "Linux {key:?} {mods:?}"
+        );
     }
 }
 
@@ -328,7 +331,10 @@ fn numeric_keysyms_cannot_bypass_the_shortcut_guard() {
         ("keysym:0x6c", &["super"]),
         ("keysym:0xff61", &["alt"]),
     ] {
-        assert!(blocked_on(HostOs::Linux, key, mods), "Linux {key:?} {mods:?}");
+        assert!(
+            blocked_on(HostOs::Linux, key, mods),
+            "Linux {key:?} {mods:?}"
+        );
     }
 }
 
@@ -415,7 +421,10 @@ fn everyday_app_shortcuts_still_pass() {
         ("f1", &["ctrl", "option"]),
         ("backspace", &["ctrl", "option"]),
     ] {
-        assert!(!blocked_on(HostOs::MacOs, key, mods), "macOS {key:?} {mods:?}");
+        assert!(
+            !blocked_on(HostOs::MacOs, key, mods),
+            "macOS {key:?} {mods:?}"
+        );
     }
     assert!(!blocked_on(HostOs::Windows, "f1", &["ctrl", "alt"]));
 }

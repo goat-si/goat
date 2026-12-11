@@ -54,6 +54,7 @@ impl IdleReclaimTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn idle_since(&self) -> Option<std::time::Instant> {
         self.idle_since
     }

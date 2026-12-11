@@ -571,6 +571,22 @@ impl CuaAppEngine {
         inner
             .foreground_window_leases
             .retain(|(t, _, _)| t != &thread);
+        // An approval prompt the ended turn left open has no one left to retry it: drop it so the
+        // badge stops waiting and the idle reclaim loop (which counts it as busy) wakes again.
+        let pending_before = inner.pending_approvals.len();
+        inner.pending_approvals.retain(|(t, _)| t != &thread);
+        if inner.pending_approvals.len() != pending_before {
+            self.pending_approval_count.store(
+                inner.pending_approvals.len(),
+                std::sync::atomic::Ordering::Release,
+            );
+            self.refresh_cursor_badge_locked(
+                &mut inner,
+                tokio::time::Instant::now() + Duration::from_secs(3),
+            )
+            .await;
+            self.live_frames_signal.bump();
+        }
         self.hide_thread_cursors(&thread, CursorHideReason::Ended);
         let (overlay_hide, mut pending_forgets) = {
             let mut bridge = self

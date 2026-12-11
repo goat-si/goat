@@ -83,6 +83,8 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "computer_use_disabled",
     // 3) Blocked / private / secret / excluded surfaces
     "app_excluded",
+    // A protected vault or one-time-code app (password managers, authenticators, wallets).
+    "hard_denied_app",
     "blocked_url",
     "private",
     "private_mode",

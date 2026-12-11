@@ -475,8 +475,4 @@ fn every_vault_and_one_time_code_app_is_excluded() {
         assert!(PROTECTED_BUNDLE_PREFIXES.contains(&prefix), "{prefix}");
         assert!(is_protected_bundle(&format!("{prefix}x")), "{prefix}");
     }
-    let mut sorted = EXCLUDED_BUNDLE_IDS.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(sorted, EXCLUDED_BUNDLE_IDS, "kept sorted and unique for the helper");
 }

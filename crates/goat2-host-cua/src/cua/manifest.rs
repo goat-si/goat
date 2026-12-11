@@ -308,19 +308,39 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
+    "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
     "com.nordsec.nordpass",
+    "com.yubico.authenticator",
+    "com.yubico.yubioath",
+    "in.sinew.enpass-desktop",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
     "microsoft.sechealthui",
     "org.keepassxc.keepassxc",
 ];
 
-/// Canonical single source of truth for all excluded bundle/app identifiers (GOAT + protected OS
-pub const PROTECTED_BUNDLE_PREFIXES: &[&str] = &[];
+/// Vault and one-time-code vendors whose every bundle is protected: helpers, browser bridges and
+/// new major versions get new ids (`com.1password.1password8`, `com.bitwarden.desktop.helper`).
+/// Synchronized with Swift `HelperSafety.protectedBundlePrefixes`.
+pub const PROTECTED_BUNDLE_PREFIXES: &[&str] = &[
+    "com.1password.",
+    "com.agilebits.onepassword",
+    "com.bitwarden.",
+    "com.keepersecurity.",
+    "com.yubico.",
+    "in.sinew.enpass",
+    "org.keepassxc.",
+];
 
-pub fn is_protected_bundle(_id: &str) -> bool {
-    false
+/// Whether `id` (any case, surrounding space ignored) is an exact protected bundle id or starts
+/// with a protected vendor prefix.
+pub fn is_protected_bundle(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    PROTECTED_BUNDLE_IDS.contains(&lower.as_str())
+        || PROTECTED_BUNDLE_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
 }
 
 /// Canonical single source of truth for all excluded bundle/app identifiers (GOAT + protected OS
@@ -353,9 +373,13 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
+    "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
     "com.nordsec.nordpass",
     "com.trycua.driver",
+    "com.yubico.authenticator",
+    "com.yubico.yubioath",
+    "in.sinew.enpass-desktop",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
     "microsoft.sechealthui",
@@ -470,7 +494,7 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if PROTECTED_EXECUTABLES.contains(&basename) {
         return true;
     }
-    if PROTECTED_BUNDLE_IDS.contains(&lower.as_str()) {
+    if is_protected_bundle(&lower) {
         return true;
     }
     // v1 EXCLUDED_NAME + Windows/Linux security & credential tools: any non-letter/digit character
@@ -482,6 +506,14 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
     });
+    // Vault and one-time-code app names matched as whole words, like the pattern above.
+    const VAULT_NAME_WORDS: &[&str] = &["keeper", "keepersecurity", "enpass", "yubico", "yubioath"];
+    if [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .any(|word| VAULT_NAME_WORDS.contains(&word.to_lowercase().as_str()))
+    }) {
+        return true;
+    }
     [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
         EXCLUDED_NAME.find_iter(s).any(|m| {
             !s[..m.start()]
