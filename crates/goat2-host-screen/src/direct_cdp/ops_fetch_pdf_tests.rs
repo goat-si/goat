@@ -80,3 +80,60 @@ async fn fetch_of_a_pdf_answers_its_text_never_its_bytes() {
     );
     port.shutdown().await;
 }
+
+/// The read decision (a headful browser's PDF viewer; headless downloads PDFs instead), checked on its own.
+mod read_decision {
+    use super::super::ops_fetch::apply_pdf_read;
+    use serde_json::{Value, json};
+
+    fn page(text: &str) -> Value {
+        json!({"url": "https://docs.example.test/q3", "title": "report.pdf", "text": text, "truncated": false})
+    }
+
+    #[test]
+    fn a_pdf_tab_reads_the_documents_text_over_the_viewer_chrome() {
+        let mut p = page("---");
+        let fetched = json!({"ok": true, "contentType": "application/pdf", "text": super::CHROME_REPORT_TEXT, "truncated": false, "byteLength": 22031, "pdf": {"status": "text", "pages": 2}});
+        apply_pdf_read(&mut p, true, Some(&fetched), None);
+        assert_eq!(p["text"], json!(super::CHROME_REPORT_TEXT));
+        assert_eq!(p["contentType"], json!("application/pdf"));
+    }
+
+    #[test]
+    fn a_pdf_without_text_reads_as_the_fallback_with_its_note() {
+        let mut p = page("1 / 3");
+        let fetched = json!({"ok": true, "contentType": "application/pdf", "text": "", "truncated": false, "byteLength": 605, "pdf": {"status": "encrypted", "pages": 1, "note": "The PDF is encrypted; its text cannot be read. Use tab.screenshot() to view its pages."}});
+        apply_pdf_read(&mut p, true, Some(&fetched), Some(10_000));
+        let text = p["text"].as_str().unwrap();
+        assert!(
+            text.contains("Size: 605 bytes") && text.contains("The PDF is encrypted"),
+            "{text}"
+        );
+        assert_eq!(p["contentType"], json!("application/pdf"));
+    }
+
+    #[test]
+    fn a_page_that_only_embeds_a_pdf_keeps_its_own_text() {
+        let mut p = page("Welcome to the docs portal");
+        let fetched =
+            json!({"ok": true, "contentType": "text/html", "text": "Welcome", "truncated": false});
+        apply_pdf_read(&mut p, true, Some(&fetched), None);
+        assert_eq!(p, page("Welcome to the docs portal"));
+    }
+
+    #[test]
+    fn without_a_fetch_answer_only_a_wordless_pdf_tab_gets_the_fallback() {
+        let mut words = page("Quarterly Report");
+        apply_pdf_read(&mut words, true, None, None);
+        assert_eq!(words, page("Quarterly Report"));
+        let mut stub = page("---");
+        apply_pdf_read(&mut stub, true, None, None);
+        assert!(
+            stub["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Inline PDF document: report.pdf")
+        );
+        assert_eq!(stub["contentType"], json!("application/pdf"));
+    }
+}

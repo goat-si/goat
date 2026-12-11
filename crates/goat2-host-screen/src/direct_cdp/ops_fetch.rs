@@ -10,11 +10,14 @@
 use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::tab::{OpError, TabHandle};
+use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_FETCH_BODY_BYTES: u64 = 262_144;
+/// A PDF is read whole up to the tab.pdf() size cap; its text is extracted on the host.
+const MAX_FETCH_PDF_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FETCH_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_MAX_CHARS: u64 = 16_384;
 const MAX_FETCH_CHARS: u64 = 131_072;
@@ -74,9 +77,25 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             None => return refused("params_not_allowed"),
         },
     };
+    match fetch_value(handle, &parsed, format, max_chars as usize).await {
+        Ok(value) if fits_value_budget(&value) => ok_value(value, false),
+        Ok(_) => refused("unavailable"),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A same-context GET of `parsed` (already checked against the egress policy) from the tab, rendered as
+/// `format`, cut at `max_chars` UTF-16 units and redacted: Ok(the fetch value) or Err(the refusal). A PDF
+/// answers its extracted text (never its bytes) and a `pdf` object with its status.
+pub(crate) async fn fetch_value(
+    handle: &TabHandle,
+    parsed: &url::Url,
+    format: &str,
+    max_chars: usize,
+) -> Result<Value, Value> {
     let left = handle.deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
-        return refused("expired");
+        return Err(refused("expired"));
     }
     let timeout = left
         .min(Duration::from_millis(MAX_FETCH_TIMEOUT_MS))
@@ -89,20 +108,21 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
                 json!(MAX_FETCH_BODY_BYTES),
                 json!(timeout.as_millis() as u64),
                 json!(format),
+                json!(MAX_FETCH_PDF_BYTES),
             ],
         )
         .await;
     let fetched = match fetched {
         Ok(Value::Object(fetched)) => fetched,
-        Ok(_) | Err(OpError::Failed) => return refused("unavailable"),
-        Err(OpError::Expired) => return refused("expired"),
-        Err(OpError::Closed) => return refused("tab_closed"),
+        Ok(_) | Err(OpError::Failed) => return Err(refused("unavailable")),
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(OpError::Closed) => return Err(refused("tab_closed")),
     };
     let Some(mut values) = super::ops::known_secrets(handle).await else {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     let Some(seen) = super::ops::seen_secrets(handle) else {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     values.extend(seen);
     let redactor = DynamicSecretRedactor::new(&DynamicSecrets {
@@ -126,8 +146,7 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     if fetched.get("kind").and_then(Value::as_str) == Some("err") {
         let message = fetched.get("message").and_then(Value::as_str).unwrap_or("");
         let cross_origin = fetched.get("crossOrigin") == Some(&Value::Bool(true));
-        return ok_value(
-            json!({
+        return Ok(json!({
                 "url": scrub_url(parsed.as_str()),
                 "status": 0,
                 "ok": false,
@@ -136,9 +155,7 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
                 "text": "",
                 "truncated": false,
                 "detail": classify(message, cross_origin),
-            }),
-            false,
-        );
+        }));
     }
     let final_url = fetched
         .get("url")
@@ -149,9 +166,26 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         .get("contentType")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let mut text = scrub_text(fetched.get("text").and_then(Value::as_str).unwrap_or(""));
     let mut truncated = fetched.get("truncated") == Some(&Value::Bool(true));
-    let max_chars = max_chars as usize;
+    // PDF bytes come as base64 and leave as extracted text, redacted like any page text.
+    let mut pdf_info = None;
+    let raw_text = match fetched.get("bodyBase64").and_then(Value::as_str) {
+        Some(encoded) => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap_or_default();
+            let pdf = super::pdf_text::extract(&bytes, truncated);
+            truncated |= pdf.truncated;
+            pdf_info = Some(pdf.info());
+            pdf.text
+        }
+        None => fetched
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    };
+    let mut text = scrub_text(&raw_text);
     if text.encode_utf16().count() > max_chars {
         text = utf16_prefix(&text, max_chars).to_owned();
         truncated = true;
@@ -172,8 +206,121 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     {
         value["byteLength"] = json!(bytes as u64);
     }
-    if !fits_value_budget(&value) {
-        return refused("unavailable");
+    if let Some(info) = pdf_info {
+        value["pdf"] = info;
     }
-    ok_value(value, false)
+    Ok(value)
+}
+
+/// tab.read() of a PDF tab (a headful browser's viewer shows stub chrome, not the text) or of a .pdf URL whose page
+/// shows no words: the document's text from a fetch of the tab's URL, else the PDF fallback. Some(refusal) when the
+/// fetch refused for redaction (the read refuses too); None otherwise, with the page updated in place.
+pub(crate) async fn read_pdf_into(
+    handle: &TabHandle,
+    observation: &Value,
+    page: &mut Value,
+    max_chars: Option<u32>,
+) -> Option<Value> {
+    let obs_is_pdf =
+        observation.get("contentType").and_then(Value::as_str) == Some("application/pdf");
+    let raw_url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
+    let parsed = url::Url::parse(&raw_url).ok();
+    let pdf_url = parsed
+        .as_ref()
+        .is_some_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"));
+    let wordless_pdf_url = pdf_url && !has_words(page);
+    if !(obs_is_pdf || wordless_pdf_url) {
+        return None;
+    }
+    let fetched = match parsed {
+        Some(parsed)
+            if matches!(parsed.scheme(), "http" | "https")
+                && super::egress::is_allowed_navigation_url(&raw_url, handle.browser.egress) =>
+        {
+            match fetch_value(handle, &parsed, "text", super::pdf_text::MAX_TEXT_CHARS).await {
+                Ok(value) => Some(value),
+                Err(refusal)
+                    if refusal.get("reason").and_then(Value::as_str)
+                        == Some("redaction_refused") =>
+                {
+                    return Some(refusal);
+                }
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    apply_pdf_read(page, obs_is_pdf, fetched.as_ref(), max_chars);
+    None
+}
+
+fn has_words(page: &Value) -> bool {
+    page.get("text")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.chars().any(char::is_alphanumeric))
+}
+
+/// The read decision, as the desktop's: a fetch that answered a PDF gives its text (or the fallback with its note);
+/// a fetch that answered another type means the page only embeds a PDF, so it keeps its own text; without an answer
+/// a PDF tab whose page shows no words gets the fallback.
+pub(crate) fn apply_pdf_read(
+    page: &mut Value,
+    obs_is_pdf: bool,
+    fetched: Option<&Value>,
+    max_chars: Option<u32>,
+) {
+    let (confirmed, pdf) = match fetched {
+        Some(f) if f.get("pdf").is_some() => (true, Some(f)),
+        Some(f)
+            if f.get("ok") == Some(&Value::Bool(true))
+                && f.get("contentType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| !c.trim().is_empty()) =>
+        {
+            (false, None)
+        }
+        _ => (obs_is_pdf, None),
+    };
+    if !confirmed || (pdf.is_none() && has_words(page)) {
+        return;
+    }
+    let mut truncated = page.get("truncated") == Some(&Value::Bool(true));
+    let extracted = pdf.and_then(|f| {
+        let text = f.get("text").and_then(Value::as_str)?;
+        (f.pointer("/pdf/status").and_then(Value::as_str) == Some("text")
+            && !text.trim().is_empty())
+        .then(|| {
+            truncated |= f.get("truncated") == Some(&Value::Bool(true));
+            text.to_owned()
+        })
+    });
+    let text = extracted.unwrap_or_else(|| {
+        let title = page.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let url = page.get("url").and_then(Value::as_str).unwrap_or("");
+        let size = pdf
+            .and_then(|f| f.get("byteLength").and_then(Value::as_u64))
+            .filter(|n| *n > 0)
+            .map_or_else(|| "unknown size".to_owned(), |n| format!("{n} bytes"));
+        let reason = pdf
+            .and_then(|f| f.pointer("/pdf/note").and_then(Value::as_str))
+            .unwrap_or("Chromium renders inline PDFs inside an embedded viewer whose text layer is not exposed in DOM/AX.");
+        let mut lines = vec![
+            format!("Inline PDF document: {}", if title.is_empty() { "Inline PDF Document" } else { title }),
+            "Content-Type: application/pdf".to_owned(),
+            format!("Size: {size}"),
+        ];
+        if !url.is_empty() {
+            lines.push(format!("URL: {url}"));
+        }
+        lines.push(format!(
+            "{reason} tab.fetch({}) reads the same PDF response; tab.screenshot() shows its pages.",
+            serde_json::to_string(url).unwrap_or_default()
+        ));
+        lines.join("\n")
+    });
+    let max = max_chars.map_or(usize::MAX, |n| n as usize);
+    let cut = text.chars().count() > max;
+    page["text"] = json!(text.chars().take(max).collect::<String>());
+    page["truncated"] = json!(truncated || cut);
+    page["contentType"] = json!("application/pdf");
 }

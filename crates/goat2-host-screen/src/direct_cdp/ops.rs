@@ -165,7 +165,13 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     match observe_value(handle, &limits, None).await {
         Ok((observation, _)) => {
             handle.with_tab(|t| t.needs_fresh_observe = false);
-            let page = redact::build_read_page(&observation, max_chars);
+            let mut page = redact::build_read_page(&observation, max_chars);
+            // A PDF tab reads the document's text, not the viewer's chrome.
+            if let Some(refusal) =
+                super::ops_fetch::read_pdf_into(handle, &observation, &mut page, max_chars).await
+            {
+                return refusal;
+            }
             if !fits_value_budget(&page) {
                 return refused("unavailable");
             }
