@@ -403,9 +403,9 @@ impl Goat2PhoneAdapter {
             } else {
                 None
             };
-            // If an unnegotiated legacy foreground probe invalidated the cached snapshot after
-            // we bound an implicit/cached ref snapshot above, fail closed instead of sending a
-            // stale snapshot ID to the daemon.
+            // If the cached snapshot was dropped (an observation without a snapshot ID landed)
+            // after we bound an implicit/cached ref snapshot above, fail closed instead of sending
+            // a snapshot ID the host no longer holds.
             if let PhoneCommand::Tap {
                 snapshot_id: Some(bound),
                 ..
@@ -425,7 +425,7 @@ impl Goat2PhoneAdapter {
                     nothing_sent: true,
                     detail: json!({
                         "method": method,
-                        "reason": "legacy foreground probe invalidated cached snapshot; re-observe before targeting an @eN ref",
+                        "reason": "cached snapshot was invalidated before dispatch; re-observe before targeting an @eN ref",
                     }),
                 };
             }

@@ -1280,8 +1280,9 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
     );
 
     // 2) True legacy sidecar (backgroundObserve: false AND ignores `background: true`, advancing
-    //    its interactive ring to snap_0002): host fails closed by clearing cached snapshot_id and
-    //    cover_elements instead of retaining stale host state mismatched with daemon state.
+    //    its interactive ring to snap_0002): the host keeps the snapshot the caller saw (it cannot
+    //    tell this daemon from one that honored the flag without advertising it) and the daemon,
+    //    which checks every snapshot ID it receives, refuses the one it no longer holds.
     let srv_legacy = spawn_fake_sidecar(FakeCaps::default(), false);
     let adapter_legacy = Goat2PhoneAdapter::with_sidecar_socket(&srv_legacy.sock);
     let legacy_obs = adapter_legacy.observe(target.clone()).await;
@@ -1289,7 +1290,7 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
     let snap1 = legacy_obs.snapshot_id.unwrap();
     assert_eq!(snap1.as_str(), "snap_0001");
 
-    // Pre-key probe advances legacy daemon ring to snap_0002 -> host clears cached snapshot fail-closed.
+    // Pre-key probe advances the legacy daemon ring to snap_0002; the host still holds snap_0001.
     let key = adapter_legacy
         .act(
             target.clone(),
@@ -1300,21 +1301,18 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
         .await;
     assert_eq!(key.verdict, CommandVerdict::Confirmed);
     assert_eq!(
-        adapter_legacy.cached_snapshot_id(DEVICE),
-        None,
-        "unnegotiated legacy daemon advancing snapshotId must invalidate host snapshot cache"
+        adapter_legacy.cached_snapshot_id(DEVICE).as_ref(),
+        Some(&snap1),
+        "a foreground probe never replaces the snapshot the caller saw"
     );
+    // A cover recheck reads that snapshot's own tree, as with a negotiated sidecar.
     let recheck = adapter_legacy.recheck_covered_ref_tap(
         DEVICE,
         "@e1",
         Some(&snap1),
         &json!({ "reason": "target center point is obscured by an overlapping UI element" }),
     );
-    assert_eq!(
-        recheck,
-        CoverRecheck::Unknown("snapshot_mismatch"),
-        "cover recheck must fail closed after unnegotiated legacy probe advanced daemon state"
-    );
+    assert!(matches!(recheck, CoverRecheck::Clear { .. }), "{recheck:?}");
     let next_tap = adapter_legacy
         .act(
             target,
@@ -1325,8 +1323,19 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
         )
         .await;
     assert_eq!(next_tap.verdict, CommandVerdict::Refused);
-    assert_eq!(next_tap.error_code.as_deref(), Some("no_active_snapshot"));
+    assert_eq!(
+        next_tap.error_code.as_deref(),
+        Some("stale_snapshot"),
+        "the daemon refuses the snapshot its ring no longer holds: {next_tap:?}"
+    );
     assert!(next_tap.nothing_sent);
+    let acts = srv_legacy.state.act_calls.lock().unwrap().clone();
+    let taps: Vec<_> = acts
+        .iter()
+        .filter(|a| a["command"]["type"] == "tap")
+        .map(|a| a["command"]["snapshotId"].clone())
+        .collect();
+    assert_eq!(taps, [json!("snap_0001")]);
 }
 
 /// The pinned agent-iphone (v0.1.0-alpha.13) advertises no capabilities (no `status` method, a bare
@@ -1987,7 +1996,8 @@ async fn swipe_rechecks_newly_appeared_secure_box_and_first_legacy_tap_fails_clo
 
     // 2) R2-P2-1: Tap as the FIRST action after observe() on a true legacy daemon
     //    (backgroundObserve: false, ignores background: true and advances ring to snap_0002)
-    //    MUST fail closed with stale_snapshot and send 0 act RPCs!
+    //    fails closed with stale_snapshot: the host sends the snapshot the caller saw and the
+    //    daemon refuses it before any input.
     let srv_legacy = spawn_fake_sidecar(FakeCaps::default(), false);
     let legacy_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_legacy.sock);
     let obs = legacy_adapter.observe(target.clone()).await;
@@ -2012,7 +2022,9 @@ async fn swipe_rechecks_newly_appeared_secure_box_and_first_legacy_tap_fails_clo
         "first tap after unnegotiated legacy probe advances ring must fail closed"
     );
     assert!(first_tap.nothing_sent);
-    assert!(srv_legacy.state.act_calls.lock().unwrap().is_empty());
+    let acts = srv_legacy.state.act_calls.lock().unwrap().clone();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(acts[0]["command"]["snapshotId"], json!("snap_0001"));
 
     // 3) R2-P2-2: Fast-path sidecar (foregroundBinding + dispatchSecurityGuard) enforces same-bundle
     //    lock & secure-screen transitions at dispatch!
