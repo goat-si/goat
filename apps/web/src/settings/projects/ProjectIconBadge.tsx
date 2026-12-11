@@ -29,7 +29,8 @@ function isKnownIcon(icon: ProjectIcon | null | undefined): icon is KnownProject
   return false;
 }
 
-function LucideSymbolGlyph({ name, color, size = 16 }: { readonly name: string; readonly color: string; readonly size?: number }) {
+/** One of the curated project symbols (CURATED_LUCIDE_ICONS); the sidebar's ProjectFavicon draws a chosen one too. */
+export function LucideSymbolGlyph({ name, color, size = 16 }: { readonly name: string; readonly color: string; readonly size?: number }) {
   const common = {
     width: size,
     height: size,

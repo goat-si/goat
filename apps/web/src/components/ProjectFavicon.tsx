@@ -8,6 +8,8 @@ import type { AssetResource, EnvironmentId, OrchestrationProjectShell } from "@g
 import { useAssetUrlState } from "../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cn } from "../lib/utils.ts";
+import { projectIconColorClassName } from "../projectIconColors";
+import { LucideSymbolGlyph } from "../settings/projects/ProjectIconBadge.tsx";
 import { ProjectMonogram } from "./ProjectMonogram";
 import { FolderIcon } from "./solar";
 
@@ -43,6 +45,18 @@ export function ProjectFavicon(input: {
         className={cn("inline-flex size-4 shrink-0 items-center justify-center text-[0.8em] leading-none", input.className)}
       >
         {icon.emoji}
+      </span>
+    );
+  }
+  if (icon?.kind === "lucide") {
+    // A symbol the person chose in Settings › Projects, in the colour they chose (GOAT 1 ProjectFavicon drew it too).
+    return (
+      <span
+        aria-hidden="true"
+        data-project-icon="symbol"
+        className={cn("inline-flex size-4 shrink-0 items-center justify-center [&>svg]:size-full", projectIconColorClassName(icon.color), input.className)}
+      >
+        <LucideSymbolGlyph name={icon.name} color="currentColor" />
       </span>
     );
   }

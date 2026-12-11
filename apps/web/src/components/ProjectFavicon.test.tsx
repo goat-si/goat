@@ -36,6 +36,12 @@ describe("ProjectFavicon", () => {
     expect(render(project({ projectIcon: { kind: "emoji", emoji: "🐐" } })).textContent).toBe("🐐");
   });
 
+  it("draws a symbol the person chose in its colour", () => {
+    const container = render(project({ projectIcon: { kind: "lucide", name: "rocket", color: "rose" } as never }));
+    expect(container.querySelector('[data-project-icon="symbol"] svg')).not.toBeNull();
+    expect(container.querySelector('[data-project-icon="folder"]')).toBeNull();
+  });
+
   it("asks this machine's workspace for the logo, with the project's own faviconPath; another machine keeps the folder", () => {
     expect(projectLogoResource(project())).toEqual({ _tag: "project-favicon", cwd: "/Users/you/goat2" });
     expect(projectLogoResource(project({ faviconPath: "brand/logo.svg" as never }))).toEqual({ _tag: "project-favicon", cwd: "/Users/you/goat2", path: "brand/logo.svg" });

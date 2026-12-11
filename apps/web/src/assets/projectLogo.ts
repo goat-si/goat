@@ -53,7 +53,9 @@ export async function readBoundedImage(
   return new Blob(chunks, { type });
 }
 
-const objectUrlByRoot = new Map<string, string>();
+// One blob URL per logo resource (workspace root and the project's faviconPath, as the asset cache keys it); a new
+// read of the same resource replaces and revokes the old one, so another resource's live URL is never revoked.
+const objectUrlByResource = new Map<string, string>();
 
 /** Mints and reads one project's logo; mintPath mints a workspace-relative path the way the Files viewer does. */
 export async function mintProjectLogoUrl(
@@ -85,8 +87,9 @@ export async function mintProjectLogoUrl(
   const blob = await readBoundedImage(minted.url, PROJECT_LOGO_MAX_BYTES, fetchImpl);
   if (blob === null) return null;
   const url = URL.createObjectURL(blob);
-  const previous = objectUrlByRoot.get(cwd);
-  objectUrlByRoot.set(cwd, url);
+  const resourceKey = JSON.stringify([cwd, faviconPath]);
+  const previous = objectUrlByResource.get(resourceKey);
+  objectUrlByResource.set(resourceKey, url);
   if (previous !== undefined) URL.revokeObjectURL(previous);
   return { url, expiresAt: Date.now() + PROJECT_LOGO_URL_LIFETIME_MS, sourcePath: relativePath };
 }

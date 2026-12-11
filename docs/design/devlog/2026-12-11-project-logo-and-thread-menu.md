@@ -47,3 +47,12 @@ Base: `origin/goat2` at `4501a5b370`. Branch `goat2_fix-ui-project-logo-folder-a
 
 NOT RUN: Rust tests (no Rust changed). Desktop packaged-app pass (the change is web code the desktop app loads).
 A real-host logo pass for a remote machine's project (out of scope: remote projects keep the folder).
+## Review
+
+Codex gpt-6.1-terra (high), review thread thr_261e45874d8f6a453f734e52ca1921a0 on `9bc5b58c34`: no P0/P1, six P2.
+Fixed in `fix(web): keep a chosen project symbol...`: a chosen Lucide symbol is drawn in the sidebar again, and
+blob URLs are owned per logo resource. Fix forward (P2): mobile's favicon cache falls back to the remote URL when the
+loader refuses an oversized file (`packages/client-runtime/src/projectFaviconCache.ts`), hosted web refuses SVG and
+buffers before the logo cap (`apps/web/src/hosted/hostedHttp.ts`; discovery does not then try a PNG beside the SVG),
+a failed lookup stays cached until the asset cache clears (`apps/web/src/assets/assetUrls.ts`), and
+`workspace_asset_url` allows a symlink to non-secret media outside the root (host rule shared with the Files viewer).
