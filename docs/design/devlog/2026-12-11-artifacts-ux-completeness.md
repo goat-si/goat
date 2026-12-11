@@ -61,6 +61,43 @@ Rules:
 
 - Contract written; `cargo test -p goat2-contracts` run after bless (see Verification).
 
+## Decisions during the build
+
+- **Save to workspace on Windows is refused** (`unsupported_platform`). The Unix path opens every folder
+  relative to the held workspace handle (`openat`, no link following) and publishes from a temporary file. A
+  Windows path that checks a folder and then writes by name would let a folder swapped in between redirect
+  the write, so the host refuses until an anchored Windows write exists.
+- **Names another system reads as `.git` are refused everywhere**: a trailing dot or space, `git~N`, and a
+  colon (an NTFS stream), besides `.git` in any case, `..`, absolute paths and links.
+- **A save without overwrite publishes with link-then-unlink** of the temporary file. A rename would replace a
+  file that appeared in between; a link fails instead, so nothing is clobbered. `overwrite` uses rename. A
+  volume without hard links refuses the save.
+- **Save refusals carry a stable reason**: `file_exists` (conflict), `invalid_path`, `no_workspace`,
+  `unsupported_platform`, `write_failed`.
+- MCP `artifact.rename` is listed in the catalog, the agent instructions, the instruction catalog groups and
+  the engine tool inventory.
+
+## Evidence so far
+
+| Behaviour | First failing proof |
+|---|---|
+| v3 store upgrades to v4 | `no such column: starred` before the migration |
+| version and pin counts on records | `left: None, right: Some(1)` |
+| phone delete under operate scope | refused as local UI only before the policy change |
+| peer forwarding of the new frames | closed-frame refusal of `artifact_delete` |
+| WS rename reaches the store | `not an artifact command` |
+| MCP `artifact.rename` | `unknown_path` |
+| Windows aliases of `.git` refused | `.git./config` was written |
+
+Where a test was written with its code, a deliberate break (applied, run, reverted) proved the test catches a
+regression: rename without title validation, star as a no-op, star bumping the updated time, and `.git`
+allowed each made their test fail. Dropping the overwrite guard or the first `..` check did not, because the
+link publish and the component walk enforce the same rule a second time.
+
+Two mobile test files fail identically on the base `bd88d646c7` (`threadActivity.test.ts`, the media
+generation fold, and `thread-settings-sheet-state.test.ts`); this lane touches neither them nor their
+imports.
+
 ## Verification
 
 Filled in as each gate runs on the exact head.
