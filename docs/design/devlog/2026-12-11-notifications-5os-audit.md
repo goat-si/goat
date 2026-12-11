@@ -41,13 +41,15 @@ defect with a regression that failed first.
   created in goat2-host and handed to the doorbell (goat2-host-ports) and the Pen phone router (goat2-host-ws
   WsOptions, which lost Copy).
 - Only pairings whose live grant holds orchestration:read get phone alerts (they name threads, bots and requests),
-  checked when the forwarder starts and for every alert. Desktop and web connections never get the frame.
-- Round 4 showed the relay's account-wide counters (no device identity) cannot say whether one phone got a push. The
-  phone therefore shows each alert unless the computer pushes it, the app is in the background and this app run
-  itself registered the phone with that relay (a stored fingerprint no longer counts). While the app runs the first of
-  push and socket alert for an eventId wins (claimAlertEvent and the foreground handler), and finished turns and bot
-  replies use the relay's APNs collapse ids, so iOS keeps one banner. Older computers without phone_alerts/1 send
-  nothing new.
+  checked for every alert, so a grant changed while connected applies at once. Desktop and web connections never get the frame.
+- Rounds 4 and 5 showed the relay's account-wide counters (no device identity) cannot say whether one phone got a
+  push. So the phone shows each alert unless the computer pushes it and the app is in the background with a
+  registration at that relay (a stored fingerprint counts). Whenever a push does not reach every registered device
+  (relay error, unreadable credentials, a rate-limited or unavailable device, or no device at all), the doorbell
+  resends the alert to the socket with viaPush false and the same eventId, under the state lock and only while the
+  alert still stands. While the app runs the first of push and socket alert for an eventId wins (claimAlertEvent and
+  the foreground handler), and finished turns and bot replies use the relay's APNs collapse ids, so iOS keeps one
+  banner. Older computers without phone_alerts/1 send nothing new.
 - Computers that serve the older attention feed keep it alone, so one bot event never alerts twice.
 - The `OS-NOTIFY` allowlist entry for `apps/web/src/NotificationSettingsScreen.tsx` grew from 3 to 5 for the test
   notification banner and its prompt, both from the person's button.
@@ -58,7 +60,9 @@ defect with a regression that failed first.
   desktop file id. Aligning it changes an existing test expectation, so it is left for its owner.
 - Local alerts run only while the app's JavaScript runs; alerts with the app closed still need the push relay.
 - needs_you has no relay collapse id: if a push lands in the short window after the app went to the background with
-  the socket alert already shown, the OS can show both.
+  the socket alert already shown, or a partial relay failure resends an ask this phone did get, the OS can show both.
+- A socket alert is scheduled asynchronously; a dismissal processed before it is scheduled leaves it until the
+  dismissal coordinator's next authoritative sync (feeds and thread shells) closes it.
 - Pre-existing on goat2 after the second merge (untouched here): 29 mobile test files fail (GoatBot screens:
   __DEV__ at import, a session mock without usePreparedConnection, react-native parsed as Flow). They fail the same
   with every mobile source file this branch changes reverted to origin/goat2.

@@ -63,10 +63,10 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         } => {
             if dismiss_forwarder.is_none() {
                 let dismissals = app.host.notification_dismissals();
-                // Only a paired phone that may read orchestration gets the phone alert feed (phone_alerts/1); its
-                // live scopes are checked again for every alert.
+                // A paired phone's connection reads the phone alert feed (phone_alerts/1); each alert goes out only while
+                // its pairing's live grant may read orchestration, so a grant changed later applies at once.
                 let alerts = match (phone.as_ref(), app.options.phone_alerts.as_ref()) {
-                    (Some(session), Some(hub)) if session.may_read_alerts() => Some((hub.subscribe(), session.alert_reader())),
+                    (Some(session), Some(hub)) => Some((hub.subscribe(), session.alert_reader())),
                     _ => None,
                 };
                 if dismissals.is_some() || alerts.is_some() {

@@ -325,7 +325,7 @@ describe("alerts a GOAT 2 computer decides", () => {
     );
   });
 
-  it("leaves an alert to the push only in the background with a registration this run made with that relay", async () => {
+  it("leaves an alert to the push only in the background with a registration, and shows the computer's fallback", async () => {
     start();
     await settle();
     const shown = () =>
@@ -340,7 +340,12 @@ describe("alerts a GOAT 2 computer decides", () => {
     // The computer does not push this one: the phone shows it.
     deliver(ask({ eventId: "evt-local", viaPush: false }));
     await settle();
-    // No registration this run: a stale or pruned one may reach nothing, so the phone shows it.
+    // The push missed a device: the computer resends the same event without push, and the phone shows it once.
+    deliver(ask({ eventId: "evt-pushed", viaPush: false }));
+    await settle();
+    deliver(ask({ eventId: "evt-pushed", viaPush: false }));
+    await settle();
+    // Not registered with that relay: the phone shows it.
     mocks.pushes.value = false;
     deliver(ask({ eventId: "evt-unregistered", viaPush: true }));
     await settle();
@@ -352,7 +357,7 @@ describe("alerts a GOAT 2 computer decides", () => {
     // The same event again (a reconnect replay): shown once.
     deliver(ask({ eventId: "evt-front", viaPush: true }));
     await settle();
-    expect(shown()).toEqual(["evt-local", "evt-unregistered", "evt-front"]);
+    expect(shown()).toEqual(["evt-local", "evt-pushed", "evt-unregistered", "evt-front"]);
   });
 
   it("stays quiet without OS permission, with bot alerts on this device off, or for a frame it does not understand", async () => {

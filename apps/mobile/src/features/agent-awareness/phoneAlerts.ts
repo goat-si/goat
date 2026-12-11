@@ -40,16 +40,16 @@ export function parsePhoneAlert(value: unknown): PhoneAlert | null {
 }
 
 /**
- * Whether this phone shows the alert itself. Always when the computer does not push it; when it does, while the app is
- * in front (the foreground handler drops whichever of push and socket alert comes second, claimAlertEvent) and
- * whenever this app run has not registered the phone with that relay itself, so nothing is lost to a stale or
- * pruned registration. In the background with a fresh registration the push shows it.
+ * Whether this phone shows the alert itself. Always when the computer does not push it (viaPush false: no relay, or
+ * the computer's fallback after a push that missed a device); when it does, while the app is in front (the
+ * foreground handler drops whichever of push and socket alert comes second, claimAlertEvent) and whenever the phone
+ * is not registered with that relay. In the background with a registration the push shows it.
  */
 export function phoneShowsAlert(
   alert: PhoneAlert,
-  phone: { readonly appActive: boolean; readonly pushRegisteredThisRun: boolean },
+  phone: { readonly appActive: boolean; readonly pushRegistered: boolean },
 ): boolean {
-  return !alert.viaPush || phone.appActive || !phone.pushRegisteredThisRun;
+  return !alert.viaPush || phone.appActive || !phone.pushRegistered;
 }
 
 const CLAIMED_MAX = 256;

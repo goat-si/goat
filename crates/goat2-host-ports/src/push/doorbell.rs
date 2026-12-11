@@ -494,6 +494,7 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             Ok(Ok(c)) => c,
             result => {
                 let mut state = s.state.lock().unwrap();
+                fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
                 finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
@@ -510,6 +511,8 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         };
         let badge = gate.badge_hint(ev.kind);
         let mut success = false;
+        // Whether the relay's whole PushNotifyResult shows every registered device took it.
+        let mut delivered_everywhere = false;
         for attempt in 1..=3 {
             // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
             if attempt > 1 && ev.kind == PushKind::Dismiss {
@@ -540,8 +543,12 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 .await;
             let delay = match result {
                 Ok(response) if response.status().is_success() => {
-                    if ev.kind != PushKind::Dismiss || all_devices_accepted(response).await {
+                    let counts = all_devices_accepted(response).await;
+                    // A dismiss needs no device missed; an alert also needs a device that got it.
+                    let none_missed = counts.as_ref().is_some_and(|c| c.missed == 0);
+                    if ev.kind != PushKind::Dismiss || none_missed {
                         success = true;
+                        delivered_everywhere = none_missed && counts.is_some_and(|c| c.reached > 0);
                         None
                     } else {
                         Some(timeouts.backoff_base * (1 << (attempt - 1)))
@@ -562,6 +569,9 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             tokio::time::sleep(delay.unwrap()).await;
         }
         let mut state = s.state.lock().unwrap();
+        if !(success && delivered_everywhere) {
+            fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+        }
         if success {
             state.stats.sent += 1
         } else {
@@ -571,6 +581,18 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             drop(state);
             notify.notify_one();
         }
+    }
+}
+/// The push did not reach every registered device (relay error, unreadable credentials, a rate-limited or unavailable
+/// device, or no device at all): the phone socket gets the alert again with `via_push: false`, same event id, so a
+/// phone the push missed shows it and one that already showed it drops the repeat. Under the state lock and only
+/// while the alert still stands, so a settle that came first leaves no fallback and one that comes later dismisses it.
+fn fall_back_to_phone(state: &mut State, alerts: Option<&PhoneAlertHub>, ev: &DoorbellEvent) {
+    if ev.kind == PushKind::Dismiss || state.is_cancelled(ev, Instant::now()) {
+        return;
+    }
+    if let Some(event_id) = ev.event_id.as_deref() {
+        publish_alert(alerts, ev, event_id, false);
     }
 }
 fn dismiss_event(thread_id: &ThreadId, generation: u64) -> DoorbellEvent {
@@ -599,12 +621,11 @@ fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
 }
 /// A relay 2xx answer counts for a dismiss only when its whole `PushNotifyResult` shows no rate-limited
 /// or unavailable device.
-async fn all_devices_accepted(response: reqwest::Response) -> bool {
+async fn all_devices_accepted(response: reqwest::Response) -> Option<RelayCounts> {
     // Every counter must be there (a relay that serves dismiss always answers the whole result); anything else is
-    // not proof the dismiss reached every device, so it stays pending.
+    // not proof the push reached every device.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
-    #[allow(dead_code)] // discipline-allow: suppression-reason the counters are read only to prove the body is whole.
     struct Result {
         accepted: u64,
         coalesced: u64,
@@ -612,11 +633,17 @@ async fn all_devices_accepted(response: reqwest::Response) -> bool {
         rate_limited: u64,
         unavailable: u64,
     }
-    match response.bytes().await {
-        Ok(body) => serde_json::from_slice::<Result>(&body)
-            .is_ok_and(|r| r.rate_limited == 0 && r.unavailable == 0),
-        Err(_) => false,
-    }
+    let body = response.bytes().await.ok()?;
+    let r = serde_json::from_slice::<Result>(&body).ok()?;
+    Some(RelayCounts {
+        reached: r.accepted + r.coalesced + r.duplicate,
+        missed: r.rate_limited + r.unavailable,
+    })
+}
+/// The relay's answer for one push: devices it reached and devices it could not reach now.
+struct RelayCounts {
+    reached: u64,
+    missed: u64,
 }
 /// Where an admitted alert goes besides the relay: the away window and the phone alert feed.
 struct Routes<'a> {

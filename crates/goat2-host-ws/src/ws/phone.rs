@@ -524,13 +524,9 @@ fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceC
 }
 
 impl PhoneSession {
-    /// Whether this pairing may get host-wide phone alerts (thread, bot and request ids) now.
-    pub(super) fn may_read_alerts(&self) -> bool {
-        (self.alert_reader())()
-    }
-
-    /// The live check behind [Self::may_read_alerts], for the alert forwarder: the session is still admitted and its
-    /// pairing's current grant holds [PHONE_ALERTS_SCOPE].
+    /// Whether this pairing may get a host-wide phone alert (thread, bot and request ids) now, checked by the alert
+    /// forwarder for every alert: the session is still admitted and its pairing's current grant holds
+    /// [PHONE_ALERTS_SCOPE].
     pub(super) fn alert_reader(&self) -> super::notification_dismiss::AlertReader {
         let (gate, phones, client) = (self.gate.clone(), self.phones.clone(), self.client.clone());
         std::sync::Arc::new(move || {

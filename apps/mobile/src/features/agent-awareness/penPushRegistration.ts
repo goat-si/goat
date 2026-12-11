@@ -142,8 +142,9 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
   // Last relay entitlement per push account and signing key. Kept after a machine is forgotten so its removal can
   // still be authorized in this app run.
   const entitlements = new Map<string, string>();
-  // Push accounts the gateway took this phone's current native token for in this app run. A persisted record alone may
-  // be stale: a refreshed token it failed to register, a token the phone could not read, or a device the relay pruned.
+  // Push accounts registered with this phone's current native token, as this app run saw it (the stored fingerprint
+  // matched or the gateway took it). Cleared when the token cannot be read or a re-registration fails. When the relay
+  // still misses the phone, the computer sends the alert to its socket again (viaPush false).
   const confirmed = new Set<string>();
 
   const load = async (): Promise<State> => {
@@ -242,8 +243,11 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
       const fingerprint = await deps.digest(
         [target.baseUrl, target.accountId, deviceId, pushToken.platform, pushToken.token, environment, target.phoneKeyRef].join("\n"),
       );
-      // A stored fingerprint skips the network, but only this run's own registration counts as live (pushesTo).
-      if (current.registrations[key]?.fingerprint === fingerprint) continue;
+      // The same token as last registered: nothing to send, and the registration still counts (pushesTo).
+      if (current.registrations[key]?.fingerprint === fingerprint) {
+        confirmed.add(key);
+        continue;
+      }
       confirmed.delete(key);
       const noiseKey = await deps.loadNoiseKey(target.phoneKeyRef);
       if (noiseKey === null) {
@@ -279,9 +283,9 @@ export function createPenPushRegistrar(deps: PenPushRegistrarDeps) {
 
   return {
     /**
-     * Whether the machine advertised its own push gateway and the gateway took this phone's current token in this app
-     * run, so the machine's pushes reach it. The app's fallback account does not count (a machine that advertises none
-     * may send nothing), nor does a stored registration this run did not make.
+     * Whether the machine advertised its own push gateway and this phone is registered there with its current token,
+     * so the machine's pushes should reach it. The app's fallback account does not count (a machine that advertises
+     * none may send nothing), nor does a registration whose refresh failed or whose token could not be read.
      */
     async pushesTo(environmentId: string): Promise<boolean> {
       const current = await load();

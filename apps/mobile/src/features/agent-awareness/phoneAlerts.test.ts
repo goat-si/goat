@@ -29,12 +29,12 @@ describe("phone alerts from the computer", () => {
     expect(parsePhoneAlert({ ...frame, botId: 7 })).toEqual(parsePhoneAlert(frame));
   });
 
-  it("leaves an alert to the push only in the background with this run's registration", () => {
+  it("leaves an alert to the push only in the background with a registration", () => {
     const alert = { eventId: "e", kind: "needs_you" as const, threadId: "t", viaPush: true };
-    expect(phoneShowsAlert(alert, { appActive: false, pushRegisteredThisRun: true })).toBe(false);
-    expect(phoneShowsAlert(alert, { appActive: true, pushRegisteredThisRun: true })).toBe(true);
-    expect(phoneShowsAlert(alert, { appActive: false, pushRegisteredThisRun: false })).toBe(true);
-    expect(phoneShowsAlert({ ...alert, viaPush: false }, { appActive: false, pushRegisteredThisRun: true })).toBe(true);
+    expect(phoneShowsAlert(alert, { appActive: false, pushRegistered: true })).toBe(false);
+    expect(phoneShowsAlert(alert, { appActive: true, pushRegistered: true })).toBe(true);
+    expect(phoneShowsAlert(alert, { appActive: false, pushRegistered: false })).toBe(true);
+    expect(phoneShowsAlert({ ...alert, viaPush: false }, { appActive: false, pushRegistered: true })).toBe(true);
     expect(phoneAlertChannelId("needs_you")).toBe("needs_you");
     expect(phoneAlertChannelId("turn_failed")).toBe("turn_updates");
   });
