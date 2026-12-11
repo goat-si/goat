@@ -17,6 +17,7 @@ import {
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
+  resolveEventKeys,
 } from "@goat/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import * as Schema from "effect/Schema";
@@ -831,6 +832,47 @@ export function isDefaultKeybindingCommand(command: KeybindingCommand): boolean 
     const actual = resolved[index];
     return actual !== undefined && isSameResolvedKeybindingRule(actual, expected);
   });
+}
+
+const NO_COMMANDS: ReadonlyArray<KeybindingCommand> = [];
+let unmodifiedIndex: {
+  readonly source: ResolvedKeybindingsConfig;
+  readonly byKey: ReadonlyMap<string, ReadonlyArray<KeybindingCommand>>;
+} | null = null;
+
+/**
+ * GOAT 2 (Perf-R4): the commands of the live rules without Cmd, Ctrl or Alt whose key matches this event, when clauses
+ * not evaluated. The index is rebuilt only when the resolved keybindings change (a new resolvedCache), and the call
+ * reads no DOM, so the window keydown path can skip plain typing without resolving it.
+ */
+export function unmodifiedKeybindingCommands(event: {
+  readonly key: string;
+  readonly code?: string | undefined;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+}): ReadonlyArray<KeybindingCommand> {
+  const keybindings = getResolvedKeybindings();
+  if (unmodifiedIndex?.source !== keybindings) {
+    const byKey = new Map<string, KeybindingCommand[]>();
+    for (const rule of keybindings) {
+      const { shortcut } = rule;
+      if (shortcut.modKey || shortcut.metaKey || shortcut.ctrlKey || shortcut.altKey) continue;
+      const commands = byKey.get(shortcut.key);
+      if (commands) commands.push(rule.command);
+      else byKey.set(shortcut.key, [rule.command]);
+    }
+    unmodifiedIndex = { source: keybindings, byKey };
+  }
+  if (unmodifiedIndex.byKey.size === 0) return NO_COMMANDS;
+  let found: KeybindingCommand[] | null = null;
+  // resolveEventKeys reads code with ?. (an absent code and an undefined one are the same to it).
+  for (const key of resolveEventKeys(event as ShortcutEventLike)) {
+    const commands = unmodifiedIndex.byKey.get(key);
+    if (commands) (found ??= []).push(...commands);
+  }
+  return found ?? NO_COMMANDS;
 }
 
 export function resolveCommandForKeyboardEvent(
