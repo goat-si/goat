@@ -7,8 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.Typeface
-import android.util.Log
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -20,26 +18,6 @@ import android.widget.OverScroller
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
-
-internal object TerminalTypefaces {
-  private var loaded = false
-  var regular: Typeface = Typeface.MONOSPACE
-    private set
-  var bold: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-    private set
-
-  @Suppress("TooGenericExceptionCaught") // Typeface.createFromAsset exposes RuntimeException.
-  fun ensureLoaded(context: Context) {
-    if (loaded) return
-    loaded = true
-    try {
-      regular = Typeface.createFromAsset(context.assets, "fonts/MesloLGS-NF-Regular.ttf")
-      bold = Typeface.createFromAsset(context.assets, "fonts/MesloLGS-NF-Bold.ttf")
-    } catch (error: RuntimeException) {
-      Log.w("TerminalCanvasView", "bundled terminal font unavailable, using monospace", error)
-    }
-  }
-}
 
 /**
  * Selection operations backed by the native terminal. The terminal owns the
@@ -76,14 +54,9 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private val scaledDensity = density * resources.configuration.fontScale
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
 
-  init {
-    TerminalTypefaces.ensureLoaded(context)
-  }
-
-  private val regularTypeface = TerminalTypefaces.regular
-  private val boldTypeface = TerminalTypefaces.bold
-  private val italicTypeface = Typeface.create(TerminalTypefaces.regular, Typeface.ITALIC)
-  private val boldItalicTypeface = Typeface.create(TerminalTypefaces.bold, Typeface.ITALIC)
+  // The bundled fonts load off the UI thread; until they arrive the terminal draws with system monospace.
+  private val typefacesLoaded: (TerminalTypefaces) -> Unit = { loaded -> applyTypefaces(loaded) }
+  private var typefaces: TerminalTypefaces = TerminalFontLoader.request(context, typefacesLoaded)
   private val gestureDetector = GestureDetector(context, TerminalGestureListener())
   private val contentPadding = 8f * density
   private var frame: TerminalFrame? = null
@@ -167,7 +140,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     isClickable = true
     isFocusable = true
     isFocusableInTouchMode = true
-    paint.typeface = regularTypeface
+    paint.typeface = typefaces.regular
     updateCellMetrics()
   }
 
@@ -308,16 +281,29 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
 
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    applyTypefaces(TerminalFontLoader.request(context, typefacesLoaded))
+  }
+
   override fun onDetachedFromWindow() {
+    TerminalFontLoader.removeListener(typefacesLoaded)
     removeCallbacks(cursorBlink)
     removeCallbacks(flingRunnable)
     actionMode?.finish()
     super.onDetachedFromWindow()
   }
 
+  // New faces change the cell size, so the grid is measured again and the terminal resized.
+  private fun applyTypefaces(loaded: TerminalTypefaces) {
+    if (loaded === typefaces) return
+    typefaces = loaded
+    updateCellMetrics()
+  }
+
   private fun updateCellMetrics() {
     paint.textSize = fontSizeSp * scaledDensity
-    paint.typeface = regularTypeface
+    paint.typeface = typefaces.regular
     cellWidthPx = ceil(paint.measureText("M").toDouble()).toFloat().coerceAtLeast(1f)
     val metrics = paint.fontMetrics
     val glyphHeight = metrics.descent - metrics.ascent
@@ -331,10 +317,10 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     val bold = flags and FLAG_BOLD != 0
     val italic = flags and FLAG_ITALIC != 0
     paint.typeface = when {
-      bold && italic -> boldItalicTypeface
-      bold -> boldTypeface
-      italic -> italicTypeface
-      else -> regularTypeface
+      bold && italic -> typefaces.boldItalic
+      bold -> typefaces.bold
+      italic -> typefaces.italic
+      else -> typefaces.regular
     }
     paint.textSize = fontSizeSp * scaledDensity
     paint.color = color
