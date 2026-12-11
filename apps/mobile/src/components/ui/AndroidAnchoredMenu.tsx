@@ -129,6 +129,8 @@ function AnchoredMenuOverlay(props: {
 
   const measureOverlay = () => {
     overlayRef.current?.measureInWindow((x, y, width, height) => {
+      // An answer for an overlay that has since closed must not close the menu opened after it.
+      if (overlayRef.current === null) return;
       // The overlay fills the window, so a new size is a new window: Z Fold cover/inner or DeX resize.
       const opened = openedSize.current;
       if (opened !== null && (opened.width !== width || opened.height !== height)) {
