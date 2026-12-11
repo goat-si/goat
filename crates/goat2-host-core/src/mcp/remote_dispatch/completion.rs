@@ -707,6 +707,7 @@ pub(super) async fn deliver_local_wake(
             &wake.client_request_id,
             thread_id,
             run_id,
+            host.store().last_seq(thread_id),
         );
     }
     // A completed run end is admitted under the launcher's wake admission lock and checked there,

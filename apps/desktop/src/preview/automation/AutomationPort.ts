@@ -261,6 +261,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   navigate(requestId: string, ref: AgentTabRef, url: string, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   /** Back / forward in the tab's own history; refused no_history_entry when there is none (nothing sent). */
   history(requestId: string, ref: AgentTabRef, direction: "back" | "forward", options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
+  /** Reloads through the tab's own guest, never a CDP Page.reload (AutomationReloadAction.ts); waits for the commit. */
+  reload?(requestId: string, ref: AgentTabRef, options?: { readonly ignoreCache?: boolean; readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   /**
    * The page content the agent may read (Observation.ts rules): versioned, capped, sensitive / cross-origin /
@@ -414,7 +416,6 @@ export const EFFECTING_CDP_METHODS: ReadonlySet<string> = new Set([
   "Input.dispatchTouchEvent",
   "Input.insertText",
   "Page.handleJavaScriptDialog",
-  "Page.reload",
 ]);
 
 /**
@@ -511,16 +512,15 @@ const MOUSE_BUTTON = new Set(["none", "left", "right", "back", "forward"]);
 const NODE_TARGET = { backendNodeId: "number", frameId: "string" } as const;
 
 /**
- * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused. Page.reload takes
- * no scriptToEvaluateOnLoad, Input.dispatchDragEvent no data.files, node methods take backendNodeId only (no objectId,
- * which needs Runtime).
+ * Closed parameter schemas per lease method (review P1-2 on bf6678a): unknown keys are refused. Input.dispatchDragEvent
+ * takes no data.files, node methods take backendNodeId only (no objectId, which needs Runtime). No Page.reload: on a
+ * <webview> guest it reloads the embedding window and destroys the guest (AutomationReloadAction.ts).
  */
 export const CDP_PARAM_SCHEMAS: Readonly<Record<string, { readonly [key: string]: CdpParamSchema }>> = {
   "DOM.getBoxModel": NODE_TARGET,
   "DOM.getContentQuads": NODE_TARGET,
   "DOM.scrollIntoViewIfNeeded": { ...NODE_TARGET, rect: { x: "number", y: "number", width: "number", height: "number" } },
   "Page.getLayoutMetrics": {},
-  "Page.reload": { ignoreCache: "boolean" },
   "Page.handleJavaScriptDialog": { accept: "boolean", promptText: "string" },
   "Input.insertText": { text: "string" },
   "Input.dispatchKeyEvent": {

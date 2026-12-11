@@ -12,6 +12,8 @@ pub struct BotState {
     /// The bots' runtime state: waits, guards, routes, attention, alerts, the work ledger and the
     /// Pool brain ([crate::bot::BotState]).
     state: crate::bot::BotState,
+    /// The bot services (goat2-host-bot) through their seam ([crate::bot::runtime]).
+    runtime: Arc<dyn crate::bot::runtime::BotRuntime>,
     /// The open decision items every `subscribe_inbox` reads ([inbox_feed]).
     inbox_feed: inbox_feed::InboxFeed,
     /// One bot reconciliation pass at a time (see [crate::bot::models]).
@@ -31,10 +33,12 @@ impl BotState {
     pub(super) fn new(
         bot_model_policy: bool,
         scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
+        runtime: Arc<dyn crate::bot::runtime::BotRuntime>,
     ) -> Self {
         Self {
             bots: Mutex::new(Vec::new()),
             state: crate::bot::BotState::with_model_policy(bot_model_policy),
+            runtime,
             inbox_feed: inbox_feed::InboxFeed::default(),
             reconcile_lock: tokio::sync::Mutex::new(()),
             slack: Mutex::new(None),
@@ -51,6 +55,11 @@ impl BotState {
     /// The bots' runtime state.
     pub fn state(&self) -> &crate::bot::BotState {
         &self.state
+    }
+
+    /// The bot services.
+    pub(crate) fn runtime(&self) -> &Arc<dyn crate::bot::runtime::BotRuntime> {
+        &self.runtime
     }
 
     /// The open decision items every `subscribe_inbox` reads.
@@ -80,5 +89,52 @@ impl BotState {
     /// The scheduled task service.
     pub fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
         &self.scheduled_tasks
+    }
+}
+
+impl Host {
+    /// The bot services this host runs (goat2-host-bot, installed through
+    /// [HostOptions::bot_runtime]).
+    pub fn bot_runtime(&self) -> &Arc<dyn crate::bot::runtime::BotRuntime> {
+        self.inner.bot.runtime()
+    }
+}
+
+/// Host state the bot services (goat2-host-bot) read. Each accessor returns or reads the field it
+/// names, nothing more, so every [Inner] field stays `pub(crate)`.
+impl Host {
+    /// The card updates sender (`subscribe` for the card stream, `send` to publish).
+    pub fn cards_tx(&self) -> &broadcast::Sender<CardUpdate> {
+        &self.inner.cards_tx
+    }
+
+    /// The provider instances and their catalogs.
+    pub fn providers_service(&self) -> &Arc<crate::providers::Providers> {
+        &self.inner.providers
+    }
+
+    /// The memory service.
+    pub fn memory_service(&self) -> &Arc<crate::memory::MemoryService> {
+        self.inner.secrets.memory()
+    }
+
+    /// The secret answers a person approved.
+    pub fn approval_values(&self) -> &Arc<crate::secrets::approval_values::ApprovalValues> {
+        self.inner.secrets.approval_values()
+    }
+
+    /// How many pull request watch cards the thread has.
+    pub fn pr_watch_count(&self, thread: &ThreadId) -> usize {
+        self.inner
+            .forge
+            .lock_pr_watch_cache()
+            .expect("pr watch cache")
+            .get(thread)
+            .map_or(0, Vec::len)
+    }
+
+    /// The slot of this host's embedded control plane (empty until installed).
+    pub fn control_plane_slot(&self) -> &OnceLock<Arc<crate::control_plane::ControlPlaneHandle>> {
+        self.inner.mesh.control_plane()
     }
 }

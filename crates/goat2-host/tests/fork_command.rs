@@ -295,6 +295,7 @@ async fn harness_with_store(
         )
         .unwrap();
     let opts = HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         idle_stop: Duration::from_secs(30),
         max_children,
         ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())

@@ -12,6 +12,7 @@ import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
+import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import {
   MAX_DRAG_POINTS,
   parsePointArray,
@@ -123,6 +124,8 @@ const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
 const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
 interface StepState {
   effectStarted: boolean;
+  /** An effect step went to the lease (it may be in flight with no answer yet). */
+  attempted?: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
@@ -260,6 +263,7 @@ async function sendEffectStep(
   state: StepState,
 ): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
   if (state.now() >= state.deadline) return failStep(state, "expired");
+  state.attempted = true;
   const answer = await lease.send(method, params, requestId);
   if (isRefusal(answer)) return failStep(state, answer.reason);
   if (!answer.receipt) return failStep(state, "unavailable");
@@ -286,6 +290,35 @@ async function withLease(
   } finally {
     lease.end();
   }
+}
+
+/** Whether any of these CSS points lies outside the layout viewport (false when the viewport cannot be read). */
+async function outsideViewport(lease: CdpLease, points: ReadonlyArray<{ readonly x: number; readonly y: number }>): Promise<boolean> {
+  const metrics = await lease.send("Page.getLayoutMetrics", {});
+  if (isRefusal(metrics)) return false;
+  const viewport = (metrics.result["cssLayoutViewport"] ?? metrics.result["layoutViewport"]) as { readonly clientWidth?: unknown; readonly clientHeight?: unknown } | undefined;
+  const width = viewport?.clientWidth;
+  const height = viewport?.clientHeight;
+  if (typeof width !== "number" || typeof height !== "number" || width <= 0 || height <= 0) return false;
+  return points.some((pt) => pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height);
+}
+
+/** Where a resolved node's center is now (it may have moved since it was resolved); a point target stays put. */
+async function readNodeCenter<T extends { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string }>(
+  lease: CdpLease,
+  point: T,
+): Promise<T | null> {
+  if (point.backendNodeId === undefined) return point;
+  const quads = await lease.send("DOM.getContentQuads", {
+    backendNodeId: point.backendNodeId,
+    ...(point.frameId !== undefined ? { frameId: point.frameId } : {}),
+  });
+  if (isRefusal(quads)) return point;
+  const list = quads.result["quads"];
+  if (!Array.isArray(list)) return point;
+  // No quads: the node has no box any more (it left the layout), so there is nothing to press on.
+  const center = list.length > 0 ? quadCenter(list[0]) : null;
+  return center ? { ...point, ...center } : null;
 }
 
 async function clickAt(
@@ -419,42 +452,34 @@ export async function serveExtendedTabOp(input: {
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
-        const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
-        if (withDialog) return withDialog;
-        const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), ...afterWitness(before), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
-        const afterFirst = await captureActionSnapshot(port, tabRef, verifyOpts);
-        const hasAffirmativeWrongChecked =
-          typeof afterFirst?.target?.checked === "boolean" && afterFirst.target.checked !== checked;
-        const hasPositiveSameSurface =
-          before?.surfaceGeneration !== undefined &&
-          afterFirst?.surfaceGeneration !== undefined &&
-          afterFirst.surfaceGeneration === before.surfaceGeneration;
-        if (hasAffirmativeWrongChecked && hasPositiveSameSurface && now() < deadline) {
-          const status = typeof port.tabStatus === "function" ? await port.tabStatus(tabRef) : null;
-          const positiveAgentControl =
-            status !== null &&
-            !isRefusal(status) &&
-            status.controller === "agent" &&
-            status.surfaceGeneration === before.surfaceGeneration;
-          const dialogOpened = await hasPendingDialogBefore(port, tabRef);
-          if (positiveAgentControl && !dialogOpened && now() < deadline) {
-            const retryOutcome = await withLease(port, tabRef, async (lease) => {
-              const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), steps, preResolvedNode);
-              if ("kind" in pt) return pt;
-              return clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, steps);
-            });
-            return finalizeDialogGuardedInputOutcome({
-              port,
-              tabRef,
-              op: "click",
-              outcome: retryOutcome,
-              hadDialogBefore,
-              before,
-              verifyOpts: verifyTargetOpts(verifyTarget, deadline, now),
-            });
-          }
-        }
-        return before ? attachVerification(outcome, classifyBrowserActionOutcome("click", before, afterFirst)) : outcome;
+        // Bounded: the state reads and the one retry share CHECKED_CLICK_VERIFY_MS, and a click that left the state
+        // unchanged answers suspected_noop with the state read back (ScreenTabCheckedClick.ts).
+        return settleCheckedClick({
+          port, tabRef, checked, outcome, hadDialogBefore, before, target: verifyTarget, deadline, now,
+          retry: (retryDeadline) => {
+            const retrySteps: StepState = { effectStarted: false, deadline: retryDeadline, now };
+            // Cancelled when the budget runs out: the lease ends, so a step still waiting to go out (an input wake, a
+            // late lease) is refused at the lease and never reaches the page after the answer.
+            let cancelled = false;
+            let held: CdpLease | null = null;
+            const done = (async (): Promise<ScreenTabOutcome> => {
+              const lease = await port.cdp(tabRef);
+              if (isRefusal(lease)) return refused(lease.reason);
+              if (cancelled) return (lease.end(), refused("expired"));
+              held = lease;
+              try {
+                const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
+                if ("kind" in pt) return pt;
+                return await clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
+              } finally {
+                held = null;
+                lease.end();
+              }
+            })();
+            const cancel = () => ((cancelled = true), (held as CdpLease | null)?.end());
+            return { done, sent: () => retrySteps.attempted === true, cancel };
+          },
+        });
       }
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "click", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) });
     }
@@ -729,10 +754,21 @@ export async function serveExtendedTabOp(input: {
           if ("kind" in start) return start;
           const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);
           if ("kind" in end) return end;
-          waypoints = interpolateDragSegment(start, end, requestedSteps);
+          // Scrolling the end into view can move the start (a horizontal list scrolls both): press where the start is
+          // now, and refuse before any mouse event when either end is out of view (a drag from or to nothing).
+          const startNow = await readNodeCenter(lease, start);
+          for (const [target, point] of [[from as ScreenTabTarget, startNow], [to as ScreenTabTarget, end]] as const) {
+            if (point === null || (await clickTargetBlocked(port, lease, tabRef, target, point, deadline)) === "not_in_viewport") {
+              return refused(steps.effectStarted ? "scrolled_not_in_viewport" : "not_in_viewport");
+            }
+          }
+          waypoints = interpolateDragSegment(startNow as { readonly x: number; readonly y: number }, end, requestedSteps);
         }
         const first = waypoints[0];
         if (!first) return refused("params_not_allowed");
+        // A coordinate drag that starts or ends outside the viewport reaches nothing there: refuse before any mouse event.
+        const last = waypoints[waypoints.length - 1] ?? first;
+        if (await outsideViewport(lease, [first, last])) return refused(steps.effectStarted ? "scrolled_not_in_viewport" : "not_in_viewport");
         const html5Drag = await detectHtml5DragSource(port, tabRef, first, request, deadline);
         return executeDragSequence({
           lease,
@@ -751,6 +787,8 @@ export async function serveExtendedTabOp(input: {
           },
         });
       });
+      // The page found no drag source or drop target: keep that answer (later reads might show unrelated changes).
+      if (outcome.kind === "ok" && (outcome.value as { _verification?: { verdict?: string } } | undefined)?._verification?.verdict === "suspected_noop") return outcome;
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "drag", outcome, hadDialogBefore, before, verifyOpts: { deadline, now } });
     }
     case "select_text": {
@@ -844,12 +882,11 @@ export async function serveExtendedTabOp(input: {
     case "reload": {
       const ignoreCache = request["ignoreCache"];
       if (ignoreCache !== undefined && typeof ignoreCache !== "boolean") return refused("params_not_allowed");
+      // The guest reloads itself (AutomationPort.reload): a CDP Page.reload on a <webview> guest reloads the embedding
+      // window and destroys the guest, which left the tab listed as loaded while every later read answered tab_closed.
+      if (typeof port.reload !== "function") return refused("unavailable");
       const before = await captureActionSnapshot(port, tabRef, { deadline, now });
-      const steps = newSteps();
-      const outcome = await withLease(port, tabRef, async (lease) => {
-        const res = await sendEffectStep(lease, "Page.reload", { ...(ignoreCache !== undefined ? { ignoreCache } : {}) }, id, steps);
-        return "kind" in res ? res : receiptToOutcome(res.receipt);
-      });
+      const outcome = receiptToOutcome(await port.reload(id, tabRef, { ...(ignoreCache !== undefined ? { ignoreCache } : {}), deadlineAt: deadline }));
       if (outcome.kind !== "ok" || !before) return outcome;
       const after = await captureActionSnapshot(port, tabRef, { deadline, now });
       return attachVerification(outcome, classifyBrowserActionOutcome("reload", before, after));

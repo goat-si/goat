@@ -168,6 +168,9 @@ test("B097: checkbox_click_settles_and_verifies_checked_state_on_first_attempt a
   });
   assert.equal(noRetryNav.kind, "ok");
   assert.equal(clicks, 1, "must NOT retry clickAt when surfaceGeneration changed");
+  // The checkbox read back is still unchecked: the click is never confirmed on other evidence (a navigation, a focus).
+  assert.equal((noRetryNav.value as { _verification?: unknown })._verification, undefined);
+  assert.equal((noRetryNav.value as { checked?: unknown }).checked, false);
 
   // 3. If human took control after first click, must NOT retry!
   navigateAfterFirst = false;

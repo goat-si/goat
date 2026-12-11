@@ -28,6 +28,7 @@ import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 import { popupSummaryMeta } from "./AutomationPopupBridge.ts";
 import { createWitnessActions } from "./AutomationWitnessActions.ts";
+import { createReloadActions } from "./AutomationReloadAction.ts";
 import { preparePdfFetchText } from "../../screen/InlinePdfRead.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
@@ -240,7 +241,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
@@ -982,5 +983,6 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
 
     ...createSecretFillActions(ctx),
     ...createWitnessActions(ctx),
+    ...createReloadActions(ctx),
   };
 }

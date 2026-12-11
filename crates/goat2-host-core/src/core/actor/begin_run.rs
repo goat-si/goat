@@ -140,11 +140,13 @@ impl Actor {
             generation: self.host.inner.opts.host_generation,
             engine_ref,
         }));
-        start_events.extend(self.carry_cua_answers(&run_id, &input_ids));
+        let carry = self.carry_cua_answers(&run_id, &input_ids);
+        start_events.extend(carry.with_start);
         if self.write_durable(start_events).is_err() {
             self.phase = Phase::Idle;
             return;
         }
+        self.carry_always_allows(&run_id, &carry.always_allows);
         if selected && let Some(reply) = self.start_reply.take() {
             let _ = reply.send(Ok(Some(run_id.clone())));
         }

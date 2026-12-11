@@ -92,6 +92,7 @@ goat2-host-mesh.workspace = true
 goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-core.workspace = true
+goat2-host-bot.workspace = true
 goat2-host-ws.workspace = true
 goat2-host-mcp.workspace = true
 goat2-host-mcp-dispatch.workspace = true

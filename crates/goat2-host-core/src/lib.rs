@@ -65,8 +65,8 @@ pub mod stall;
 pub mod store;
 pub use goat2_host_mesh::tailnet;
 pub mod terminal;
-#[cfg(test)]
-pub(crate) mod test_store;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_store;
 pub mod thread_actions;
 pub mod update;
 pub mod util;

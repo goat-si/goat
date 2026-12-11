@@ -456,7 +456,7 @@ test("I2 lease: geometry reads are projected, effecting sends need ids and go th
   assert.ok(h.sent.every(([tab]) => tab === runtime));
   // A failure after the send began answers unknown.
   h.setSendFails(true);
-  const lost = await lease.send("Page.reload", {}, id(4));
+  const lost = await lease.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, id(4));
   assert.ok(!("kind" in lost) && lost.receipt?.kind === "unknown");
 });
 

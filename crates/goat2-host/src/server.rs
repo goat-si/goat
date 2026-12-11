@@ -365,6 +365,7 @@ async fn start_inner(
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd)
         .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch));
+    opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
