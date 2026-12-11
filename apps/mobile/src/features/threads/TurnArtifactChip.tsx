@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Pressable } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";

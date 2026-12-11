@@ -1,4 +1,4 @@
-import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { createContext, lazy, Suspense, use } from "react";
 import { View } from "react-native";

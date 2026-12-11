@@ -1,10 +1,10 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));

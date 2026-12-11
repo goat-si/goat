@@ -1,6 +1,6 @@
-import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem } from "@goat/contracts";
-import { goatCallTarget } from "@goat/contracts/agentSurface/callArguments";
-import { resolveGoatMcpShippedToolId } from "@goat/shared/goatMcpToolPresentation";
+import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem } from "@goat2/contracts";
+import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
+import { resolveGoatMcpShippedToolId } from "@goat2/shared/goatMcpToolPresentation";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 
 export interface Target {

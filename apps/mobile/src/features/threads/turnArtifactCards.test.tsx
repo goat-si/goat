@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { projectTurnItem } from "../../../../../packages/v1/client-runtime/src/goat2/threadProjection";
+import { projectTurnItem } from "../../../../../packages/client-runtime/src/goat2/threadProjection";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { OrchestrationV2TurnItem } from "@goat/contracts";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { buildThreadFeed } from "../../lib/threadActivity";
 import { assistantMessage, projected, userMessage } from "../../lib/threadActivity.testkit";
