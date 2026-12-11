@@ -165,6 +165,7 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeVariables: { "--color-composer-panel": "#ffffff" } }),
+  useAppearanceLayoutTokens: () => ({ radiusScale: 1, shadow: true, docked: false, controlGap: 8, hideAttach: false, hideVoice: false }),
 }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useComposerTextRole: () => ({ fontSize: 14, lineHeight: 20 }),

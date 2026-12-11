@@ -3,6 +3,15 @@
 // font smoothing, chat width, diff color scheme, high contrast), host-synced appearance palette state (with localStorage
 // cache fallback), plus device-local reduced-motion and advanced-typography preferences, delegating font CSS variable
 // application to verbatim-lifted apps/web/src/appearanceFonts.ts (@916b5ccc1b2; see docs/PROVENANCE.md).
+import {
+  DEFAULT_LAYOUT,
+  applyLayoutToDom,
+  resolveChatWidthAttribute,
+  resolveFontPreference,
+  resolveLayout,
+  scaledFontSize,
+} from "../appearanceLayout.ts";
+import { __resetSafeAppearanceForTests, isSafeAppearance, scheduleAppearanceBootHealthy } from "../appearanceSafeMode.ts";
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
@@ -118,13 +127,17 @@ export function applyAppearanceDom(): void {
   if (!root) return;
 
   const settings = getClientSettings();
+  // Layout slots an agent set (appearance.theme_set layout); safe mode shows the default structure and fonts.
+  const layout = isSafeAppearance() ? DEFAULT_LAYOUT : resolveLayout(getAppearancePaletteState().layout);
+  const typography = layout.typography;
   applyAppearanceFontVariables(root, {
-    sans: sanitizeFontFamilyInput(settings.fontFamilySans),
-    code: sanitizeFontFamilyInput(settings.fontFamilyCode),
+    // The person's own fonts win; an agent's allowlisted or local family fills in when they have none.
+    sans: resolveFontPreference(sanitizeFontFamilyInput(settings.fontFamilySans), typography.ui),
+    code: resolveFontPreference(sanitizeFontFamilyInput(settings.fontFamilyCode), typography.mono),
     composer: sanitizeFontFamilyInput(settings.fontFamilyComposer),
-    sizeInterface: settings.fontSizeInterface,
-    sizePrompt: settings.fontSizePrompt,
-    sizeCode: settings.fontSizeCode,
+    sizeInterface: scaledFontSize(settings.fontSizeInterface, typography.scale),
+    sizePrompt: scaledFontSize(settings.fontSizePrompt, typography.scale),
+    sizeCode: scaledFontSize(settings.fontSizeCode, typography.scale),
     smoothing: Boolean(settings.fontSmoothing),
     separate: readTypographyAdvanced(),
   });
@@ -146,10 +159,13 @@ export function applyAppearanceDom(): void {
 
   const chatWidth: ChatWidth =
     settings.chatWidth === "wide" || settings.chatWidth === "full" ? settings.chatWidth : "comfortable";
-  if (chatWidth === "comfortable") {
+  // The person's own Chat width wins over the layout's when they changed it.
+  applyLayoutToDom(layout, root);
+  const chatWidthAttribute = resolveChatWidthAttribute(chatWidth, layout.chatWidth);
+  if (chatWidthAttribute === null) {
     root.removeAttribute("data-chat-width");
   } else {
-    root.setAttribute("data-chat-width", chatWidth);
+    root.setAttribute("data-chat-width", chatWidthAttribute);
   }
 
   const diffScheme: ClientSettings["diffColorScheme"] =
@@ -213,6 +229,7 @@ function handleLocalStorageChangeEvent(event: Event): void {
 /** Bootstraps theme + live appearance DOM variables and keeps them synced with client settings changes. */
 export function initializeAppearance(): void {
   initializeTheme();
+  scheduleAppearanceBootHealthy();
   reloadAppearancePaletteFromStorage();
   applyAppearanceDom();
   if (clientSettingsUnsubscribe === null) {
@@ -248,6 +265,7 @@ export function __resetAppearancePrefsForTests(): void {
   }
   cachedReducedMotion = null;
   __resetAppearanceHostSyncForTests();
+  __resetSafeAppearanceForTests();
   __resetThemePaletteForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
@@ -263,6 +281,7 @@ export function __resetAppearancePrefsForTests(): void {
     root.style.removeProperty("--diffs-font-size");
     root.style.removeProperty("-webkit-font-smoothing");
     root.removeAttribute("data-chat-width");
+    applyLayoutToDom(DEFAULT_LAYOUT, root);
     root.removeAttribute("data-diff-color-scheme");
     root.removeAttribute("data-high-contrast");
     root.removeAttribute("data-reduced-motion");

@@ -156,6 +156,7 @@
   "desktop.rectObject": "rect は x、y、width、height を持つオブジェクトである必要があります",
   "desktop.rectUnknown": "予期しない rect フィールド: {key}",
   "desktop.reload": "再読み込み",
+  "desktop.resetAppearance": "外観を既定に戻す",
   "desktop.residencyKeep": "バックグラウンドで実行し続ける",
   "desktop.residencyNotice": "GOAT はメニューバーで実行中です · 設定で変更できます",
   "desktop.residencyQuit": "終了",

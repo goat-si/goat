@@ -36,6 +36,8 @@ vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: (
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+// A custom avatar loads over the Pen HTTP tunnel; these tests show no avatar picture.
+vi.mock("./useMobileBotAvatarUri", () => ({ useMobileBotAvatarUri: () => null }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
 

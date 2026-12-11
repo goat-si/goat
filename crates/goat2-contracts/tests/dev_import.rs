@@ -110,6 +110,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_usage_ledger: false,
         keybindings: false,
         appearance_sync: false,
+        appearance_review: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,
         artifacts: false,

@@ -48,7 +48,7 @@ import { useUiStateStore } from "../uiStateStore.ts";
 import { Goat2SidebarLaunchGroup } from "./Goat2SidebarLaunchGroup.tsx";
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
-import { resolveSidebarRowVariant, useSidebarRowLayout } from "./sidebarRowLayout.ts";
+import { resolveSidebarRowVariant, useEffectiveSidebarRows } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog.tsx";
@@ -183,7 +183,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
-  const rowLayout = useSidebarRowLayout();
+  const { layout: rowLayout, detailLine } = useEffectiveSidebarRows();
   const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
@@ -592,6 +592,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
           isStoppingOpenSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) && openChildShell !== null && stoppingDelegatedChildKey === keyOf(openChildShell)}
           variant={rowVariant}
+          detailLine={detailLine && rowVariant === "card"}
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
           settlementSupported
@@ -901,7 +902,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
             renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ rowLayout, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, detailLine, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
