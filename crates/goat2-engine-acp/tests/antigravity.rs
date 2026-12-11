@@ -4317,14 +4317,26 @@ async fn an_idle_native_subagent_completes_while_its_parent_turn_keeps_working()
             true,
         )
     );
-    // Both children were checked together: the one still in its command did not complete.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    while let Ok(event) = handle.events.try_recv() {
-        assert!(
-            finished_subagent(&event).is_none_or(|(_, id, ..)| id != "call_inv_busy"),
-            "a child inside a tool call keeps running: {event:?}"
-        );
-        assert!(!matches!(event, EngineEvent::TurnFinished { .. }));
-    }
+    // Both children were due in the tick that completed the idle one, so a busy child read as idle
+    // would have completed with it. Stopping the session ends the busy child as interrupted: its
+    // only finished item says so, and no Completed one came first.
     handle.session.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = handle.events.recv().await {
+            let exited = matches!(event, EngineEvent::Exited { .. });
+            events.push(event);
+            if exited {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the session exits after shutdown");
+    let busy: Vec<TurnItemStatus> = events
+        .iter()
+        .filter_map(finished_subagent)
+        .filter(|(_, id, ..)| id == "call_inv_busy")
+        .map(|(_, _, status, ..)| status)
+        .collect();
+    assert_eq!(busy, vec![TurnItemStatus::Interrupted], "{events:?}");
 }

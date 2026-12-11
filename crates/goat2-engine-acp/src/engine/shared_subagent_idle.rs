@@ -95,10 +95,12 @@ impl Shared {
                 for (child, seen_activity, idle) in idle {
                     state.subagents.child_idle(
                         self.flavor.as_ref(),
-                        &turn_id,
-                        &child,
-                        seen_activity,
-                        idle.final_response,
+                        crate::subagents::IdleRead {
+                            turn_id: &turn_id,
+                            child: &child,
+                            seen_activity,
+                            final_response: idle.final_response,
+                        },
                         &|text| redaction.replace_all(text),
                         &mut turn,
                         &mut out,

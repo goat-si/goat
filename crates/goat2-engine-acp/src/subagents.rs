@@ -312,6 +312,17 @@ pub struct SubagentTracker {
     finished_details: std::collections::VecDeque<(String, FinishedSubagentDetail)>,
 }
 
+/// A child's record read off the lock as idle ([SubagentTracker::child_idle]).
+pub struct IdleRead<'a> {
+    /// The turn and child [SubagentTracker::idle_watch_due] picked, and the child's activity
+    /// count then: any wire step of the child or message that woke it since moved the count.
+    pub turn_id: &'a str,
+    pub child: &'a str,
+    pub seen_activity: u64,
+    /// The record's last answer, scrubbed.
+    pub final_response: Option<String>,
+}
+
 /// Finished subagents whose child session a session keeps for transcript reads.
 pub const MAX_FINISHED_CHILDREN: usize = 256;
 
@@ -1405,21 +1416,22 @@ impl SubagentTracker {
     /// caller as the result, else the record's last answer. `scrub` takes the session's own
     /// secrets out of the report (the record's answer comes scrubbed).
     ///
-    /// The record was read off the lock after [Self::idle_watch_due] picked the child in
-    /// `turn_id` at activity count `seen_activity`: any wire activity of the child since, or a
-    /// message that woke it, moved the count, and that read no longer counts (review P1).
-    #[allow(clippy::too_many_arguments)]
+    /// The record was read off the lock ([IdleRead]); a read taken before the child's latest
+    /// activity, or for another turn, no longer counts (review P1).
     pub fn child_idle(
         &mut self,
         flavor: &dyn AcpFlavor,
-        turn_id: &str,
-        child: &str,
-        seen_activity: u64,
-        final_response: Option<String>,
+        read: IdleRead<'_>,
         scrub: &dyn Fn(&str) -> String,
         turn: &mut Option<TurnRef<'_>>,
         out: &mut Vec<EngineEvent>,
     ) {
+        let IdleRead {
+            turn_id,
+            child,
+            seen_activity,
+            final_response,
+        } = read;
         let Some(index) = self.by_child(child) else {
             return;
         };
@@ -2620,7 +2632,16 @@ mod tests {
         tracker.child_update(&flavor, false, child, &step, &mut turn, &mut out);
         out.clear();
         tracker.child_idle(
-            &flavor, "turn-1", child, seen, None, &keep, &mut turn, &mut out,
+            &flavor,
+            IdleRead {
+                turn_id: "turn-1",
+                child,
+                seen_activity: seen,
+                final_response: None,
+            },
+            &keep,
+            &mut turn,
+            &mut out,
         );
         assert!(subagent_items(&out).is_empty(), "{out:?}");
 
@@ -2633,7 +2654,16 @@ mod tests {
             "status": "in_progress", "rawInput": {"Recipient": child.to_ascii_uppercase(), "Message": "One more check"}});
         tracker.root_tool(&flavor, false, &wake, &mut turn, &mut out);
         tracker.child_idle(
-            &flavor, "turn-1", child, seen, None, &keep, &mut turn, &mut out,
+            &flavor,
+            IdleRead {
+                turn_id: "turn-1",
+                child,
+                seen_activity: seen,
+                final_response: None,
+            },
+            &keep,
+            &mut turn,
+            &mut out,
         );
         assert!(subagent_items(&out).is_empty(), "{out:?}");
         assert_eq!(
@@ -2648,15 +2678,26 @@ mod tests {
         };
         let seen = *seen;
         tracker.child_idle(
-            &flavor, "turn-2", child, seen, None, &keep, &mut turn, &mut out,
+            &flavor,
+            IdleRead {
+                turn_id: "turn-2",
+                child,
+                seen_activity: seen,
+                final_response: None,
+            },
+            &keep,
+            &mut turn,
+            &mut out,
         );
         assert!(subagent_items(&out).is_empty(), "{out:?}");
         tracker.child_idle(
             &flavor,
-            "turn-1",
-            child,
-            seen,
-            Some("last answer".into()),
+            IdleRead {
+                turn_id: "turn-1",
+                child,
+                seen_activity: seen,
+                final_response: Some("last answer".into()),
+            },
             &keep,
             &mut turn,
             &mut out,
