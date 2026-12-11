@@ -36,6 +36,19 @@ async function loadPolyfills() {
   await import("./intl-polyfills");
 }
 
+/** A native Intl.DisplayNames stand-in that passes the library's checks unless it drops English. */
+function nativeDisplayNames(options: { readonly supportsEnglish: boolean }) {
+  const names: Readonly<Record<string, string>> = { CA: "Canada", arab: "Arabic", ko: "Korean" };
+  return class DisplayNames {
+    static supportedLocalesOf(locales: string | ReadonlyArray<string>) {
+      return options.supportsEnglish ? [locales].flat() : [];
+    }
+    of(code: string) {
+      return names[code] ?? code;
+    }
+  };
+}
+
 describe("intl-polyfills", () => {
   beforeEach(forgetFormatjs);
 
@@ -61,6 +74,23 @@ describe("intl-polyfills", () => {
     expect(Intl.Locale).not.toBe(native("Locale"));
     expect(new Intl.Locale("ko-Kore-KR").maximize().language).toBe("ko");
     expect(Intl.getCanonicalLocales).toBe(native("getCanonicalLocales"));
+  });
+
+  it("keeps a native Intl.DisplayNames that passes the checks without evaluating its polyfill", async () => {
+    const NativeDisplayNames = nativeDisplayNames({ supportsEnglish: true });
+    Object.defineProperty(Intl, "DisplayNames", { value: NativeDisplayNames, configurable: true, writable: true });
+    await loadPolyfills();
+    expect(evaluatedImplementations()).toEqual([]);
+    expect(Intl.DisplayNames).toBe(NativeDisplayNames);
+  });
+
+  it("replaces a native Intl.DisplayNames without English and loads the English names", async () => {
+    const NativeDisplayNames = nativeDisplayNames({ supportsEnglish: false });
+    Object.defineProperty(Intl, "DisplayNames", { value: NativeDisplayNames, configurable: true, writable: true });
+    await loadPolyfills();
+    expect(evaluatedImplementations()).toEqual(["intl-displaynames"]);
+    expect(Intl.DisplayNames).not.toBe(NativeDisplayNames);
+    expect(new Intl.DisplayNames(["en"], { type: "region" }).of("KR")).toBe("South Korea");
   });
 
   it("installs working polyfills with English display names on a runtime without them", async () => {
