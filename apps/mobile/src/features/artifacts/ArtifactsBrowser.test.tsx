@@ -208,6 +208,21 @@ describe("ArtifactsBrowser", () => {
     unmount();
   });
 
+  it("updates the list when a server-counted pin is removed", async () => {
+    const pinned = { ...A, pinnedCount: 1 };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [pinned], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: pinned, versions: [v(2, true)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: pinned, version: v(2, true), text: "t" }));
+    mocks.pin.mockResolvedValue(AsyncResult.success({ artifact: { ...pinned, pinnedCount: 0 }, versions: [v(2)] }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-pin-toggle"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(q(host, "artifacts-pinned")).toBeNull();
+    expect(q(host, "artifacts-recent")?.textContent).toContain("Launch plan");
+    unmount();
+  });
+
   it("renders html in the sandboxed visual view", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [B], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: B, versions: [v(1, false, "art_b")] }));

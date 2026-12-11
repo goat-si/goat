@@ -282,6 +282,14 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         // The pin happened on the machine whatever is on screen now: keep the cache and groups true.
         cache.writeDetail(result.value, Date.now());
         notePinned(result.value);
+        const updated = result.value.artifact;
+        const cachedList = cache.readList();
+        if (cachedList !== null) {
+          cache.writeList(cachedList.value.map((record) => record.artifactId === id ? updated : record), Date.now());
+        }
+        setList((previous) => previous.phase === "ready"
+          ? { ...previous, records: previous.records.map((record) => record.artifactId === id ? updated : record) }
+          : previous);
         setViewer((prev) =>
           prev === null || prev.artifact.artifactId !== id || openSeq.current !== seq
             ? prev
