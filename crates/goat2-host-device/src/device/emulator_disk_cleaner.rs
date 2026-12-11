@@ -21,18 +21,28 @@
 //! relies on the Simulator tool refusing to delete a device that is not shut down; the AVD tool has
 //! no such guard, so an emulator launched inside that short window can lose its AVD while it starts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::Mutex as AsyncMutex;
 
+#[path = "emulator_disk_cleaner_probe.rs"]
+mod probe;
+
+#[cfg(test)]
+use self::probe::RefusingToolRunner;
+use self::probe::{
+    AvdRow, SimulatorRow, inspect_avd_folder, parse_avd_list, parse_emu_avd_name, parse_rfc3339,
+    parse_simulator_list, valid_avd_name,
+};
+pub use self::probe::{SystemAvdFolderView, SystemCleanupToolRunner};
 use super::DeviceService;
-use super::actions::run_direct_command;
 use super::android_adb::{AdbTransportKind, parse_adb_devices_l};
-use super::android_env::find_android_sdk;
 use super::operations::{is_android_emulator_serial, validate_simulator_uuid};
 
 /// A device counts as unused once its last use is at least this old (inclusive).
@@ -264,20 +274,31 @@ impl UnusedDeviceCleanupReport {
 
 /// The cleaner: platform tools, AVD folders and the clock are injected so tests use fakes only.
 pub struct UnusedDeviceCleaner {
-    #[allow(dead_code)]
     runner: Arc<dyn CleanupToolRunner>,
-    #[allow(dead_code)]
     folders: Arc<dyn AvdFolderView>,
-    #[allow(dead_code)]
     clock: CleanupClock,
+    /// One run at a time, so two runs never race each other's deletes.
     run_lock: AsyncMutex<()>,
 }
 
+/// Outcome of judging one device against the rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AvdRow {
-    name: String,
-    folder: PathBuf,
-    loadable: bool,
+enum Verdict {
+    Eligible { days: u64 },
+    Keep(CleanupReason),
+}
+
+/// Outcome of the check right before a delete.
+enum Recheck {
+    Unchanged,
+    Changed(String),
+    Failed(String),
+}
+
+struct AndroidView {
+    avds: Vec<AvdRow>,
+    /// AVD name -> adb serial of every running emulator.
+    running: BTreeMap<String, String>,
 }
 
 impl UnusedDeviceCleaner {
@@ -294,6 +315,7 @@ impl UnusedDeviceCleaner {
         }
     }
 
+    /// The real platform tools, folders and clock.
     pub fn system() -> Self {
         Self::new(
             Arc::new(SystemCleanupToolRunner),
@@ -302,6 +324,8 @@ impl UnusedDeviceCleaner {
         )
     }
 
+    /// Unit-test default for [DeviceService]: every tool call fails, so a test that forgets to
+    /// inject a fake can never reach a real Simulator or AVD.
     #[cfg(test)]
     pub(crate) fn refusing_tools() -> Self {
         Self::new(
@@ -312,59 +336,387 @@ impl UnusedDeviceCleaner {
     }
 
     pub async fn run(&self, request: UnusedDeviceCleanupRequest) -> UnusedDeviceCleanupReport {
+        let mut report = UnusedDeviceCleanupReport::new(request);
+        if !request.enabled {
+            return report;
+        }
         let _one_run = self.run_lock.lock().await;
-        UnusedDeviceCleanupReport::new(request)
+        let now = (self.clock)();
+        self.clean_simulators(request.dry_run, now, &mut report)
+            .await;
+        self.clean_emulators(request.dry_run, now, &mut report)
+            .await;
+        report
+    }
+
+    async fn run_checked(
+        &self,
+        tool: CleanupTool,
+        args: &[&str],
+        step: &'static str,
+    ) -> Result<String, PlatformSkipReason> {
+        let failed = |detail| PlatformSkipReason::DiscoveryFailed { step, detail };
+        let out = self.runner.run(tool, args).await.map_err(failed)?;
+        if !out.success {
+            return Err(failed(failure_text(&out)));
+        }
+        Ok(out.stdout)
+    }
+
+    async fn delete(&self, tool: CleanupTool, args: &[&str]) -> Result<(), String> {
+        let out = self.runner.run(tool, args).await?;
+        if out.success {
+            Ok(())
+        } else {
+            Err(failure_text(&out))
+        }
+    }
+
+    // ---- iOS Simulators ----
+
+    async fn list_simulators(&self) -> Result<Vec<SimulatorRow>, PlatformSkipReason> {
+        let step = "listing Simulators";
+        let stdout = self
+            .run_checked(CleanupTool::Simctl, &["list", "devices", "--json"], step)
+            .await?;
+        parse_simulator_list(&stdout)
+            .map_err(|detail| PlatformSkipReason::DiscoveryFailed { step, detail })
+    }
+
+    async fn clean_simulators(
+        &self,
+        dry_run: bool,
+        now: SystemTime,
+        report: &mut UnusedDeviceCleanupReport,
+    ) {
+        let platform = CleanupPlatform::IosSimulator;
+        let rows = match self.list_simulators().await {
+            Ok(rows) => rows,
+            Err(skip) => {
+                report.platforms.push(PlatformCleanupReport {
+                    platform,
+                    skipped: Some(skip),
+                });
+                return;
+            }
+        };
+        report.platforms.push(PlatformCleanupReport {
+            platform,
+            skipped: None,
+        });
+        let mut halted: Option<String> = None;
+        for row in rows {
+            let (action, reason) = match judge_simulator(&row, now) {
+                Verdict::Keep(reason) => (CleanupAction::Kept, reason),
+                Verdict::Eligible { days } if dry_run => (
+                    CleanupAction::WouldRemove,
+                    CleanupReason::UnusedFor { days },
+                ),
+                Verdict::Eligible { days } => match &halted {
+                    Some(detail) => (
+                        CleanupAction::Skipped,
+                        CleanupReason::RecheckFailed {
+                            detail: detail.clone(),
+                        },
+                    ),
+                    None => match self.recheck_simulator(&row, now).await {
+                        Recheck::Unchanged => {
+                            match self
+                                .delete(CleanupTool::Simctl, &["delete", &row.udid])
+                                .await
+                            {
+                                Ok(()) => {
+                                    (CleanupAction::Removed, CleanupReason::UnusedFor { days })
+                                }
+                                Err(detail) => (
+                                    CleanupAction::Failed,
+                                    CleanupReason::DeleteFailed { detail },
+                                ),
+                            }
+                        }
+                        Recheck::Changed(detail) => (
+                            CleanupAction::Skipped,
+                            CleanupReason::ChangedBeforeDelete { detail },
+                        ),
+                        Recheck::Failed(detail) => {
+                            // Discovery no longer works: delete nothing more on this platform.
+                            halted = Some(detail.clone());
+                            (
+                                CleanupAction::Skipped,
+                                CleanupReason::RecheckFailed { detail },
+                            )
+                        }
+                    },
+                },
+            };
+            report.devices.push(DeviceCleanupEntry {
+                platform,
+                last_used: row.last_booted_at.as_deref().and_then(parse_rfc3339),
+                id: row.udid,
+                name: row.name,
+                action,
+                reason,
+            });
+        }
+    }
+
+    async fn recheck_simulator(&self, row: &SimulatorRow, now: SystemTime) -> Recheck {
+        let rows = match self.list_simulators().await {
+            Ok(rows) => rows,
+            Err(skip) => return Recheck::Failed(skip.to_string()),
+        };
+        let Some(current) = rows.iter().find(|r| r.udid == row.udid) else {
+            return Recheck::Changed("no longer listed".to_owned());
+        };
+        if current.state != row.state {
+            return Recheck::Changed(format!("state is now {}", current.state));
+        }
+        if current != row {
+            return Recheck::Changed("name or last boot time changed".to_owned());
+        }
+        match judge_simulator(current, now) {
+            Verdict::Eligible { .. } => Recheck::Unchanged,
+            Verdict::Keep(reason) => Recheck::Changed(reason.to_string()),
+        }
+    }
+
+    // ---- Android emulators (AVDs) ----
+
+    async fn discover_android(&self) -> Result<AndroidView, PlatformSkipReason> {
+        let step = "listing AVDs";
+        let stdout = self
+            .run_checked(CleanupTool::AvdManager, &["list", "avd"], step)
+            .await?;
+        let avds = parse_avd_list(&stdout)
+            .map_err(|detail| PlatformSkipReason::DiscoveryFailed { step, detail })?;
+        let running = self.running_emulators().await?;
+        Ok(AndroidView { avds, running })
+    }
+
+    /// Every running emulator adb knows, by AVD name. Any emulator whose AVD name cannot be read
+    /// fails the whole discovery: an unknown emulator could be running any AVD.
+    async fn running_emulators(&self) -> Result<BTreeMap<String, String>, PlatformSkipReason> {
+        let stdout = self
+            .run_checked(CleanupTool::Adb, &["devices"], "listing running emulators")
+            .await?;
+        let mut running = BTreeMap::new();
+        for entry in parse_adb_devices_l(&stdout)
+            .into_iter()
+            .filter(|e| may_be_emulator(&e.serial, &e.transport))
+        {
+            let name = self
+                .running_avd_name(&entry.serial)
+                .await
+                .map_err(|detail| PlatformSkipReason::UnresolvedRunningEmulator {
+                    serial: entry.serial.clone(),
+                    detail,
+                })?;
+            running.insert(name, entry.serial);
+        }
+        Ok(running)
+    }
+
+    async fn running_avd_name(&self, serial: &str) -> Result<String, String> {
+        let out = self
+            .runner
+            .run(CleanupTool::Adb, &["-s", serial, "emu", "avd", "name"])
+            .await?;
+        if !out.success {
+            return Err(failure_text(&out));
+        }
+        parse_emu_avd_name(&out.stdout)
+    }
+
+    async fn clean_emulators(
+        &self,
+        dry_run: bool,
+        now: SystemTime,
+        report: &mut UnusedDeviceCleanupReport,
+    ) {
+        let platform = CleanupPlatform::AndroidEmulator;
+        let view = match self.discover_android().await {
+            Ok(view) => view,
+            Err(skip) => {
+                report.platforms.push(PlatformCleanupReport {
+                    platform,
+                    skipped: Some(skip),
+                });
+                return;
+            }
+        };
+        report.platforms.push(PlatformCleanupReport {
+            platform,
+            skipped: None,
+        });
+        let mut halted: Option<String> = None;
+        for row in &view.avds {
+            let (snapshot, verdict) = self.judge_avd(row, &view.running, now);
+            let last_used = snapshot.as_ref().and_then(|s| s.newest_modified);
+            let (action, reason) = match (verdict, snapshot) {
+                (Verdict::Keep(reason), _) => (CleanupAction::Kept, reason),
+                (Verdict::Eligible { days }, _) if dry_run => (
+                    CleanupAction::WouldRemove,
+                    CleanupReason::UnusedFor { days },
+                ),
+                (Verdict::Eligible { days }, snapshot) => match (&halted, snapshot) {
+                    (Some(detail), _) => (
+                        CleanupAction::Skipped,
+                        CleanupReason::RecheckFailed {
+                            detail: detail.clone(),
+                        },
+                    ),
+                    (None, None) => (CleanupAction::Kept, CleanupReason::UnknownLastUse),
+                    (None, Some(snapshot)) => match self.recheck_avd(row, &snapshot, now).await {
+                        Recheck::Unchanged => match self
+                            .delete(CleanupTool::AvdManager, &["delete", "avd", "-n", &row.name])
+                            .await
+                        {
+                            Ok(()) => (CleanupAction::Removed, CleanupReason::UnusedFor { days }),
+                            Err(detail) => (
+                                CleanupAction::Failed,
+                                CleanupReason::DeleteFailed { detail },
+                            ),
+                        },
+                        Recheck::Changed(detail) => (
+                            CleanupAction::Skipped,
+                            CleanupReason::ChangedBeforeDelete { detail },
+                        ),
+                        Recheck::Failed(detail) => {
+                            halted = Some(detail.clone());
+                            (
+                                CleanupAction::Skipped,
+                                CleanupReason::RecheckFailed { detail },
+                            )
+                        }
+                    },
+                },
+            };
+            report.devices.push(DeviceCleanupEntry {
+                platform,
+                id: row.name.clone(),
+                name: row.name.clone(),
+                last_used,
+                action,
+                reason,
+            });
+        }
+    }
+
+    /// Applies every AVD rule. The folder is read only when the cheaper rules have not decided.
+    fn judge_avd(
+        &self,
+        row: &AvdRow,
+        running: &BTreeMap<String, String>,
+        now: SystemTime,
+    ) -> (Option<AvdFolderSnapshot>, Verdict) {
+        let keep = |reason| (None, Verdict::Keep(reason));
+        if is_protected_device_name(&row.name) {
+            return keep(CleanupReason::ProtectedName);
+        }
+        if !valid_avd_name(&row.name) {
+            return keep(CleanupReason::InvalidIdentifier);
+        }
+        if !row.loadable {
+            return keep(CleanupReason::AvdNotLoadable);
+        }
+        if let Some(serial) = running.get(&row.name) {
+            return keep(CleanupReason::RunningEmulator {
+                serial: serial.clone(),
+            });
+        }
+        let snapshot = match self.folders.inspect(&row.folder) {
+            Ok(snapshot) => snapshot,
+            Err(detail) => return keep(CleanupReason::FolderUnreadable { detail }),
+        };
+        if !snapshot.lock_entries.is_empty() {
+            let entries = snapshot.lock_entries.clone();
+            return (
+                Some(snapshot),
+                Verdict::Keep(CleanupReason::LockFilePresent { entries }),
+            );
+        }
+        let verdict = judge_age(snapshot.newest_modified, now);
+        (Some(snapshot), verdict)
+    }
+
+    async fn recheck_avd(
+        &self,
+        row: &AvdRow,
+        snapshot: &AvdFolderSnapshot,
+        now: SystemTime,
+    ) -> Recheck {
+        let view = match self.discover_android().await {
+            Ok(view) => view,
+            Err(skip) => return Recheck::Failed(skip.to_string()),
+        };
+        let Some(current) = view.avds.iter().find(|r| r.name == row.name) else {
+            return Recheck::Changed("no longer listed".to_owned());
+        };
+        if current != row {
+            return Recheck::Changed("its folder or load state changed".to_owned());
+        }
+        match self.judge_avd(current, &view.running, now) {
+            (Some(current), Verdict::Eligible { .. }) if &current == snapshot => Recheck::Unchanged,
+            (Some(_), Verdict::Eligible { .. }) => {
+                Recheck::Changed("files in its folder changed".to_owned())
+            }
+            (_, Verdict::Keep(reason)) => Recheck::Changed(reason.to_string()),
+            (None, Verdict::Eligible { .. }) => Recheck::Changed("folder not read".to_owned()),
+        }
     }
 }
 
-fn parse_avd_list(_stdout: &str) -> Result<Vec<AvdRow>, String> {
-    Ok(Vec::new())
+fn judge_simulator(row: &SimulatorRow, now: SystemTime) -> Verdict {
+    if is_protected_device_name(&row.name) {
+        return Verdict::Keep(CleanupReason::ProtectedName);
+    }
+    if validate_simulator_uuid(&row.udid).is_err() {
+        return Verdict::Keep(CleanupReason::InvalidIdentifier);
+    }
+    if row.state != "Shutdown" {
+        return Verdict::Keep(CleanupReason::NotShutDown {
+            state: row.state.clone(),
+        });
+    }
+    judge_age(row.last_booted_at.as_deref().and_then(parse_rfc3339), now)
 }
 
-pub(crate) fn parse_rfc3339(_text: &str) -> Option<SystemTime> {
-    None
-}
-
-pub(crate) fn inspect_avd_folder(_folder: &Path) -> Result<AvdFolderSnapshot, String> {
-    Ok(AvdFolderSnapshot::default())
-}
-
-pub struct SystemCleanupToolRunner;
-
-#[async_trait::async_trait]
-impl CleanupToolRunner for SystemCleanupToolRunner {
-    async fn run(&self, _tool: CleanupTool, _args: &[&str]) -> Result<ToolOutput, String> {
-        Err("not wired yet".to_owned())
+/// Unknown last use keeps the device; a last use in the future counts as used just now.
+fn judge_age(last_used: Option<SystemTime>, now: SystemTime) -> Verdict {
+    let Some(last_used) = last_used else {
+        return Verdict::Keep(CleanupReason::UnknownLastUse);
+    };
+    match now.duration_since(last_used) {
+        Ok(age) if age >= UNUSED_DEVICE_THRESHOLD => Verdict::Eligible {
+            days: age.as_secs() / SECS_PER_DAY,
+        },
+        Ok(age) => Verdict::Keep(CleanupReason::RecentlyUsed {
+            days: age.as_secs() / SECS_PER_DAY,
+        }),
+        Err(_) => Verdict::Keep(CleanupReason::RecentlyUsed { days: 0 }),
     }
 }
 
-pub struct SystemAvdFolderView;
-
-impl AvdFolderView for SystemAvdFolderView {
-    fn inspect(&self, folder: &Path) -> Result<AvdFolderSnapshot, String> {
-        inspect_avd_folder(folder)
-    }
+fn may_be_emulator(serial: &str, transport: &AdbTransportKind) -> bool {
+    // An emulator attached over loopback TCP is treated as an emulator too: if its AVD name cannot
+    // be read, Android is skipped rather than guessing that it is a phone.
+    *transport == AdbTransportKind::Emulator
+        || is_android_emulator_serial(serial)
+        || serial.starts_with("127.0.0.1:")
+        || serial.starts_with("localhost:")
 }
 
-#[cfg(test)]
-struct RefusingToolRunner;
-
-#[cfg(test)]
-#[async_trait::async_trait]
-impl CleanupToolRunner for RefusingToolRunner {
-    async fn run(&self, _tool: CleanupTool, _args: &[&str]) -> Result<ToolOutput, String> {
-        Err("device tools are disabled in unit tests".to_owned())
-    }
-}
-
-#[cfg(test)]
-impl AvdFolderView for RefusingToolRunner {
-    fn inspect(&self, _folder: &Path) -> Result<AvdFolderSnapshot, String> {
-        Err("AVD folders are not read in unit tests".to_owned())
-    }
+fn failure_text(out: &ToolOutput) -> String {
+    let text = [out.stderr.trim(), out.stdout.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("exited with a failure status");
+    text.chars().take(MAX_DETAIL_CHARS).collect()
 }
 
 impl DeviceService {
+    /// Runs the opt-in unused Simulator and emulator cleaner. A request with `enabled: false` (the
+    /// default) runs no tool; an enabled request is a dry run unless `dry_run` is false.
     pub async fn clean_unused_devices(
         &self,
         request: UnusedDeviceCleanupRequest,
@@ -377,6 +729,7 @@ impl DeviceService {
         cleaner.run(request).await
     }
 
+    /// Replace the cleaner's platform tools, folders and clock (tests: fakes).
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_unused_device_cleaner_for_test(&self, cleaner: UnusedDeviceCleaner) {
         *self

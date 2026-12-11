@@ -2,6 +2,7 @@
 //! view and a fixed clock. No test runs a real device tool or reads a real device folder.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::json;
@@ -147,7 +148,11 @@ impl AvdFolderView for FakeFolders {
 }
 
 fn avd_folder(name: &str) -> PathBuf {
-    let root = if cfg!(windows) { "C:\\avd-home" } else { "/avd-home" };
+    let root = if cfg!(windows) {
+        "C:\\avd-home"
+    } else {
+        "/avd-home"
+    };
     PathBuf::from(root).join(format!("{name}.avd"))
 }
 
@@ -276,11 +281,17 @@ async fn enabled_run_defaults_to_a_dry_run_that_deletes_nothing() {
     );
     assert_eq!(
         sim_reason(&report, SIM_OLD),
-        (CleanupAction::WouldRemove, CleanupReason::UnusedFor { days: 122 })
+        (
+            CleanupAction::WouldRemove,
+            CleanupReason::UnusedFor { days: 122 }
+        )
     );
     assert_eq!(
         avd_reason(&report, "old_avd"),
-        (CleanupAction::WouldRemove, CleanupReason::UnusedFor { days: 45 })
+        (
+            CleanupAction::WouldRemove,
+            CleanupReason::UnusedFor { days: 45 }
+        )
     );
     assert_eq!(runner.deletes(), Vec::<String>::new());
     assert_eq!(
@@ -317,7 +328,10 @@ async fn simulators_keep_protected_booted_recent_and_unknown_age_devices() {
     );
     assert_eq!(
         sim_reason(&report, SIM_RECENT),
-        (CleanupAction::Kept, CleanupReason::RecentlyUsed { days: 11 })
+        (
+            CleanupAction::Kept,
+            CleanupReason::RecentlyUsed { days: 11 }
+        )
     );
     assert_eq!(
         sim_reason(&report, SIM_NO_TIME),
@@ -333,7 +347,10 @@ async fn simulators_keep_protected_booted_recent_and_unknown_age_devices() {
     );
     assert_eq!(
         sim_reason(&report, SIM_OLD),
-        (CleanupAction::Removed, CleanupReason::UnusedFor { days: 122 })
+        (
+            CleanupAction::Removed,
+            CleanupReason::UnusedFor { days: 122 }
+        )
     );
     assert_eq!(runner.deletes(), vec![format!("simctl delete {SIM_OLD}")]);
 }
@@ -341,7 +358,12 @@ async fn simulators_keep_protected_booted_recent_and_unknown_age_devices() {
 #[tokio::test]
 async fn simulator_threshold_is_inclusive_at_exactly_thirty_days() {
     let list = sim_list(vec![
-        sim(SIM_AT_THRESHOLD, "At Threshold", "Shutdown", Some(AT_THRESHOLD)),
+        sim(
+            SIM_AT_THRESHOLD,
+            "At Threshold",
+            "Shutdown",
+            Some(AT_THRESHOLD),
+        ),
         sim(SIM_JUST_UNDER, "Just Under", "Shutdown", Some(JUST_UNDER)),
     ]);
     let runner = Arc::new(no_android().reply(SIMCTL_LIST, vec![ok(&list)]));
@@ -351,7 +373,10 @@ async fn simulator_threshold_is_inclusive_at_exactly_thirty_days() {
         .await;
     assert_eq!(
         sim_reason(&report, SIM_AT_THRESHOLD),
-        (CleanupAction::WouldRemove, CleanupReason::UnusedFor { days: 30 })
+        (
+            CleanupAction::WouldRemove,
+            CleanupReason::UnusedFor { days: 30 }
+        )
     );
     assert_eq!(
         entry(&report, CleanupPlatform::IosSimulator, SIM_AT_THRESHOLD).last_used,
@@ -359,7 +384,10 @@ async fn simulator_threshold_is_inclusive_at_exactly_thirty_days() {
     );
     assert_eq!(
         sim_reason(&report, SIM_JUST_UNDER),
-        (CleanupAction::Kept, CleanupReason::RecentlyUsed { days: 29 })
+        (
+            CleanupAction::Kept,
+            CleanupReason::RecentlyUsed { days: 29 }
+        )
     );
 }
 
@@ -391,10 +419,7 @@ async fn simulator_changed_at_the_final_check_is_skipped() {
             }
         )
     );
-    assert_eq!(
-        sim_reason(&report, SIM_OLD_2).0,
-        CleanupAction::Removed
-    );
+    assert_eq!(sim_reason(&report, SIM_OLD_2).0, CleanupAction::Removed);
     assert_eq!(runner.deletes(), vec![format!("simctl delete {SIM_OLD_2}")]);
 }
 
@@ -409,7 +434,9 @@ async fn simulator_refused_delete_is_reported_once_and_the_run_continues() {
             .reply(SIMCTL_LIST, vec![ok(&list)])
             .reply(
                 &format!("simctl delete {SIM_OLD}"),
-                vec![refused("Unable to delete a device in the current state: Booted")],
+                vec![refused(
+                    "Unable to delete a device in the current state: Booted",
+                )],
             )
             .reply(&format!("simctl delete {SIM_OLD_2}"), vec![ok("")]),
     );
@@ -443,8 +470,8 @@ async fn failed_or_partial_simulator_discovery_deletes_nothing_there() {
         sim(SIM_OLD, "Old Phone", "Shutdown", Some(OLD)),
         sim(SIM_OLD, "Old Phone Again", "Shutdown", Some(OLD)),
     ]);
-    let no_udid = json!({ "devices": { "runtime-a": [ { "name": "x", "state": "Shutdown" } ] } })
-        .to_string();
+    let no_udid =
+        json!({ "devices": { "runtime-a": [ { "name": "x", "state": "Shutdown" } ] } }).to_string();
     for reply in [
         Err("xcrun: not found".to_owned()),
         refused("CoreSimulator is busy"),
@@ -473,7 +500,10 @@ async fn failed_or_partial_simulator_discovery_deletes_nothing_there() {
                 .all(|d| d.platform != CleanupPlatform::IosSimulator)
         );
         assert_eq!(
-            report.platform(CleanupPlatform::AndroidEmulator).unwrap().skipped,
+            report
+                .platform(CleanupPlatform::AndroidEmulator)
+                .unwrap()
+                .skipped,
             None,
             "a Simulator failure does not stop the Android scan"
         );
@@ -595,7 +625,10 @@ async fn emulators_keep_shared_running_locked_recent_unknown_and_unreadable_avds
     );
     assert_eq!(
         avd_reason(&report, "old_avd"),
-        (CleanupAction::Removed, CleanupReason::UnusedFor { days: 31 })
+        (
+            CleanupAction::Removed,
+            CleanupReason::UnusedFor { days: 31 }
+        )
     );
     assert_eq!(runner.deletes(), vec!["avdmanager delete avd -n old_avd"]);
 }
@@ -622,11 +655,17 @@ async fn emulator_threshold_is_inclusive_at_exactly_thirty_days() {
         .await;
     assert_eq!(
         avd_reason(&report, "at_threshold"),
-        (CleanupAction::WouldRemove, CleanupReason::UnusedFor { days: 30 })
+        (
+            CleanupAction::WouldRemove,
+            CleanupReason::UnusedFor { days: 30 }
+        )
     );
     assert_eq!(
         avd_reason(&report, "just_under"),
-        (CleanupAction::Kept, CleanupReason::RecentlyUsed { days: 29 })
+        (
+            CleanupAction::Kept,
+            CleanupReason::RecentlyUsed { days: 29 }
+        )
     );
 }
 
@@ -643,7 +682,10 @@ async fn unresolvable_running_emulator_skips_all_of_android() {
                 &["old_avd"],
                 "List of devices attached\nemulator-5556\toffline\n\n",
             )
-            .reply("adb -s emulator-5556 emu avd name", vec![name_reply.clone()]),
+            .reply(
+                "adb -s emulator-5556 emu avd name",
+                vec![name_reply.clone()],
+            ),
         );
         let folders = Arc::new(FakeFolders::default().folder("old_avd", vec![idle_since(90)]));
         let report = cleaner(&runner, &folders)
@@ -659,7 +701,11 @@ async fn unresolvable_running_emulator_skips_all_of_android() {
             "{name_reply:?} -> {platform:?}"
         );
         assert!(runner.deletes().is_empty(), "{name_reply:?}");
-        assert!(report.entry(CleanupPlatform::AndroidEmulator, "old_avd").is_none());
+        assert!(
+            report
+                .entry(CleanupPlatform::AndroidEmulator, "old_avd")
+                .is_none()
+        );
         assert_eq!(folders.reads(), 0);
     }
 }
@@ -667,9 +713,13 @@ async fn unresolvable_running_emulator_skips_all_of_android() {
 #[tokio::test]
 async fn failed_or_partial_android_discovery_deletes_nothing_there() {
     let no_path = "Available Android Virtual Devices:\n    Name: old_avd\n  Device: phone\n";
-    let relative = "Available Android Virtual Devices:\n    Name: old_avd\n    Path: avd/old_avd.avd\n";
+    let relative =
+        "Available Android Virtual Devices:\n    Name: old_avd\n    Path: avd/old_avd.avd\n";
     let cases: Vec<(&str, Result<ToolOutput, String>)> = vec![
-        (AVD_LIST, Err("the Android SDK AVD tool was not found".to_owned())),
+        (
+            AVD_LIST,
+            Err("the Android SDK AVD tool was not found".to_owned()),
+        ),
         (AVD_LIST, refused("JAVA_HOME is not set")),
         (AVD_LIST, ok(no_path)),
         (AVD_LIST, ok(relative)),
@@ -695,7 +745,10 @@ async fn failed_or_partial_android_discovery_deletes_nothing_there() {
         );
         assert!(runner.deletes().is_empty(), "{command} {reply:?}");
         assert_eq!(
-            report.platform(CleanupPlatform::IosSimulator).unwrap().skipped,
+            report
+                .platform(CleanupPlatform::IosSimulator)
+                .unwrap()
+                .skipped,
             None
         );
     }
@@ -706,7 +759,15 @@ async fn avd_that_changed_at_the_final_check_is_skipped() {
     let idle = "List of devices attached\n\n";
     let runner = Arc::new(
         no_simulators(FakeRunner::default())
-            .reply(AVD_LIST, vec![ok(&avd_list(&["lock_later", "boot_later", "newer_files", "steady"]))])
+            .reply(
+                AVD_LIST,
+                vec![ok(&avd_list(&[
+                    "lock_later",
+                    "boot_later",
+                    "newer_files",
+                    "steady",
+                ]))],
+            )
             .reply(
                 ADB_DEVICES,
                 vec![
@@ -717,7 +778,10 @@ async fn avd_that_changed_at_the_final_check_is_skipped() {
                     ok(idle),
                 ],
             )
-            .reply("adb -s emulator-5554 emu avd name", vec![ok("boot_later\nOK\n")])
+            .reply(
+                "adb -s emulator-5554 emu avd name",
+                vec![ok("boot_later\nOK\n")],
+            )
             .reply("avdmanager delete avd -n steady", vec![ok("")]),
     );
     let folders = Arc::new(
@@ -734,7 +798,10 @@ async fn avd_that_changed_at_the_final_check_is_skipped() {
         assert!(
             matches!(
                 avd_reason(&report, name),
-                (CleanupAction::Skipped, CleanupReason::ChangedBeforeDelete { .. })
+                (
+                    CleanupAction::Skipped,
+                    CleanupReason::ChangedBeforeDelete { .. }
+                )
             ),
             "{name}: {report:#?}"
         );
@@ -874,7 +941,10 @@ fn folder_inspection_finds_lock_entries_and_the_newest_file() {
 
     let empty = dir.path().join("empty.avd");
     std::fs::create_dir(&empty).unwrap();
-    assert_eq!(inspect_avd_folder(&empty).unwrap(), AvdFolderSnapshot::default());
+    assert_eq!(
+        inspect_avd_folder(&empty).unwrap(),
+        AvdFolderSnapshot::default()
+    );
     assert!(inspect_avd_folder(&dir.path().join("missing.avd")).is_err());
 }
 
