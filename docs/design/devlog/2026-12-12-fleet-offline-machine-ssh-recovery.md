@@ -37,3 +37,16 @@ The offline row menu opens guidance, with machine name and last-seen time, a use
 - Light/dark fake-host captures checked visually; initial transparent dialog was corrected and recaptured.
 
 NOT RUN: remote SSH or live service restart; this slice provides guidance only. CI and PR creation are owned by the coordinator.
+
+## Review round 1 (2026-12-12)
+
+Independent review (Codex gpt-6.1-terra, high) of `beaea3e4d0a`: APPROVE, no P0/P1. Fixed before the pull request:
+
+- P2: the table passed a new close callback on every fleet update, which re-attached the dialog's focus trap and moved
+  keyboard focus to the first copy button. The dialog now keeps the latest callback in a ref and attaches the trap once.
+  Proof: `FleetMachineSshRecovery.test.tsx` "keeps keyboard focus where the reader put it when the fleet updates" fails
+  before the fix (focus moved) and passes after.
+- P3: the last-seen time showed the raw timestamp; it is now formatted in the reader's locale, as GOAT 1's machine
+  settings did. Proof: the dialog test asserts the localized text and the absence of the raw timestamp.
+- The e2e spec writes its screenshots to `apps/web/e2e/out/` like the other specs, instead of a folder in the
+  user's home.

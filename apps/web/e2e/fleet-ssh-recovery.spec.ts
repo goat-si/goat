@@ -1,7 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 for (const theme of ["light", "dark"] as const) {
   test(`offline SSH recovery in ${theme}`, async ({ page }) => {
@@ -19,14 +16,12 @@ for (const theme of ["light", "dark"] as const) {
     await page.locator('[data-fleet-host-menu-trigger="peer-a"]').click();
     const action = page.locator('[data-fleet-action="ssh-recovery"]');
     await expect(action).toBeVisible();
-    const directory = join(homedir(), ".cache", "goat2", "scratch", "pr077");
-    await mkdir(directory, { recursive: true });
-    await page.screenshot({ path: join(directory, `${theme}-row.png`) });
+    await page.screenshot({ path: `e2e/out/fleet-ssh-recovery-${theme}-row.png`, animations: "disabled" });
     await action.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("goat2-host service status");
     await expect(dialog).toContainText("goat2-host service restart");
-    await page.screenshot({ path: join(directory, `${theme}-dialog.png`) });
+    await page.screenshot({ path: `e2e/out/fleet-ssh-recovery-${theme}-dialog.png`, animations: "disabled" });
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
   });
