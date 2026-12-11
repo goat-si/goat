@@ -66,7 +66,7 @@ impl MemoryStore {
         let is_repeat = reused_id.is_some();
         let memory_id = explicit_id
             .or(reused_id)
-            .unwrap_or_else(|| format!("m-{}", Uuid::new_v4().simple()));
+            .unwrap_or_else(|| crate::io::generated_hex_id("m-"));
 
         // Anti-resurrection check against `forgotten.jsonl`
         let tombstones = read_tombstones(&self.root)?;
@@ -470,7 +470,7 @@ impl MemoryStore {
         purged_devices.insert(self.device_id.clone());
 
         let mut tombstone = ForgetTombstone {
-            tombstone_id: format!("fg-{}", Uuid::new_v4().simple()),
+            tombstone_id: crate::io::generated_hex_id("fg-"),
             memory_id,
             sentence,
             source_id,

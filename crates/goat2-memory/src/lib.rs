@@ -53,7 +53,6 @@ use goat2_contracts::{
     MemoryVersionVector,
 };
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::budget::{BudgetLimits, build_budget_snapshot, check_file_write_budget};
 use crate::chunker::chunk_markdown_doc;
