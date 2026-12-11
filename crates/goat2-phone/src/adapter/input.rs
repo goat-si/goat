@@ -756,10 +756,11 @@ impl Goat2PhoneAdapter {
                 }
                 // Sidecar enforces foreground, lock state, secure screen, curtain, and trajectory
                 // screening atomically per TouchMove; host policy_guard still evaluates every move.
+                let platform = self.resolve_device_platform(device_id).await;
                 if let PolicyDecision::Deny { code, reason } =
                     self.policy_guard.evaluate(&PolicyContext {
                         device_id: device_id.to_owned(),
-                        platform: Platform::PhysicalIos,
+                        platform,
                         foreground_bundle: Some(fg.to_owned()),
                         allow_control: true,
                         method: "phone.live_input".to_owned(),

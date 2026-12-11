@@ -783,3 +783,184 @@ async fn p1_3_r2_live_input_and_paced_swipe_enforce_foreground_binding_and_stric
 
     task.abort();
 }
+
+#[tokio::test]
+async fn android_sidecar_observe_and_fill_secret_propagate_actual_platform_to_policy_and_secret_scope()
+ {
+    struct RecordingPolicy {
+        seen: Arc<Mutex<Vec<(String, Platform)>>>,
+    }
+    impl crate::PolicyGuard for RecordingPolicy {
+        fn profile_name(&self) -> &str {
+            "recording"
+        }
+        fn evaluate(&self, ctx: &PolicyContext) -> PolicyDecision {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((ctx.method.clone(), ctx.platform));
+            PolicyDecision::Allow
+        }
+    }
+    struct ScopeRecordingProvider {
+        seen: Arc<Mutex<Vec<Platform>>>,
+    }
+    #[async_trait::async_trait]
+    impl SecretProvider for ScopeRecordingProvider {
+        fn provider_id(&self) -> &'static str {
+            "scope-recording"
+        }
+        async fn resolve(
+            &self,
+            _handle: &SecretHandle,
+            scope: &SecretAccessScope,
+        ) -> Result<SecretValue, PhoneError> {
+            self.seen.lock().unwrap().push(scope.platform);
+            Ok(SecretValue::new("android-secret-42".to_owned()))
+        }
+        async fn list_aliases(&self) -> Result<Vec<crate::SecretAliasMeta>, PhoneError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("android-plat.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = match method {
+                "list_devices" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [{
+                        "deviceId": "emulator-5554",
+                        "hostId": "local",
+                        "name": "Pixel 9",
+                        "platform": "android_emulator",
+                        "osVersion": "15",
+                        "transport": "adb",
+                        "orientation": "portrait",
+                        "locked": false,
+                        "scaleFactor": 1.0
+                    }]
+                }),
+                "observe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_and_1",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": "emulator-5554",
+                            "platform": "android_emulator",
+                            "foregroundBundle": "com.example.login",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "elements": []
+                        }
+                    }
+                }),
+                "prepare_fill_secret" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "prepared": true,
+                        "prepareToken": "tok_and_1",
+                        "expiresAtMs": 9999999999u64
+                    }
+                }),
+                "commit_fill_secret" | "act" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": { "method": method }
+                    }
+                }),
+                _ => json!({ "id": id, "ok": true, "result": {} }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let policy_seen = Arc::new(Mutex::new(Vec::new()));
+    let scope_seen = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Goat2PhoneAdapter::new(crate::Goat2PhoneConfig {
+        sidecar: crate::SidecarConfig::attach_socket(&sock),
+        policy_guard: Some(Arc::new(RecordingPolicy {
+            seen: Arc::clone(&policy_seen),
+        })),
+        ..crate::Goat2PhoneConfig::default()
+    });
+    let listed = adapter.list_devices().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].platform, Platform::AndroidEmulator);
+
+    let target = CommandTarget::with_epoch("emulator-5554", 3);
+    assert_eq!(
+        adapter
+            .act(
+                target.clone(),
+                PhoneCommand::OpenApp {
+                    bundle_id: "com.example.login".to_owned(),
+                },
+            )
+            .await
+            .verdict,
+        CommandVerdict::Confirmed
+    );
+    assert_eq!(
+        adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    let filled = adapter
+        .act_with_secret_provider(
+            target,
+            fill_cmd(),
+            Arc::new(ScopeRecordingProvider {
+                seen: Arc::clone(&scope_seen),
+            }),
+        )
+        .await;
+    assert_eq!(filled.verdict, CommandVerdict::Confirmed, "{filled:?}");
+
+    let policies = policy_seen.lock().unwrap().clone();
+    assert!(!policies.is_empty());
+    for (method, platform) in &policies {
+        assert_eq!(
+            *platform,
+            Platform::AndroidEmulator,
+            "policy platform for {method} must reflect device platform, not hardcoded PhysicalIos"
+        );
+    }
+    assert_eq!(
+        *scope_seen.lock().unwrap(),
+        vec![Platform::AndroidEmulator],
+        "SecretAccessScope.platform must reflect Android device platform"
+    );
+    server.abort();
+}

@@ -310,3 +310,118 @@ async fn sidecar_release_only_batch_lost_mid_call_is_unknown_and_taints() {
     let after = adapter.act(target(), button("home")).await;
     assert_eq!(after.error_code.as_deref(), Some("tainted_session"));
 }
+
+#[tokio::test]
+async fn sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("wait-stable-curtain.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let detail_mode = Arc::new(Mutex::new("secure"));
+    let mode_t = Arc::clone(&detail_mode);
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .unwrap_or(0)
+                == 0
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let mode = *mode_t.lock().unwrap();
+            let detail = match mode {
+                "secure" => json!({
+                    "method": "phone.waitStable",
+                    "settled": true,
+                    "locked": false,
+                    "secureScreenDetected": true,
+                    "privacyCurtainActive": false
+                }),
+                "locked" => json!({
+                    "method": "phone.waitStable",
+                    "settled": true,
+                    "locked": true,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false
+                }),
+                "flagless" => json!({
+                    "method": "phone.waitStable",
+                    "settled": true
+                }),
+                _ => json!({
+                    "method": "phone.waitStable",
+                    "settled": true,
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false
+                }),
+            };
+            let resp = json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": detail
+                }
+            });
+            let mut out = serde_json::to_vec(&resp).unwrap();
+            out.push(b'\n');
+            let _ = write_half.write_all(&out).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let cmd = || PhoneCommand::WaitStable {
+        stable_ms: 100,
+        timeout_ms: 1_000,
+    };
+
+    let r_secure = adapter.act(target(), cmd()).await;
+    assert_eq!(r_secure.verdict, CommandVerdict::Refused, "{r_secure:?}");
+    assert_eq!(
+        r_secure.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert!(r_secure.nothing_sent);
+
+    *detail_mode.lock().unwrap() = "locked";
+    let r_locked = adapter.act(target(), cmd()).await;
+    assert_eq!(r_locked.verdict, CommandVerdict::Refused, "{r_locked:?}");
+    assert_eq!(
+        r_locked.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+
+    *detail_mode.lock().unwrap() = "flagless";
+    let r_flagless = adapter.act(target(), cmd()).await;
+    assert_eq!(
+        r_flagless.verdict,
+        CommandVerdict::Refused,
+        "flagless waitStable receipt without explicit clear evidence must fail closed: {r_flagless:?}"
+    );
+    assert_eq!(
+        r_flagless.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+
+    *detail_mode.lock().unwrap() = "clear";
+    adapter.privacy_curtain().set_device_curtain(DEVICE, true);
+    let r_curtain = adapter.act(target(), cmd()).await;
+    assert_eq!(
+        r_curtain.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    adapter.privacy_curtain().set_device_curtain(DEVICE, false);
+
+    let r_ok = adapter.act(target(), cmd()).await;
+    assert_eq!(r_ok.verdict, CommandVerdict::Confirmed, "{r_ok:?}");
+    server.abort();
+}

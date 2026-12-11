@@ -281,3 +281,36 @@ fn unverified_wait_outcomes_never_report_an_unknown_effect() {
         ("wait_inconclusive", Effect::NotSent)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn wait_stable_refuses_under_device_curtain() {
+    let (engine, adapter, _driver, epoch) = setup(true).await;
+    adapter.privacy_curtain().set_device_curtain(DEVICE, true);
+    let err = engine
+        .call(
+            ctx(epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitStable,
+            json!({ "stableMs": 100, "timeoutMs": 1000 }),
+        )
+        .await
+        .expect_err("waitStable must refuse under device curtain");
+    assert_eq!(
+        (err.code(), err.effect()),
+        ("privacy_curtain_active", Effect::NotSent)
+    );
+
+    // Locked in-process device also fails closed on waitStable (explicit clear evidence required).
+    let (locked_engine, _locked_adapter, _locked_driver, locked_epoch) = setup(false).await;
+    let locked_err = locked_engine
+        .call(
+            ctx(locked_epoch, Duration::from_secs(10)),
+            PhoneMethod::PhoneWaitStable,
+            json!({ "stableMs": 100, "timeoutMs": 1000 }),
+        )
+        .await
+        .expect_err("waitStable must refuse on locked device");
+    assert_eq!(
+        (locked_err.code(), locked_err.effect()),
+        ("privacy_curtain_active", Effect::NotSent)
+    );
+}

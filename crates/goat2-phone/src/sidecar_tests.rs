@@ -2371,3 +2371,296 @@ async fn launch_rejected_stays_untainted_with_static_reason_and_swipe_uses_conta
 
     server.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_withholds_screenshot_on_password_signals_without_secure_elements() {
+    use base64::Engine as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("obs-tierb.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let resp = json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_pw_sig",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "deviceId": "ios-obs-01",
+                        "snapshotId": "snap_pw_sig",
+                        "platform": "physical_ios",
+                        "orientation": "portrait",
+                        "foregroundBundle": "com.example.login",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "hasPasswordField": true,
+                        "maskedRegions": [{ "x": 10.0, "y": 20.0, "width": 100.0, "height": 30.0 }],
+                        "elements": [],
+                        "screenshotBase64": base64::engine::general_purpose::STANDARD.encode(FAKE_PNG)
+                    }
+                }
+            });
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let cap = adapter
+        .physical_ios_driver()
+        .observe_capture("ios-obs-01", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        cap.screenshot_png, None,
+        "direct observe_capture without host pixel redaction must withhold PNG when hasPasswordField/maskedRegions are present"
+    );
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unlocked_home_button_escapes_secure_screen_with_foreground_binding_and_keeps_other_paths_closed()
+ {
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("home-escape.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+
+    #[derive(Clone)]
+    struct MockState {
+        locked: Option<bool>,
+        secure: bool,
+        bundle: Option<String>,
+        fg_binding_cap: bool,
+    }
+    let state = Arc::new(StdMutex::new(MockState {
+        locked: Some(false),
+        secure: true,
+        bundle: Some("com.example.secure".to_owned()),
+        fg_binding_cap: true,
+    }));
+    let seen_acts: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let (state_t, acts_t) = (Arc::clone(&state), Arc::clone(&seen_acts));
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let st = state_t.lock().unwrap().clone();
+            let resp = match method {
+                "status" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "capabilities": { "foregroundBinding": st.fg_binding_cap }
+                    }
+                }),
+                "observe" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_sec_1",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "method": "phone.observe",
+                            "deviceId": "android-sec-01",
+                            "platform": "physical_android",
+                            "foregroundBundle": st.bundle,
+                            "locked": st.locked,
+                            "secureScreenDetected": st.secure,
+                            "privacyCurtainActive": st.secure,
+                            "elements": []
+                        }
+                    }
+                }),
+                "act" | "batch" => {
+                    acts_t
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), req["params"].clone()));
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": null,
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": { "method": method }
+                        }
+                    })
+                }
+                _ => json!({ "id": id, "ok": true, "result": {} }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let target = CommandTarget::with_epoch("android-sec-01", 5);
+    let home_cmd = || PhoneCommand::Button {
+        button: "home".to_owned(),
+    };
+
+    // 1) Unlocked FLAG_SECURE screen + foregroundBinding capability + non-denied foreground:
+    //    single-action Button("home") succeeds and binds expectedForegroundBundle atomically.
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let ok = adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(ok.verdict, CommandVerdict::Confirmed, "{ok:?}");
+    let acts = seen_acts.lock().unwrap().clone();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!(acts[0].0, "act");
+    assert_eq!(
+        acts[0].1["expectedForegroundBundle"],
+        json!("com.example.secure")
+    );
+    seen_acts.lock().unwrap().clear();
+
+    // 2) Button("back"), PressKey, and Button("home") inside any batch MUST stay refused.
+    for cmd in [
+        PhoneCommand::Button {
+            button: "back".to_owned(),
+        },
+        PhoneCommand::PressKey {
+            key: "enter".to_owned(),
+        },
+    ] {
+        let r = adapter.act(target.clone(), cmd).await;
+        assert_eq!(r.verdict, CommandVerdict::Refused, "{r:?}");
+        assert_eq!(r.error_code.as_deref(), Some("secure_screen_detected"));
+        assert!(r.nothing_sent);
+    }
+    let batch_plain = adapter
+        .act_batch(
+            target.clone(),
+            crate::BatchActionRequest::new(vec![home_cmd()]),
+        )
+        .await;
+    assert_eq!(batch_plain.final_verdict, CommandVerdict::Refused);
+    assert_eq!(
+        batch_plain.receipts[0].error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+    let batch_with_wait = adapter
+        .act_batch(
+            target.clone(),
+            crate::BatchActionRequest::new(vec![
+                home_cmd(),
+                PhoneCommand::WaitFor {
+                    text: "x".to_owned(),
+                    timeout_ms: 200,
+                },
+            ]),
+        )
+        .await;
+    assert_eq!(batch_with_wait.final_verdict, CommandVerdict::Refused);
+    assert_eq!(
+        batch_with_wait.receipts[0].error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+
+    // 3) Locked or unknown lock MUST stay refused for Button("home").
+    state.lock().unwrap().locked = Some(true);
+    let r_locked = adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(r_locked.error_code.as_deref(), Some("device_locked"));
+
+    state.lock().unwrap().locked = None;
+    let r_unknown_lock = adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(
+        r_unknown_lock.error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+
+    // 4) Hard-denied bundle MUST stay refused even when unlocked.
+    {
+        let mut s = state.lock().unwrap();
+        s.locked = Some(false);
+        s.bundle = Some("com.1password.1password".to_owned());
+    }
+    let r_denied = adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(r_denied.error_code.as_deref(), Some("hard_denied_app"));
+
+    // 5) Missing/blank foreground MUST stay refused even under a permissive custom PolicyGuard.
+    {
+        let mut s = state.lock().unwrap();
+        s.locked = Some(false);
+        s.bundle = None;
+    }
+    let neutral_adapter = Goat2PhoneAdapter::new(crate::Goat2PhoneConfig {
+        sidecar: crate::SidecarConfig::attach_socket(&sock),
+        policy_guard: Some(Arc::new(crate::guards::NeutralPolicyGuard)),
+        ..crate::Goat2PhoneConfig::default()
+    });
+    let r_no_fg = neutral_adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(r_no_fg.verdict, CommandVerdict::Refused, "{r_no_fg:?}");
+    assert_eq!(
+        r_no_fg.error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+
+    // 6) Sidecar without foregroundBinding capability MUST stay refused.
+    {
+        let mut s = state.lock().unwrap();
+        s.locked = Some(false);
+        s.bundle = Some("com.example.secure".to_owned());
+        s.fg_binding_cap = false;
+    }
+    let no_cap_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let r_no_cap = no_cap_adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(r_no_cap.verdict, CommandVerdict::Refused, "{r_no_cap:?}");
+    assert_eq!(
+        r_no_cap.error_code.as_deref(),
+        Some("secure_screen_detected")
+    );
+
+    // 7) Explicit host privacy curtain MUST stay refused.
+    state.lock().unwrap().fg_binding_cap = true;
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("android-sec-01", true);
+    let r_curtain = adapter.act(target.clone(), home_cmd()).await;
+    assert_eq!(
+        r_curtain.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("android-sec-01", false);
+
+    assert!(
+        seen_acts.lock().unwrap().is_empty(),
+        "none of the refused cases may dispatch act/batch: {:?}",
+        *seen_acts.lock().unwrap()
+    );
+    server.abort();
+}

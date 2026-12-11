@@ -34,6 +34,9 @@ impl Goat2PhoneAdapter {
         mut guard: CachedObservationGuard,
         capture_started_gen: u64,
     ) {
+        if let Some(platform) = guard.platform {
+            self.note_device_platform(device_id, platform);
+        }
         guard.generation = capture_started_gen;
         if let Some(snap) = guard.snapshot_id.clone() {
             let mut gens = self
@@ -507,10 +510,11 @@ impl Goat2PhoneAdapter {
             let guard = parse_cached_observation(&receipt);
             let fg_bundle = guard.foreground_bundle.clone();
             self.record_observed_snapshot(&device_id, guard, capture_started_gen);
+            let platform = self.resolve_device_platform(&device_id).await;
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
                     device_id: device_id.clone(),
-                    platform: Platform::PhysicalIos,
+                    platform,
                     foreground_bundle: fg_bundle,
                     allow_control: false,
                     method: "phone.observe".to_owned(),
@@ -655,6 +659,9 @@ impl Goat2PhoneAdapter {
             if probe.secure_screen_detected || !probe.secure_boxes.is_empty() {
                 existing.secure_boxes = probe.secure_boxes;
             }
+            if probe.platform.is_some() {
+                existing.platform = probe.platform;
+            }
             if probe.orientation.is_some() {
                 existing.orientation = probe.orientation;
             }
@@ -685,6 +692,24 @@ impl Goat2PhoneAdapter {
         open_app_bundle: Option<&str>,
         require_fresh_secure_boxes: bool,
     ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
+        self.verify_sidecar_mutation_foreground_inner(
+            target,
+            method,
+            open_app_bundle,
+            require_fresh_secure_boxes,
+            false,
+        )
+        .await
+    }
+
+    pub(super) async fn verify_sidecar_mutation_foreground_inner(
+        &self,
+        target: &CommandTarget,
+        method: &str,
+        open_app_bundle: Option<&str>,
+        require_fresh_secure_boxes: bool,
+        allow_unlocked_home_escape: bool,
+    ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
         let device_id = &target.device_id;
         let refused = |code: &str, reason: &str| CommandReceipt {
             verdict: CommandVerdict::Refused,
@@ -695,10 +720,11 @@ impl Goat2PhoneAdapter {
             detail: json!({ "method": method, "reason": reason }),
         };
         if let Some(bundle) = open_app_bundle {
+            let platform = self.resolve_device_platform(device_id).await;
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
                     device_id: device_id.clone(),
-                    platform: Platform::PhysicalIos,
+                    platform,
                     foreground_bundle: Some(bundle.to_owned()),
                     allow_control: true,
                     method: method.to_owned(),
@@ -744,18 +770,22 @@ impl Goat2PhoneAdapter {
                     ));
                 }
                 if obs.secure_screen_detected {
-                    return Err(refused(
-                        "secure_screen_detected",
-                        "secure screen detected before mutating action",
-                    ));
-                }
-                if obs.locked == Some(false)
+                    if !allow_unlocked_home_escape {
+                        return Err(refused(
+                            "secure_screen_detected",
+                            "secure screen detected before mutating action",
+                        ));
+                    }
+                    // Fall through to the live background probe so unlocked Home escape never
+                    // relies on stale cached lock or foreground state.
+                } else if obs.locked == Some(false)
                     && let Some(fg) = obs.foreground_bundle
                 {
+                    let platform = self.resolve_device_platform(device_id).await;
                     if let PolicyDecision::Deny { code, reason } =
                         self.policy_guard.evaluate(&PolicyContext {
                             device_id: device_id.clone(),
-                            platform: Platform::PhysicalIos,
+                            platform,
                             foreground_bundle: Some(fg.clone()),
                             allow_control: true,
                             method: method.to_owned(),
@@ -807,6 +837,9 @@ impl Goat2PhoneAdapter {
             ));
         }
         let fresh_guard = parse_cached_observation(&fresh_obs);
+        if let Some(platform) = fresh_guard.platform {
+            self.note_device_platform(device_id, platform);
+        }
         let fresh_fg = fresh_guard.foreground_bundle.clone();
         let fresh_locked = fresh_guard.locked;
         let fresh_secure = fresh_guard.secure_screen_detected;
@@ -829,15 +862,32 @@ impl Goat2PhoneAdapter {
                 "device locked before mutating action",
             ));
         }
+        let has_nonempty_fg = fresh_fg
+            .as_deref()
+            .is_some_and(|bundle| !bundle.trim().is_empty());
+        let mut unlocked_home_escape = false;
         if fresh_secure {
-            return Err(refused(
-                "secure_screen_detected",
-                "secure screen detected before mutating action",
-            ));
+            // Permit single-action Button("home") escape from an unlocked FLAG_SECURE screen
+            // ONLY when the device is explicitly unlocked, the live foreground bundle is known
+            // (non-empty) so PolicyGuard & atomic binding still apply, and the exact answering
+            // sidecar peer explicitly enforces atomic on-device foregroundBinding.
+            let can_escape = allow_unlocked_home_escape
+                && fresh_locked == Some(false)
+                && has_nonempty_fg
+                && caps.foreground_binding
+                && expected_peer == Some(probe_peer);
+            if !can_escape {
+                return Err(refused(
+                    "secure_screen_detected",
+                    "secure screen detected before mutating action",
+                ));
+            }
+            unlocked_home_escape = true;
         }
+        let platform = self.resolve_device_platform(device_id).await;
         if let PolicyDecision::Deny { code, reason } = self.policy_guard.evaluate(&PolicyContext {
             device_id: device_id.clone(),
-            platform: Platform::PhysicalIos,
+            platform,
             foreground_bundle: fresh_fg.clone(),
             allow_control: true,
             method: method.to_owned(),
@@ -846,7 +896,7 @@ impl Goat2PhoneAdapter {
         }) {
             return Err(refused(&code, &reason));
         }
-        if fg_changed {
+        if !unlocked_home_escape && fg_changed {
             return Err(refused(
                 "foreground_changed",
                 "foreground app changed since last observation; re-observe before acting",

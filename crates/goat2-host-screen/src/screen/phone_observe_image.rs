@@ -112,9 +112,18 @@ pub(super) fn attach_observe_image(
         let (bytes, mime_type, tier_b_applied) = if masked_regions.is_empty() {
             (raw_bytes, raw_mime_type, false)
         } else {
-            let Some(redacted_png) =
-                redact_phone_image_regions(&raw_bytes, &reply.value, &masked_regions)
-            else {
+            let secure_bounds: Vec<BoundingBox> = secure_elements
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|el| el.bounds)
+                .collect();
+            let Some(redacted_png) = redact_phone_image_regions(
+                &raw_bytes,
+                &reply.value,
+                &masked_regions,
+                &secure_bounds,
+            ) else {
                 if let Some(obj) = reply.value.as_object_mut() {
                     obj.remove("imageRef");
                     obj.remove("imageReencoded");
@@ -300,6 +309,8 @@ fn valid_box(b: &BoundingBox) -> bool {
         && b.height > 0.0
 }
 
+const TIER_B_COVER_TOLERANCE_PT: f64 = 1.0;
+
 /// Validates Tier-B partial password masking metadata (`hasPasswordField: true` + non-empty valid
 /// `maskedRegions` covering every `is_secure` element's bounds). Returns `None` (fail closed) on
 /// any missing, malformed, or uncovered secure field.
@@ -322,7 +333,6 @@ fn validate_tier_b_masked_regions(
         }
         regions.push(rect);
     }
-    const TOLERANCE_PT: f64 = 1.0;
     for el in secure_elements {
         if !valid_box(&el.bounds) {
             return None;
@@ -330,10 +340,10 @@ fn validate_tier_b_masked_regions(
         let el_right = el.bounds.x + el.bounds.width;
         let el_bottom = el.bounds.y + el.bounds.height;
         let covered = regions.iter().any(|r| {
-            r.x <= el.bounds.x + TOLERANCE_PT
-                && r.y <= el.bounds.y + TOLERANCE_PT
-                && (r.x + r.width) >= el_right - TOLERANCE_PT
-                && (r.y + r.height) >= el_bottom - TOLERANCE_PT
+            r.x <= el.bounds.x + TIER_B_COVER_TOLERANCE_PT
+                && r.y <= el.bounds.y + TIER_B_COVER_TOLERANCE_PT
+                && (r.x + r.width) >= el_right - TIER_B_COVER_TOLERANCE_PT
+                && (r.y + r.height) >= el_bottom - TIER_B_COVER_TOLERANCE_PT
         });
         if !covered {
             return None;
@@ -342,49 +352,139 @@ fn validate_tier_b_masked_regions(
     Some(regions)
 }
 
-fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> Option<(f64, f64)> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ViewportScale {
+    Explicit(f64, f64),
+    Absent,
+    Invalid,
+}
+
+fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScale {
     let pair = |w: Option<f64>, h: Option<f64>| -> Option<(f64, f64)> {
         let (w, h) = (w?, h?);
         (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
             .then(|| (f64::from(img_w) / w, f64::from(img_h) / h))
     };
-    if let Some(scale) = pair(
-        value.get("viewportWidth").and_then(Value::as_f64),
-        value.get("viewportHeight").and_then(Value::as_f64),
-    ) {
-        return Some(scale);
-    }
-    if let Some(scale) = pair(
-        value.get("screenWidth").and_then(Value::as_f64),
-        value.get("screenHeight").and_then(Value::as_f64),
-    ) {
-        return Some(scale);
-    }
-    for key in ["viewport", "screenSize"] {
-        if let Some(obj) = value.get(key).and_then(Value::as_object)
-            && let Some(scale) = pair(
-                obj.get("width").and_then(Value::as_f64),
-                obj.get("height").and_then(Value::as_f64),
-            )
-        {
-            return Some(scale);
+    let mut saw_metadata = false;
+    let mut candidates: Vec<(f64, f64)> = Vec::new();
+    for (wk, hk) in [
+        ("viewportWidth", "viewportHeight"),
+        ("viewport_width", "viewport_height"),
+        ("screenWidth", "screenHeight"),
+        ("screen_width", "screen_height"),
+    ] {
+        let wv = value.get(wk).filter(|v| !v.is_null());
+        let hv = value.get(hk).filter(|v| !v.is_null());
+        if wv.is_some() || hv.is_some() {
+            saw_metadata = true;
+            let Some(scale) = pair(wv.and_then(Value::as_f64), hv.and_then(Value::as_f64)) else {
+                return ViewportScale::Invalid;
+            };
+            candidates.push(scale);
         }
     }
-    if let Some(sf) = value.get("scaleFactor").and_then(Value::as_f64)
-        && sf.is_finite()
-        && sf > 0.0
-    {
-        return Some((sf, sf));
+    for key in ["viewport", "screenSize", "screen_size", "geometry"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let Some(obj) = raw.as_object() else {
+                return ViewportScale::Invalid;
+            };
+            let mut found_in_obj = false;
+            for (wk, hk) in [
+                ("pointWidth", "pointHeight"),
+                ("point_width", "point_height"),
+                ("width", "height"),
+            ] {
+                let wv = obj.get(wk).filter(|v| !v.is_null());
+                let hv = obj.get(hk).filter(|v| !v.is_null());
+                if wv.is_some() || hv.is_some() {
+                    found_in_obj = true;
+                    let Some(scale) = pair(wv.and_then(Value::as_f64), hv.and_then(Value::as_f64))
+                    else {
+                        return ViewportScale::Invalid;
+                    };
+                    candidates.push(scale);
+                }
+            }
+            if !found_in_obj {
+                return ViewportScale::Invalid;
+            }
+        }
     }
-    None
+    for key in ["scaleFactor", "scale_factor"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let Some(sf) = raw.as_f64().filter(|sf| sf.is_finite() && *sf > 0.0) else {
+                return ViewportScale::Invalid;
+            };
+            candidates.push((sf, sf));
+        }
+    }
+    let mut declared_pixels: Option<bool> = None;
+    for key in ["coordinateSpace", "coordinate_space"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let is_pixels = match raw.as_str() {
+                Some(s) if s.eq_ignore_ascii_case("pixels") => true,
+                Some(s) if s.eq_ignore_ascii_case("points") => false,
+                _ => return ViewportScale::Invalid,
+            };
+            if declared_pixels.is_some_and(|prev| prev != is_pixels) {
+                return ViewportScale::Invalid;
+            }
+            declared_pixels = Some(is_pixels);
+        }
+    }
+    for key in ["boundsInPixels", "bounds_in_pixels"] {
+        if let Some(raw) = value.get(key).filter(|v| !v.is_null()) {
+            saw_metadata = true;
+            let Some(is_pixels) = raw.as_bool() else {
+                return ViewportScale::Invalid;
+            };
+            if declared_pixels.is_some_and(|prev| prev != is_pixels) {
+                return ViewportScale::Invalid;
+            }
+            declared_pixels = Some(is_pixels);
+        }
+    }
+    if declared_pixels == Some(true) {
+        candidates.push((1.0, 1.0));
+    }
+    if !saw_metadata {
+        return ViewportScale::Absent;
+    }
+    let Some(&(first_x, first_y)) = candidates.first() else {
+        return ViewportScale::Invalid;
+    };
+    // Fail closed when any two viewport/scale metadata fields disagree by more than 1 pixel
+    // across the image dimensions (even a few percent drift can shift coordinates by tens of
+    // pixels on high-resolution screens, exceeding blackout padding).
+    const MAX_PIXEL_DISAGREEMENT: f64 = 1.0;
+    let min_x = candidates.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let max_x = candidates.iter().map(|c| c.0).fold(0.0_f64, f64::max);
+    let min_y = candidates.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let max_y = candidates.iter().map(|c| c.1).fold(0.0_f64, f64::max);
+    let px_drift_x = (max_x - min_x) * (f64::from(img_w) / min_x);
+    let px_drift_y = (max_y - min_y) * (f64::from(img_h) / min_y);
+    if !px_drift_x.is_finite()
+        || !px_drift_y.is_finite()
+        || px_drift_x > MAX_PIXEL_DISAGREEMENT
+        || px_drift_y > MAX_PIXEL_DISAGREEMENT
+    {
+        return ViewportScale::Invalid;
+    }
+    ViewportScale::Explicit(first_x, first_y)
 }
 
-/// Defense-in-depth host-side blackout of every `maskedRegions` rectangle on a Tier-B phone
-/// screenshot. Fails closed (`None`) if viewport scale is missing or image decode/encode fails.
+/// Defense-in-depth host-side blackout of every `maskedRegions` rectangle and every `is_secure`
+/// element box on a Tier-B phone screenshot. Fails closed (`None`) whenever explicit viewport/scale
+/// or pixel coordinate-space metadata is missing, invalid, or contradictory, when any region lies
+/// outside the image geometry, or when image decode/encode fails.
 fn redact_phone_image_regions(
     bytes: &[u8],
     value: &Value,
     regions: &[BoundingBox],
+    secure_bounds: &[BoundingBox],
 ) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -397,16 +497,38 @@ fn redact_phone_image_regions(
     if img_w == 0 || img_h == 0 {
         return None;
     }
-    let (scale_x, scale_y) = extract_viewport_scale(value, img_w, img_h)?;
-    const PAD_PX: i64 = 4;
+    let (scale_x, scale_y) = match extract_viewport_scale(value, img_w, img_h) {
+        ViewportScale::Explicit(sx, sy) => (sx, sy),
+        ViewportScale::Absent | ViewportScale::Invalid => return None,
+    };
+    const BASE_PAD_PX: i64 = 4;
+    let pad_x = BASE_PAD_PX.max((TIER_B_COVER_TOLERANCE_PT * scale_x).ceil() as i64 + 2);
+    let pad_y = BASE_PAD_PX.max((TIER_B_COVER_TOLERANCE_PT * scale_y).ceil() as i64 + 2);
     let max_x = i64::from(img_w);
     let max_y = i64::from(img_h);
+    let edge_slack_x = (TIER_B_COVER_TOLERANCE_PT * scale_x).ceil() + 1.0;
+    let edge_slack_y = (TIER_B_COVER_TOLERANCE_PT * scale_y).ceil() + 1.0;
     let black = image::Rgba([0, 0, 0, 255]);
-    for rect in regions {
-        let x0 = ((rect.x * scale_x).floor() as i64 - PAD_PX).clamp(0, max_x) as u32;
-        let y0 = ((rect.y * scale_y).floor() as i64 - PAD_PX).clamp(0, max_y) as u32;
-        let x1 = (((rect.x + rect.width) * scale_x).ceil() as i64 + PAD_PX).clamp(0, max_x) as u32;
-        let y1 = (((rect.y + rect.height) * scale_y).ceil() as i64 + PAD_PX).clamp(0, max_y) as u32;
+    for rect in regions.iter().chain(secure_bounds.iter()) {
+        let raw_x0 = rect.x * scale_x;
+        let raw_y0 = rect.y * scale_y;
+        let raw_x1 = (rect.x + rect.width) * scale_x;
+        let raw_y1 = (rect.y + rect.height) * scale_y;
+        if !raw_x0.is_finite()
+            || !raw_y0.is_finite()
+            || !raw_x1.is_finite()
+            || !raw_y1.is_finite()
+            || raw_x0 < -edge_slack_x
+            || raw_y0 < -edge_slack_y
+            || raw_x1 > f64::from(img_w) + edge_slack_x
+            || raw_y1 > f64::from(img_h) + edge_slack_y
+        {
+            return None;
+        }
+        let x0 = (raw_x0.floor() as i64 - pad_x).clamp(0, max_x) as u32;
+        let y0 = (raw_y0.floor() as i64 - pad_y).clamp(0, max_y) as u32;
+        let x1 = (raw_x1.ceil() as i64 + pad_x).clamp(0, max_x) as u32;
+        let y1 = (raw_y1.ceil() as i64 + pad_y).clamp(0, max_y) as u32;
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
@@ -593,5 +715,183 @@ mod tier_b_tests {
         attach_observe_image(&mut malformed_els, true, clear, clear, 512 * 1024).unwrap();
         assert_eq!(malformed_els.value["imageIncluded"], json!(false));
         assert!(malformed_els.image.is_none());
+    }
+
+    fn make_android_premasked_png_base64(
+        width: u32,
+        height: u32,
+        gray_rect: (u32, u32, u32, u32),
+    ) -> String {
+        let mut img = image::RgbaImage::new(width, height);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            if x >= gray_rect.0 && x < gray_rect.2 && y >= gray_rect.1 && y < gray_rect.3 {
+                *pixel = image::Rgba([0x80, 0x80, 0x80, 255]);
+            } else {
+                *pixel = image::Rgba([255, 0, 0, 255]);
+            }
+        }
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    #[test]
+    fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_preserves_valid_masks()
+     {
+        let clear = CurtainSnapshot {
+            active: false,
+            epoch: 3,
+        };
+        let b64_premasked = make_android_premasked_png_base64(200, 400, (10, 50, 90, 70));
+
+        // 1) Android payload with explicit pixel coordinate contract (`viewport_width`/
+        //    `viewport_height`, `geometry`, or `coordinateSpace: "pixels"`): preserved and
+        //    overpainted black.
+        for extra in [
+            json!({ "viewport_width": 200.0, "viewport_height": 400.0 }),
+            json!({ "geometry": { "pointWidth": 200.0, "pointHeight": 400.0 } }),
+            json!({ "coordinateSpace": "pixels" }),
+            json!({ "boundsInPixels": true }),
+        ] {
+            let mut android_ok = base_reply(&b64_premasked);
+            let obj = android_ok.value.as_object_mut().unwrap();
+            obj.remove("viewportWidth");
+            obj.remove("viewportHeight");
+            obj.insert("platform".into(), json!("physical_android"));
+            for (k, v) in extra.as_object().unwrap() {
+                obj.insert(k.clone(), v.clone());
+            }
+            attach_observe_image(&mut android_ok, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(android_ok.value["imageIncluded"], json!(true), "{extra}");
+            assert_eq!(android_ok.value["tierBRedacted"], json!(true), "{extra}");
+            let img = android_ok
+                .image
+                .expect("Android pre-masked Tier-B PNG kept");
+            let dec = image::load_from_memory(&img.bytes).unwrap().into_rgba8();
+            assert_eq!(*dec.get_pixel(50, 60), image::Rgba([0, 0, 0, 255]));
+            assert_eq!(*dec.get_pixel(50, 20), image::Rgba([255, 0, 0, 255]));
+        }
+
+        // 2) Missing viewport/scale/coordinate-space contract MUST fail closed even on Android
+        //    with #808080 pixels and full-extent elements (never guess coordinate scale).
+        for plat in [
+            Some("physical_android"),
+            Some("android_emulator"),
+            Some("physical_ios"),
+            Some("ios_simulator"),
+            None,
+        ] {
+            let mut no_vp = base_reply(&b64_premasked);
+            let obj = no_vp.value.as_object_mut().unwrap();
+            obj.remove("viewportWidth");
+            obj.remove("viewportHeight");
+            if let Some(p) = plat {
+                obj.insert("platform".into(), json!(p));
+            }
+            obj["elements"].as_array_mut().unwrap().push(json!({
+                "elementRef": { "snapshotId": "snap_1", "refId": "@e3" },
+                "role": "button",
+                "label": "Submit",
+                "value": null,
+                "bounds": { "x": 0.0, "y": 350.0, "width": 200.0, "height": 50.0 },
+                "enabled": true,
+                "isSecure": false
+            }));
+            attach_observe_image(&mut no_vp, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(
+                no_vp.value["imageIncluded"],
+                json!(false),
+                "platform {plat:?} without explicit viewport/scale contract must fail closed"
+            );
+            assert!(no_vp.image.is_none());
+        }
+
+        // 3) Contradictory or invalid viewport metadata MUST fail closed.
+        let b64_unmasked = make_red_png_base64(200, 400);
+        let mut android_contradictory = base_reply(&b64_premasked);
+        let obj = android_contradictory.value.as_object_mut().unwrap();
+        obj.insert("platform".into(), json!("physical_android"));
+        obj.insert("scaleFactor".into(), json!(3.0)); // contradicts 200/100 = 2.0
+        attach_observe_image(&mut android_contradictory, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(android_contradictory.value["imageIncluded"], json!(false));
+        assert!(android_contradictory.image.is_none());
+
+        let mut bad_coord_space = base_reply(&b64_premasked);
+        let obj = bad_coord_space.value.as_object_mut().unwrap();
+        obj.remove("viewportWidth");
+        obj.remove("viewportHeight");
+        obj.insert("coordinateSpace".into(), json!("unknown"));
+        attach_observe_image(&mut bad_coord_space, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(bad_coord_space.value["imageIncluded"], json!(false));
+        assert!(bad_coord_space.image.is_none());
+
+        // 4) High-scale (6x) 1pt-tolerance edge case: isSecure element extends 0.9pt beyond
+        //    maskedRegion; scale-aware enclosure + direct secure element blackout must cover every
+        //    pixel of the secure element (never leave an unredacted red edge).
+        let b64_hiscale = make_red_png_base64(600, 1200);
+        let mut hiscale = base_reply(&b64_hiscale);
+        hiscale.value["maskedRegions"] =
+            json!([{ "x": 10.9, "y": 50.9, "width": 78.2, "height": 18.2 }]);
+        attach_observe_image(&mut hiscale, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(hiscale.value["imageIncluded"], json!(true));
+        let hi_img = hiscale.image.expect("high-scale redacted PNG");
+        let hi_dec = image::load_from_memory(&hi_img.bytes).unwrap().into_rgba8();
+        // Element starts at x=10.0pt -> px 60, y=50.0pt -> px 300; must be solid black.
+        assert_eq!(*hi_dec.get_pixel(60, 300), image::Rgba([0, 0, 0, 255]));
+        assert_eq!(*hi_dec.get_pixel(539, 419), image::Rgba([0, 0, 0, 255]));
+
+        // 5) Out-of-bounds maskedRegion or contradictory viewportWidth vs scaleFactor fails closed.
+        let mut oob = base_reply(&b64_unmasked);
+        oob.value["maskedRegions"] = json!([{ "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 }, { "x": 500.0, "y": 50.0, "width": 20.0, "height": 20.0 }]);
+        attach_observe_image(&mut oob, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(oob.value["imageIncluded"], json!(false));
+        assert!(oob.image.is_none());
+
+        let mut mismatch = base_reply(&b64_unmasked);
+        mismatch.value["scaleFactor"] = json!(3.0); // contradicts 200/100 = 2.0
+        attach_observe_image(&mut mismatch, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(mismatch.value["imageIncluded"], json!(false));
+        assert!(mismatch.image.is_none());
+
+        // 6) Even a small (4%) scale disagreement on a 1000x1000 image shifts coordinates by
+        //    ~40px (> 1px budget) and MUST fail closed.
+        let b64_1000 = make_red_png_base64(1000, 1000);
+        let mut subtle_drift = base_reply(&b64_1000);
+        subtle_drift.value["viewportWidth"] = json!(1000.0);
+        subtle_drift.value["viewportHeight"] = json!(1000.0);
+        subtle_drift.value["scaleFactor"] = json!(0.96);
+        subtle_drift.value["maskedRegions"] =
+            json!([{ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 }]);
+        subtle_drift.value["elements"][1]["bounds"] =
+            json!({ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 });
+        attach_observe_image(&mut subtle_drift, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(subtle_drift.value["imageIncluded"], json!(false));
+        assert!(subtle_drift.image.is_none());
+
+        // 7) Contradictory coordinateSpace / boundsInPixels / camelCase vs snake_case aliases or
+        //    conflicting nested geometry dimension aliases MUST fail closed.
+        for bad_meta in [
+            json!({ "coordinateSpace": "points", "boundsInPixels": true }),
+            json!({ "coordinateSpace": "pixels", "coordinate_space": "points" }),
+            json!({ "boundsInPixels": true, "bounds_in_pixels": false }),
+            json!({ "geometry": { "pointWidth": 100.0, "pointHeight": 200.0, "width": 200.0, "height": 400.0 } }),
+        ] {
+            let mut conflict = base_reply(&b64_premasked);
+            let obj = conflict.value.as_object_mut().unwrap();
+            obj.remove("viewportWidth");
+            obj.remove("viewportHeight");
+            for (k, v) in bad_meta.as_object().unwrap() {
+                obj.insert(k.clone(), v.clone());
+            }
+            attach_observe_image(&mut conflict, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(
+                conflict.value["imageIncluded"],
+                json!(false),
+                "contradictory metadata must fail closed: {bad_meta}"
+            );
+            assert!(conflict.image.is_none());
+        }
     }
 }

@@ -104,7 +104,7 @@ impl Goat2PhoneEngine {
         binding: &PhoneBinding,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
-        self.check_explicit_privacy_curtain(&binding.device_id)?;
+        self.check_privacy_curtain(&binding.device_id)?;
         let stable_ms = parse_ms(
             args,
             "stableMs",
@@ -128,6 +128,10 @@ impl Goat2PhoneEngine {
         if stable_ms > timeout_ms {
             return Err(refusal("deadline_exceeded"));
         }
+        let curtain_before = self.adapter.privacy_curtain().snapshot(&binding.device_id);
+        if curtain_before.active {
+            return Err(refusal("privacy_curtain_active"));
+        }
         let receipt = tokio::time::timeout_at(
             hard_stop,
             self.adapter.act(
@@ -140,6 +144,14 @@ impl Goat2PhoneEngine {
         )
         .await
         .map_err(|_| refusal("wait_timeout"))?;
+        let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
+        if curtain_after.active
+            || curtain_after != curtain_before
+            || (receipt.verdict == CommandVerdict::Confirmed
+                && goat2_phone::wait_stable_receipt_is_curtained(&receipt.detail))
+        {
+            return Err(refusal("privacy_curtain_active"));
+        }
         map_wait_receipt(receipt)
     }
 }

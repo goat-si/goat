@@ -70,6 +70,9 @@ where
     let mut polls: u64 = 0;
     // Whether the last poll left the screen state unknown (no complete observation).
     let mut inconclusive: bool;
+    // Whether the wait saw an unresolved retryable transient curtain that has not yet cleared
+    // onto an explicitly security-clear observation.
+    let mut saw_unresolved_transient_curtain = false;
     loop {
         let before = curtain();
         if before.active {
@@ -87,46 +90,56 @@ where
         polls += 1;
         match receipt.verdict {
             CommandVerdict::Confirmed => {
-                if receipt
-                    .detail
-                    .get("privacyCurtainActive")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    return curtain_refusal(method);
-                }
-                let complete = observation_complete(&receipt.detail);
-                let hit = find_text(&receipt.detail, &wanted);
-                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                match (mode, hit) {
-                    (WaitMode::Appear, Some(ref_id)) => {
-                        let mut detail = json!({
-                            "method": method,
-                            "matched": true,
-                            "elapsedMs": elapsed_ms,
-                            "polls": polls,
-                        });
-                        if let Some(ref_id) = ref_id {
-                            detail["refId"] = json!(ref_id);
-                        }
-                        if let Some(snapshot) = &receipt.snapshot_id {
-                            detail["snapshotId"] = json!(snapshot.as_str());
-                        }
-                        return confirmed(receipt.snapshot_id, detail);
+                match classify_wait_security(&receipt.detail) {
+                    WaitSecurityState::HardCurtain => {
+                        return curtain_refusal(method);
                     }
-                    (WaitMode::Gone, None) if complete => {
-                        let mut detail = json!({
-                            "method": method,
-                            "gone": true,
-                            "elapsedMs": elapsed_ms,
-                            "polls": polls,
-                        });
-                        if let Some(snapshot) = &receipt.snapshot_id {
-                            detail["snapshotId"] = json!(snapshot.as_str());
-                        }
-                        return confirmed(receipt.snapshot_id, detail);
+                    WaitSecurityState::RetryableTransientCurtain => {
+                        saw_unresolved_transient_curtain = true;
+                        inconclusive = true;
                     }
-                    _ => inconclusive = !complete,
+                    WaitSecurityState::NotClear => {
+                        // Missing/null flags or locked without curtain: never search or clear a
+                        // prior unresolved transient curtain.
+                        inconclusive = true;
+                    }
+                    WaitSecurityState::Clear => {
+                        saw_unresolved_transient_curtain = false;
+                        let complete = observation_complete(&receipt.detail);
+                        let hit = find_text(&receipt.detail, &wanted);
+                        let elapsed_ms =
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        match (mode, hit) {
+                            (WaitMode::Appear, Some(ref_id)) => {
+                                let mut detail = json!({
+                                    "method": method,
+                                    "matched": true,
+                                    "elapsedMs": elapsed_ms,
+                                    "polls": polls,
+                                });
+                                if let Some(ref_id) = ref_id {
+                                    detail["refId"] = json!(ref_id);
+                                }
+                                if let Some(snapshot) = &receipt.snapshot_id {
+                                    detail["snapshotId"] = json!(snapshot.as_str());
+                                }
+                                return confirmed(receipt.snapshot_id, detail);
+                            }
+                            (WaitMode::Gone, None) if complete => {
+                                let mut detail = json!({
+                                    "method": method,
+                                    "gone": true,
+                                    "elapsedMs": elapsed_ms,
+                                    "polls": polls,
+                                });
+                                if let Some(snapshot) = &receipt.snapshot_id {
+                                    detail["snapshotId"] = json!(snapshot.as_str());
+                                }
+                                return confirmed(receipt.snapshot_id, detail);
+                            }
+                            _ => inconclusive = !complete,
+                        }
+                    }
                 }
             }
             // An observation the device refused (device gone, paused, curtained) will not change by
@@ -153,6 +166,9 @@ where
             break;
         }
     }
+    if saw_unresolved_transient_curtain {
+        return curtain_refusal(method);
+    }
     let code = if inconclusive && mode == WaitMode::Gone {
         "wait_inconclusive"
     } else {
@@ -162,6 +178,388 @@ where
         code,
         json!({ "method": method, "timeoutMs": timeout_ms, "polls": polls }),
     )
+}
+
+const HARD_SECURITY_BANNERS: &[&str] = &[
+    "emergency_stopped",
+    "device_locked",
+    "lock_state_unknown",
+    "wait_auth_pending",
+    "secure_pin_keypad_detected",
+    "security_verification_failed_closed",
+    "media_capture_failed_closed",
+    "flag_secure_window",
+    "biometric_prompt_detected",
+    "hard_denied_app",
+];
+
+const HARD_SECURITY_SIGNAL_KEYS: &[&str] = &[
+    "flag_secure",
+    "flagSecure",
+    "window_flag_secure",
+    "windowFlagSecure",
+    "keyguard",
+    "keyguard_active",
+    "keyguardActive",
+    "biometric",
+    "biometric_window",
+    "biometricWindow",
+    "password",
+    "has_password_field",
+    "hasPasswordField",
+    "blocked_bundle",
+    "blockedBundle",
+    "secure_pin_keypad",
+    "securePinKeypad",
+    "device_locked",
+    "deviceLocked",
+    "hard_security",
+    "hardSecurity",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitSecurityState {
+    Clear,
+    NotClear,
+    RetryableTransientCurtain,
+    HardCurtain,
+}
+
+fn optional_bool_strict(detail: &Value, key: &str) -> Result<Option<bool>, ()> {
+    match detail.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(()),
+    }
+}
+
+fn has_hard_security_banner_strict(detail: &Value) -> Result<bool, ()> {
+    match detail.get("banners") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Array(items)) => {
+            for item in items {
+                let Some(banner) = item.as_str() else {
+                    return Err(());
+                };
+                if HARD_SECURITY_BANNERS
+                    .iter()
+                    .any(|hard| banner.eq_ignore_ascii_case(hard))
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn inspect_curtain_signals_strict(detail: &Value) -> Result<(bool, Option<bool>), ()> {
+    let Some(signals_val) = detail.get("curtainSignals") else {
+        return Ok((false, None));
+    };
+    if signals_val.is_null() {
+        return Ok((false, None));
+    }
+    let Some(signals) = signals_val.as_object() else {
+        return Err(());
+    };
+    let mut hard_signal = false;
+    let check_map = |map: &serde_json::Map<String, Value>| -> Result<bool, ()> {
+        for &key in HARD_SECURITY_SIGNAL_KEYS {
+            if let Some(val) = map.get(key) {
+                match val {
+                    Value::Null => {}
+                    Value::Bool(false) => {}
+                    Value::Bool(true) => return Ok(true),
+                    _ => return Err(()),
+                }
+            }
+        }
+        Ok(false)
+    };
+    if check_map(signals)? {
+        hard_signal = true;
+    }
+    let mut platform_transient = None;
+    if let Some(platform_val) = signals.get("platform")
+        && !platform_val.is_null()
+    {
+        let Some(platform_map) = platform_val.as_object() else {
+            return Err(());
+        };
+        if check_map(platform_map)? {
+            hard_signal = true;
+        }
+        for key in ["transient_transition", "transientTransition"] {
+            if let Some(val) = platform_map.get(key)
+                && !val.is_null()
+            {
+                let Some(b) = val.as_bool() else {
+                    return Err(());
+                };
+                platform_transient = Some(b);
+            }
+        }
+    }
+    Ok((hard_signal, platform_transient))
+}
+
+fn classify_wait_security(detail: &Value) -> WaitSecurityState {
+    let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(secure_flag) = optional_bool_strict(detail, "secureScreenDetected") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(locked_flag) = optional_bool_strict(detail, "locked") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(transient_flag) = optional_bool_strict(detail, "transientTransition") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(has_password_flag) = optional_bool_strict(detail, "hasPasswordField") else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
+        return WaitSecurityState::HardCurtain;
+    };
+    let Ok((hard_signal, platform_transient)) = inspect_curtain_signals_strict(detail) else {
+        return WaitSecurityState::HardCurtain;
+    };
+
+    if hard_banner || hard_signal {
+        return WaitSecurityState::HardCurtain;
+    }
+    if curtain_flag == Some(true) || secure_flag == Some(true) {
+        let retryable = transient_flag == Some(true)
+            && locked_flag == Some(false)
+            && has_password_flag != Some(true)
+            && platform_transient != Some(false);
+        return if retryable {
+            WaitSecurityState::RetryableTransientCurtain
+        } else {
+            WaitSecurityState::HardCurtain
+        };
+    }
+    if locked_flag == Some(false) && secure_flag == Some(false) && curtain_flag == Some(false) {
+        WaitSecurityState::Clear
+    } else {
+        WaitSecurityState::NotClear
+    }
+}
+
+/// Returns `true` ONLY when a `phone.waitStable` receipt or observation frame provides explicit,
+/// well-formed evidence that the device is unlocked and free of any privacy curtain, secure
+/// screen, hard security banner, or hard security signal. Missing, `null`, or malformed security
+/// flags fail closed (`false`).
+pub fn wait_stable_receipt_is_clear(detail: &Value) -> bool {
+    let Ok(curtain_flag) = optional_bool_strict(detail, "privacyCurtainActive") else {
+        return false;
+    };
+    let Ok(secure_flag) = optional_bool_strict(detail, "secureScreenDetected") else {
+        return false;
+    };
+    let Ok(locked_flag) = optional_bool_strict(detail, "locked") else {
+        return false;
+    };
+    let Ok(hard_banner) = has_hard_security_banner_strict(detail) else {
+        return false;
+    };
+    let Ok((hard_signal, _)) = inspect_curtain_signals_strict(detail) else {
+        return false;
+    };
+    locked_flag == Some(false)
+        && secure_flag == Some(false)
+        && curtain_flag == Some(false)
+        && !hard_banner
+        && !hard_signal
+}
+
+/// Fail-closed predicate for `phone.waitStable` receipts and observation frames: returns `true`
+/// unless the detail carries explicit clear security evidence (`!wait_stable_receipt_is_clear`).
+pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
+    !wait_stable_receipt_is_clear(detail)
+}
+
+/// Polls `observe` until consecutive explicitly-clear observations hold an identical structural
+/// layout for at least `stable_ms`, or `timeout_ms` passes. Every sampled frame must pass both
+/// host-curtain epoch verification and [`wait_stable_receipt_is_clear`]; any locked, secure,
+/// curtained, or non-clear frame resets stability (and hard curtains or explicit lock abort
+/// immediately).
+pub(crate) async fn wait_until_stable<O, OF, C>(
+    method: &'static str,
+    stable_ms: u64,
+    timeout_ms: u64,
+    mut observe: O,
+    curtain: C,
+) -> CommandReceipt
+where
+    O: FnMut() -> OF,
+    OF: Future<Output = CommandReceipt>,
+    C: Fn() -> CurtainSnapshot,
+{
+    if stable_ms == 0
+        || timeout_ms == 0
+        || stable_ms > timeout_ms
+        || timeout_ms > MAX_WAIT_TIMEOUT_MS
+    {
+        return refused(
+            "invalid_argument",
+            json!({ "method": method, "reason": "stableMs must be 1..=timeoutMs and timeoutMs must be 1..=60000" }),
+        );
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(timeout_ms);
+    let poll_interval = Duration::from_millis(stable_ms.clamp(25, 100));
+    let mut polls: u64 = 0;
+    let mut prev_fp: Option<Vec<String>> = None;
+    let mut clear_frames: u64 = 0;
+    let mut still_since = started;
+    let mut saw_unresolved_transient_curtain = false;
+    loop {
+        let before = curtain();
+        if before.active {
+            return curtain_refusal(method);
+        }
+        let Ok(receipt) = tokio::time::timeout_at(deadline, observe()).await else {
+            break;
+        };
+        let after = curtain();
+        if after.active || after != before {
+            return curtain_refusal(method);
+        }
+        polls += 1;
+        let now = Instant::now();
+        match receipt.verdict {
+            CommandVerdict::Confirmed => match classify_wait_security(&receipt.detail) {
+                WaitSecurityState::HardCurtain => return curtain_refusal(method),
+                WaitSecurityState::RetryableTransientCurtain => {
+                    prev_fp = None;
+                    clear_frames = 0;
+                    still_since = now;
+                    saw_unresolved_transient_curtain = true;
+                }
+                WaitSecurityState::NotClear => {
+                    if receipt.detail.get("locked").and_then(Value::as_bool) == Some(true) {
+                        return curtain_refusal(method);
+                    }
+                    prev_fp = None;
+                    clear_frames = 0;
+                    still_since = now;
+                }
+                WaitSecurityState::Clear => {
+                    saw_unresolved_transient_curtain = false;
+                    let fp = wait_stable_fingerprint(&receipt.detail);
+                    if prev_fp.as_ref() == Some(&fp) {
+                        clear_frames += 1;
+                        if clear_frames >= 2
+                            && now.saturating_duration_since(still_since)
+                                >= Duration::from_millis(stable_ms)
+                        {
+                            let elapsed_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let mut detail = json!({
+                                "method": method,
+                                "settled": true,
+                                "stableMs": stable_ms,
+                                "elapsedMs": elapsed_ms,
+                                "polls": polls,
+                                "clearFrames": clear_frames,
+                                "locked": false,
+                                "secureScreenDetected": false,
+                                "privacyCurtainActive": false,
+                            });
+                            if let Some(snapshot) = &receipt.snapshot_id {
+                                detail["snapshotId"] = json!(snapshot.as_str());
+                            }
+                            return confirmed(receipt.snapshot_id, detail);
+                        }
+                    } else {
+                        prev_fp = Some(fp);
+                        clear_frames = 1;
+                        still_since = now;
+                    }
+                }
+            },
+            CommandVerdict::Refused => {
+                let mut out = receipt;
+                out.effect = ActionEffect::NotSent;
+                out.nothing_sent = true;
+                out.detail = json!({
+                    "method": method,
+                    "observeCode": out.error_code.clone(),
+                    "polls": polls,
+                });
+                return out;
+            }
+            CommandVerdict::Unverifiable => {
+                prev_fp = None;
+                clear_frames = 0;
+                still_since = now;
+            }
+        }
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep_until((now + poll_interval).min(deadline)).await;
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    if saw_unresolved_transient_curtain {
+        return curtain_refusal(method);
+    }
+    refused(
+        "wait_timeout",
+        json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls }),
+    )
+}
+
+fn wait_stable_fingerprint(detail: &Value) -> Vec<String> {
+    let mut parts = Vec::new();
+    let fg = detail
+        .get("foregroundBundle")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let orient = detail
+        .get("orientation")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    parts.push(format!("meta|{fg}|{orient}"));
+    if let Some(items) = detail.get("elements").and_then(Value::as_array) {
+        for item in items {
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                role,
+                "status_bar"
+                    | "scroll_bar"
+                    | "scroll_indicator"
+                    | "activity_indicator"
+                    | "progress_indicator"
+            ) {
+                continue;
+            }
+            let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+            let bounds = item.get("bounds");
+            let q = |key: &str| {
+                bounds
+                    .and_then(|b| b.get(key))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round() as i64)
+                    .unwrap_or(0)
+            };
+            parts.push(format!(
+                "el|{role}|{label}|{}|{}|{}|{}",
+                q("x"),
+                q("y"),
+                q("width"),
+                q("height")
+            ));
+        }
+    }
+    parts
 }
 
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit
