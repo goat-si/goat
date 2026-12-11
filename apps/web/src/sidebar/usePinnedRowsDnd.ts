@@ -4,11 +4,9 @@
 // inline in ThreadSidebarListShown the ids reached plain calls in its drag handlers after later hooks, so React Compiler
 // cached neither them nor the collision function; in this hook it caches both on the keys string.
 import { closestCenter, useSensor, useSensors, type CollisionDetection } from "@dnd-kit/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { useThreadContextDrag } from "../components/sidebar/useThreadContextDrag.ts";
-
-const noop = () => {};
 
 /**
  * pinnedSortableKeys: the shown pinned rows' keys joined with "\n" ("" when none). onFinishDrag: called when a press on
@@ -24,17 +22,31 @@ export function usePinnedRowsDnd(
   // v1 Sidebar.tsx:1461-1492: past the list's left or right edge a pinned row's drag hands its thread to a composer or
   // the Mux stage (threadContextDrag) and a release there never sorts. Its functions keep their identity.
   const threadContextDrag = useThreadContextDrag({ onContextDragChange });
-  // One options object: useSensor memoizes on it, and new sensors give DndContext new activators.
-  const [pointerSensorOptions] = useState(() => ({
-    distance: SIDEBAR_DRAG_DISTANCE,
-    onAttach: noop,
-    onFinish: (started: boolean) => {
-      threadContextDrag.end();
-      onFinishDrag(started);
-    },
-    onMove: threadContextDrag.move,
-    onDrop: threadContextDrag.drop,
-  }));
+  // One options object: useSensor memoizes on it, and new sensors give DndContext new activators. It keeps the press
+  // in flight so the list can cancel it when it goes away.
+  const [{ pointerSensorOptions, pressed }] = useState(() => {
+    const held: { sensor: SidebarPointerSensor | null } = { sensor: null };
+    return {
+      pressed: held,
+      pointerSensorOptions: {
+        distance: SIDEBAR_DRAG_DISTANCE,
+        onAttach: (sensor: SidebarPointerSensor) => {
+          held.sensor = sensor;
+        },
+        onFinish: (started: boolean) => {
+          held.sensor = null;
+          threadContextDrag.end();
+          onFinishDrag(started);
+        },
+        onMove: threadContextDrag.move,
+        onDrop: threadContextDrag.drop,
+      },
+    };
+  });
+  // v1 Sidebar.tsx:1440-1443: the sensor owns document listeners, so a drag whose list is gone (search replaced it, the
+  // sidebar closed) would keep its ghost and could still drop; unmounting cancels it.
+  // ratchet-allow react-effect-hooks -- cancels the document-owned pointer sensor of a pinned drag when the list unmounts
+  useEffect(() => () => pressed.sensor?.cancel(), [pressed]);
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   const pinnedSortable = pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n");
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag

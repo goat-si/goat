@@ -108,7 +108,7 @@ function ChatProbe({ id }: { readonly id: string }) {
       })));
 }
 
-function mount(extra: { readonly props?: Partial<ThreadSidebarListProps>; readonly cards?: Record<string, Goat2SidebarCard> } = {}) {
+function mount(extra: { readonly props?: Partial<ThreadSidebarListProps>; readonly cards?: Record<string, Goat2SidebarCard>; readonly withoutSidebar?: boolean } = {}) {
   const noop = () => {};
   const props: ThreadSidebarListProps = {
     cards: { ...CARDS, ...extra.cards }, activeThreadId: null, foldOpen: true, onFoldOpenChange: noop, snoozedOpen: false,
@@ -137,7 +137,7 @@ function mount(extra: { readonly props?: Partial<ThreadSidebarListProps>; readon
     root.render(createElement(V1I18n, null,
       createElement(HostProvider as import("react").ComponentType<{ value: unknown; children?: ReactNode }>,
         { value: { client: hostClient, now: () => new Date(), desktop: false, build: null } },
-        createElement("div", { "data-test-sidebar": "" }, createElement(ThreadSidebarList, props)),
+        createElement("div", { "data-test-sidebar": "" }, extra.withoutSidebar === true ? null : createElement(ThreadSidebarList, props)),
         stage,
         createElement(ThreadContextDragGhost))));
   });
@@ -280,6 +280,24 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
     expect(reorders).toEqual([]);
     expect(shown()).toEqual(before);
     expect(ghost()).toBeNull();
+    expect(spacePanes(space())).toHaveLength(2);
+  });
+
+  it("cancels a pinned drag whose list goes away mid-drag: the ghost clears and a later release drops nothing", () => {
+    const row = rowOf("Pinned one");
+    drag(row, [{ x: 120, y: 30, over: row }, { x: 500, y: 560, over: composerA() }], { release: false });
+    expect(ghost()).not.toBeNull();
+    mount({ withoutSidebar: true });
+    expect(host.querySelector("[data-sidebar-row]")).toBeNull();
+    expect(ghost()).toBeNull();
+    expect(composerA().getAttribute("data-thread-context-over")).toBeNull();
+    hit = composerA();
+    act(() => {
+      document.dispatchEvent(new PointerEvent("pointermove", { pointerId, buttons: 1, clientX: 510, clientY: 560, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 510, clientY: 560, bubbles: true }));
+    });
+    expect(ghost()).toBeNull();
+    expect(composerDrops).toEqual([]);
     expect(spacePanes(space())).toHaveLength(2);
   });
 
