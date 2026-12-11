@@ -1,0 +1,975 @@
+// Per-tab serialized chrome.debugger 1.3 manager, Chrome 125+ flat OOPIF sessions,
+// lazy attach + 30s idle detach + turn-end detach, onDetach 3-branch FSM (COOP Reattaching <= 2s),
+// BFCache generation bumping, and fail-closed CDP/upload/screenshot error mapping.
+
+import {
+  BridgeOperationError,
+  PROTOCOL_VERSION,
+  isRecord,
+  toErrorMessage,
+  type CdpDetachFrame,
+  type CdpEventFrame,
+  type DetachReason,
+  type HumanYieldFrame,
+  type TabRemovedFrame,
+} from "./protocol.ts";
+import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
+import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
+import type { UrlGuard } from "./urlGuard.ts";
+
+export const CDP_PROTOCOL_VERSION = "1.3";
+export const IDLE_DETACH_MS = 30_000;
+export const REATTACH_DEADLINE_MS = 2_000;
+export const REATTACH_BACKOFF_MS: readonly number[] = [50, 150, 400, 600];
+export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 3_000;
+export const MAX_IFRAMES_PER_TAB = 100;
+export const MAX_OOPIF_DEPTH = 5;
+export const ORPHAN_RECONCILE_GRACE_MS = 10_000;
+
+export type TabDebuggerState =
+  | "detached_idle"
+  | "attached"
+  | "reattaching"
+  | "user_in_control"
+  | "devtools_open"
+  | "closed";
+
+export const FILE_ACCESS_NEXT_STEP =
+  "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry.";
+
+export interface DebuggerChromeApi {
+  readonly attach: (target: ChromeDebuggee, version: string) => Promise<void>;
+  readonly detach: (target: ChromeDebuggee) => Promise<void>;
+  readonly sendCommand: (
+    target: ChromeDebuggee,
+    method: string,
+    params?: Record<string, unknown>,
+  ) => Promise<Record<string, unknown> | undefined>;
+  readonly getTargets: () => Promise<ChromeDebuggerTargetInfo[]>;
+  readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
+  readonly getWindow: (windowId: number) => Promise<chrome.windows.Window | null>;
+  readonly isAllowedFileSchemeAccess: () => Promise<boolean>;
+  readonly getExtensionId: () => string;
+}
+
+export interface DebuggerManagerCallbacks {
+  readonly emitCdpEvent: (frame: CdpEventFrame) => void;
+  readonly emitCdpDetach: (frame: CdpDetachFrame) => void;
+  readonly emitHumanYield: (frame: HumanYieldFrame) => void;
+  readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
+  readonly onAttachedTabsChanged?: (attachedTabIds: readonly number[]) => void;
+}
+
+interface ChildSessionMeta {
+  readonly targetId: string;
+  readonly depth: number;
+}
+
+interface PendingDialogMeta {
+  readonly dialogSeq: number;
+  readonly type: string;
+  readonly message: string;
+}
+
+interface AttachedTabRuntime {
+  readonly tabId: number;
+  readonly childSessions: Map<string, ChildSessionMeta>;
+  readonly isolatedWorlds: Map<string, number>;
+  readonly pendingDialogs: PendingDialogMeta[];
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  pinned: boolean;
+  mainFrameId: string | null;
+}
+
+const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database."];
+
+function isForbiddenCdpMethod(method: string, params?: Record<string, unknown>): boolean {
+  if (method === "Page.setBypassCSP") return true;
+  if (method === "Page.createIsolatedWorld") {
+    if (params?.["grantUniveralAccess"] === true || params?.["grantUniversalAccess"] === true) {
+      return true;
+    }
+  }
+  if (method === "Network.enable" && params?.["enableDurableMessages"] === true) {
+    return true;
+  }
+  for (const prefix of FORBIDDEN_CDP_DOMAINS) {
+    if (method.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function isForeignExtensionConflictError(message: string): boolean {
+  return (
+    /Cannot access a chrome-extension:\/\/ URL/iu.test(message) ||
+    /Cannot attach to this target/iu.test(message)
+  );
+}
+
+function isFileAccessDeniedError(message: string): boolean {
+  return /-32000/u.test(message) && /Not allowed/iu.test(message);
+}
+
+function isFatalAttachRefusal(err: unknown): boolean {
+  const msg = toErrorMessage(err);
+  return (
+    isForeignExtensionConflictError(msg) ||
+    /Cannot access contents of url/iu.test(msg) ||
+    /Another debugger is already attached/iu.test(msg)
+  );
+}
+
+export class DebuggerManager {
+  private readonly api: DebuggerChromeApi;
+  private readonly urlGuard: UrlGuard;
+  private readonly humanYield: HumanYieldManager;
+  private readonly callbacks: DebuggerManagerCallbacks;
+  private readonly clock: ClockAdapter;
+
+  private readonly attachedTabs = new Map<number, AttachedTabRuntime>();
+  private readonly tabStates = new Map<number, TabDebuggerState>();
+  private readonly surfaceGenerations = new Map<number, number>();
+  private readonly tabQueues = new Map<number, Promise<void>>();
+  private readonly reattachWaiters = new Map<
+    number,
+    { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
+  >();
+  private nextDialogSeq = 1;
+
+  constructor(
+    api: DebuggerChromeApi,
+    urlGuard: UrlGuard,
+    humanYield: HumanYieldManager,
+    callbacks: DebuggerManagerCallbacks,
+    clock: ClockAdapter = SYSTEM_CLOCK,
+  ) {
+    this.api = api;
+    this.urlGuard = urlGuard;
+    this.humanYield = humanYield;
+    this.callbacks = callbacks;
+    this.clock = clock;
+  }
+
+  getTabState(tabId: number): TabDebuggerState {
+    if (this.humanYield.isPaused(tabId)) {
+      return "user_in_control";
+    }
+    return this.tabStates.get(tabId) ?? "detached_idle";
+  }
+
+  getSurfaceGeneration(tabId: number): number {
+    return this.surfaceGenerations.get(tabId) ?? 0;
+  }
+
+  getAttachedTabIds(): number[] {
+    return [...this.attachedTabs.keys()];
+  }
+
+  isAttached(tabId: number): boolean {
+    return this.attachedTabs.has(tabId);
+  }
+
+  getChildSessionCount(tabId: number): number {
+    return this.attachedTabs.get(tabId)?.childSessions.size ?? 0;
+  }
+
+  getPendingDialogs(tabId: number): readonly PendingDialogMeta[] {
+    return this.attachedTabs.get(tabId)?.pendingDialogs ?? [];
+  }
+
+  setTabPinnedForSession(tabId: number, pinned: boolean): void {
+    const runtime = this.attachedTabs.get(tabId);
+    if (!runtime) return;
+    runtime.pinned = pinned;
+    if (pinned) {
+      this.clearIdleTimer(runtime);
+    } else {
+      this.resetIdleTimer(runtime);
+    }
+  }
+
+  resetTabControlStateAfterHandBack(tabId: number): void {
+    if (this.tabStates.get(tabId) === "user_in_control") {
+      this.tabStates.set(tabId, "detached_idle");
+    }
+  }
+
+  /**
+   * Lazily attach chrome.debugger 1.3 to `tabId` (serialized per tab).
+   */
+  async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+    return this.enqueueTabOp(tabId, async () => {
+      const state = this.getTabState(tabId);
+      if (state === "user_in_control") {
+        throw new BridgeOperationError({
+          code: "user_in_control",
+          message: "User took control of this tab. Wait for Hand back before reattaching.",
+          nothingSent: true,
+        });
+      }
+      if (state === "devtools_open") {
+        throw new BridgeOperationError({
+          code: "devtools_open",
+          message: "Chrome DevTools is open on this tab. Close DevTools before retrying.",
+          nothingSent: true,
+        });
+      }
+      if (state === "closed") {
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} is closed.`,
+          nothingSent: true,
+        });
+      }
+
+      const existing = this.attachedTabs.get(tabId);
+      if (existing) {
+        this.resetIdleTimer(existing);
+        return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
+      }
+
+      const tab = await this.api.getTab(tabId);
+      if (!tab) {
+        this.tabStates.set(tabId, "closed");
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} no longer exists.`,
+          nothingSent: true,
+        });
+      }
+      if (tab.discarded === true) {
+        throw new BridgeOperationError({
+          code: "tab_discarded",
+          message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
+          nothingSent: true,
+        });
+      }
+
+      const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+      const urlDecision = this.urlGuard.checkTab(tab, {
+        allowFileScheme,
+        allowAboutBlank: true,
+      });
+      if (!urlDecision.allowed) {
+        throw new BridgeOperationError({
+          code: urlDecision.code,
+          message: urlDecision.message,
+          nothingSent: true,
+        });
+      }
+
+      await this.attachAndRearmDomains(tabId);
+      return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
+    });
+  }
+
+  /**
+   * Detach chrome.debugger cleanly (serialized per tab).
+   */
+  async detachTab(tabId: number): Promise<void> {
+    await this.enqueueTabOp(tabId, async () => {
+      const runtime = this.attachedTabs.get(tabId);
+      if (!runtime) return;
+      await this.humanYield.removeOverlay(tabId).catch(() => {});
+      this.purgePerTabMaps(tabId);
+      if (this.tabStates.get(tabId) === "attached") {
+        this.tabStates.set(tabId, "detached_idle");
+      }
+      try {
+        await this.api.detach({ tabId });
+      } catch {
+        // Tab may already be detached or closed.
+      }
+      this.notifyAttachedChanged();
+    });
+  }
+
+  async detachAll(): Promise<void> {
+    const tabIds = this.getAttachedTabIds();
+    await Promise.all(tabIds.map((id) => this.detachTab(id)));
+  }
+
+  /**
+   * Immediately detach non-pinned tabs when an agent turn completes.
+   */
+  async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
+    const candidates = tabIds ?? this.getAttachedTabIds();
+    for (const tabId of candidates) {
+      const runtime = this.attachedTabs.get(tabId);
+      if (runtime && !runtime.pinned) {
+        await this.detachTab(tabId);
+      }
+    }
+  }
+
+  /**
+   * Send a CDP command to a tab (or flat Chrome 125+ child OOPIF `sessionId`).
+   */
+  async sendCommand(
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+    sessionId?: string,
+    effectiveBudgetMs?: number,
+  ): Promise<Record<string, unknown>> {
+    if (isForbiddenCdpMethod(method, params)) {
+      throw new BridgeOperationError({
+        code: "restricted_cdp_method",
+        message: `CDP method "${method}" is blocked by extension firewall.`,
+        nothingSent: true,
+      });
+    }
+
+    // Fail-closed human yield & mustLookAgain fences
+    this.humanYield.assertCommandAllowed(tabId, method, params);
+
+    // Wait for bounded COOP reattachment if currently reattaching
+    const waiter = this.reattachWaiters.get(tabId);
+    if (waiter !== undefined) {
+      const recovered = await waiter.promise;
+      if (!recovered) {
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} closed during navigation reattach.`,
+          nothingSent: true,
+        });
+      }
+    }
+
+    const state = this.getTabState(tabId);
+    if (state === "devtools_open") {
+      throw new BridgeOperationError({
+        code: "devtools_open",
+        message: "Chrome DevTools is attached to this tab.",
+        nothingSent: true,
+      });
+    }
+    if (state === "closed") {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${tabId} is closed.`,
+        nothingSent: true,
+      });
+    }
+
+    // OOPIF file upload is unsupported in Chrome MV3 debugger -> fail-closed immediately.
+    if (method === "DOM.setFileInputFiles" && sessionId !== undefined && sessionId.length > 0) {
+      throw new BridgeOperationError({
+        code: "unsupported_oopif_upload",
+        message: "File upload inside a cross-origin iframe (OOPIF) is not supported.",
+        nothingSent: true,
+      });
+    }
+
+    // Lazy attach if not yet attached
+    if (!this.attachedTabs.has(tabId)) {
+      await this.attachTab(tabId);
+    }
+
+    const runtime = this.attachedTabs.get(tabId);
+    if (!runtime) {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${tabId} is not attached.`,
+        nothingSent: true,
+      });
+    }
+
+    this.resetIdleTimer(runtime);
+
+    // Pre-command checks for discarded tabs and minimized screenshot surfaces
+    const tab = await this.api.getTab(tabId);
+    if (!tab) {
+      this.tabStates.set(tabId, "closed");
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${tabId} no longer exists.`,
+        nothingSent: true,
+      });
+    }
+    if (tab.discarded === true) {
+      throw new BridgeOperationError({
+        code: "tab_discarded",
+        message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
+        nothingSent: true,
+      });
+    }
+
+    if (method === "Page.captureScreenshot") {
+      return this.executeCaptureScreenshot(tab, params, sessionId, effectiveBudgetMs);
+    }
+
+    const target: ChromeDebuggee =
+      sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
+
+    const isInputMethod = method.startsWith("Input.");
+    if (isInputMethod) {
+      await this.humanYield.setAgentInputWindow(tabId, true);
+    }
+
+    try {
+      const result = await this.api.sendCommand(target, method, params);
+      this.humanYield.recordObservationCompleted(tabId, method);
+      return result ?? {};
+    } catch (err) {
+      throw mapCdpCommandError(method, err);
+    } finally {
+      if (isInputMethod) {
+        await this.humanYield.setAgentInputWindow(tabId, false);
+      }
+    }
+  }
+
+  /**
+   * Evaluate a helper expression in the tab's dedicated `goat2-isolated` world
+   * without ever calling `Runtime.enable`.
+   */
+  async evaluateInIsolatedWorld(
+    tabId: number,
+    expression: string,
+    awaitPromise: boolean,
+  ): Promise<unknown> {
+    const runtime = this.attachedTabs.get(tabId);
+    if (!runtime) {
+      throw new Error(`Tab ${tabId} is not attached`);
+    }
+    let frameId = runtime.mainFrameId;
+    if (!frameId) {
+      const tree = await this.api.sendCommand({ tabId }, "Page.getFrameTree");
+      const frameTree = tree && isRecord(tree["frameTree"]) ? tree["frameTree"] : undefined;
+      const frame = frameTree && isRecord(frameTree["frame"]) ? frameTree["frame"] : undefined;
+      if (frame && typeof frame["id"] === "string") {
+        frameId = frame["id"];
+        runtime.mainFrameId = frameId;
+      }
+    }
+    if (!frameId) {
+      throw new Error("Unable to resolve main frame id");
+    }
+
+    let contextId = runtime.isolatedWorlds.get(frameId);
+    if (contextId === undefined) {
+      const created = await this.api.sendCommand({ tabId }, "Page.createIsolatedWorld", {
+        frameId,
+        worldName: ISOLATED_WORLD_NAME,
+        grantUniveralAccess: false,
+      });
+      const executionContextId = created?.["executionContextId"];
+      if (typeof executionContextId !== "number") {
+        throw new Error("Failed to create isolated world");
+      }
+      contextId = executionContextId;
+      runtime.isolatedWorlds.set(frameId, contextId);
+    }
+
+    return this.api.sendCommand({ tabId }, "Runtime.evaluate", {
+      contextId,
+      expression,
+      awaitPromise,
+      returnByValue: true,
+    });
+  }
+
+  /**
+   * Handle inbound `chrome.debugger.onEvent` preserving Chrome 125+ flat `sessionId`.
+   */
+  handleDebuggerEvent(
+    source: ChromeDebuggee,
+    method: string,
+    params?: Record<string, unknown>,
+  ): void {
+    const tabId = source.tabId;
+    if (tabId === undefined) return;
+    const runtime = this.attachedTabs.get(tabId);
+    const safeParams = params ?? {};
+
+    if (runtime) {
+      if (method === "Target.attachedToTarget") {
+        this.handleChildTargetAttached(runtime, source.sessionId, safeParams);
+      } else if (method === "Target.detachedFromTarget") {
+        const detachedSid = safeParams["sessionId"];
+        if (typeof detachedSid === "string") {
+          runtime.childSessions.delete(detachedSid);
+        }
+      } else if (method === "Page.frameNavigated") {
+        const frame = isRecord(safeParams["frame"]) ? safeParams["frame"] : undefined;
+        if (frame && frame["parentId"] === undefined && typeof frame["id"] === "string") {
+          runtime.mainFrameId = frame["id"];
+          runtime.isolatedWorlds.clear();
+        }
+        if (safeParams["type"] === "BackForwardCacheRestore") {
+          this.bumpSurfaceGeneration(tabId);
+        }
+      } else if (method === "Page.javascriptDialogOpening") {
+        // Record dialog with monotonic seq; NEVER auto-accept JS dialogs.
+        const dialogSeq = this.nextDialogSeq++;
+        runtime.pendingDialogs.push({
+          dialogSeq,
+          type: typeof safeParams["type"] === "string" ? safeParams["type"] : "alert",
+          message: typeof safeParams["message"] === "string" ? safeParams["message"] : "",
+        });
+        this.callbacks.emitCdpEvent({
+          v: PROTOCOL_VERSION,
+          t: "cdp.event",
+          tabId,
+          ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
+          method,
+          params: { ...safeParams, dialogSeq },
+        });
+        return;
+      }
+    }
+
+    this.callbacks.emitCdpEvent({
+      v: PROTOCOL_VERSION,
+      t: "cdp.event",
+      tabId,
+      ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
+      method,
+      params: safeParams,
+    });
+  }
+
+  /**
+   * Exact 3-branch `chrome.debugger.onDetach` FSM with atomic per-tab map purge:
+   * 1. `canceled_by_user` -> NEVER auto-reattach; mark `user_in_control`, emit `human.yield` + `cdp.detach`.
+   * 2. `replaced_with_devtools` -> NEVER compete with DevTools; mark `devtools_open`, emit `cdp.detach`.
+   * 3. `target_closed` -> check `chrome.tabs.get(tabId)`:
+   *    - absent -> mark `closed`, emit `cdp.detach` + `tab.removed`
+   *    - alive -> bounded `Reattaching` (<= 2,000 ms, [50, 150, 400, 600] ms backoff), rearm domains,
+   *      bump `surfaceGeneration`.
+   */
+  async handleDebuggerDetach(
+    source: ChromeDebuggee,
+    reason: DetachReason,
+  ): Promise<void> {
+    const tabId = source.tabId;
+    if (tabId === undefined) return;
+
+    // 1) Atomic per-tab runtime map purge
+    this.purgePerTabMaps(tabId);
+    this.notifyAttachedChanged();
+
+    if (reason === "canceled_by_user") {
+      this.tabStates.set(tabId, "user_in_control");
+      await this.humanYield.triggerYield(tabId, "canceled_by_user", { alreadyDetached: true });
+      this.callbacks.emitCdpDetach({
+        v: PROTOCOL_VERSION,
+        t: "cdp.detach",
+        tabId,
+        reason,
+      });
+      return;
+    }
+
+    if (reason === "replaced_with_devtools") {
+      this.tabStates.set(tabId, "devtools_open");
+      this.callbacks.emitCdpDetach({
+        v: PROTOCOL_VERSION,
+        t: "cdp.detach",
+        tabId,
+        reason,
+      });
+      return;
+    }
+
+    // reason === "target_closed": distinguish COOP/renderer swap from actual tab close
+    const aliveTab = await this.api.getTab(tabId).catch(() => null);
+    if (!aliveTab) {
+      this.tabStates.set(tabId, "closed");
+      this.callbacks.emitCdpDetach({
+        v: PROTOCOL_VERSION,
+        t: "cdp.detach",
+        tabId,
+        reason: "target_closed",
+      });
+      this.callbacks.emitTabRemoved({
+        v: PROTOCOL_VERSION,
+        t: "tab.removed",
+        tabId,
+      });
+      return;
+    }
+
+    // Tab still alive -> bounded Reattaching (<= 2,000 ms)
+    const reattachStart = this.clock.monoNow();
+    this.tabStates.set(tabId, "reattaching");
+    let resolveWaiter: (ok: boolean) => void = () => {};
+    const waiterPromise = new Promise<boolean>((resolve) => {
+      resolveWaiter = resolve;
+    });
+    this.reattachWaiters.set(tabId, { promise: waiterPromise, resolve: resolveWaiter });
+
+    let reattached = false;
+    try {
+      for (const delayMs of REATTACH_BACKOFF_MS) {
+        if (this.clock.monoNow() - reattachStart + delayMs > REATTACH_DEADLINE_MS) {
+          break;
+        }
+        await this.sleepMs(delayMs);
+        if (this.humanYield.isPaused(tabId)) {
+          this.tabStates.set(tabId, "user_in_control");
+          return;
+        }
+        const stillAlive = await this.api.getTab(tabId).catch(() => null);
+        if (!stillAlive) {
+          break;
+        }
+        try {
+          await this.attachAndRearmDomains(tabId);
+          this.bumpSurfaceGeneration(tabId);
+          reattached = true;
+          return;
+        } catch (err) {
+          if (isFatalAttachRefusal(err)) {
+            break;
+          }
+        }
+      }
+
+      this.tabStates.set(tabId, "closed");
+      this.callbacks.emitCdpDetach({
+        v: PROTOCOL_VERSION,
+        t: "cdp.detach",
+        tabId,
+        reason: "target_closed",
+      });
+      this.callbacks.emitTabRemoved({
+        v: PROTOCOL_VERSION,
+        t: "tab.removed",
+        tabId,
+      });
+    } finally {
+      this.reattachWaiters.delete(tabId);
+      resolveWaiter(reattached);
+    }
+  }
+
+  /**
+   * Reconcile any debugger targets left attached across Service Worker restarts.
+   * Tracked tabs are adopted if the host reconnects within `graceMs` (10 s); all other
+   * orphan attachments are detached immediately so stale yellow banners disappear.
+   */
+  async reconcileOrphanAttachments(
+    trackedTabIds: ReadonlySet<number>,
+    isHostConnected: () => boolean,
+    graceMs: number = ORPHAN_RECONCILE_GRACE_MS,
+  ): Promise<{ readonly adopted: readonly number[]; readonly detached: readonly number[] }> {
+    const extId = this.api.getExtensionId();
+    const targets = await this.api.getTargets().catch(() => []);
+    const ownAttached = targets.filter(
+      (t) => t.attached && t.extensionId === extId && t.tabId !== undefined,
+    );
+    if (ownAttached.length === 0) {
+      return { adopted: [], detached: [] };
+    }
+
+    const adopted: number[] = [];
+    const detached: number[] = [];
+    const candidatesToAdopt: number[] = [];
+
+    for (const target of ownAttached) {
+      const tabId = target.tabId;
+      if (tabId === undefined) continue;
+      if (trackedTabIds.has(tabId)) {
+        candidatesToAdopt.push(tabId);
+      } else {
+        await this.api.detach({ tabId }).catch(() => {});
+        detached.push(tabId);
+      }
+    }
+
+    if (candidatesToAdopt.length === 0) {
+      return { adopted, detached };
+    }
+
+    // Wait up to graceMs for host reconnect if not yet connected
+    if (!isHostConnected() && graceMs > 0) {
+      const stepMs = Math.min(250, graceMs);
+      const started = this.clock.monoNow();
+      while (!isHostConnected() && this.clock.monoNow() - started < graceMs) {
+        await this.sleepMs(stepMs);
+      }
+    }
+
+    for (const tabId of candidatesToAdopt) {
+      if (isHostConnected()) {
+        try {
+          await this.api.sendCommand({ tabId }, "Target.getTargetInfo");
+          this.registerAdoptedRuntime(tabId);
+          adopted.push(tabId);
+          continue;
+        } catch {
+          // Probe failed; fall through to detach.
+        }
+      }
+      await this.api.detach({ tabId }).catch(() => {});
+      detached.push(tabId);
+    }
+
+    if (adopted.length > 0) {
+      this.notifyAttachedChanged();
+    }
+    return { adopted, detached };
+  }
+
+  private async attachAndRearmDomains(tabId: number): Promise<void> {
+    try {
+      await this.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+    } catch (err) {
+      const msg = toErrorMessage(err);
+      if (isForeignExtensionConflictError(msg)) {
+        throw new BridgeOperationError({
+          code: "foreign_extension_conflict",
+          message:
+            "Another browser extension injected a restricted frame on this tab. Disable that extension on this site or switch to the built-in browser.",
+          nothingSent: true,
+        });
+      }
+      throw new BridgeOperationError({
+        code: "attach_failed",
+        message: msg,
+        nothingSent: true,
+      });
+    }
+
+    const runtime: AttachedTabRuntime = {
+      tabId,
+      childSessions: new Map(),
+      isolatedWorlds: new Map(),
+      pendingDialogs: [],
+      idleTimer: null,
+      pinned: false,
+      mainFrameId: null,
+    };
+    this.attachedTabs.set(tabId, runtime);
+    this.tabStates.set(tabId, "attached");
+    this.resetIdleTimer(runtime);
+
+    // Enable Page domain & active lifecycle + focus emulation (NO Runtime.enable by default!)
+    await this.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
+    await this.api
+      .sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" })
+      .catch(() => {});
+    await this.api
+      .sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true })
+      .catch(() => {});
+
+    // Chrome 125+ flat OOPIF auto-attach with unfiltered fallback for derivative browsers
+    await this.armFlatAutoAttach({ tabId });
+
+    // Mount isolated-world control bar & trusted input watcher
+    await this.humanYield.mountOverlayAndWatch(tabId);
+    this.notifyAttachedChanged();
+  }
+
+  private registerAdoptedRuntime(tabId: number): void {
+    if (this.attachedTabs.has(tabId)) return;
+    const runtime: AttachedTabRuntime = {
+      tabId,
+      childSessions: new Map(),
+      isolatedWorlds: new Map(),
+      pendingDialogs: [],
+      idleTimer: null,
+      pinned: false,
+      mainFrameId: null,
+    };
+    this.attachedTabs.set(tabId, runtime);
+    this.tabStates.set(tabId, "attached");
+    this.resetIdleTimer(runtime);
+  }
+
+  private async armFlatAutoAttach(target: ChromeDebuggee): Promise<void> {
+    try {
+      await this.api.sendCommand(target, "Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+        filter: [{ type: "iframe", exclude: false }],
+      });
+    } catch {
+      await this.api
+        .sendCommand(target, "Target.setAutoAttach", {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        })
+        .catch(() => {});
+    }
+  }
+
+  private handleChildTargetAttached(
+    runtime: AttachedTabRuntime,
+    parentSessionId: string | undefined,
+    params: Record<string, unknown>,
+  ): void {
+    const childSessionId = params["sessionId"];
+    const targetInfo = isRecord(params["targetInfo"]) ? params["targetInfo"] : undefined;
+    const targetId = targetInfo && typeof targetInfo["targetId"] === "string" ? targetInfo["targetId"] : "";
+    const targetType = targetInfo && typeof targetInfo["type"] === "string" ? targetInfo["type"] : "";
+    if (typeof childSessionId !== "string" || targetType !== "iframe") {
+      return;
+    }
+
+    const parentDepth =
+      parentSessionId !== undefined ? (runtime.childSessions.get(parentSessionId)?.depth ?? 0) : 0;
+    const nextDepth = parentDepth + 1;
+    if (nextDepth > MAX_OOPIF_DEPTH || runtime.childSessions.size >= MAX_IFRAMES_PER_TAB) {
+      return;
+    }
+
+    runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
+    if (nextDepth < MAX_OOPIF_DEPTH) {
+      void this.armFlatAutoAttach({ tabId: runtime.tabId, sessionId: childSessionId });
+    }
+  }
+
+  private async executeCaptureScreenshot(
+    tab: chrome.tabs.Tab,
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined,
+    effectiveBudgetMs: number | undefined,
+  ): Promise<Record<string, unknown>> {
+    const tabId = tab.id;
+    if (tabId === undefined) {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: "Tab id unavailable.",
+        nothingSent: true,
+      });
+    }
+    const win = await this.api.getWindow(tab.windowId).catch(() => null);
+    if (win?.state === "minimized") {
+      throw new BridgeOperationError({
+        code: "capture_surface_unavailable",
+        message:
+          "Browser window is minimized so screenshot capture is unavailable. observe() and read() continue to work.",
+        nothingSent: true,
+      });
+    }
+
+    const timeoutMs =
+      effectiveBudgetMs !== undefined
+        ? Math.min(CAPTURE_SCREENSHOT_TIMEOUT_MS, effectiveBudgetMs)
+        : CAPTURE_SCREENSHOT_TIMEOUT_MS;
+
+    await this.humanYield.setOverlayHiddenForScreenshot(tabId, true);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const target: ChromeDebuggee =
+        sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = this.clock.setTimeout(() => {
+          reject(
+            new BridgeOperationError({
+              code: "capture_surface_unavailable",
+              message: `Screenshot capture timed out after ${timeoutMs}ms (compositor surface unavailable).`,
+              nothingSent: true,
+            }),
+          );
+        }, timeoutMs);
+      });
+
+      const result = await Promise.race([
+        this.api.sendCommand(target, "Page.captureScreenshot", params),
+        timeoutPromise,
+      ]);
+      this.humanYield.recordObservationCompleted(tabId, "Page.captureScreenshot");
+      return result ?? {};
+    } catch (err) {
+      if (err instanceof BridgeOperationError) throw err;
+      throw mapCdpCommandError("Page.captureScreenshot", err);
+    } finally {
+      if (timer !== null) {
+        this.clock.clearTimeout(timer);
+      }
+      await this.humanYield.setOverlayHiddenForScreenshot(tabId, false);
+    }
+  }
+
+  private bumpSurfaceGeneration(tabId: number): void {
+    const next = (this.surfaceGenerations.get(tabId) ?? 0) + 1;
+    this.surfaceGenerations.set(tabId, next);
+    this.humanYield.markMustLookAgain(tabId);
+  }
+
+  private purgePerTabMaps(tabId: number): void {
+    const runtime = this.attachedTabs.get(tabId);
+    if (runtime) {
+      this.clearIdleTimer(runtime);
+      runtime.childSessions.clear();
+      runtime.isolatedWorlds.clear();
+      runtime.pendingDialogs.length = 0;
+      this.attachedTabs.delete(tabId);
+    }
+  }
+
+  private resetIdleTimer(runtime: AttachedTabRuntime): void {
+    this.clearIdleTimer(runtime);
+    if (runtime.pinned) return;
+    runtime.idleTimer = this.clock.setTimeout(() => {
+      runtime.idleTimer = null;
+      void this.detachTab(runtime.tabId);
+    }, IDLE_DETACH_MS);
+  }
+
+  private clearIdleTimer(runtime: AttachedTabRuntime): void {
+    if (runtime.idleTimer !== null) {
+      this.clock.clearTimeout(runtime.idleTimer);
+      runtime.idleTimer = null;
+    }
+  }
+
+  private notifyAttachedChanged(): void {
+    this.callbacks.onAttachedTabsChanged?.(this.getAttachedTabIds());
+  }
+
+  private enqueueTabOp<T>(tabId: number, op: () => Promise<T>): Promise<T> {
+    const prev = this.tabQueues.get(tabId) ?? Promise.resolve();
+    const next = prev.then(op, op);
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.tabQueues.set(tabId, settled);
+    void settled.finally(() => {
+      if (this.tabQueues.get(tabId) === settled) {
+        this.tabQueues.delete(tabId);
+      }
+    });
+    return next;
+  }
+
+  private sleepMs(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.clock.setTimeout(resolve, ms);
+    });
+  }
+}
+
+function mapCdpCommandError(method: string, err: unknown): BridgeOperationError {
+  if (err instanceof BridgeOperationError) return err;
+  const msg = toErrorMessage(err);
+  if (method === "DOM.setFileInputFiles" && isFileAccessDeniedError(msg)) {
+    return new BridgeOperationError({
+      code: "file_access_not_enabled",
+      cdpCode: -32000,
+      message: "Chrome denied local file access for file upload (-32000 Not allowed).",
+      nothingSent: true,
+      nextStep: FILE_ACCESS_NEXT_STEP,
+    });
+  }
+  if (isForeignExtensionConflictError(msg)) {
+    return new BridgeOperationError({
+      code: "foreign_extension_conflict",
+      message: msg,
+      nothingSent: true,
+    });
+  }
+  return new BridgeOperationError({
+    code: "cdp_error",
+    message: msg,
+    nothingSent: false,
+  });
+}

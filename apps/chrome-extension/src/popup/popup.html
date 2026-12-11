@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GOAT Browser Bridge</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <svg
+            class="brand-icon"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 5l4 5h6l4-5" />
+            <path d="M6.5 12.5L12 19l5.5-6.5" />
+            <path d="M9.5 13h5" />
+          </svg>
+          <span class="brand-title">GOAT Bridge</span>
+        </div>
+        <div class="topbar-actions">
+          <span id="status-badge" class="status-badge" data-status="off" role="status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-text">Off</span>
+          </span>
+          <button
+            id="open-options-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Open options"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <section id="alert-box" class="alert-box" hidden role="alert">
+        <p id="alert-text" class="alert-text"></p>
+        <button id="reconnect-btn" class="btn btn-secondary" type="button">Reconnect</button>
+      </section>
+
+      <section class="well">
+        <div class="section-block">
+          <label class="field-label" for="profile-label-input">Profile label</label>
+          <form id="profile-form" class="profile-row">
+            <input
+              id="profile-label-input"
+              class="text-input"
+              type="text"
+              maxlength="64"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Profile"
+            />
+            <button id="save-profile-btn" class="btn btn-primary" type="submit">Save</button>
+          </form>
+          <p class="field-hint">Stored locally for multi-profile routing. Account email is never collected.</p>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="section-block">
+          <div class="section-header">
+            <h2 class="section-title">Controlled tabs</h2>
+            <span id="tabs-count" class="count-meta">0</span>
+          </div>
+          <div id="tabs-empty" class="empty-state">
+            No tabs are currently attached. Tabs appear here when your local GOAT assistant opens or claims a tab.
+          </div>
+          <ul id="tabs-list" class="tabs-list" hidden></ul>
+        </div>
+
+        <div class="divider"></div>
+
+        <footer class="footer-row">
+          <span id="host-meta" class="meta-text">Local native bridge</span>
+          <button id="detach-all-btn" class="btn btn-secondary" type="button" disabled>
+            Detach all
+          </button>
+        </footer>
+      </section>
+    </main>
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>

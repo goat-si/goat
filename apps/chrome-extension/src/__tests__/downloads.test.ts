@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_DOWNLOAD_GUARD_MS,
+  DownloadGuardManager,
+  buildIsolatedDownloadPath,
+  isBlockedExecutableFilename,
+  sanitizeDownloadFilename,
+  type DownloadChangedListener,
+  type DownloadsChromeApi,
+  type FilenameListener,
+} from "../downloads.ts";
+import type { DownloadEventFrame } from "../protocol.ts";
+import { FakeClock } from "./testHelpers.ts";
+
+function createDownloadsHarness(hasPermission: boolean = true) {
+  const clock = new FakeClock();
+  const filenameListeners = new Set<FilenameListener>();
+  const changedListeners = new Set<DownloadChangedListener>();
+  const events: DownloadEventFrame[] = [];
+  const cancelSpy = vi.fn(async (_id: number) => {});
+  const notifySpy = vi.fn((_title: string, _msg: string) => {});
+  const addFilenameSpy = vi.fn((fn: FilenameListener) => {
+    filenameListeners.add(fn);
+  });
+  const removeFilenameSpy = vi.fn((fn: FilenameListener) => {
+    filenameListeners.delete(fn);
+  });
+
+  const api: DownloadsChromeApi = {
+    hasDownloadsPermission: async () => hasPermission,
+    hasNotificationsPermission: async () => true,
+    cancelDownload: cancelSpy,
+    addDeterminingFilenameListener: addFilenameSpy,
+    removeDeterminingFilenameListener: removeFilenameSpy,
+    addChangedListener: (fn) => changedListeners.add(fn),
+    removeChangedListener: (fn) => changedListeners.delete(fn),
+    notifyBlocked: notifySpy,
+  };
+
+  const mgr = new DownloadGuardManager(api, (ev) => events.push(ev), clock);
+  return {
+    clock,
+    mgr,
+    events,
+    filenameListeners,
+    changedListeners,
+    cancelSpy,
+    notifySpy,
+    addFilenameSpy,
+    removeFilenameSpy,
+  };
+}
+
+describe("downloads: dynamic 30s guard, startup orphan cleanup, executable blocklist, and path isolation", () => {
+  it("registers and immediately removes a no-op listener on SW startup to clear orphan listeners", async () => {
+    const h = createDownloadsHarness(true);
+    const cleaned = await h.mgr.cleanupOrphanListenerOnBoot();
+    expect(cleaned).toBe(true);
+    expect(h.addFilenameSpy).toHaveBeenCalledTimes(1);
+    expect(h.removeFilenameSpy).toHaveBeenCalledTimes(1);
+    expect(h.filenameListeners.size).toBe(0);
+    expect(h.mgr.isListenerAttached()).toBe(false);
+  });
+
+  it("refuses armDownloadGuard when optional downloads permission is not granted", async () => {
+    const h = createDownloadsHarness(false);
+    await expect(h.mgr.armDownloadGuard(10, "sess-1")).rejects.toMatchObject({
+      code: "downloads_permission_required",
+      nothingSent: true,
+    });
+    expect(h.mgr.isListenerAttached()).toBe(false);
+  });
+
+  it("arms dynamic 30s listener, isolates safe filenames, and disarms automatically after 30s", async () => {
+    const h = createDownloadsHarness(true);
+    expect(h.mgr.isListenerAttached()).toBe(false);
+
+    await h.mgr.armDownloadGuard(10, "Session #42 / Report", DEFAULT_DOWNLOAD_GUARD_MS);
+    expect(h.mgr.isListenerAttached()).toBe(true);
+    expect(h.filenameListeners.size).toBe(1);
+
+    const listener = [...h.filenameListeners][0];
+    const suggest = vi.fn();
+    listener?.(
+      {
+        id: 101,
+        url: "https://example.com/report.pdf",
+        filename: "../../evil/report.pdf",
+        mime: "application/pdf",
+        totalBytes: 4096,
+      },
+      suggest,
+    );
+
+    expect(suggest).toHaveBeenCalledWith({
+      filename: "goat-downloads/Session-42-Report/report.pdf",
+      conflictAction: "uniquify",
+    });
+    expect(h.cancelSpy).not.toHaveBeenCalled();
+    expect(h.events).toEqual([
+      {
+        v: 1,
+        t: "download.event",
+        tabId: 10,
+        downloadId: "101",
+        filename: "goat-downloads/Session-42-Report/report.pdf",
+        state: "in_progress",
+        mime: "application/pdf",
+        totalBytes: 4096,
+      },
+    ]);
+
+    // Complete notification via onChanged
+    const changed = [...h.changedListeners][0];
+    changed?.({ id: 101, state: { current: "complete" } });
+    expect(h.events[1]?.state).toBe("complete");
+
+    // Automatically disarms after 30 s
+    h.clock.advance(DEFAULT_DOWNLOAD_GUARD_MS + 10);
+    expect(h.mgr.isListenerAttached()).toBe(false);
+    expect(h.filenameListeners.size).toBe(0);
+  });
+
+  it("fail-closed blocks all executable extensions and cancels download", async () => {
+    const executables = [
+      "setup.exe",
+      "installer.MSI",
+      "archive.dmg",
+      "pkg.pkg",
+      "bundle.app",
+      "run.sh",
+      "script.bat",
+      "cmd.cmd",
+      "hack.ps1",
+      "macro.vbs",
+      "screen.scr",
+      "payload.jar",
+      "app.apk",
+      "sneaky.exe. ",
+    ];
+    for (const file of executables) {
+      expect(isBlockedExecutableFilename(file), `expected blocked: ${file}`).toBe(true);
+    }
+    expect(isBlockedExecutableFilename("report.pdf")).toBe(false);
+    expect(isBlockedExecutableFilename("archive.tar.gz")).toBe(false);
+    expect(sanitizeDownloadFilename("..\\..\\Users\\x\\file?.txt")).toBe("file_.txt");
+    expect(buildIsolatedDownloadPath("my_session", "data.csv")).toBe(
+      "goat-downloads/my_session/data.csv",
+    );
+
+    const h = createDownloadsHarness(true);
+    await h.mgr.armDownloadGuard(10, "s1", 30_000);
+    const listener = [...h.filenameListeners][0];
+    const suggest = vi.fn();
+    listener?.(
+      {
+        id: 202,
+        url: "https://example.com/malware.dmg",
+        filename: "malware.dmg",
+        mime: "application/x-apple-diskimage",
+        totalBytes: 9999,
+      },
+      suggest,
+    );
+
+    expect(h.cancelSpy).toHaveBeenCalledWith(202);
+    expect(h.events).toHaveLength(1);
+    expect(h.events[0]).toMatchObject({
+      t: "download.event",
+      tabId: 10,
+      downloadId: "202",
+      filename: "malware.dmg",
+      state: "blocked_executable",
+    });
+  });
+});

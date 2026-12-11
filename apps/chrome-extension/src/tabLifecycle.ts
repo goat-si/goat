@@ -1,0 +1,502 @@
+// Saved-Group safe tab & group lifecycle manager:
+// - Agent-opened tabs placed in "GOAT" Chrome tab group via serialized enqueueGroupOp queue
+//   (skipping pinned tabs)
+// - list_tabs reads non-incognito non-restricted metadata ONLY (zero debugger attach)
+// - claim_user_tab binds in-place WITHOUT moving into agent group; fails closed with
+//   stale_tab_mention on URL/origin/title drift
+// - close_tab refuses user-owned claimed tabs without explicit authorization, and ALWAYS calls
+//   chrome.tabs.ungroup(tabId) BEFORE chrome.tabs.remove(tabId) so Saved Tab Groups leave zero
+//   orphan chips
+// - Dissolves empty agent groups on disconnect
+// - Detects user drag-out from "GOAT" group -> human.yield { reason: "tab_dragged_out" }
+
+import {
+  BridgeOperationError,
+  PROTOCOL_VERSION,
+  type ExternalTabSummary,
+  type TabRemovedFrame,
+  type TabUpdatedFrame,
+} from "./protocol.ts";
+import type { UrlGuard } from "./urlGuard.ts";
+
+export const AGENT_TAB_GROUP_TITLE = "GOAT";
+export const AGENT_TAB_GROUP_COLOR: chrome.tabGroups.ColorEnum = "blue";
+const TAB_GROUP_ID_NONE = -1;
+
+export interface TabLifecycleChromeApi {
+  readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
+  readonly queryTabs: (query: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
+  readonly createTab: (props: chrome.tabs.CreateProperties) => Promise<chrome.tabs.Tab>;
+  readonly removeTab: (tabId: number) => Promise<void>;
+  readonly groupTabs: (options: chrome.tabs.GroupOptions) => Promise<number>;
+  readonly ungroupTab: (tabId: number) => Promise<void>;
+  readonly updateTabGroup: (
+    groupId: number,
+    props: chrome.tabGroups.UpdateProperties,
+  ) => Promise<chrome.tabGroups.TabGroup>;
+  readonly queryTabGroups: (query: chrome.tabGroups.QueryInfo) => Promise<chrome.tabGroups.TabGroup[]>;
+  readonly getWindow: (windowId: number) => Promise<chrome.windows.Window | null>;
+  readonly isAllowedFileSchemeAccess: () => Promise<boolean>;
+}
+
+export interface TabLifecycleCallbacks {
+  readonly emitTabUpdated: (frame: TabUpdatedFrame) => void;
+  readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
+  readonly onTabDraggedOut: (tabId: number) => Promise<void>;
+  readonly onSessionStateChanged?: (snapshot: TabLifecycleSessionSnapshot) => void;
+}
+
+export interface TabLifecycleSessionSnapshot {
+  readonly agentTabIds: readonly number[];
+  readonly claimedTabIds: readonly number[];
+  readonly groupIdByThread: Readonly<Record<string, number>>;
+}
+
+export class TabLifecycleManager {
+  private readonly api: TabLifecycleChromeApi;
+  private readonly urlGuard: UrlGuard;
+  private readonly callbacks: TabLifecycleCallbacks;
+
+  private readonly agentTabIds = new Set<number>();
+  private readonly claimedTabIds = new Set<number>();
+  private readonly groupIdByThread = new Map<string, number>();
+  private readonly threadByTabId = new Map<number, string>();
+  private readonly expectedGroupByTabId = new Map<number, number>();
+  private groupQueue: Promise<void> = Promise.resolve();
+
+  constructor(
+    api: TabLifecycleChromeApi,
+    urlGuard: UrlGuard,
+    callbacks: TabLifecycleCallbacks,
+  ) {
+    this.api = api;
+    this.urlGuard = urlGuard;
+    this.callbacks = callbacks;
+  }
+
+  rehydrate(snapshot: Partial<TabLifecycleSessionSnapshot>): void {
+    if (Array.isArray(snapshot.agentTabIds)) {
+      for (const id of snapshot.agentTabIds) {
+        if (typeof id === "number") this.agentTabIds.add(id);
+      }
+    }
+    if (Array.isArray(snapshot.claimedTabIds)) {
+      for (const id of snapshot.claimedTabIds) {
+        if (typeof id === "number") this.claimedTabIds.add(id);
+      }
+    }
+    if (snapshot.groupIdByThread && typeof snapshot.groupIdByThread === "object") {
+      for (const [threadKey, groupId] of Object.entries(snapshot.groupIdByThread)) {
+        if (typeof groupId === "number") {
+          this.groupIdByThread.set(threadKey, groupId);
+        }
+      }
+    }
+  }
+
+  getSessionSnapshot(): TabLifecycleSessionSnapshot {
+    const groupObj: Record<string, number> = {};
+    for (const [threadKey, groupId] of this.groupIdByThread) {
+      groupObj[threadKey] = groupId;
+    }
+    return {
+      agentTabIds: [...this.agentTabIds],
+      claimedTabIds: [...this.claimedTabIds],
+      groupIdByThread: groupObj,
+    };
+  }
+
+  getTrackedTabIds(): Set<number> {
+    return new Set<number>([...this.agentTabIds, ...this.claimedTabIds]);
+  }
+
+  isAgentOwned(tabId: number): boolean {
+    return this.agentTabIds.has(tabId);
+  }
+
+  isClaimedUserTab(tabId: number): boolean {
+    return this.claimedTabIds.has(tabId) && !this.agentTabIds.has(tabId);
+  }
+
+  getTabIdsForThread(threadKey: string): number[] {
+    const out: number[] = [];
+    for (const [tabId, key] of this.threadByTabId) {
+      if (key === threadKey) out.push(tabId);
+    }
+    return out;
+  }
+
+  /**
+   * Open an agent-owned tab and place it in the thread's `"GOAT"` tab group via serialized queue
+   * (skipping pinned tabs).
+   */
+  async openTab(threadKey: string, url: string): Promise<ExternalTabSummary> {
+    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+    const check = this.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true });
+    if (!check.allowed) {
+      throw new BridgeOperationError({
+        code: check.code,
+        message: check.message,
+        nothingSent: true,
+      });
+    }
+
+    const created = await this.api.createTab({ url, active: false });
+    const tabId = created.id;
+    if (tabId === undefined) {
+      throw new BridgeOperationError({
+        code: "open_tab_failed",
+        message: "Chrome did not return a tab id for the newly created tab.",
+        nothingSent: false,
+      });
+    }
+
+    this.agentTabIds.add(tabId);
+    this.threadByTabId.set(tabId, threadKey);
+
+    let assignedGroupId: number | null = null;
+    if (created.pinned !== true) {
+      assignedGroupId = await this.enqueueGroupOp(() =>
+        this.assignTabToAgentGroup(threadKey, tabId, created.windowId),
+      );
+      if (assignedGroupId !== null) {
+        this.expectedGroupByTabId.set(tabId, assignedGroupId);
+      }
+    }
+
+    this.notifyStateChanged();
+    const refreshed = (await this.api.getTab(tabId)) ?? created;
+    return this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
+  }
+
+  /**
+   * List visible non-incognito, non-restricted tabs WITHOUT attaching `chrome.debugger`.
+   */
+  async listTabs(): Promise<ExternalTabSummary[]> {
+    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+    const tabs = await this.api.queryTabs({});
+    const windowMinCache = new Map<number, boolean>();
+    const results: ExternalTabSummary[] = [];
+
+    for (const tab of tabs) {
+      if (tab.id === undefined || tab.incognito) continue;
+      const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: false });
+      if (!decision.allowed) continue;
+
+      let minimized = windowMinCache.get(tab.windowId);
+      if (minimized === undefined) {
+        const win = await this.api.getWindow(tab.windowId).catch(() => null);
+        minimized = win?.state === "minimized";
+        windowMinCache.set(tab.windowId, minimized);
+      }
+      results.push({
+        externalTabId: tab.id,
+        windowId: tab.windowId,
+        url: tab.url ?? tab.pendingUrl ?? "",
+        origin: decision.normalizedOrigin,
+        title: tab.title ?? "",
+        active: tab.active,
+        pinned: tab.pinned,
+        incognito: false,
+        discarded: tab.discarded === true,
+        windowMinimized: minimized,
+        groupId:
+          tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
+        agentOwned: this.agentTabIds.has(tab.id),
+      });
+    }
+
+    return results;
+  }
+
+  /**
+   * Bind an existing user tab IN-PLACE without moving it into the `"GOAT"` agent group.
+   * Fails closed with `stale_tab_mention` on URL, origin, or title drift.
+   */
+  async claimUserTab(params: {
+    readonly threadKey: string;
+    readonly externalTabId: number;
+    readonly expectedUrl?: string;
+    readonly expectedOrigin?: string;
+    readonly expectedTitle?: string;
+  }): Promise<ExternalTabSummary> {
+    const tab = await this.api.getTab(params.externalTabId);
+    if (!tab || tab.id === undefined) {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${params.externalTabId} no longer exists.`,
+        nothingSent: true,
+      });
+    }
+
+    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+    const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: false });
+    if (!decision.allowed) {
+      throw new BridgeOperationError({
+        code: decision.code,
+        message: decision.message,
+        nothingSent: true,
+      });
+    }
+
+    if (tab.discarded === true) {
+      throw new BridgeOperationError({
+        code: "tab_discarded",
+        message: `Tab ${params.externalTabId} is discarded and must be reloaded before claiming.`,
+        nothingSent: true,
+      });
+    }
+
+    const currentUrl = tab.url ?? tab.pendingUrl ?? "";
+    const currentTitle = tab.title ?? "";
+
+    if (params.expectedUrl !== undefined && currentUrl !== params.expectedUrl) {
+      throw new BridgeOperationError({
+        code: "stale_tab_mention",
+        message: "Tab URL changed since listTabs(); re-list and confirm before claiming.",
+        nothingSent: true,
+      });
+    }
+    if (
+      params.expectedOrigin !== undefined &&
+      decision.normalizedOrigin !== params.expectedOrigin
+    ) {
+      throw new BridgeOperationError({
+        code: "stale_tab_mention",
+        message: "Tab origin changed since listTabs(); re-list and confirm before claiming.",
+        nothingSent: true,
+      });
+    }
+    if (params.expectedTitle !== undefined && currentTitle !== params.expectedTitle) {
+      throw new BridgeOperationError({
+        code: "stale_tab_mention",
+        message: "Tab title changed since listTabs(); re-list and confirm before claiming.",
+        nothingSent: true,
+      });
+    }
+
+    // Bind in-place: do NOT move user tab into agent tab group!
+    if (!this.agentTabIds.has(tab.id)) {
+      this.claimedTabIds.add(tab.id);
+    }
+    this.threadByTabId.set(tab.id, params.threadKey);
+    this.notifyStateChanged();
+
+    return this.buildSummary(
+      tab,
+      decision.normalizedOrigin,
+      tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
+    );
+  }
+
+  /**
+   * Close an agent-owned tab. Refuses to close a user-owned claimed tab unless explicitly authorized.
+   * ALWAYS ungroups the tab before removing it so Saved Tab Groups leave zero orphan chips.
+   */
+  async closeTab(
+    externalTabId: number,
+    options: { readonly allowUserOwned?: boolean } = {},
+  ): Promise<void> {
+    if (this.isClaimedUserTab(externalTabId) && options.allowUserOwned !== true) {
+      throw new BridgeOperationError({
+        code: "user_owned_tab",
+        message: "Refused to close a user-owned claimed tab without explicit authorization.",
+        nothingSent: true,
+      });
+    }
+
+    const tab = await this.api.getTab(externalTabId);
+    if (!tab) {
+      this.cleanupTrackedTab(externalTabId);
+      return;
+    }
+
+    await this.enqueueGroupOp(async () => {
+      if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE) {
+        // Clear expected group before ungrouping so our own ungroup does not look like a user drag-out.
+        this.expectedGroupByTabId.delete(externalTabId);
+        await this.api.ungroupTab(externalTabId).catch(() => {});
+      }
+      await this.api.removeTab(externalTabId);
+    });
+
+    this.cleanupTrackedTab(externalTabId);
+  }
+
+  /**
+   * Dissolve empty agent groups cleanly (e.g., on native port disconnect).
+   */
+  async dissolveEmptyAgentGroups(): Promise<void> {
+    await this.enqueueGroupOp(async () => {
+      for (const [threadKey, groupId] of [...this.groupIdByThread.entries()]) {
+        const tabs = await this.api.queryTabs({ groupId }).catch(() => []);
+        const hasTrackedAgentTab = tabs.some(
+          (t) => t.id !== undefined && this.agentTabIds.has(t.id),
+        );
+        if (tabs.length === 0 || !hasTrackedAgentTab) {
+          this.groupIdByThread.delete(threadKey);
+        }
+      }
+    });
+    this.notifyStateChanged();
+  }
+
+  syncBlockedHosts(hosts: readonly string[]): void {
+    this.urlGuard.setBlockedHosts(hosts);
+  }
+
+  /**
+   * Handle `chrome.tabs.onUpdated`: detect user drag-out from `"GOAT"` group -> `human.yield`,
+   * and emit `tab.updated` for tracked tabs.
+   */
+  handleTabUpdated(
+    tabId: number,
+    changeInfo: chrome.tabs.TabChangeInfo,
+    tab: chrome.tabs.Tab,
+  ): void {
+    if (!this.agentTabIds.has(tabId) && !this.claimedTabIds.has(tabId)) {
+      return;
+    }
+
+    // Detect user dragging an agent-owned tab out of its "GOAT" group
+    const expectedGroupId = this.expectedGroupByTabId.get(tabId);
+    if (
+      expectedGroupId !== undefined &&
+      this.agentTabIds.has(tabId) &&
+      (changeInfo.groupId !== undefined || tab.groupId !== expectedGroupId) &&
+      tab.groupId !== expectedGroupId
+    ) {
+      this.expectedGroupByTabId.delete(tabId);
+      void this.callbacks.onTabDraggedOut(tabId);
+    }
+
+    void this.emitTabUpdatedWithWindowState(tabId, tab);
+  }
+
+  handleTabRemoved(tabId: number): void {
+    const wasTracked = this.agentTabIds.has(tabId) || this.claimedTabIds.has(tabId);
+    this.cleanupTrackedTab(tabId);
+    if (wasTracked) {
+      this.callbacks.emitTabRemoved({
+        v: PROTOCOL_VERSION,
+        t: "tab.removed",
+        tabId,
+      });
+    }
+  }
+
+  private async emitTabUpdatedWithWindowState(
+    tabId: number,
+    tab: chrome.tabs.Tab,
+  ): Promise<void> {
+    const win = await this.api.getWindow(tab.windowId).catch(() => null);
+    this.callbacks.emitTabUpdated({
+      v: PROTOCOL_VERSION,
+      t: "tab.updated",
+      tabId,
+      ...(tab.url !== undefined ? { url: tab.url } : {}),
+      ...(tab.title !== undefined ? { title: tab.title } : {}),
+      ...(tab.status !== undefined ? { status: tab.status } : {}),
+      discarded: tab.discarded === true,
+      minimized: win?.state === "minimized",
+    });
+  }
+
+  private async assignTabToAgentGroup(
+    threadKey: string,
+    tabId: number,
+    windowId: number,
+  ): Promise<number | null> {
+    // Re-check pinned state right before grouping (Chrome unpins tabs when grouped)
+    const current = await this.api.getTab(tabId);
+    if (!current || current.pinned === true) {
+      return null;
+    }
+
+    let groupId = this.groupIdByThread.get(threadKey);
+    if (groupId !== undefined) {
+      const existingTabs = await this.api.queryTabs({ groupId }).catch(() => []);
+      const sameWindow = existingTabs.some((t) => t.windowId === windowId);
+      if (!sameWindow) {
+        groupId = undefined;
+      }
+    }
+
+    if (groupId === undefined) {
+      // Reuse existing "GOAT" group in the same window if one already exists
+      const groups = await this.api
+        .queryTabGroups({ title: AGENT_TAB_GROUP_TITLE, windowId })
+        .catch(() => []);
+      const firstGroup = groups[0];
+      if (firstGroup !== undefined) {
+        groupId = firstGroup.id;
+      }
+    }
+
+    try {
+      const assigned =
+        groupId !== undefined
+          ? await this.api.groupTabs({ groupId, tabIds: tabId })
+          : await this.api.groupTabs({
+              tabIds: tabId,
+              createProperties: { windowId },
+            });
+      await this.api.updateTabGroup(assigned, {
+        title: AGENT_TAB_GROUP_TITLE,
+        color: AGENT_TAB_GROUP_COLOR,
+        collapsed: false,
+      });
+      this.groupIdByThread.set(threadKey, assigned);
+      return assigned;
+    } catch {
+      return null;
+    }
+  }
+
+  private cleanupTrackedTab(tabId: number): void {
+    const changed =
+      this.agentTabIds.delete(tabId) ||
+      this.claimedTabIds.delete(tabId) ||
+      this.threadByTabId.delete(tabId) ||
+      this.expectedGroupByTabId.delete(tabId);
+    if (changed) {
+      this.notifyStateChanged();
+    }
+  }
+
+  private notifyStateChanged(): void {
+    this.callbacks.onSessionStateChanged?.(this.getSessionSnapshot());
+  }
+
+  private async buildSummary(
+    tab: chrome.tabs.Tab,
+    origin: string,
+    groupId: number | null,
+  ): Promise<ExternalTabSummary> {
+    const win = await this.api.getWindow(tab.windowId).catch(() => null);
+    const id = tab.id ?? -1;
+    return {
+      externalTabId: id,
+      windowId: tab.windowId,
+      url: tab.url ?? tab.pendingUrl ?? "",
+      origin,
+      title: tab.title ?? "",
+      active: tab.active,
+      pinned: tab.pinned,
+      incognito: tab.incognito,
+      discarded: tab.discarded === true,
+      windowMinimized: win?.state === "minimized",
+      groupId,
+      agentOwned: this.agentTabIds.has(id),
+    };
+  }
+
+  private enqueueGroupOp<T>(op: () => Promise<T>): Promise<T> {
+    const next = this.groupQueue.then(op, op);
+    this.groupQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+}

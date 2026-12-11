@@ -1,0 +1,408 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  CAPTURE_SCREENSHOT_TIMEOUT_MS,
+  DebuggerManager,
+  IDLE_DETACH_MS,
+  type DebuggerChromeApi,
+} from "../debugger.ts";
+import { HumanYieldManager } from "../humanYield.ts";
+import { BridgeOperationError, type CdpDetachFrame, type HumanYieldFrame, type TabRemovedFrame } from "../protocol.ts";
+import { UrlGuard } from "../urlGuard.ts";
+import { FakeClock } from "./testHelpers.ts";
+
+function createHarness(options: {
+  tabs?: Map<number, chrome.tabs.Tab>;
+  windows?: Map<number, chrome.windows.Window>;
+  targets?: ChromeDebuggerTargetInfo[];
+  attachError?: Error;
+  sendCommandHandler?: (
+    target: ChromeDebuggee,
+    method: string,
+    params?: Record<string, unknown>,
+  ) => Promise<Record<string, unknown> | undefined>;
+} = {}) {
+  const clock = new FakeClock();
+  const urlGuard = new UrlGuard();
+  const tabs =
+    options.tabs ??
+    new Map<number, chrome.tabs.Tab>([
+      [
+        10,
+        {
+          id: 10,
+          windowId: 1,
+          url: "https://example.com/dashboard",
+          title: "Dashboard",
+          active: true,
+          pinned: false,
+          incognito: false,
+          discarded: false,
+        },
+      ],
+    ]);
+  const windows =
+    options.windows ??
+    new Map<number, chrome.windows.Window>([
+      [1, { id: 1, focused: true, incognito: false, state: "normal" }],
+    ]);
+
+  const cdpDetaches: CdpDetachFrame[] = [];
+  const yields: HumanYieldFrame[] = [];
+  const tabRemovals: TabRemovedFrame[] = [];
+  const sentCommands: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
+
+  const attachSpy = vi.fn(async (_target: ChromeDebuggee, _version: string) => {
+    if (options.attachError) throw options.attachError;
+  });
+  const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {});
+  const sendCommandSpy = vi.fn(
+    async (
+      target: ChromeDebuggee,
+      method: string,
+      params?: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | undefined> => {
+      sentCommands.push({ target, method, ...(params !== undefined ? { params } : {}) });
+      if (options.sendCommandHandler) {
+        return options.sendCommandHandler(target, method, params);
+      }
+      if (method === "Page.getFrameTree") {
+        return { frameTree: { frame: { id: "frame-main" } } };
+      }
+      if (method === "Page.createIsolatedWorld") {
+        return { executionContextId: 42 };
+      }
+      return {};
+    },
+  );
+
+  const api: DebuggerChromeApi = {
+    attach: attachSpy,
+    detach: detachSpy,
+    sendCommand: sendCommandSpy,
+    getTargets: async () => options.targets ?? [],
+    getTab: async (tabId) => tabs.get(tabId) ?? null,
+    getWindow: async (windowId) => windows.get(windowId) ?? null,
+    isAllowedFileSchemeAccess: async () => false,
+    getExtensionId: () => "abcdefghijklmnopabcdefghijklmnop",
+  };
+
+  let dbg: DebuggerManager;
+  const humanYield = new HumanYieldManager(
+    {
+      emitYield: (f) => yields.push(f),
+      emitResume: () => {},
+      detachTabOnYield: async (tabId) => {
+        await dbg.detachTab(tabId);
+      },
+    },
+    clock,
+  );
+
+  dbg = new DebuggerManager(
+    api,
+    urlGuard,
+    humanYield,
+    {
+      emitCdpEvent: () => {},
+      emitCdpDetach: (f) => cdpDetaches.push(f),
+      emitHumanYield: (f) => yields.push(f),
+      emitTabRemoved: (f) => tabRemovals.push(f),
+    },
+    clock,
+  );
+
+  return {
+    clock,
+    tabs,
+    windows,
+    dbg,
+    humanYield,
+    attachSpy,
+    detachSpy,
+    sendCommandSpy,
+    sentCommands,
+    cdpDetaches,
+    yields,
+    tabRemovals,
+  };
+}
+
+describe("debugger: lazy attach, domains, idle detach, and turn-end detach", () => {
+  it("attaches lazily with 1.3, enables Page/focus/flat OOPIF without Runtime.enable, and detaches after 30s idle", async () => {
+    const h = createHarness();
+    expect(h.attachSpy).not.toHaveBeenCalled();
+
+    await h.dbg.attachTab(10);
+    expect(h.attachSpy).toHaveBeenCalledWith({ tabId: 10 }, "1.3");
+    expect(h.dbg.isAttached(10)).toBe(true);
+
+    const methods = h.sentCommands.map((c) => c.method);
+    expect(methods).toContain("Page.enable");
+    expect(methods).toContain("Page.setWebLifecycleState");
+    expect(methods).toContain("Emulation.setFocusEmulationEnabled");
+    expect(methods).toContain("Target.setAutoAttach");
+    expect(methods).not.toContain("Runtime.enable");
+
+    // 30 s idle timer detaches cleanly
+    await h.clock.advanceAsync(IDLE_DETACH_MS + 10);
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.detachSpy).toHaveBeenCalledWith({ tabId: 10 });
+  });
+
+  it("falls back to unfiltered Target.setAutoAttach when derivative browser rejects filter", async () => {
+    let firstAutoAttach = true;
+    const h = createHarness({
+      sendCommandHandler: async (_target, method, params) => {
+        if (method === "Target.setAutoAttach" && params?.["filter"] !== undefined && firstAutoAttach) {
+          firstAutoAttach = false;
+          throw new Error("Invalid parameters: filter not supported");
+        }
+        return {};
+      },
+    });
+
+    await h.dbg.attachTab(10);
+    const autoAttachCalls = h.sentCommands.filter((c) => c.method === "Target.setAutoAttach");
+    expect(autoAttachCalls).toHaveLength(2);
+    expect(autoAttachCalls[0]?.params?.["filter"]).toBeDefined();
+    expect(autoAttachCalls[1]?.params?.["filter"]).toBeUndefined();
+    expect(autoAttachCalls[1]?.params?.["flatten"]).toBe(true);
+  });
+
+  it("detaches non-pinned tabs immediately on notifyTurnEnded while keeping pinned tabs", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    h.dbg.setTabPinnedForSession(10, true);
+    await h.dbg.notifyTurnEnded([10]);
+    expect(h.dbg.isAttached(10)).toBe(true);
+
+    h.dbg.setTabPinnedForSession(10, false);
+    await h.dbg.notifyTurnEnded([10]);
+    expect(h.dbg.isAttached(10)).toBe(false);
+  });
+});
+
+describe("debugger: onDetach 3-branch FSM & BFCache", () => {
+  it("Branch 1: canceled_by_user NEVER auto-reattaches, marks user_in_control, emits human.yield + cdp.detach", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    h.attachSpy.mockClear();
+
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user");
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(h.yields).toHaveLength(1);
+    expect(h.yields[0]?.reason).toBe("canceled_by_user");
+    expect(h.cdpDetaches).toHaveLength(1);
+    expect(h.cdpDetaches[0]?.reason).toBe("canceled_by_user");
+
+    await expect(h.dbg.attachTab(10)).rejects.toMatchObject({
+      code: "user_in_control",
+      nothingSent: true,
+    });
+  });
+
+  it("Branch 2: replaced_with_devtools NEVER competes with DevTools and marks devtools_open", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    h.attachSpy.mockClear();
+
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "replaced_with_devtools");
+    expect(h.dbg.getTabState(10)).toBe("devtools_open");
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(h.cdpDetaches).toHaveLength(1);
+    expect(h.cdpDetaches[0]?.reason).toBe("replaced_with_devtools");
+
+    await expect(h.dbg.sendCommand(10, "Page.getNavigationHistory")).rejects.toMatchObject({
+      code: "devtools_open",
+      nothingSent: true,
+    });
+  });
+
+  it("Branch 3a: target_closed when tab is gone emits cdp.detach + tab.removed", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    h.tabs.delete(10);
+
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    expect(h.dbg.getTabState(10)).toBe("closed");
+    expect(h.cdpDetaches).toHaveLength(1);
+    expect(h.tabRemovals).toEqual([{ v: 1, t: "tab.removed", tabId: 10 }]);
+  });
+
+  it("Branch 3b: target_closed while tab survives (COOP swap) enters bounded Reattaching <= 2s, reattaches, and bumps surfaceGeneration", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    expect(h.dbg.getSurfaceGeneration(10)).toBe(0);
+
+    let failOnce = true;
+    h.attachSpy.mockImplementation(async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("Transient navigation swap");
+      }
+    });
+
+    const detachPromise = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.clock.advanceAsync(500);
+    await detachPromise;
+
+    expect(h.dbg.isAttached(10)).toBe(true);
+    expect(h.dbg.getTabState(10)).toBe("attached");
+    expect(h.dbg.getSurfaceGeneration(10)).toBe(1);
+    expect(h.cdpDetaches).toHaveLength(0);
+    expect(h.tabRemovals).toHaveLength(0);
+  });
+
+  it("bumps surfaceGeneration on BackForwardCacheRestore", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+    expect(h.dbg.getSurfaceGeneration(10)).toBe(0);
+
+    h.dbg.handleDebuggerEvent(
+      { tabId: 10 },
+      "Page.frameNavigated",
+      { type: "BackForwardCacheRestore", frame: { id: "frame-2" } },
+    );
+    expect(h.dbg.getSurfaceGeneration(10)).toBe(1);
+  });
+});
+
+describe("debugger: error mapping & orphan reconciliation", () => {
+  it("maps -32000 file upload error, OOPIF upload refusal, foreign extension conflict, minimized/timeout screenshot, and discarded tab", async () => {
+    // 1. -32000 "Not allowed" -> file_access_not_enabled
+    const h1 = createHarness({
+      sendCommandHandler: async (_t, method) => {
+        if (method === "DOM.setFileInputFiles") {
+          throw new Error('{"code":-32000,"message":"Not allowed"}');
+        }
+        return {};
+      },
+    });
+    await expect(
+      h1.dbg.sendCommand(10, "DOM.setFileInputFiles", { backendNodeId: 1, files: ["/tmp/a.txt"] }),
+    ).rejects.toMatchObject({
+      code: "file_access_not_enabled",
+      cdpCode: -32000,
+      nothingSent: true,
+      nextStep: expect.stringContaining("chrome://extensions"),
+    });
+
+    // 2. OOPIF upload -> unsupported_oopif_upload
+    await expect(
+      h1.dbg.sendCommand(
+        10,
+        "DOM.setFileInputFiles",
+        { backendNodeId: 1, files: ["/tmp/a.txt"] },
+        "child-oopif-session-1",
+      ),
+    ).rejects.toMatchObject({
+      code: "unsupported_oopif_upload",
+      nothingSent: true,
+    });
+
+    // 3. Foreign extension conflict on attach
+    const h2 = createHarness({
+      attachError: new Error("Cannot access a chrome-extension:// URL of different extension"),
+    });
+    await expect(h2.dbg.attachTab(10)).rejects.toMatchObject({
+      code: "foreign_extension_conflict",
+      nothingSent: true,
+    });
+
+    // 4. Minimized window screenshot -> capture_surface_unavailable
+    const h3 = createHarness({
+      windows: new Map([[1, { id: 1, focused: false, incognito: false, state: "minimized" }]]),
+    });
+    await expect(h3.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({
+      code: "capture_surface_unavailable",
+      nothingSent: true,
+    });
+
+    // 5. Compositor 3,000 ms screenshot timeout -> capture_surface_unavailable
+    let signalCaptureStarted: () => void = () => {};
+    const captureStarted = new Promise<void>((resolve) => {
+      signalCaptureStarted = resolve;
+    });
+    const h4 = createHarness({
+      sendCommandHandler: async (_t, method) => {
+        if (method === "Page.captureScreenshot") {
+          signalCaptureStarted();
+          return new Promise<Record<string, unknown>>(() => {
+            // Never resolves (simulates hung compositor)
+          });
+        }
+        return {};
+      },
+    });
+    await h4.dbg.attachTab(10);
+    const shotPromise = h4.dbg.sendCommand(10, "Page.captureScreenshot");
+    const caughtPromise = shotPromise.catch((e: unknown) => e);
+    await captureStarted;
+    await h4.clock.advanceAsync(CAPTURE_SCREENSHOT_TIMEOUT_MS + 50);
+    const err = await caughtPromise;
+    expect(err).toBeInstanceOf(BridgeOperationError);
+    expect((err as BridgeOperationError).code).toBe("capture_surface_unavailable");
+
+    // 6. Discarded tab -> tab_discarded
+    const h5 = createHarness({
+      tabs: new Map([
+        [
+          10,
+          {
+            id: 10,
+            windowId: 1,
+            url: "https://example.com",
+            title: "Discarded",
+            active: false,
+            pinned: false,
+            incognito: false,
+            discarded: true,
+          },
+        ],
+      ]),
+    });
+    await expect(h5.dbg.attachTab(10)).rejects.toMatchObject({
+      code: "tab_discarded",
+      nothingSent: true,
+    });
+
+    // 7. Forbidden raw CDP method -> restricted_cdp_method
+    await expect(h1.dbg.sendCommand(10, "Page.setBypassCSP", { enabled: true })).rejects.toMatchObject({
+      code: "restricted_cdp_method",
+      nothingSent: true,
+    });
+  });
+
+  it("reconciles orphan attachments by adopting tracked tabs on reconnect and detaching orphans", async () => {
+    const h = createHarness({
+      targets: [
+        {
+          id: "t1",
+          type: "page",
+          attached: true,
+          tabId: 10,
+          extensionId: "abcdefghijklmnopabcdefghijklmnop",
+          title: "Tracked",
+          url: "https://example.com",
+        },
+        {
+          id: "t2",
+          type: "page",
+          attached: true,
+          tabId: 99,
+          extensionId: "abcdefghijklmnopabcdefghijklmnop",
+          title: "Orphan",
+          url: "https://example.org",
+        },
+      ],
+    });
+
+    const result = await h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 10_000);
+    expect(result.adopted).toEqual([10]);
+    expect(result.detached).toEqual([99]);
+    expect(h.dbg.isAttached(10)).toBe(true);
+    expect(h.detachSpy).toHaveBeenCalledWith({ tabId: 99 });
+  });
+});
