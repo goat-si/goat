@@ -187,6 +187,30 @@ describe("ShimmerSkeleton reduced motion and localization", () => {
     act(() => root.unmount());
   });
 
+  it("keeps a covered thread list skeleton static with no Animated.loop", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<ThreadListSkeleton rows={2} animated={false} />);
+    });
+    expect(mocks.animatedLoop).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="animated-shimmer"]')).toBeNull();
+
+    await act(async () => {
+      root.render(<ThreadListSkeleton rows={2} />);
+    });
+    expect(mocks.animatedLoop).toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(<ThreadListSkeleton rows={2} animated={false} />);
+    });
+    expect(mocks.loopStop).toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="animated-shimmer"]')).toBeNull();
+
+    act(() => root.unmount());
+  });
+
   it("localizes ThreadListSkeleton and ThreadDetailSkeleton accessibility labels via SafeGTContext", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
