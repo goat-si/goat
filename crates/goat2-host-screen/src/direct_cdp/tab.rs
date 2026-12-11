@@ -60,6 +60,15 @@ pub(crate) struct PendingDialog {
     pub(crate) message: String,
 }
 
+/// An intercepted `Page.fileChooserOpened` event awaiting file delivery.
+#[derive(Clone, Debug)]
+pub(crate) struct FileChooserEvent {
+    pub(crate) session_id: Option<String>,
+    pub(crate) frame_id: String,
+    pub(crate) backend_node_id: u64,
+    pub(crate) mode: String,
+}
+
 /// What makes a tab a popup: the root agent tab that opened it, and whether the agent selected it.
 #[derive(Clone, Debug)]
 pub(crate) struct PopupOf {
@@ -116,6 +125,10 @@ pub(crate) struct TabEntry {
     pub(crate) world: Option<(String, i64)>,
     /// Raw backendNodeIds of non-sensitive closed-shadow nodes admitted by the latest observe().
     pub(crate) pierced_closed_nodes: HashSet<u64>,
+    /// Intercepted file chooser event while `Page.setInterceptFileChooserDialog` is armed.
+    pub(crate) pending_file_chooser: Option<FileChooserEvent>,
+    /// Latest screenshot pixel -> CSS viewport mapping `(scale_x, scale_y, offset_x, offset_y)`.
+    pub(crate) screenshot_scale: Option<(f64, f64, f64, f64)>,
     /// Serializes ops on this tab.
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     /// Woken on lifecycle and navigation events.

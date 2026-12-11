@@ -79,6 +79,7 @@
   "chat.openChat": "채팅 열기",
   "chat.openCreatedThread": "만든 스레드 열기",
   "chat.openFile": "파일 열기",
+  "chat.openInSidebar": "사이드바에서 열기",
   "chat.openNamed": "{name} 열기",
   "chat.openSourceConversation": "원본 대화 열기",
   "chat.openSubagent": "하위 에이전트 열기: {title}",

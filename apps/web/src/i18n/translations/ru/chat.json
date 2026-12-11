@@ -79,6 +79,7 @@
   "chat.openChat": "Открыть чат",
   "chat.openCreatedThread": "Открыть созданный тред",
   "chat.openFile": "Открыть файл",
+  "chat.openInSidebar": "Открыть в боковой панели",
   "chat.openNamed": "Открыть {name}",
   "chat.openSourceConversation": "Открыть исходную беседу",
   "chat.openSubagent": "Открыть субагента: {title}",

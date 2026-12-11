@@ -374,7 +374,15 @@ export async function resolveTargetNode(
   return refused("params_not_allowed");
 }
 
-const screenshotScales = new WeakMap<AutomationPort, Map<string, { readonly generation: number; readonly scaleX: number; readonly scaleY: number }>>();
+interface ScreenshotScaleEntry {
+  readonly generation: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+const screenshotScales = new WeakMap<AutomationPort, Map<string, ScreenshotScaleEntry>>();
 
 export function recordScreenshotScale(
   port: AutomationPort,
@@ -383,29 +391,49 @@ export function recordScreenshotScale(
   height: number,
   cssWidth?: number,
   cssHeight?: number,
+  visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number },
 ): void {
-  const scaleX = cssWidth !== undefined && cssWidth > 0 && width > 0 ? width / cssWidth : 1;
-  const scaleY = cssHeight !== undefined && cssHeight > 0 && height > 0 ? height / cssHeight : 1;
+  const effectiveCssWidth =
+    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.width > 0
+      ? visualViewport.width
+      : cssWidth;
+  const effectiveCssHeight =
+    visualViewport && visualViewport.scale > 0 && visualViewport.scale !== 1 && visualViewport.height > 0
+      ? visualViewport.height
+      : cssHeight;
+  const scaleX = effectiveCssWidth !== undefined && effectiveCssWidth > 0 && width > 0 ? width / effectiveCssWidth : 1;
+  const scaleY = effectiveCssHeight !== undefined && effectiveCssHeight > 0 && height > 0 ? height / effectiveCssHeight : 1;
+  const offsetX = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetX : 0;
+  const offsetY = visualViewport && visualViewport.scale !== 1 ? visualViewport.offsetY : 0;
   let byTab = screenshotScales.get(port);
   if (!byTab) {
     byTab = new Map();
     screenshotScales.set(port, byTab);
   }
-  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY });
+  byTab.set(tabRef.tabId, { generation: tabRef.generation, scaleX, scaleY, offsetX, offsetY });
 }
 
-export function toCssPoint(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  point: { readonly x: number; readonly y: number; readonly observationId?: string; readonly regionId?: string; readonly coordinateSpace?: "css" | "screenshot" },
-): { readonly x: number; readonly y: number } {
-  const isScreenshotPixel =
-    point.coordinateSpace === "screenshot" ||
-    (point.observationId !== undefined && point.regionId !== undefined);
-  if (!isScreenshotPixel) return { x: point.x, y: point.y };
+type PointWithSpace = { readonly x: number; readonly y: number; readonly observationId?: string; readonly regionId?: string; readonly coordinateSpace?: "css" | "screenshot" };
+
+function mapScreenshotPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace, includeOffset: boolean): { readonly x: number; readonly y: number } {
+  const isShot = point.coordinateSpace === "screenshot" || (point.observationId !== undefined && point.regionId !== undefined);
+  if (!isShot) return { x: point.x, y: point.y };
   const entry = screenshotScales.get(port)?.get(tabRef.tabId);
-  if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return { x: point.x, y: point.y };
-  return { x: Math.round(point.x / entry.scaleX), y: Math.round(point.y / entry.scaleY) };
+  if (!entry || entry.generation !== tabRef.generation) return { x: point.x, y: point.y };
+  const ox = includeOffset ? entry.offsetX : 0;
+  const oy = includeOffset ? entry.offsetY : 0;
+  if (entry.scaleX === 1 && entry.scaleY === 1 && ox === 0 && oy === 0) return { x: point.x, y: point.y };
+  return { x: Math.round(point.x / entry.scaleX + ox), y: Math.round(point.y / entry.scaleY + oy) };
+}
+
+/** Visual-viewport CSS coordinates for Input.dispatchMouseEvent (Chromium adds visualViewport offset internally). */
+export function toCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace): { readonly x: number; readonly y: number } {
+  return mapScreenshotPoint(port, tabRef, point, false);
+}
+
+/** Layout-viewport CSS coordinates for hit-testing getBoundingClientRect() / observation bounds under pinch-zoom. */
+export function toLayoutCssPoint(port: AutomationPort, tabRef: AgentTabRef, point: PointWithSpace): { readonly x: number; readonly y: number } {
+  return mapScreenshotPoint(port, tabRef, point, true);
 }
 
 /** Linear-time wildcard matcher (`*` and `?`) with zero regex backtracking. */
@@ -454,7 +482,7 @@ export function findElementForTarget(
     if (resolvedNodeId === null) return null;
     return obs.elements.find((el) => el.backendNodeId === resolvedNodeId) ?? null;
   }
-  const { x, y } = toCssPoint(port, tabRef, target.point);
+  const { x, y } = toLayoutCssPoint(port, tabRef, target.point);
   return (
     obs.elements.find(
       (el) =>

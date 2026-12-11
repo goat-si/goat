@@ -227,7 +227,7 @@ pub(crate) fn evaluate_condition(
                         .copied()
                 }),
             },
-            Target::Point(x, y) => elements
+            Target::Point(x, y) | Target::ScreenshotPoint(x, y) => elements
                 .iter()
                 .find(|e| {
                     let b = &e["bounds"];
@@ -333,9 +333,24 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
                 .and_then(|v| v.as_u64());
         }
     }
+    let scaled_condition = match &condition.target {
+        Some(Target::ScreenshotPoint(x, y)) => {
+            let (sx, sy, ox, oy) = handle
+                .with_tab(|t| t.screenshot_scale)
+                .flatten()
+                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            let mut next = condition.clone();
+            next.target = Some(Target::Point(
+                (*x * sx + ox).round(),
+                (*y * sy + oy).round(),
+            ));
+            Some(next)
+        }
+        _ => None,
+    };
     Some(evaluate_condition(
         (&url, &title, &phase),
-        condition,
+        scaled_condition.as_ref().unwrap_or(condition),
         observation.as_ref(),
         selector_node,
     ))

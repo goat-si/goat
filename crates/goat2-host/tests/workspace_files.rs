@@ -479,6 +479,262 @@ async fn a_workspace_asset_url_is_minted_and_served() {
     }
 }
 
+/// Owner bug 2026-12-11: a bot's link to a folder outside its workspace (`[📁 GEHI084](/…/GEHI084)`)
+/// opens in the Files viewer, and a non-media file inside it (`.hwp`) downloads. Reads and listings of
+/// absolute host paths keep their v1 rules; a tokenless asset URL for a non-media file outside the
+/// workspace needs the thread's own assistant or tool output to name the file or its folder, and
+/// secrets, links leading out, unnamed paths and saves outside the workspace stay refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{
+        AssistantMessagePhase, EngineConfig, FollowUpMode, ItemCompleted, ItemId, LogEvent,
+        MessageId, RunId, ThreadCreated, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    };
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(work.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let outside = std::fs::canonicalize(outside.path()).unwrap();
+    let folder = outside.join("Docs/GEHI084");
+    let unnamed = outside.join("Docs/other");
+    let user_named = outside.join("Docs/user");
+    for dir in [&folder, &unnamed, &user_named] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let hwp = folder.join("1강 필기.hwp");
+    let hwp_bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1hwp-bytes";
+    std::fs::write(&hwp, hwp_bytes).unwrap();
+    std::fs::write(folder.join("INDEX.md"), "# Index\n").unwrap();
+    std::fs::write(folder.join(".env"), "TOKEN=secret").unwrap();
+    std::fs::write(outside.join("Docs/secret.hwp"), b"secret").unwrap();
+    std::os::unix::fs::symlink(outside.join("Docs/secret.hwp"), folder.join("escape.hwp")).unwrap();
+    std::fs::write(unnamed.join("x.hwp"), b"unnamed").unwrap();
+    std::fs::write(user_named.join("x.hwp"), b"user").unwrap();
+
+    let id = ThreadId::new("referenced-paths");
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let engine: EngineConfig = serde_json::from_value(serde_json::json!({"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"test"},"runtimeMode":"full-access","cwd":cwd})).unwrap();
+    store
+        .create(
+            &id,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "refs".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    let item = |n: u32, body: TurnItemBody| {
+        LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new("run"),
+            item: TurnItem {
+                id: ItemId::new(format!("item-{n}")),
+                thread_id: id.clone(),
+                run_id: Some(RunId::new("run")),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: n,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: None,
+                completed_at: None,
+                updated_at: "2026-12-11T00:00:00Z".into(),
+                body,
+            },
+            engine_locator: None,
+            blob: None,
+        }))
+    };
+    let folder_str = folder.to_str().unwrap().to_owned();
+    store
+        .append(
+            &id,
+            vec![
+                item(
+                    0,
+                    TurnItemBody::UserMessage {
+                        created_by: goat2_contracts::Actor::User,
+                        creation_source: goat2_contracts::CreationSource::Web,
+                        message_id: MessageId::new("ask"),
+                        sender_thread_id: None,
+                        input_intent: goat2_contracts::UserMessageInputIntent::TurnStart,
+                        text: format!("look at {}", user_named.join("x.hwp").display()),
+                        attachments: vec![],
+                    },
+                ),
+                item(
+                    1,
+                    TurnItemBody::AssistantMessage {
+                        phase: Some(AssistantMessagePhase::FinalAnswer),
+                        delivery: None,
+                        message_id: MessageId::new("reply"),
+                        text: format!(
+                            "Notes are in [📁 GEHI084]({}) and [M↓ INDEX.md]({}/INDEX.md).",
+                            folder_str.replace(' ', "%20"),
+                            folder_str
+                        ),
+                        attachments: None,
+                        streaming: false,
+                    },
+                ),
+            ],
+        )
+        .unwrap();
+    drop(store);
+
+    let host = Arc::new(host(data.path()).await);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
+        .merge(goat2_host::assets::router(host.assets().unwrap()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    let mut ask = async |frame: serde_json::Value| -> serde_json::Value {
+        let req = frame["reqId"].clone();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == req {
+                    return value;
+                }
+            }
+        }
+    };
+    let asset = |req: &str, path: &str| {
+        serde_json::json!({"type":"workspace_asset_url","reqId":req,"clientRequestId":req,
+            "cwd":cwd,"relativePath":path,"threadId":id.as_str()})
+    };
+
+    // The named folder lists and its Markdown reads, read-only, through the thread.
+    let listed = ask(
+        serde_json::json!({"type":"workspace_list_entries","reqId":"list","clientRequestId":"list",
+        "cwd":cwd,"directoryPath":folder_str,"threadId":id.as_str()}),
+    )
+    .await;
+    let names: Vec<String> = listed["value"]["workspaceListing"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"))
+        .iter()
+        .map(|e| e["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("INDEX.md")), "{names:?}");
+    let read = ask(
+        serde_json::json!({"type":"workspace_read_file","reqId":"read",
+        "clientRequestId":"read","cwd":cwd,"relativePath":format!("{folder_str}/INDEX.md"),
+        "threadId":id.as_str()}),
+    )
+    .await;
+    assert_eq!(
+        read["value"]["workspaceFile"]["contents"], "# Index\n",
+        "{read}"
+    );
+
+    // A non-media file inside the named folder downloads as bytes, never as a page.
+    let minted = ask(asset("hwp", hwp.to_str().unwrap())).await;
+    let relative = minted["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{minted}"))
+        .to_owned();
+    let served = reqwest::get(format!("http://{addr}{relative}"))
+        .await
+        .unwrap();
+    assert_eq!(served.status(), 200);
+    assert_eq!(served.headers()["content-type"], "application/octet-stream");
+    assert_eq!(served.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(&served.bytes().await.unwrap()[..], hwp_bytes);
+
+    // Refused: secrets in the named folder, a link leading out of it, a path nothing names, a
+    // path only the person's own message names, system and credential files, and no thread.
+    let secret_env = folder.join(".env");
+    let cases = [
+        (
+            "env",
+            secret_env.to_str().unwrap().to_owned(),
+            "sensitive_path_blocked",
+        ),
+        ("ssh", "~/.ssh/id_rsa".to_owned(), "sensitive_path_blocked"),
+        (
+            "escape",
+            folder.join("escape.hwp").to_str().unwrap().to_owned(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "unnamed",
+            unnamed.join("x.hwp").to_str().unwrap().to_owned(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "user",
+            user_named.join("x.hwp").to_str().unwrap().to_owned(),
+            "workspace_path_outside_root",
+        ),
+        (
+            "dotdot",
+            format!("{folder_str}/../other/x.hwp"),
+            "workspace_path_outside_root",
+        ),
+    ];
+    for (req, path, reason) in cases {
+        let refused = ask(asset(req, &path)).await;
+        assert_eq!(refused["error"]["reason"], reason, "{path}: {refused}");
+    }
+    let passwd = ask(asset("passwd", "/etc/passwd")).await;
+    assert!(passwd["error"]["reason"].is_string(), "{passwd}");
+    let mut no_thread = asset("nothread", hwp.to_str().unwrap());
+    no_thread.as_object_mut().unwrap().remove("threadId");
+    let refused = ask(no_thread).await;
+    assert_eq!(
+        refused["error"]["reason"], "workspace_path_outside_root",
+        "{refused}"
+    );
+
+    // Saves stay inside the thread's own workspace: the named folder is read-only.
+    let write = ask(
+        serde_json::json!({"type":"workspace_write_file","reqId":"w",
+        "clientRequestId":"w","cwd":cwd,"threadId":id.as_str(),
+        "relativePath":format!("{folder_str}/INDEX.md"),"contents":"overwritten"}),
+    )
+    .await;
+    assert!(write["error"].is_object(), "{write}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("INDEX.md")).unwrap(),
+        "# Index\n"
+    );
+    host.shutdown().await;
+    server.abort();
+}
 /// The asset route's Range rules (RFC 9110 14.1.2, one range; anything else serves the whole file).
 #[test]
 fn asset_ranges_follow_http() {
