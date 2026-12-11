@@ -18,13 +18,13 @@ export interface AgentSurfaceEntry {
   readonly name: string;
   readonly toolkit: string;
   readonly summary: string;
-  /** What a listing shows; at most DESCRIPTION_BUDGET characters (descriptionBudget.ts). */
+  /** What a listing shows; at most 400 characters (GOAT 1's description budget). */
   readonly description: string;
   /** Guidance longer than the description, served only by goat_describe for one path. */
   readonly guide?: string;
   /**
    * One-line signatures of other paths that the listing shows after the description, so an agent
-   * can call them without asking goat_describe first (signature.ts renders the syntax).
+   * can call them without asking goat_describe first.
    */
   readonly signatures?: ReadonlyArray<string>;
   /**
