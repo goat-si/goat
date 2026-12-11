@@ -28,16 +28,18 @@ Slices S1, B2 and S3 of the 20261211.1 field retro (Built-in Browser, Android 15
 Cause: `tab.click(ref)` scrolled the node into view and dispatched at its quad center with no check that the point
 lands on the node. A row clipped by its virtual-scroll container, or outside the viewport, got a click elsewhere or a
 failed dispatch, reported as `unknown_outcome` / `mayHaveLanded`.
-Fix: after scroll-into-view and before the first mouse event, `clickTargetBlocked` (`apps/desktop/src/screen/ScreenTabClickTarget.ts`)
-asks the new read-only `probeClickTarget` port call: an isolated-world hit test (`ClickTargetProbe.ts`, same pattern as
-`DragProbe.ts`) that answers `not_in_viewport` (viewport edge or a clipping ancestor excludes the point) or
-`occluded` (something else on top). A frame target is tested inside its frame and also in the top document at the
-click point (frame quads are already top-level, `OopifRouting.ts`), where anything but a frame element is `occluded`.
-When the scroll into view moved nothing, the refusal is nothing sent (`effectStarted: false`). When it moved the
-target, the desktop answers `scrolled_not_in_viewport` / `scrolled_occluded` and the host reports the same code with
-`effectStarted: true` and `detail: { clickSent: false, scrolled: true }` (`relay_send.rs`), never "nothing was sent".
-When the probe is unavailable, a point outside `Page.getLayoutMetrics`' layout viewport is still refused. Unknown or
-failed probes keep today's click. The checked-click retry is not probed (its first click already went out).
+Fix: `clickTargetBlocked` (`apps/desktop/src/screen/ScreenTabClickTarget.ts`) asks the new read-only
+`probeClickTarget` port call, an isolated-world hit test (`ClickTargetProbe.ts`, same pattern as `DragProbe.ts`) that
+answers `not_in_viewport` (viewport edge or a clipping ancestor excludes the point) or `occluded` (something else on
+top). It runs twice. Before the scroll into view, a target in view but covered is refused `occluded` with nothing
+dispatched (`effectStarted: false`). After the scroll, a target still clipped or covered is refused before any mouse
+event as `scrolled_not_in_viewport` / `scrolled_occluded`; the host reports the plain code with `effectStarted: true`
+and `detail: { clickSent: false, scrolled: true }` (`relay_send.rs`), because the scroll did go out. A ref in the top
+frame (observed refs name it) is tested at the click point; a child-frame ref at its box center inside its frame, which
+can only add refusals. When the probe is unavailable or unknown, a point outside `Page.getLayoutMetrics`' layout
+viewport (frame quads are top-level, `OopifRouting.ts`) is still refused; otherwise today's click goes out. The
+checked-click retry is not probed (its first click already went out). Overlays of a parent document over an iframe
+target are not detected, as before this change.
 
 ## B2-2: incognito and profile tabs open without the 5 s wait; open and read-only evaluate verdicts
 
@@ -82,12 +84,16 @@ another late one still finds its echo.
 
 ## Review
 
-- Round 1 (Codex `gpt-6.1-terra` high, on `3f568aeae8`): two P1s, both fixed. (1) A refusal after
-  `DOM.scrollIntoViewIfNeeded` moved the page claimed nothing sent; now the moved case reports the scroll and no click.
-  (2) Frame targets were hit-tested only inside their frame; now the top document is checked at the click point and the
-  viewport fallback covers frames. Two P2s fixed forward: remote echo entries carry `createdAt`, and pruning uses a 5 s
-  watermark. Each fix has a test that failed on `3f568aeae8` and passes now (`ScreenTabClickTarget.test.ts`,
-  `InputLateEcho.test.ts`, `live_retro_tests.rs`).
+- Round 1 (Codex `gpt-6.1-terra` high, on `3f568aeae8`): two P1s, fixed in `4dbf62b3a2`: a refusal after
+  `DOM.scrollIntoViewIfNeeded` claimed nothing sent, and child-frame hit tests ignored the parent document. Two P2s
+  fixed forward: remote echo entries carry `createdAt`, and pruning uses a 5 s watermark.
+- Round 2 (same reviewer, on `4dbf62b3a2`): three P1s, fixed in the next commit with no third round (repo rule: at
+  most two). (1) Observed main-frame refs carry the top frame's id, so the round-1 top-document check refused ordinary
+  buttons; the probe now compares with `Page.getFrameTree`'s top frame. (2) An unmoved quad does not prove the scroll
+  changed nothing (sticky targets, smooth scroll); the pre-scroll probe now decides "nothing sent", and every refusal
+  after the scroll is `scrolled_*`. (3) A top-document frame check cannot see overlays in intermediate frames; it was
+  removed, so child-frame clicks are never approved beyond what they were before. The P2 (closed shadow root iframe) went
+  with it. Each fix has a test that fails on `4dbf62b3a2` (6 of 8 in `ScreenTabClickTarget.test.ts`) and passes now.
 - GOAT 1: `packages/v1/contracts/src/agentSurface/entries/preview.ts` specifies evidence-confirmed click results; no
   v1 browser click implementation was found to compare against.
 

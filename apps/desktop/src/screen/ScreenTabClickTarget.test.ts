@@ -1,12 +1,13 @@
 // Live retro 2026-12-11 (B2-1): a click on a ref that is clipped by its scroll container, outside the viewport or
-// covered is refused before any mouse event goes out (nothing sent), instead of an unknown, possibly landed outcome.
+// covered never sends a mouse event. Covered in place: refused before anything goes out (nothing sent). Still blocked
+// after the scroll into view: refused as scrolled_* (the scroll went out, no click), never an unknown outcome.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
-import { CLICK_TARGET_SCRIPT, FRAME_HOST_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
+import { CLICK_TARGET_SCRIPT } from "../preview/automation/ClickTargetProbe.ts";
 import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
@@ -16,11 +17,13 @@ const reqId = (n: number) => `${EPOCH}.click-target:${n}`;
 
 type ProbeAnswer = "visible" | "not_in_viewport" | "occluded" | "unknown" | "unavailable";
 
-async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: number; readonly scrollMoves?: boolean; readonly frameId?: string }) {
+/** probe: one answer for every probe, or [before the scroll, after it]. */
+async function setup(opts: { readonly probe?: ProbeAnswer | readonly [ProbeAnswer, ProbeAnswer]; readonly quadTop?: number; readonly frameId?: string }) {
   const store = createTabStore(makeTestPort("darwin").port);
   const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
-  const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number }; readonly hostPoint?: { readonly x: number; readonly y: number }; readonly frameId?: string }> = [];
-  let top = opts.quadTop ?? 100;
+  const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number }; readonly frameId?: string }> = [];
+  const top = opts.quadTop ?? 100;
+  const answers = opts.probe === undefined ? [] : typeof opts.probe === "string" ? [opts.probe, opts.probe] : [...opts.probe];
   const ports = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "t-click",
@@ -47,9 +50,9 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
       observeSources: async () => "unavailable",
       ...(opts.probe !== undefined
         ? {
-            probeClickTarget: async (_tabId: string, backendNodeId: number, probeOpts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number }; readonly hostPoint?: { readonly x: number; readonly y: number } }) => {
-              probes.push({ backendNodeId, ...(probeOpts?.point ? { point: probeOpts.point } : {}), ...(probeOpts?.hostPoint ? { hostPoint: probeOpts.hostPoint } : {}), ...(probeOpts?.frameId ? { frameId: probeOpts.frameId } : {}) });
-              return opts.probe as ProbeAnswer;
+            probeClickTarget: async (_tabId: string, backendNodeId: number, probeOpts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }) => {
+              probes.push({ backendNodeId, ...(probeOpts?.point ? { point: probeOpts.point } : {}), ...(probeOpts?.frameId ? { frameId: probeOpts.frameId } : {}) });
+              return answers[Math.min(probes.length - 1, answers.length - 1)] as ProbeAnswer;
             },
           }
         : {}),
@@ -61,7 +64,6 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
           sent.push({ method, params });
           if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
-          if (method === "DOM.scrollIntoViewIfNeeded" && opts.scrollMoves) top -= 40;
           if (method === "DOM.getContentQuads") return { quads: [[10, top, 110, top, 110, top + 20, 10, top + 20]] };
           return {};
         },
@@ -76,60 +78,58 @@ async function setup(opts: { readonly probe?: ProbeAnswer; readonly quadTop?: nu
       request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 77, ...(opts.frameId ? { frameId: opts.frameId } : {}) } } },
       deadline: Date.now() + 60_000, now: () => Date.now(), maxReplyBytes: 65_536,
     });
-  const mouseEvents = () => sent.filter((each) => each.method === "Input.dispatchMouseEvent").length;
-  return { click, mouseEvents, probes, sent, destroy: () => ports.destroy() };
+  const count = (method: string) => sent.filter((each) => each.method === method).length;
+  const mouseEvents = () => count("Input.dispatchMouseEvent");
+  const scrolls = () => count("DOM.scrollIntoViewIfNeeded");
+  return { click, mouseEvents, scrolls, probes, destroy: () => ports.destroy() };
 }
 
-test("a click on a ref its scroll container clips is refused not_in_viewport and no mouse event goes out", async () => {
-  const h = await setup({ probe: "not_in_viewport" });
-  const outcome = await h.click(2);
-  assert.deepEqual(outcome, { kind: "refused", reason: "not_in_viewport" });
-  assert.equal(h.mouseEvents(), 0, "no mousemove, press or release after the hit test refused");
-  assert.deepEqual(h.probes, [{ backendNodeId: 77, point: { x: 60, y: 110 } }], "the probe checks the exact point the click would use");
-  h.destroy();
-});
-
-test("a click on a covered ref is refused occluded and nothing is sent", async () => {
+test("a covered ref in view is refused occluded before anything is sent, not even the scroll", async () => {
   const h = await setup({ probe: "occluded" });
   assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
+  assert.equal(h.scrolls(), 0, "nothing went out");
   assert.equal(h.mouseEvents(), 0);
+  assert.deepEqual(h.probes, [{ backendNodeId: 77, point: { x: 60, y: 110 } }], "probed at the exact point the click would use");
   h.destroy();
 });
 
-test("when the scroll into view moved the page, a still clipped target reports the scroll and no click", async () => {
-  const h = await setup({ probe: "not_in_viewport", scrollMoves: true });
+test("a ref its scroll container still clips after the scroll into view reports the scroll and no click", async () => {
+  const h = await setup({ probe: "not_in_viewport" });
   assert.deepEqual(await h.click(2), { kind: "refused", reason: "scrolled_not_in_viewport" });
-  assert.equal(h.mouseEvents(), 0, "the click never went out");
-  assert.equal(h.sent.filter((each) => each.method === "DOM.scrollIntoViewIfNeeded").length, 1, "the scroll did");
+  assert.equal(h.scrolls(), 1, "the scroll went out");
+  assert.equal(h.mouseEvents(), 0, "no mousemove, press or release");
+  assert.equal(h.probes.length, 2, "probed before and after the scroll");
   h.destroy();
 });
 
-test("a frame target is checked inside its frame and against the top document at the click point", async () => {
-  const h = await setup({ probe: "occluded", frameId: "child-frame" });
-  assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
-  assert.deepEqual(h.probes, [{ backendNodeId: 77, frameId: "child-frame", hostPoint: { x: 60, y: 110 } }]);
+test("a ref the scroll moved under an overlay is refused scrolled_occluded with no mouse event", async () => {
+  const h = await setup({ probe: ["visible", "occluded"] });
+  assert.deepEqual(await h.click(2), { kind: "refused", reason: "scrolled_occluded" });
   assert.equal(h.mouseEvents(), 0);
   h.destroy();
-  const below = await setup({ probe: "unknown", frameId: "child-frame", quadTop: 900 });
-  assert.deepEqual(await below.click(2), { kind: "refused", reason: "not_in_viewport" }, "the top-level viewport check covers frames too");
-  below.destroy();
 });
 
 test("a visible ref is clicked as before", async () => {
   const h = await setup({ probe: "visible" });
-  const outcome = await h.click(2);
-  assert.equal(outcome.kind, "ok");
+  assert.equal((await h.click(2)).kind, "ok");
   assert.equal(h.mouseEvents(), 3, "move, press and release");
   h.destroy();
 });
 
-test("without the probe, a click point outside the layout viewport is refused not_in_viewport unsent", async () => {
+test("a frame ref hands its frame id to the probe, which tells the top frame from a child frame", async () => {
+  const h = await setup({ probe: "occluded", frameId: "frame-a" });
+  assert.deepEqual(await h.click(2), { kind: "refused", reason: "occluded" });
+  assert.deepEqual(h.probes, [{ backendNodeId: 77, frameId: "frame-a", point: { x: 60, y: 110 } }]);
+  h.destroy();
+});
+
+test("without a usable probe, a click point outside the layout viewport is never clicked", async () => {
   const below = await setup({ quadTop: 900 });
-  assert.deepEqual(await below.click(2), { kind: "refused", reason: "not_in_viewport" });
+  assert.deepEqual(await below.click(2), { kind: "refused", reason: "scrolled_not_in_viewport" });
   assert.equal(below.mouseEvents(), 0);
   below.destroy();
-  const unknown = await setup({ probe: "unavailable", quadTop: -300 });
-  assert.deepEqual(await unknown.click(2), { kind: "refused", reason: "not_in_viewport" }, "an unavailable probe falls back to the viewport check");
+  const unknown = await setup({ probe: "unavailable", quadTop: -300, frameId: "frame-a" });
+  assert.deepEqual(await unknown.click(2), { kind: "refused", reason: "scrolled_not_in_viewport" }, "frames too: their quads are top-level");
   unknown.destroy();
   const inside = await setup({ probe: "unknown", quadTop: 100 });
   assert.equal((await inside.click(2)).kind, "ok", "an unknown hit test inside the viewport keeps today's click");
@@ -137,71 +137,41 @@ test("without the probe, a click point outside the layout viewport is refused no
   inside.destroy();
 });
 
-// --- The isolated-world script itself, against a minimal fake DOM. ---
-
-test("probeClickTarget resolves the node into an isolated world, so page-defined getters never run during the probe", async () => {
-  const { createAutomationDomHelpers } = await import("../preview/automation/AutomationDomHelpers.ts");
-  const sent: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const helpers = createAutomationDomHelpers(async () => ({
-    isDestroyed: () => false,
-    isDevToolsOpened: () => false,
-    send: async (method: string, params: Record<string, unknown> = {}) => {
-      sent.push({ method, params });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main-frame" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 91 };
-      if (method === "DOM.resolveNode") return params["executionContextId"] === 91 ? { object: { objectId: "iso-77" } } : { object: { objectId: "page-77" } };
-      if (method === "Runtime.callFunctionOn") return { result: { value: params["objectId"] === "iso-77" ? "not_in_viewport" : "visible" } };
-      return {};
-    },
-  }) as never);
-  assert.equal(await helpers.probeClickTarget("tab-1", 77, { point: { x: 60, y: 900 } }), "not_in_viewport");
-  const call = sent.find((c) => c.method === "Runtime.callFunctionOn");
-  assert.equal(call?.params["objectId"], "iso-77", "the hit test runs on the isolated-world handle");
-  assert.deepEqual(call?.params["arguments"], [{ value: 60 }, { value: 900 }]);
-  assert.equal(sent.some((c) => c.method === "Runtime.evaluate"), false, "nothing is evaluated in the page's world");
-  assert.deepEqual(sent.at(-1), { method: "Runtime.releaseObject", params: { objectId: "iso-77" } });
-  // A frame target names its own frame and hit-tests its box center.
-  sent.length = 0;
-  await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame" });
-  assert.equal(sent.find((c) => c.method === "Page.createIsolatedWorld")?.params["frameId"], "child-frame");
-  assert.deepEqual(sent.find((c) => c.method === "Runtime.callFunctionOn")?.params["arguments"], [{ value: null }, { value: null }]);
-});
-
-test("a frame target the frame calls visible is still occluded when a top-document overlay covers the click point", async () => {
+test("probeClickTarget tests a top-frame ref at the click point and a child-frame ref inside its frame, in isolated worlds", async () => {
   const { createAutomationDomHelpers } = await import("../preview/automation/AutomationDomHelpers.ts");
   const calls: Array<{ frame: string | undefined; method: string; params: Record<string, unknown> }> = [];
-  let topHit = "occluded";
   const helpers = createAutomationDomHelpers(async (_tabId: string, frameId?: string) => ({
     isDestroyed: () => false,
     isDevToolsOpened: () => false,
     send: async (method: string, params: Record<string, unknown> = {}) => {
       calls.push({ frame: frameId, method, params });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "top-frame" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: frameId ? 5 : 6 };
-      if (method === "DOM.resolveNode") return { object: { objectId: "iso-node" } };
-      if (method === "Runtime.callFunctionOn") return { result: { value: "visible" } };
-      if (method === "Runtime.evaluate" && params["contextId"] === 6) return { result: { value: topHit } };
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "TOPFRAME" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 91 };
+      if (method === "DOM.resolveNode") return params["executionContextId"] === 91 ? { object: { objectId: "iso-77" } } : { object: { objectId: "page-77" } };
+      if (method === "Runtime.callFunctionOn") return { result: { value: params["objectId"] === "iso-77" ? "visible" : "occluded" } };
       return {};
     },
   }) as never);
-  assert.equal(await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame", hostPoint: { x: 300, y: 200 } }), "occluded");
-  const top = calls.find((c) => c.method === "Runtime.evaluate");
-  assert.equal(top?.frame, undefined, "the overlay check runs in the top document");
-  assert.match(String(top?.params["expression"]), /\)\(300, 200\)$/);
-  topHit = "visible";
-  assert.equal(await helpers.probeClickTarget("tab-1", 77, { frameId: "child-frame", hostPoint: { x: 300, y: 200 } }), "visible");
+  // Observed main-frame refs carry the top frame's id: they are tested at the point, never as a child frame.
+  for (const frameId of [undefined, "TOPFRAME"]) {
+    calls.length = 0;
+    assert.equal(await helpers.probeClickTarget("tab-1", 77, { ...(frameId ? { frameId } : {}), point: { x: 60, y: 110 } }), "visible");
+    const call = calls.find((c) => c.method === "Runtime.callFunctionOn");
+    assert.equal(call?.frame, undefined, "the top session");
+    assert.deepEqual(call?.params["arguments"], [{ value: 60 }, { value: 110 }]);
+    assert.equal(calls.find((c) => c.method === "Page.createIsolatedWorld")?.params["frameId"], "TOPFRAME");
+    assert.equal(calls.some((c) => c.method === "Runtime.evaluate"), false, "nothing is evaluated in the page's world");
+    assert.deepEqual(calls.at(-1)?.method, "Runtime.releaseObject");
+  }
+  calls.length = 0;
+  await helpers.probeClickTarget("tab-1", 77, { frameId: "CHILDFRAME", point: { x: 60, y: 110 } });
+  const child = calls.find((c) => c.method === "Runtime.callFunctionOn");
+  assert.equal(child?.frame, "CHILDFRAME", "the child frame's session");
+  assert.equal(calls.find((c) => c.method === "Page.createIsolatedWorld" && c.frame === "CHILDFRAME")?.params["frameId"], "CHILDFRAME");
+  assert.deepEqual(child?.params["arguments"], [{ value: null }, { value: null }], "a child frame tests its box center");
 });
 
-test("the frame-host script accepts only a frame element at the point", () => {
-  const run = (hit: { tagName: string } | null, x = 10, y = 10) =>
-    (new Function("window", "document", `return (${FRAME_HOST_SCRIPT});`) as (w: unknown, d: unknown) => (x: number, y: number) => string)(
-      { innerWidth: 800, innerHeight: 600 },
-      { elementFromPoint: () => hit },
-    )(x, y);
-  assert.equal(run({ tagName: "IFRAME" }), "visible");
-  assert.equal(run({ tagName: "BUTTON" }), "occluded", "a dialog button over the frame");
-  assert.equal(run({ tagName: "IFRAME" }, 10, 900), "not_in_viewport");
-});
+// --- The isolated-world script itself, against a minimal fake DOM. ---
 
 interface FakeEl {
   nodeType: number; tagName: string; isConnected: boolean; parentNode: FakeEl | null; shadowRoot?: null;
