@@ -5,7 +5,7 @@ import { Image } from "expo-image";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Alert, Modal, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -14,6 +14,16 @@ import { PEN_HTTP_HOST } from "../../connection/penHttpTunnel";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironmentMediaUri } from "../../lib/environmentMediaUri";
 import { shareMobileMedia } from "./mobileMediaShare";
+
+/** Pages kept mounted on each side of the open item; the rest are empty slots of the same width. */
+const MOUNTED_NEIGHBOURS = 1;
+
+/** Limits a pan so the zoomed image still covers its frame along one axis. */
+export function clampZoomOffset(offset: number, scale: number, extent: number): number {
+  "worklet";
+  const limit = Math.max(0, (extent * (scale - 1)) / 2);
+  return Math.min(limit, Math.max(-limit, offset));
+}
 
 function ViewerButton(props: {
   label: string;
@@ -39,6 +49,7 @@ function ViewerMedia(props: {
   item: MediaLibraryItem;
   width: number;
   active: boolean;
+  onZoomChange: (zoomed: boolean) => void;
 }) {
   const gt = useSafeGT();
   const { item } = props;
@@ -49,24 +60,67 @@ function ViewerMedia(props: {
   );
   const scale = useSharedValue(1);
   const baseScale = useSharedValue(1);
+  const offsetX = useSharedValue(0);
+  const offsetY = useSharedValue(0);
+  const startX = useSharedValue(0);
+  const startY = useSharedValue(0);
+  const frameHeight = useSharedValue(0);
+  // Panning is only on while zoomed, so an unzoomed drag still pages the viewer.
+  const [zoomed, setZoomed] = useState(false);
+  const reportZoom = (next: boolean) => {
+    setZoomed(next);
+    props.onZoomChange(next);
+  };
+  const width = props.width;
   const pinch = Gesture.Pinch()
     .onUpdate((event) => {
       scale.value = Math.max(1, Math.min(4, baseScale.value * event.scale));
+      offsetX.value = clampZoomOffset(offsetX.value, scale.value, width);
+      offsetY.value = clampZoomOffset(offsetY.value, scale.value, frameHeight.value);
     })
-    .onEnd(() => {
+    // Finalize also runs when the system cancels the pinch, so scale and zoom state never drift apart.
+    .onFinalize(() => {
       baseScale.value = scale.value;
+      runOnJS(reportZoom)(scale.value > 1);
+    });
+  const pan = Gesture.Pan()
+    .enabled(zoomed)
+    .averageTouches(true)
+    .onStart(() => {
+      startX.value = offsetX.value;
+      startY.value = offsetY.value;
+    })
+    .onUpdate((event) => {
+      offsetX.value = clampZoomOffset(startX.value + event.translationX, scale.value, width);
+      offsetY.value = clampZoomOffset(
+        startY.value + event.translationY,
+        scale.value,
+        frameHeight.value,
+      );
     });
   const doubleTap = Gesture.Tap()
     .numberOfTaps(2)
     .onEnd(() => {
       scale.value = scale.value > 1 ? 1 : 2;
       baseScale.value = scale.value;
+      offsetX.value = 0;
+      offsetY.value = 0;
+      runOnJS(reportZoom)(scale.value > 1);
     });
-  const animatedStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: offsetX.value },
+      { translateY: offsetY.value },
+      { scale: scale.value },
+    ],
+  }));
   return (
     <View
       style={{ width: props.width, flex: 1 }}
       className="items-center justify-center overflow-hidden"
+      onLayout={(event) => {
+        frameHeight.value = event.nativeEvent.layout.height;
+      }}
     >
       {!item.url || (!routed.uri && !routed.loading) ? (
         <AppText className="text-sm text-white">{gt("Media unavailable")}</AppText>
@@ -82,7 +136,7 @@ function ViewerMedia(props: {
           />
         </View>
       ) : routed.uri ? (
-        <GestureDetector gesture={Gesture.Simultaneous(pinch, doubleTap)}>
+        <GestureDetector gesture={Gesture.Simultaneous(pinch, pan, doubleTap)}>
           <Animated.View style={[{ width: "100%", height: "100%" }, animatedStyle]}>
             <Image
               source={{ uri: routed.uri }}
@@ -110,12 +164,16 @@ export function MobileMediaViewer(props: {
   readonly onReuse: (item: MediaLibraryItem) => void;
 }) {
   const gt = useSafeGT();
-  const { width } = useWindowDimensions();
+  const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  // Edge to edge, landscape navigation bars and cutouts sit at the sides; pages fill what is left.
+  const width = Math.max(0, windowWidth - insets.left - insets.right);
   const [selectedId, setSelectedId] = useState(props.initialId);
   const [info, setInfo] = useState(false);
   const [before, setBefore] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Keyed by the zoomed page, so deleting it or switching Before/After frees the pager again.
+  const [zoomedKey, setZoomedKey] = useState<string | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -130,6 +188,9 @@ export function MobileMediaViewer(props: {
   );
   const current = props.items[index];
   const source = current?.sourceItemId ? props.findItem(current.sourceItemId) : undefined;
+  const mediaKey = (item: MediaLibraryItem) =>
+    `${item.id}-${item.id === current?.id && before && source ? source.id : item.id}`;
+  const currentKey = current ? mediaKey(current) : null;
   useEffect(() => {
     scroll.current?.scrollTo({ x: index * width, animated: false });
   }, [index, width]);
@@ -154,10 +215,21 @@ export function MobileMediaViewer(props: {
     ]);
   }
   return (
-    <Modal visible animationType="fade" onRequestClose={props.onClose} statusBarTranslucent>
+    <Modal
+      visible
+      animationType="fade"
+      onRequestClose={props.onClose}
+      statusBarTranslucent
+      navigationBarTranslucent
+    >
       <View
         className="flex-1 bg-black"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+        }}
       >
         <View className="flex-row items-center justify-between px-2">
           <ViewerButton label={gt("Close")} icon="xmark" onPress={props.onClose} />
@@ -173,7 +245,10 @@ export function MobileMediaViewer(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: before }}
-              onPress={() => setBefore(true)}
+              onPress={() => {
+                setBefore(true);
+                setZoomedKey(null);
+              }}
               className={before ? "rounded-lg bg-white/20 px-4 py-2" : "rounded-lg px-4 py-2"}
             >
               <AppText className="text-sm text-white">{gt("Before")}</AppText>
@@ -181,7 +256,10 @@ export function MobileMediaViewer(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: !before }}
-              onPress={() => setBefore(false)}
+              onPress={() => {
+                setBefore(false);
+                setZoomedKey(null);
+              }}
               className={!before ? "rounded-lg bg-white/20 px-4 py-2" : "rounded-lg px-4 py-2"}
             >
               <AppText className="text-sm text-white">{gt("After")}</AppText>
@@ -192,9 +270,13 @@ export function MobileMediaViewer(props: {
           ref={scroll}
           horizontal
           pagingEnabled
+          scrollEnabled={currentKey === null || zoomedKey !== currentKey}
           showsHorizontalScrollIndicator={false}
           onMomentumScrollEnd={(event) => {
-            const item = props.items[Math.round(event.nativeEvent.contentOffset.x / width)];
+            const item =
+              width > 0
+                ? props.items[Math.round(event.nativeEvent.contentOffset.x / width)]
+                : undefined;
             if (item) {
               setSelectedId(item.id);
               setBefore(false);
@@ -203,15 +285,25 @@ export function MobileMediaViewer(props: {
           className="flex-1"
           contentContainerStyle={{ flexGrow: 1 }}
         >
-          {props.items.map((item) => (
-            <ViewerMedia
-              key={`${item.id}-${item.id === current?.id && before && source ? source.id : item.id}`}
-              environmentId={props.environmentId}
-              item={item.id === current?.id && before && source ? source : item}
-              width={width}
-              active={item.id === current?.id}
-            />
-          ))}
+          {props.items.map((item, itemIndex) => {
+            const key = mediaKey(item);
+            return Math.abs(itemIndex - index) > MOUNTED_NEIGHBOURS ? (
+              <View key={key} style={{ width }} />
+            ) : (
+              <ViewerMedia
+                key={key}
+                environmentId={props.environmentId}
+                item={item.id === current?.id && before && source ? source : item}
+                width={width}
+                active={item.id === current?.id}
+                onZoomChange={(zoomed) =>
+                  setZoomedKey((previous) =>
+                    zoomed ? key : previous === key ? null : previous,
+                  )
+                }
+              />
+            );
+          })}
         </ScrollView>
         {info && current ? (
           <View className="gap-1 px-4 py-3">
