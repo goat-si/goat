@@ -94,7 +94,7 @@ export {
   useThreadFindQueryForId,
 } from "./timeline/openThreadFind.ts";
 import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { openArtifactInThreadPanel as openArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
+import { openArtifactInThreadPanel as openArtifactInPanel, replaceArtifactInThreadPanel as replaceArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/rightPanelControls.ts";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
@@ -353,6 +353,7 @@ export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsPr
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const openArtifactInThreadPanel: typeof Api.openArtifactInThreadPanel = openArtifactInPanel;
+export const replaceArtifactInThreadPanel: typeof Api.replaceArtifactInThreadPanel = replaceArtifactInPanel;
 export const useThreadPanelArtifact: typeof Api.useThreadPanelArtifact = usePanelArtifact;
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;

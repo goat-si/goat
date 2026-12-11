@@ -275,7 +275,7 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   const row = page.locator("[data-artifacts-page-row]");
   const rowWidth = (await row.boundingBox())!.width;
 
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click();
+  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click({ modifiers: ["ControlOrMeta"] }); // a new tab (owner 2026-12-11: a plain click replaces)
   const panel = page.locator('[data-artifacts-page-panel] [data-right-panel="artifact"]');
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Release checklist");
   await expect(page.locator("[data-artifacts-sidebar] [data-artifact-row][aria-current='true']")).toContainText("Release checklist");
@@ -291,8 +291,8 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   await page.screenshot({ path: SHOTS + "-page-panel-dark.png" });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // A second artifact opens as another tab of the same full-width panel.
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click();
+  // Cmd/Ctrl-click opens a second artifact as another tab of the same full-width panel.
+  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click({ modifiers: ["ControlOrMeta"] });
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
   await expect(shell.locator("[data-right-panel-tab]")).toHaveCount(3);
   await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round(rowWidth));

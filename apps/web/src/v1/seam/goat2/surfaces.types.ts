@@ -747,6 +747,11 @@ export declare function openArtifactInThreadPanel(
   threadId: string,
   tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
 ): void;
+/** Artifacts page: shows the artifact in place of the active artifact tab (switching to it when already open). */
+export declare function replaceArtifactInThreadPanel(
+  threadId: string,
+  tab: { readonly artifactId: string; readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly title: string; readonly version?: number | null },
+): void;
 /** ART-UX: the artifact the panel has selected, as "<nodeId or local>\u0000<artifactId>", else null. */
 export declare function useThreadPanelArtifact(threadId: string): string | null;
 /** Imperative right-panel toggles for app-level keyboard shortcuts (Cmd+Alt+B / Cmd+\, Cmd+D, Cmd+W). */

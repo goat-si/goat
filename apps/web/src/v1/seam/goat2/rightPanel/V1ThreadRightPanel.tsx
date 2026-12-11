@@ -40,7 +40,7 @@ import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../../../components/rightPanelSurfaceAvailability";
-import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";
+import { requestWorkspaceFocus, workspaceAreaProps } from "../../../lib/workspaceFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -812,7 +812,19 @@ function PresentRightPanel(
     </RightPanelTabs>
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
-  if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") return content;
+  // One artifact on the Artifacts page shows without the tab chrome, still as the workspace's panel area so opening it
+  // moves focus into the artifact (workspaceFocus.ts) as it does with tabs.
+  if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") {
+    return (
+      <div
+        {...workspaceAreaProps("panel", 4, "Workspace panel")}
+        data-workspace-focus-key={`panel:${ref.environmentId}:${activeSurface.id}`}
+        className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+      >
+        {content}
+      </div>
+    );
+  }
   if (!sheet) return tabs("inline");
   // The sheet portals to a body-level root as v1's does to <body>, so a Browser tab's webview shows above it (gap G32,
   // seam/base-ui/portalRoot.ts); dialogs opened from the panel still use the v1 portal root.

@@ -11,7 +11,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import { confirmDialog, openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
+import { confirmDialog, openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient } from "../host/HostProvider.tsx";
@@ -73,7 +73,8 @@ interface MachineSectionProps {
   readonly minute: number;
   /** The artifact open in the page's panel when it is on this machine. */
   readonly activeId: string | null;
-  readonly onOpen: (target: ArtifactDestination) => void;
+  /** Shows the artifact in place of the open one; newTab (Cmd/Ctrl-click) opens it in another tab instead. */
+  readonly onOpen: (target: ArtifactDestination, newTab?: boolean) => void;
   readonly projectTitle: (machine: MachineRef | null, projectId: string) => string | null;
   readonly selecting: boolean;
   readonly selected: ReadonlySet<string>;
@@ -123,7 +124,7 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
               className="artifact-list-row"
               data-artifact-row={artifact.artifactId}
               aria-current={props.activeId === artifact.artifactId ? "true" : undefined}
-              onClick={() => props.onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}
+              onClick={(event) => props.onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title }, event.metaKey || event.ctrlKey)}
             >
               <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
               <span className="artifact-list-row-text">
@@ -167,7 +168,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const panel = useThreadRightPanel(ARTIFACTS_PAGE_PANEL_ID);
   const active = useThreadPanelArtifact(ARTIFACTS_PAGE_PANEL_ID);
   const projectTitle = useLatest(props.projectTitle);
-  const onOpen = useLatest((target: ArtifactDestination) => openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));
+  const onOpen = useLatest((target: ArtifactDestination, newTab = false) => (newTab ? openArtifactInThreadPanel : replaceArtifactInThreadPanel)(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(target)));
   const allMachines = feed.remote ? machines : LOCAL_ONLY;
   const initialized = useRef(false);
   // oxlint-disable-next-line goat/react-effect-budget -- Open the newest available record once all initial machine lists have answered.
@@ -317,7 +318,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         recent.length ? <div className="artifact-recent" data-artifacts-recent="">
           <h2>{webT("artifacts.well.recent")}</h2>
           {/* The sidebar row's grammar: kind, title over its version and age, and the machine when it is another one. */}
-          {recent.map(({ machine, artifact }) => <button type="button" className="artifact-recent-row" key={selectionKey(machine, artifact.artifactId)} onClick={() => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}>
+          {recent.map(({ machine, artifact }) => <button type="button" className="artifact-recent-row" key={selectionKey(machine, artifact.artifactId)} onClick={(event) => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title }, event.metaKey || event.ctrlKey)}>
             <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
             <span className="artifact-list-row-text">
               <span className="artifact-list-row-title">{artifact.title}</span>

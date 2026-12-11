@@ -54,6 +54,25 @@ test("a single artifact has no tab strip and closing it shows recent artifacts",
   await expect(page.locator("[data-artifacts-recent] button")).toHaveCount(4);
 });
 
+// Owner 2026-12-11: a plain click in the list shows that artifact in place of the open one (one calm header, no tab
+// strip); Cmd/Ctrl-click opens it in another tab.
+test("a plain click replaces the open artifact and Cmd/Ctrl-click opens a new tab", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await expect(page.locator("[data-artifact-viewer]")).toBeVisible();
+  const tabbar = page.locator("[data-artifacts-page-panel] [data-right-panel-tabbar]");
+  const title = page.locator("[data-artifact-viewer] [data-artifact-title]");
+  for (const name of ["Release checklist", "Deploy flow"]) {
+    await page.locator("[data-artifact-row]").filter({ hasText: name }).click();
+    await expect(title).toHaveText(name);
+    await expect(tabbar).toHaveCount(0);
+  }
+  await page.locator("[data-artifact-row]").filter({ hasText: "Sidebar flicker report" }).click({ modifiers: ["ControlOrMeta"] });
+  await expect(title).toHaveText("Sidebar flicker report");
+  await expect(tabbar).toHaveCount(1);
+  await expect(tabbar.getByRole("tab")).toHaveCount(2);
+});
+
 // Opening an artifact moves focus into the panel; it lands on the content, so a mouse click leaves no focus ring on the
 // version picker and the keyboard continues from the artifact itself.
 test("opening an artifact from the list focuses its content, not the version picker", async ({ page }) => {
