@@ -19,6 +19,10 @@ Observed before the fix: `pnpm --filter @goat2/web exec vitest run --project uni
 
 The cap helper test asserts 65536 bytes of ASCII output after the change; component tests assert rendered output including the notice is below 66000 characters and copy retains the original 2 MiB input. `pnpm --filter @goat2/web exec vitest run --project unit toolOutputDisplayCap V2ItemInspector CommandOutputPanel outputPanels commandOutput` passed 5 files and 15 tests before the final notice assertions.
 
+Observed on `ef51851d70f`: `pnpm -r typecheck` passed. `pnpm run check:i18n` passed with 9 languages, 0 missing keys, 0 problems and 0 new hard-coded strings. `node scripts/check-discipline.ts origin/goat2 HEAD` reported 0 findings. The filtered component and helper run passed 5 files and 15 tests. On `004499ac5b6`, `pnpm --filter @goat2/web test toolOutputDisplayCap V2ItemInspector CommandOutputPanel` passed 3 files and 5 tests.
+
+The requested `pnpm --filter @goat2/web test -- toolOutputDisplayCap V2ItemInspector CommandOutputPanel` passed the separator through to the test runner and started the entire web suite; it was stopped after failures outside this slice. A focused run of `V1ThreadComposer.test`, `remoteThreadMentionWire.test` and `MemorySettingsPage.test` reported 28 passed and two failures in the composer button-order assertion. Baseline reproduction has not been established. The first `pnpm run check:ratchets` failed on a non-null assertion introduced by this slice, subsequently removed.
+
 NOT RUN: browser rendering and interactive verification. Final gate results are reported by the lane after execution.
 
 ## Open Gaps
