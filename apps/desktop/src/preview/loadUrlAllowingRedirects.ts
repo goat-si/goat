@@ -9,6 +9,8 @@ interface NavigationDetails {
 }
 
 const ERR_ABORTED = -3;
+/** Time kept back before the caller's deadline so a navigation's answer still reaches the host in time. */
+const NAVIGATION_REPLY_RESERVE_MS = 250;
 const loads = new WeakMap<Electron.WebContents, number>();
 const stopped = new WeakMap<Electron.WebContents, number>();
 
@@ -55,8 +57,18 @@ export function stopLoad(wc: Electron.WebContents) {
  * ERR_ABORTED from security-blocked redirects (`event.preventDefault()`), blocked unloads
  * (`will-prevent-unload`), or a newer navigate() replacing this load all stay failures.
  * A load stopLoad() ended settles as success, as upstream's navigate does.
+ *
+ * With a deadline (the caller's, on `now`'s clock) the wait never outlives it: loadURL() answers on the page's load
+ * event, which a slow single-page app with a pending request may not fire for minutes. Shortly before the deadline a
+ * load whose main-frame document committed settles as landed (it keeps loading its subresources), and a load that
+ * never committed is stopped and rejects, so the tab is never left mid-navigation with a step that never answers.
  */
-export function loadUrlAllowingRedirects(wc: Electron.WebContents, url: string): Promise<void> {
+export function loadUrlAllowingRedirects(
+  wc: Electron.WebContents,
+  url: string,
+  deadlineAt?: number,
+  now: () => number = () => performance.now(),
+): Promise<void> {
   const load = (loads.get(wc) ?? 0) + 1;
   loads.set(wc, load);
   const requestedHref = normalizeNavHref(url);
@@ -130,7 +142,7 @@ export function loadUrlAllowingRedirects(wc: Electron.WebContents, url: string):
     detach();
     return Promise.reject(error);
   }
-  return loadPromise.then(detach, (error: unknown) => {
+  const loaded = loadPromise.then(detach, (error: unknown) => {
     detach();
     const aborted = isErrAborted(error);
     const hasBlockedRedirect = pendingRedirectEvents.some((ev) => ev.defaultPrevented === true);
@@ -139,6 +151,38 @@ export function loadUrlAllowingRedirects(wc: Electron.WebContents, url: string):
     const settled = redirected || hasAllowedWillRedirect || committedMainFrame || stopped.get(wc) === load;
     if (aborted && settled && !hasBlockedRedirect && !unloadPrevented && loads.get(wc) === load) return;
     throw error;
+  });
+  if (deadlineAt === undefined) return loaded;
+  return new Promise<void>((resolve, reject) => {
+    let done = false;
+    const finish = (settle: () => void) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      settle();
+    };
+    const timer = setTimeout(() => {
+      if (done) return;
+      detach();
+      // The load keeps running (or is stopped below); its own answer is no longer awaited.
+      loaded.catch(() => undefined);
+      if (committedMainFrame && loads.get(wc) === load) {
+        finish(resolve);
+        return;
+      }
+      if (loads.get(wc) === load) {
+        try {
+          stopLoad(wc);
+        } catch {
+          // destroyed webContents: nothing left to stop
+        }
+      }
+      finish(() => reject(new Error(`navigation did not commit before the deadline: ${url}`)));
+    }, Math.max(0, deadlineAt - now() - NAVIGATION_REPLY_RESERVE_MS));
+    loaded.then(
+      () => finish(resolve),
+      (error: unknown) => finish(() => reject(error)),
+    );
   });
 }
 

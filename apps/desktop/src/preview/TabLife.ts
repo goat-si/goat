@@ -909,7 +909,7 @@ export const createTabLife = (deps: {
       return;
     }
     await attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: wc.id }, () =>
-      loadUrlAllowingRedirects(wc, url),
+      loadUrlAllowingRedirects(wc, url, deadlineAt, deadlineClock),
     );
   };
 
