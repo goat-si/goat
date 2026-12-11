@@ -44,7 +44,7 @@ export function isMediaGenApiAvailable(): boolean {
 async function requestJson<T>(
   path: string,
   init: {
-    readonly method: "GET" | "POST" | "PATCH" | "DELETE";
+    readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     readonly body?: unknown;
     /** Sent as-is (an uploaded image) instead of JSON. */
     readonly raw?: { readonly bytes: Blob; readonly contentType: string } | undefined;
@@ -115,6 +115,35 @@ async function requestJson<T>(
 
 export function fetchMediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilitiesResponse> {
   return requestJson<MediaCapabilitiesResponse>("/api/media-gen/capabilities", { method: "GET", ...(signal ? { signal } : {}) });
+}
+
+export function setMediaProviderEnabledViaApi(
+  provider: string,
+  enabled: boolean,
+): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>(
+    `/api/media-gen/providers/${encodeURIComponent(provider)}`,
+    { method: "PATCH", body: { enabled } },
+  );
+}
+
+export function saveMediaProviderKeyViaApi(
+  provider: string,
+  apiKey: string,
+): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>(
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key`,
+    { method: "PUT", body: { apiKey } },
+  );
+}
+
+export function deleteMediaProviderKeyViaApi(
+  provider: string,
+): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>(
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key`,
+    { method: "DELETE" },
+  );
 }
 
 export function generateImageViaApi(

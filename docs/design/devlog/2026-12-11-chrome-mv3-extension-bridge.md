@@ -16,16 +16,20 @@ Connect an external, already-logged-in Chrome/Chromium browser to `goat2-host` v
 ## Active Branches/SHAs
 | Branch | Scope | Status / SHA (date) |
 |---|---|---|
-| `feat/chrome-mv3-extension-e2-e3` | PR 1 (`E2`): Native Messaging shim, OS IPC, framing/chunking, mutual HMAC, multi-profile broker, 3-OS installer | In progress (2026-12-11) |
+| `feat/chrome-mv3-extension-e2-e3` | PR 1 (`E2`): Native Messaging shim, OS IPC, framing/chunking, mutual HMAC, multi-profile broker, 3-OS installer | Merged as #5271 (`21305c8969c`, 2026-12-11) |
+| `feat/chrome-mv3-extension-e3` | PR 2 (`E3`): `apps/chrome-extension/` 6-permission MV3 extension | PR #5274 open, Fast CI pending (2026-12-11) |
+| `feat/chrome-mv3-extension-e1` | PR 3 (`E1`): `CdpTransport`, `TabLifecycleAdapter`, COOP `Reattaching`, fixed 8-char AX password masking, `@goat2/browser-core` | Local verification complete, entering Neon review (2026-12-11) |
 
 ## Verification Proofs
-- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen chrome_bridge` -> 16 passed, 0 failed (observed now, including R1 regressions).
-- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host --test chrome_bridge_shim` -> 3 passed, 0 failed (observed now).
-- `CARGO_BUILD_JOBS=3 cargo clippy -p goat2-host-screen --tests -- -D warnings` -> 0 warnings (observed now).
-- `cargo fmt --check` -> clean (observed now).
-- `python3 scripts/check-layers.py --manifests` -> 54 crates, 0 violations (observed now).
-- `pnpm check:ratchets` -> all 37 ratchets & unwired seams pass (observed now).
-- `NOT RUN:` Windows Named Pipe live runtime test (macOS host; Windows compilation/API paths audited statically and covered by CI).
+- **E2 (#5271)**: `cargo test -p goat2-host-screen chrome_bridge` (16/16), `cargo test -p goat2-host --test chrome_bridge_shim` (3/3), `clippy -D warnings`, `check-layers`, `pnpm check:ratchets`, Neon R1/R2 PASS, Fast CI 25/25 PASS -> squashed onto `goat2` (`21305c8969c`).
+- **E1 (`feat/chrome-mv3-extension-e1`)**:
+  - `CARGO_BUILD_JOBS=3 cargo clippy -p goat2-host-screen --tests -- -D warnings` -> 0 warnings (observed now).
+  - `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen direct_cdp -- --skip live_chromium` + solo `pdf_text::bounds_tests` -> 149/149 passed (observed now).
+  - `pnpm --filter @goat2/browser-core typecheck && test && check:parity` -> 4/4 passed, 14/14 scripts byte-identical (observed now).
+  - `pnpm --filter @goat2/desktop typecheck` + automation unit tests -> 14/14 passed (observed now).
+  - `pnpm -r typecheck` -> all 17 workspace packages passed (observed now).
+  - `pnpm check:ratchets` & `python3 scripts/check-layers.py --manifests` -> 0 violations (observed now).
+- `NOT RUN:` Windows Named Pipe live runtime test (macOS host; Windows compilation covered by CI). Live Chromium `--load-extension` E2E (scoped to PR E4).
 
 ## Open Gaps
-- `E3` (`apps/chrome-extension/`), `E1` (`CdpTransport` + `TabLifecycleAdapter` + `@goat2/browser-core`), and `E4` (`BrowserEngine::Chrome` routing + real Chromium `--load-extension` E2E + CWS packet) follow as PRs 2–4.
+- PR #5274 (`E3`) awaiting Fast CI merge; PR 3 (`E1`) entering Neon review; PR 4 (`E4`: `BrowserEngine::Chrome` routing, real Chromium `--load-extension` E2E 5-suite gate, CWS packaging & review packet) follows once E1 + E3 land.

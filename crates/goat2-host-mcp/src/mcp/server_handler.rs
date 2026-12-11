@@ -209,10 +209,19 @@ impl ServerHandler for CircuitGuardedService {
             }
             _ => None,
         };
-        let switches = describe::Switches::of(self.inner.host.as_ref());
+        let switches = describe::Switches::resolve(self.inner.host.as_ref()).await;
         let mut tools = listed_tools(registry(), listing, |e| {
-            describe::listed_in_full(e, caller.as_ref(), switches)
+            describe::listed_in_full(e, caller.as_ref(), &switches)
         });
+        for tool in &mut tools {
+            if let Some(path) = entry(tool.name.as_ref()).and_then(|e| e["path"].as_str())
+                && super::media_gen::handles(path)
+            {
+                let mut schema = (*tool.input_schema).clone();
+                switches.media.filter_listed_schema(path, &mut schema);
+                tool.input_schema = std::sync::Arc::new(schema);
+            }
+        }
         // goat_screen_run is listed after the core pair, only for engines that may run cells.
         if screen_capable {
             tools.extend(
@@ -334,7 +343,10 @@ impl ServerHandler for CircuitGuardedService {
                                                 &caller,
                                                 grant.screen_capable,
                                                 code_mode_exposed,
-                                                describe::Switches::of(self.inner.host.as_ref()),
+                                                &describe::Switches::resolve(
+                                                    self.inner.host.as_ref(),
+                                                )
+                                                .await,
                                             ),
                                             max_bytes,
                                         ),

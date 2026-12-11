@@ -355,6 +355,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadCardPullRequest>(&cfg)?;
         export::<MediaKind>(&cfg)?;
         export::<MediaOperation>(&cfg)?;
+        export::<MediaRouteKind>(&cfg)?;
         export::<MediaProviderChoice>(&cfg)?;
         export::<MediaVideoKeyframe>(&cfg)?;
         export::<MediaGenerateImageArgs>(&cfg)?;
@@ -365,6 +366,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CompactMediaGenRef>(&cfg)?;
         export::<MediaGenerationResult>(&cfg)?;
         export::<MediaModelCapability>(&cfg)?;
+        export::<MediaProviderStatus>(&cfg)?;
+        export::<MediaProviderPreferenceArgs>(&cfg)?;
         export::<MediaCapabilitiesResponse>(&cfg)?;
         export::<MediaLibraryOrigin>(&cfg)?;
         export::<MediaLibraryItem>(&cfg)?;
