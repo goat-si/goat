@@ -774,7 +774,9 @@ export class DesktopUpdates {
       });
       this.clearRestartStallTimer();
       this.restartStallTimer = setTimeout(() => {
-        if (this.disposed || this.state.status !== "restarting_stopping_work" || this.state.restart?.attemptId !== attemptId) {
+        // A swap that hangs (quitAndInstall never settles) is as stuck as a stop that hangs: both get the escape hatch.
+        const restarting = this.state.status === "restarting_stopping_work" || this.state.status === "restarting_swapping";
+        if (this.disposed || !restarting || this.state.restart?.attemptId !== attemptId) {
           return;
         }
         this.set({
