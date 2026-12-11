@@ -197,7 +197,18 @@ fn with_element_detail(mut row: DesktopRow, entry: &Entry) -> DesktopRow {
         row.actions = Some(actions);
     }
     row.enabled = entry.get("enabled").and_then(Value::as_bool);
-    row.selected = entry.get("selected").and_then(Value::as_bool);
+    // The driver's selected flag wins; a selected state token or AXSelected stands in for it.
+    row.selected = entry
+        .get("selected")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            entry
+                .get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|states| states.iter().any(|s| s.as_str() == Some("selected")))
+                .then_some(true)
+        })
+        .or_else(|| entry.get("AXSelected").and_then(Value::as_bool));
     row.focused = entry.get("focused").and_then(Value::as_bool);
     // A caret selects "", which is a reading of its own.
     if let Some(text) = entry.get("selected_text").and_then(Value::as_str) {

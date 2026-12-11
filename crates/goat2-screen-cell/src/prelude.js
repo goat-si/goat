@@ -838,11 +838,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
         const reason = typeof r.reason === 'string' ? r.reason : 'The driver refused this step before input was sent.';
         const nextStep = typeof r.nextStep === 'string' ? r.nextStep : 'Re-observe and continue with an alternative route.';
         const candidateWindows = Array.isArray(r.candidateWindows) && r.candidateWindows.length > 0 ? r.candidateWindows : undefined;
+        // Which rule of the refusal fired (save_panel_restricted names one), when the host says.
+        const detail = typeof r.detail === 'string' ? r.detail : undefined;
         if (throwOnRefusal === true || arg.throwOnRefusal === true) {
           throw new ScreenError(code, reason, nothingSent, {
             effectStarted,
             nextStep,
-            detail: refusalCode,
+            detail: detail ?? refusalCode,
             rawCode: refusalCode,
             recoveryAction,
             ...(Number.isSafeInteger(r.retryAfterMs) ? { retryAfterMs: r.retryAfterMs } : {}),
@@ -858,6 +860,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           nothingSent,
           code,
           refusalCode,
+          ...(detail !== undefined ? { detail } : {}),
           recoveryAction,
           reason,
           nextStep,

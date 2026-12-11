@@ -9,6 +9,7 @@ pub mod browser_surface;
 pub mod clipboard_owner;
 pub mod driver_replies;
 pub mod evidence;
+pub mod expected_change;
 pub mod frames;
 #[cfg(test)]
 mod golden_tests;
@@ -27,6 +28,7 @@ mod observe_privacy_tests;
 pub mod observe_read;
 #[cfg(test)]
 mod observe_tests;
+pub mod selected_rows;
 pub mod selection_extras;
 pub mod sheets;
 pub mod stale_targets;

@@ -557,3 +557,51 @@ fn copy_and_cut_are_recognized_and_other_chords_are_not() {
         Some(&copy_item)
     ));
 }
+
+#[test]
+fn finder_item_copies_count_as_copies_and_lookalikes_do_not() {
+    // Live field retro 20261211.1: Finder names its Edit > Copy after the selection.
+    for label in [
+        "Copy 3 Items",
+        "Copy 1 Item",
+        "Copy \"report.txt\"",
+        "Copy \u{201c}report.txt\u{201d}",
+        "Copy \u{2018}report.txt\u{2019}",
+        "  copy 12 items  ",
+        "\u{201c}보고서.txt\u{201d} 복사하기",
+        "항목 3개 복사하기",
+        "3개 항목 복사하기",
+        "복사하기",
+    ] {
+        assert!(is_copy_label(label), "{label}");
+        let item = element("AXMenuItem", label);
+        assert!(
+            is_copy_action("click", &args(json!({})), Some(&item)),
+            "{label}"
+        );
+        assert!(
+            is_copy_action("invoke_menu", &args(json!({"path": ["Edit", label]})), None),
+            "{label}"
+        );
+    }
+    for label in [
+        "Copy Style",
+        "Copy Link",
+        "Copy items",
+        "Copy 3 Itemsx",
+        "Copy \u{201c}report.txt\u{201d} as Pathname",
+        "Copy \"\"",
+        "Copy 3",
+        "Copyright",
+        "항목 복사하기",
+        "스타일 복사하기",
+    ] {
+        assert!(!is_copy_label(label), "{label}");
+    }
+    // Only a menu item is a copy: a button with the same label is not.
+    assert!(!is_copy_action(
+        "click",
+        &args(json!({})),
+        Some(&element("AXButton", "Copy 3 Items"))
+    ));
+}

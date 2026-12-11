@@ -196,6 +196,10 @@ See references/playbooks/chat-messaging.md for composer `{ id }`, no-auto-send s
         HostOsProfile::MacOs => "cmd",
         HostOsProfile::Windows | HostOsProfile::LinuxX11 | HostOsProfile::LinuxWayland => "ctrl",
     };
+    let finder_recipes = match profile {
+        HostOsProfile::MacOs => COMPUTER_USE_FINDER_RECIPES_MACOS,
+        HostOsProfile::Windows | HostOsProfile::LinuxX11 | HostOsProfile::LinuxWayland => "",
+    };
     format!(
         "---\n\
 name: computer-use\n\
@@ -227,9 +231,30 @@ See references/workflows.md for large windows, sheets, handles, batching, and cu
 - Screenshots: `screen.screenshot()` returns an `imageRef` via `goat_call`, whereas `goat_screen_run` (`tab.observe({{ screenshot: true }})` / `app.screenshot()`) returns visible image blocks directly in the tool result.\n\
 - Batch, adapt, and verify: group already-decided steps on one window with `Promise.all(...)`; inspect `verdict` (`confirmed`, `unverifiable`, `suspected_noop`, `refused`), follow `res.nextStep`, `res.nextCall`, and `references/playbooks/<res.playbook>.md` on Tier 2 `RefusedResult` without stopping (opt in with `{{ throwOnRefusal: true }}` only when desired), yield cooperatively on `user_interacting` (`await sleep(3000)` + re-observe, preserving user edits), use `await app.waitFor(...)` over sleep loops, pass `{{ verify: true }}` only when one input must prove its effect, and toggle GOAT's agent cursor via `screen.cursor.state()` / `screen.cursor.setEnabled(bool)`.\n\
 - Background delivery, foreground, and confirmation: keep default background delivery unless input does not land, a Tier 2 refusal occurs, or a covered Chromium/Electron window stops painting its webview — then call `await app.bringToFront()` -> act -> `await app.endForeground()` (NEVER pass `foreground: true` or `delivery_mode` to `click`/`type`/`setValue`/`drag`/`menu`; ONLY `app.press()` supports `delivery_mode: \"foreground\"`, and never with `send: true`; use `computer_use.request` with `foreground: true` only when strict input guards require approval). Pass `{{ send: true }}` only on the final chat send after the person confirms. Never read or paste the person's system clipboard unless this cell copied it. Close windows you opened, and call an action done only after a later observation proves it.\n\n\
+{COMPUTER_USE_EXACT_SHAPES}\n\n\
+{finder_recipes}\
 {platform_notes}\n"
     )
 }
+
+/// Exact return shapes and option rules of the desktop calls, each checked against the cell's
+/// prelude (`crates/goat2-screen-cell/src/prelude.js`) and the host (live field retro 20261211.1,
+/// slice S2: agents spent first cells guessing these keys).
+pub const COMPUTER_USE_EXACT_SHAPES: &str = "## Exact shapes and option rules\n\
+- `const d = await screen.discover()` returns `{ apps, windows, tabs, unavailable }`. `d.windows[i]` is the driver's window row in snake_case: `{ window_id, pid, app_name, title, bounds, is_on_screen, z_index, layer?, minimized?, on_current_space? }` (plus `inUse` and `holderThreadId` when another thread holds it). It has no `bundle_id`: join it to `d.apps[i]` (`{ pid, name, bundle_id, running, active, ... }`) by `pid`. `d.apps[i]` has no `windows` array (a long list may carry `window_count` instead). Bind with `screen.app({ bundleId: a.bundle_id, windowId: w.window_id })`.\n\
+- `app.observe()` takes at most one of `after`, `query`, `depth` and `within`: two or more throw `invalid_argument` with nothing sent, and left uncaught the cell fails as `script_error`. `within` reads part of the latest read of the same target, so call `observe()` or `observe({ depth })` first in that cell (`stale_reference` otherwise).\n\
+- Numbers, names and `{ id }` resolve against the latest read, and `observe({ query })` replaces it with the query hits only. To act on an element outside the hits (for example `selectText({ id })` on a field an earlier read showed), take a full `observe()` or `observe({ depth })` first; otherwise the call fails `target_missing` with nothing sent.\n\
+- `app.selectText(target, match, { occurrence, prefix, suffix, selection })` (macOS) selects `match` in a field named by number, `{ id }` or role and name, never a point. `match` must occur once unless `occurrence` picks one: it is zero-based, so pass `{ occurrence: 1 }` for the second of two matches. `prefix` and `suffix` narrow matches; `selection: \"cursor_before\" | \"cursor_after\"` places the caret instead.\n\
+- A selected list, table or outline row ends its line in the read with `[selected]`.\n\
+- A Close, Done, OK or Cancel button that closes its own window, and typed text a control reshapes (a rename field, a tag token field), come back `confirmed` once GOAT's own read shows the window gone or the typed value in the window. Without that proof they stay `unknown_outcome` and the cell's later inputs come back `not_run`: observe in a new cell.\n\
+- A refusal's `detail` names the rule that fired when the host knows it, as `save_panel_restricted` does with `dotfile_or_traversal`, `unreadable_panel_folder` or `executable_extension` (references/playbooks/xpc-sheets-dialogs.md).";
+
+/// Finder recipes from the live field retro 20261211.1 (macOS only).
+pub const COMPUTER_USE_FINDER_RECIPES_MACOS: &str = "## Finder recipes (macOS)\n\
+- List View rows take no press (`element_not_actionable`), so select with keys: `await app.menu([\"Edit\", \"Select All\"])`, then `await app.press(\"Down\")` or `\"Up\"` for one row and `\"shift+Down\"` or `\"shift+Up\"` to extend; the read marks selected rows `[selected]`.\n\
+- Rename in Get Info, one awaited step at a time and never grouped: `await app.selectText(nameField, \"old\")`, `await app.type(\"new\", nameField)`, then a single `await app.press(\"Return\", nameField)`; observe the new name.\n\
+- Add Tags: in the tags popover type the tag with its newline, `await app.type(\"Work\\n\", tagsField)`, confirm once with `await app.press(\"Return\")`, then observe the tag.\n\
+- Copy or move several files in one cell: select them, `await app.press(\"cmd+c\")` (or Edit > Copy N Items), bind the destination window in the same cell, then `await app.press(\"cmd+v\")` to copy or `await app.press(\"alt+cmd+v\")` to move; with strict input guards a paste runs only in the cell that made the copy.\n\n";
 
 /// Full `computer-use/SKILL.md` written to `<dataDir>/builtin-skills/computer-use/SKILL.md`
 /// for the current host OS and display server.

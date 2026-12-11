@@ -528,6 +528,16 @@ impl CuaAppEngine {
                 .foreground_window_leases
                 .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
         }
+        // An input meant to close its window or reshape its control hides its own target from
+        // the driver's check; its ambiguous answer may then be proven by the host's own read.
+        let expected_intent = crate::cua::desktop::expected_change::expected_change_of(
+            tool,
+            &forwarded,
+            prepared.acted_row.as_ref(),
+            false,
+            written_value.as_deref(),
+        );
+        let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
         let reply = match self
             .send_input(
                 inner,
@@ -542,6 +552,13 @@ impl CuaAppEngine {
         {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
+            InputDispatch::Ambiguous { envelope, error } => {
+                if expected_intent.is_none() && !hit_close_button(tool, driver_value(&envelope)) {
+                    return Err(app_error(&error));
+                }
+                ambiguous_error = Some(error);
+                envelope
+            }
         };
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();
@@ -656,6 +673,7 @@ impl CuaAppEngine {
         // `unknown_outcome (mayHaveLanded: true)`. Any detected change or readback failure stays
         // fail-closed.
         let type_text_refusal_code = if tool == "type_text"
+            && ambiguous_error.is_none()
             && !wants_foreground
             && matches!(
                 result.category,
@@ -824,6 +842,37 @@ impl CuaAppEngine {
             }
             let confirmed = confirmed.map_err(|e| app_error(&e))?;
             result = confirmed;
+        }
+        let expected = expected_intent.or_else(|| {
+            hit_close.then_some(crate::cua::desktop::expected_change::ExpectedChange::Dismissal)
+        });
+        // The driver's own word that no key went out rules any expected change out.
+        let keys_not_sent =
+            driver_value(&reply).and_then(|v| v.get("keys_sent")) == Some(&Value::Bool(false));
+        if (ambiguous_error.is_some() || result.category == DispatchCategory::Partial)
+            && !keys_not_sent
+            && let Some(change) = expected
+        {
+            let proof = self
+                .prove_expected_change(
+                    inner,
+                    ctx,
+                    change,
+                    bound_pid,
+                    bound_window_id,
+                    full_rows_baseline.as_ref(),
+                    written_value.as_deref(),
+                )
+                .await?;
+            if let Some(proof) = proof {
+                result = crate::cua::desktop::expected_change::confirmed_by_expected_change(
+                    result, change, proof,
+                );
+                ambiguous_error = None;
+            }
+        }
+        if let Some(error) = ambiguous_error {
+            return Err(app_error(&error));
         }
         let mut out = input_reply_from_result(tool, &reply, result, window_point);
         if let (Some(map), Some(win_report)) = (out.value.as_object_mut(), verified_windows_report)

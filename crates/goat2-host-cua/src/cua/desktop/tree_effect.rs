@@ -57,6 +57,26 @@ pub fn tree_change(before: &[DesktopRow], after: &[DesktopRow]) -> Option<String
         serde_json::Value::from(utf16_prefix(name, 40))
     ))
 }
+
+/// The tree change that proves a write reshaped its control (desktop/expected_change.rs): the tree
+/// changed and a row the earlier read did not have holds `value` (already stripped of its
+/// committing line break). None without such a row. The value never goes into the evidence.
+pub fn written_value_appeared(
+    before: &[DesktopRow],
+    after: &[DesktopRow],
+    value: &str,
+) -> Option<String> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    let change = tree_change(before, after)?;
+    unmatched(after, before)
+        .iter()
+        .any(|row| {
+            row.text.as_deref().is_some_and(|text| text.contains(value)) || row.name.contains(value)
+        })
+        .then_some(change)
+}
 /// Reads the window again after a write the driver reported as a likely no-op and, when its tree
 /// changed, promotes the write. `written` is the value a typed or set-value write sent (None for
 /// every other tool): such a write is confirmed only when a changed row holds that value. Any other

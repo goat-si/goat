@@ -35,7 +35,12 @@ impl ScreenObservations {
         let scope = input.scope.clone().unwrap_or_else(|| "window".to_owned());
         // An app query or page arrives already filtered by the host.
         let selected = &draft.elements;
-        let rendered_text = draft.indexed_text.as_str();
+        // A selected row's line says so ([selected]); the rest of the text is the draft's own.
+        let marked = crate::cua::desktop::selected_rows::mark_selected_rows(
+            &draft.indexed_text,
+            &draft.elements,
+        );
+        let rendered_text = marked.as_ref();
         // A diff against a read of another scope would report filtered rows as removed.
         if mode == Mode::Diff && !input.prediffed && old.is_some_and(|o| o.scope != scope) {
             mode = Mode::Full;

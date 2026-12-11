@@ -2509,3 +2509,124 @@ fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
     assert_eq!(res["value"]["ok"], json!(true), "{res}");
     assert_eq!(res["value"]["allInvalidRefused"], json!(true), "{res}");
 }
+
+
+// Live field retro 20261211.1 (slice S2): the observe option and cache rules the computer-use
+// skill documents, pinned so the skill text cannot drift from the prelude.
+#[test]
+fn observe_option_rules_and_query_reads_replace_the_cached_tree() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "observe-rules",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.apple.finder', window_id: 7 });
+          const codes = {};
+          try { await app.observe({ within: 1 }); } catch (e) { codes.withinFirst = e.code + ':' + e.nothingSent; }
+          try { await app.observe({ depth: 2, query: { role: 'AXRow' } }); } catch (e) { codes.depthAndQuery = e.code + ':' + e.nothingSent; }
+          try { await app.observe({ after: 3, within: 1 }); } catch (e) { codes.afterAndWithin = e.code + ':' + e.nothingSent; }
+          await app.observe({ depth: 3 });
+          const before = await app.selectText({ id: 'NameField' }, 'report', { occurrence: 1 });
+          await app.observe({ query: { role: 'AXRow' } });
+          try { await app.selectText({ id: 'NameField' }, 'report'); } catch (e) { codes.idOutsideQuery = e.code + ':' + e.nothingSent; }
+          return { codes, before: before.verdict };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"observe-rules","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let full = p.next_work();
+    assert_eq!(full["method"], "get_accessibility_tree", "{full}");
+    assert_eq!(full["args"][0]["depth"], 3, "{full}");
+    p.send(json!({"t":"reply","cellId":"observe-rules","callId":full["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-full","indexedText":"- [1] AXTextField \"Name\"\n- [2] AXRow \"a.txt\"","elements":[
+        {"index":1,"role":"AXTextField","name":"Name","id":"NameField","ref":{"id":"e1","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}},
+        {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e2","targetId":"app-1","observationId":"obs-full","surfaceGeneration":1}}
+    ]}}}));
+    // selectText names the field by id from the full read; occurrence is zero-based and sent as is.
+    let select = p.next_work();
+    assert_eq!(select["method"], "select_text", "{select}");
+    assert_eq!(select["args"][0]["occurrence"], 1, "{select}");
+    assert_eq!(select["args"][0]["text"], "report", "{select}");
+    p.send(json!({"t":"reply","cellId":"observe-rules","callId":select["callId"],"result":{"v":{"selected":true},"c":"confirmed","e":["driver:effect=confirmed"]}}));
+    let query = p.next_work();
+    assert_eq!(query["method"], "get_accessibility_tree", "{query}");
+    assert_eq!(query["args"][0]["mode"], "query", "{query}");
+    p.send(json!({"t":"reply","cellId":"observe-rules","callId":query["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-query","indexedText":"- [2] AXRow \"a.txt\"","elements":[
+        {"index":2,"role":"AXRow","name":"a.txt","ref":{"id":"e9","targetId":"app-1","observationId":"obs-query","surfaceGeneration":1}}
+    ]}}}));
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(result["status"], "completed", "{result}");
+    let codes = &result["value"]["codes"];
+    assert_eq!(codes["withinFirst"], "stale_reference:true", "{result}");
+    assert_eq!(codes["depthAndQuery"], "invalid_argument:true", "{result}");
+    assert_eq!(codes["afterAndWithin"], "invalid_argument:true", "{result}");
+    // The query read replaced the cached tree: the id from the full read no longer resolves.
+    assert_eq!(codes["idOutsideQuery"], "target_missing:true", "{result}");
+    assert_eq!(result["value"]["before"], "confirmed", "{result}");
+
+    // Uncaught, the same prelude refusal fails the cell with no code of its own (the host
+    // classifies that as script_error).
+    p.cell(
+        "observe-uncaught",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.apple.finder', window_id: 7 });
+          return await app.observe({ depth: 2, query: { role: 'AXRow' } });
+        })()"#,
+    );
+    let rebind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"observe-uncaught","callId":rebind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let failed = p.next_work();
+    assert_eq!(failed["t"], "result", "{failed}");
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert!(failed["error"].get("code").is_none(), "{failed}");
+}
+
+// Live field retro 20261211.1 (slice M1): a refusal's sub-reason reaches the cell as detail.
+#[test]
+fn refused_result_carries_the_hosts_detail_and_throws_it() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "save-panel-detail",
+        r#"return await (async () => {
+          const app = await screen.app({ bundle_id: 'com.apple.TextEdit', window_id: 7 });
+          await app.observe();
+          const r1 = await app.type('.secret', 1);
+          let thrown = null;
+          try { await app.type('.secret', 1, { throwOnRefusal: true }); } catch (e) { thrown = { code: e.code, detail: e.detail, rawCode: e.rawCode }; }
+          const r3 = await app.type('plain', 1);
+          return { r1, thrown, r3 };
+        })()"#,
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":7}}}));
+    let obs = p.next_work();
+    p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","indexedText":"- [1] AXTextField \"Save As:\"","elements":[{"index":1,"role":"AXTextField","name":"Save As:","ref":{"id":"e1","targetId":"app-1","observationId":"obs-1","surfaceGeneration":1}}]}}}));
+    let refused = |detail: Option<&str>| {
+        let mut r = json!({
+            "recoverable": true, "effectStarted": false, "nothingSent": true,
+            "code": "driver_refused", "refusalCode": "save_panel_restricted",
+            "recoveryAction": "use_different_tool",
+            "reason": "The Open/Save panel refused a name or path that starts with a dot or has a '..' segment; nothing was sent.",
+            "nextStep": "Use a visible name."
+        });
+        if let Some(detail) = detail {
+            r["detail"] = json!(detail);
+        }
+        json!({"v": null, "c": "refused", "e": ["driver:code=save_panel_restricted"], "r": r})
+    };
+    for detail in [Some("dotfile_or_traversal"), Some("dotfile_or_traversal"), None] {
+        let call = p.next_work();
+        assert_eq!(call["method"], "type_text", "{call}");
+        p.send(json!({"t":"reply","cellId":"save-panel-detail","callId":call["callId"],"result":refused(detail)}));
+    }
+    let result = p.next_work();
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["value"]["r1"]["verdict"], "refused", "{result}");
+    assert_eq!(result["value"]["r1"]["refusalCode"], "save_panel_restricted", "{result}");
+    assert_eq!(result["value"]["r1"]["detail"], "dotfile_or_traversal", "{result}");
+    assert_eq!(result["value"]["thrown"]["detail"], "dotfile_or_traversal", "{result}");
+    assert_eq!(result["value"]["thrown"]["rawCode"], "save_panel_restricted", "{result}");
+    // Without a host detail the result has no detail key and a throw keeps the refusal code.
+    assert!(result["value"]["r3"].get("detail").is_none(), "{result}");
+}
