@@ -142,7 +142,7 @@ const typesPackage = (name) => "@types/" + (name.startsWith("@") ? name.slice(1)
  * first) and its exports map (or, without one, its files) has the subpath. Type-only imports are erased by the build, so
  * the package or its @types package being installed is enough. Returns null when it resolves, else the reason.
  */
-export function installedResolution(spec, nodeModules, typeOnly) {
+export function installedResolution(spec, nodeModules, typeOnly, conditions = WEB_CONDITIONS) {
   const name = packageName(spec);
   const dir = nodeModules.map((root) => path.join(root, name)).find((candidate) => existsSync(candidate));
   if (dir === undefined) {
@@ -157,26 +157,69 @@ export function installedResolution(spec, nodeModules, typeOnly) {
     if (sub === "" || resolveFile(path.join(dir, sub)) !== null) return null;
     return name + " has no file " + sub.slice(1);
   }
-  return exportsResolution(json, sub, name);
+  return exportsResolution(json, sub, name, dir, conditions);
 }
 
-/** Whether a package.json exports map has subpath sub ("" for the root); null when it does, else the reason. */
-function exportsResolution(json, sub, name) {
+/** Node's PACKAGE_TARGET_RESOLVE over one exports value: the first target string the conditions select, or null. */
+function exportsTarget(value, conditions) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const target = exportsTarget(entry, conditions);
+      if (target !== null) return target;
+    }
+    return null;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [condition, entry] of Object.entries(value)) {
+      if (condition !== "default" && !conditions.has(condition)) continue;
+      const target = exportsTarget(entry, conditions);
+      if (target !== null) return target;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether package.json exports (of the package in dir) answer subpath sub ("" for the root) under the given runtime
+ * conditions with a file that exists, patterns included; null when they do, else the reason.
+ */
+function exportsResolution(json, sub, name, dir, conditions) {
   const exportsField = json.exports;
   if (exportsField === undefined || exportsField === null) return name + " has no exports for ." + sub;
   const map = typeof exportsField === "object" && !Array.isArray(exportsField) && Object.keys(exportsField).some((key) => key.startsWith("."))
     ? exportsField
     : { ".": exportsField };
   const key = "." + sub;
-  if (map[key] !== undefined) return map[key] === null ? name + " blocks " + key : null;
-  for (const [pattern, target] of Object.entries(map)) {
-    const star = pattern.indexOf("*");
-    if (star === -1 || target === null) continue;
-    const [head, tail] = [pattern.slice(0, star), pattern.slice(star + 1)];
-    if (key.startsWith(head) && key.endsWith(tail) && key.length >= head.length + tail.length) return null;
+  let value;
+  let star = "";
+  if (Object.hasOwn(map, key) && !key.includes("*")) value = map[key];
+  else {
+    // The longest matching pattern wins, as in Node's PACKAGE_IMPORTS_EXPORTS_RESOLVE.
+    let best = "";
+    for (const pattern of Object.keys(map)) {
+      const at = pattern.indexOf("*");
+      if (at === -1) continue;
+      const [head, tail] = [pattern.slice(0, at), pattern.slice(at + 1)];
+      if (key.startsWith(head) && key.endsWith(tail) && key.length >= pattern.length && pattern.length > best.length) {
+        best = pattern;
+        star = key.slice(head.length, key.length - tail.length);
+      }
+    }
+    if (best === "") return name + " does not export " + key;
+    value = map[best];
   }
-  return name + " does not export " + key;
+  const target = exportsTarget(value, conditions);
+  if (target === null) return name + " exports " + key + " under none of " + [...conditions].join(", ");
+  const file = path.join(dir, target.replaceAll("*", star));
+  return isFile(file) ? null : name + " exports " + key + " as " + target.replaceAll("*", star) + ", which does not exist";
 }
+
+// Export conditions a production web build resolves with (Vite: import, module, browser, production, default; style for a
+// CSS @import), and those under which the in-place packages' own files load (the phone bundle, their tests).
+const WEB_CONDITIONS = new Set(["import", "module", "browser", "production"]);
+const WEB_CSS_CONDITIONS = new Set([...WEB_CONDITIONS, "style"]);
+const PACKAGE_CONDITIONS = new Set(["import", "module", "browser", "react-native", "node", "require"]);
 
 /** Installed Base UI parts whose index.parts.d.mts exports a Portal, or null without node_modules. */
 function installedPortalParts(webRoot) {
@@ -364,7 +407,7 @@ export function checkV1Graph(repoRoot) {
         problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (not aliased and " + name + " is not a dependency of apps/web)");
         continue;
       }
-      const reason = installedMode ? installedResolution(spec, webNodeModules, typeOnly) : null;
+      const reason = installedMode ? installedResolution(spec, webNodeModules, typeOnly, isCss ? WEB_CSS_CONDITIONS : WEB_CONDITIONS) : null;
       if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
     }
     // import.meta.glob patterns count as edges for the orphan rule.
@@ -398,7 +441,7 @@ export function checkV1Graph(repoRoot) {
         }
         const name = packageName(spec);
         if (name === self.name) {
-          const reason = exportsResolution(self, spec.slice(name.length), name);
+          const reason = exportsResolution(self, spec.slice(name.length), name, root, PACKAGE_CONDITIONS);
           if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
           continue;
         }
@@ -406,7 +449,7 @@ export function checkV1Graph(repoRoot) {
           problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + name + " is not a dependency of " + repo(root) + ")");
           continue;
         }
-        const reason = installedMode ? installedResolution(spec, nodeModules, typeOnly) : null;
+        const reason = installedMode ? installedResolution(spec, nodeModules, typeOnly, PACKAGE_CONDITIONS) : null;
         if (reason !== null) problems.push("unresolved " + rawSpec + " in " + repo(importer) + " (" + reason + ")");
       }
     }

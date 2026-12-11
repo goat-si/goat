@@ -86,12 +86,25 @@ function problemsFor(mutate) {
 function installed(files) {
   const web = "apps/web/node_modules/";
   files[web + "react/package.json"] = JSON.stringify({ name: "react", exports: { ".": "./index.js", "./jsx-runtime": "./jsx-runtime.js" } });
+  files[web + "react/index.js"] = "export {};\n";
+  files[web + "react/jsx-runtime.js"] = "export {};\n";
+  // Conditional and pattern exports: a runtime import must reach an existing file under the build's conditions.
+  files[web + "example/package.json"] = JSON.stringify({
+    name: "example",
+    exports: { "./typed": { types: "./typed.d.ts" }, "./styled": { style: "./styled.css", import: "./styled.js" }, "./*": { types: "./dist/*.d.ts", import: "./dist/*.js" } },
+  });
+  files[web + "example/dist/thing.js"] = "export {};\n";
+  files[web + "example/styled.js"] = "export {};\n";
+  files[web + "example/typed.d.ts"] = "export type T = 1;\n";
+  const manifest = JSON.parse(files["apps/web/package.json"]);
+  files["apps/web/package.json"] = JSON.stringify({ ...manifest, dependencies: { ...manifest.dependencies, example: "1" } });
   files[web + "@types/mdast/package.json"] = JSON.stringify({ name: "@types/mdast" });
   files[web + "@base-ui/react/package.json"] = JSON.stringify({ name: "@base-ui/react" });
   files[web + "@base-ui/react/dialog/index.mjs"] = "export {};\n";
   for (const part of BASE_UI_PORTAL_PARTS) files[web + "@base-ui/react/" + part + "/index.parts.d.mts"] = "export { Portal } from './x';\n";
   files[web + "@base-ui/react/field/index.parts.d.mts"] = "export { Root } from './x';\n";
-  files["node_modules/zod/package.json"] = JSON.stringify({ name: "zod", exports: { ".": "./index.js" } });
+  files["node_modules/zod/package.json"] = JSON.stringify({ name: "zod", exports: { ".": { types: "./index.d.ts", import: "./index.js" } } });
+  files["node_modules/zod/index.js"] = "export {};\n";
   return files;
 }
 
@@ -110,7 +123,10 @@ test("the clean fixture tree passes", () => {
 });
 
 test("the clean fixture tree passes with node_modules installed", () => {
-  assert.deepEqual(problemsFor((f) => { installed(f); appendToView('import { jsx } from "react/jsx-runtime";')(f); }), []);
+  assert.deepEqual(problemsFor((f) => {
+    installed(f);
+    for (const line of ['import { jsx } from "react/jsx-runtime";', 'import { thing } from "example/thing";', 'import type { T } from "example/typed";', 'import { s } from "example/styled";']) appendToView(line)(f);
+  }), []);
 });
 
 test("the repository passes", () => {
@@ -144,6 +160,11 @@ const MUTATIONS = [
   ["a self-reference to a subpath its package does not export", (f) => { f["packages/v1/shared/src/unreached.ts"] += 'import { x } from "@goat/shared/nope";\n'; }, /@goat\/shared does not export \.\/nope/u],
   // Installed node_modules: the subpath itself must resolve.
   ["an npm subpath the package does not export", (f) => { installed(f); appendToView('import x from "react/does-not-exist";')(f); }, /react does not export \.\/does-not-exist/u],
+  ["a pattern export whose file does not exist", (f) => { installed(f); appendToView('import { m } from "example/missing";')(f); }, /example exports \.\/missing as \.\/dist\/missing\.js, which does not exist/u],
+  ["a runtime import of an export with only a types condition", (f) => { installed(f); appendToView('import { t } from "example/typed";')(f); }, /example exports \.\/typed under none of/u],
+  ["an exact export whose file does not exist", (f) => { installed(f); f["apps/web/node_modules/react/jsx-runtime.js"] = undefined; appendToView('import { jsx } from "react/jsx-runtime";')(f); }, /react exports \.\/jsx-runtime as \.\/jsx-runtime\.js, which does not exist/u],
+  ["a package-root dependency export whose file does not exist", (f) => { installed(f); f["node_modules/zod/index.js"] = undefined; }, /zod exports \. as \.\/index\.js, which does not exist/u],
+  ["a self-reference export whose file does not exist", (f) => { f["packages/v1/shared/package.json"] = JSON.stringify({ name: "@goat/shared", exports: { "./a": "./src/a.ts", "./gone": "./src/gone.ts" }, dependencies: { zod: "3" } }); f["packages/v1/shared/src/unreached.ts"] += 'import { g } from "@goat/shared/gone";\n'; }, /@goat\/shared exports \.\/gone as \.\/src\/gone\.ts, which does not exist/u],
   ["a runtime import of a package only its @types answer", (f) => { installed(f); appendToView('import { visit } from "mdast";')(f); }, /mdast is not installed/u],
   ["a node_modules path that does not exist", (f) => { installed(f); f["apps/web/node_modules/@base-ui/react/dialog/index.mjs"] = undefined; }, /unresolved \.\.\/\.\.\/\.\.\/\.\.\/node_modules\/@base-ui\/react\/dialog\/index\.mjs/u],
   ["an installed Base UI whose portal parts drifted from the pin", (f) => { installed(f); f["apps/web/node_modules/@base-ui/react/drawer/index.parts.d.mts"] = undefined; }, /differ from BASE_UI_PORTAL_PARTS/u],
