@@ -102,9 +102,19 @@ describe("AndroidWorkspaceNavigation.android", () => {
     mocks.demoInboxLength = 7;
     mocks.keyboardHookCalls = 0;
     await act(async () => {
-      root.render(createElement(AndroidWorkspaceNavigation, { onNewThread: () => {}, rail: true }));
+      root.render(
+        createElement(AndroidWorkspaceNavigation, {
+          onNewThread: () => {},
+          rail: true,
+          compactRail: true,
+        }),
+      );
     });
-    expect(mocks.nativeProps.at(-1)).toMatchObject({ rail: true, inboxBadgeCount: 7 });
+    expect(mocks.nativeProps.at(-1)).toMatchObject({
+      rail: true,
+      compactRail: true,
+      inboxBadgeCount: 7,
+    });
     // Unfolded split-view rail must not subscribe to useKeyboardState.
     expect(mocks.keyboardHookCalls).toBe(0);
 

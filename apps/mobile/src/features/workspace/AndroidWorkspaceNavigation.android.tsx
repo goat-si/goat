@@ -33,6 +33,7 @@ export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
 
 interface NativeNavigationProps extends ViewProps {
   readonly rail: boolean;
+  readonly compactRail?: boolean;
   readonly tabs: readonly string[];
   readonly selectedTab: AndroidWorkspaceNavigationTab;
   readonly dark: boolean;
@@ -65,6 +66,7 @@ function nativeColor(value: string) {
 type AndroidWorkspaceNavigationProps = {
   readonly onNewThread: () => void;
   readonly rail?: boolean;
+  readonly compactRail?: boolean;
   readonly onSelect?: () => void;
   /** The rail needs the whole workspace while it widens over the list. */
   readonly onOverlayChange?: (overlay: boolean) => void;
@@ -111,6 +113,7 @@ function AndroidWorkspaceNavigationContent(
     >
       <NativeNavigation
         rail={rail}
+        compactRail={rail && Boolean(props.compactRail)}
         tabs={[...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings"]}
         selectedTab={selectedTab}
         dark={themeAppearance === "dark"}

@@ -9,13 +9,16 @@ function clamp(value: number, min: number, max: number): number {
 export const SPLIT_LAYOUT_MIN_WIDTH = 720;
 export const SPLIT_LAYOUT_MIN_HEIGHT = 600;
 /**
- * Android unfolded foldables (e.g. Galaxy Z Fold4/5 690x829dp, Fold6 707x823dp, zoomed Fold7/8 ~670dp)
- * sit just below the 720dp tablet width. At 640dp with a 72dp navigation rail and 240dp foldable sidebar,
- * the detail pane retains at least 328dp (>= SPLIT_DETAIL_MIN_WIDTH = 320dp).
+ * Android unfolded foldables (e.g. Galaxy Z Fold4/5 690x829dp, Fold6 707x823dp, Fold7/8 749x832dp)
+ * use a slimmer 52dp navigation rail and 204-212dp sidebar below the 840dp large-tablet breakpoint
+ * so the active chat pane keeps generous reading/writing space (>= 344dp at 600dp, ~431dp on Fold4).
  */
-export const ANDROID_SPLIT_LAYOUT_MIN_WIDTH = 640;
+export const ANDROID_SPLIT_LAYOUT_MIN_WIDTH = 600;
 export const ANDROID_SPLIT_LAYOUT_MIN_HEIGHT = 480;
-export const ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 240;
+export const ANDROID_LARGE_TABLET_MIN_WIDTH = 840;
+export const ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH = 52;
+export const ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 204;
+export const ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH = 212;
 export const SPLIT_DETAIL_MIN_WIDTH = 320;
 
 export const SPLIT_SIDEBAR_MIN_WIDTH = 280;
@@ -164,19 +167,29 @@ export function deriveLayout(input: {
   );
   const portraitDuo =
     input.nativeWorkspace === true && metrics?.hasHinge === true && width < height;
-  const minSidebar =
-    isAndroidFoldablePath && usableWidth < SPLIT_LAYOUT_MIN_WIDTH
-      ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
-      : SPLIT_SIDEBAR_MIN_WIDTH;
-  const maxSidebar = isAndroidFoldablePath
+  const isCompactAndroidFoldable =
+    isAndroidFoldablePath && usableWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
+  const minSidebar = isCompactAndroidFoldable
+    ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
+    : SPLIT_SIDEBAR_MIN_WIDTH;
+  const maxSidebar = isCompactAndroidFoldable
     ? Math.max(
         minSidebar,
         Math.min(
-          SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
+          ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH,
           usableWidth - leadingWidth - SPLIT_DETAIL_MIN_WIDTH,
         ),
       )
-    : SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH;
+    : isAndroidFoldablePath
+      ? Math.max(
+          minSidebar,
+          Math.min(
+            SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
+            usableWidth - leadingWidth - SPLIT_DETAIL_MIN_WIDTH,
+          ),
+        )
+      : SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH;
+  const sidebarRatio = isCompactAndroidFoldable ? 0.3 : isAndroidFoldablePath ? 0.34 : 0.32;
   return {
     variant: "split",
     usesSplitView: true,
@@ -186,7 +199,7 @@ export function deriveLayout(input: {
       (portraitDuo
         ? Math.min(DUO_PORTRAIT_SIDEBAR_WIDTH, usableWidth - INSPECTOR_MIN_MAIN_WIDTH)
         : clamp(
-            Math.round((isAndroidFoldablePath ? usableWidth : width) * (isAndroidFoldablePath ? 0.34 : 0.32)),
+            Math.round((isAndroidFoldablePath ? usableWidth : width) * sidebarRatio),
             minSidebar,
             maxSidebar,
           )),

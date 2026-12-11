@@ -17,8 +17,9 @@ import Animated from "react-native-reanimated";
 import { AsyncResult } from "effect/reactivity";
 
 import {
+  ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH,
   ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH,
-  SPLIT_LAYOUT_MIN_WIDTH,
+  ANDROID_LARGE_TABLET_MIN_WIDTH,
   SPLIT_SIDEBAR_MIN_WIDTH,
   constrainAuxiliaryPaneWidth,
   deriveFileInspectorPaneLayout,
@@ -180,17 +181,22 @@ function AdaptiveWorkspaceLayoutContent(
   // objects here change the workspace context on every render, so every workspace screen
   // re-renders on any layout state change, and the inspector registration then loops: each
   // re-register re-renders its screen, which hands over a new inspector renderer.
+  const compactAndroidRail =
+    Platform.OS === "android" && viewportWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
+  const androidRailWidth = compactAndroidRail
+    ? ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH
+    : ANDROID_WORKSPACE_RAIL_WIDTH;
   const baseLayout = useMemo(
     () =>
       deriveLayout({
         width: viewportWidth,
         height,
         platform: Platform.OS,
-        leadingWidth: Platform.OS === "android" ? ANDROID_WORKSPACE_RAIL_WIDTH : 0,
+        leadingWidth: Platform.OS === "android" ? androidRailWidth : 0,
         nativeMetrics,
         nativeWorkspace,
       }),
-    [height, viewportWidth, nativeMetrics, nativeWorkspace],
+    [androidRailWidth, height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
@@ -240,9 +246,7 @@ function AdaptiveWorkspaceLayoutContent(
     (primarySidebarPinned || (preferredSidebarVisible && !composerKeyboardActive));
   const shouldRenderNavigationRail = Platform.OS === "android" && baseLayout.usesSplitView;
   const navigationRailWidth =
-    shouldRenderNavigationRail && (showPrimarySidebar || workspacePage)
-      ? ANDROID_WORKSPACE_RAIL_WIDTH
-      : 0;
+    shouldRenderNavigationRail && (showPrimarySidebar || workspacePage) ? androidRailWidth : 0;
   if (railOverlay && !(shouldRenderNavigationRail && navigationRailWidth > 0)) {
     setRailOverlay(false);
   }
@@ -259,12 +263,11 @@ function AdaptiveWorkspaceLayoutContent(
         hinge,
         viewportWidth,
         leadingWidth: navigationRailWidth,
-        minSidebarWidth:
-          Platform.OS === "android" && viewportWidth < SPLIT_LAYOUT_MIN_WIDTH
-            ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
-            : SPLIT_SIDEBAR_MIN_WIDTH,
+        minSidebarWidth: compactAndroidRail
+          ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
+          : SPLIT_SIDEBAR_MIN_WIDTH,
       }),
-    [baseLayout, hinge, navigationRailWidth, viewportWidth],
+    [baseLayout, compactAndroidRail, hinge, navigationRailWidth, viewportWidth],
   );
   const width = viewportWidth - navigationRailWidth;
   const horizontalSafeArea =
@@ -952,6 +955,7 @@ function AdaptiveWorkspaceLayoutContent(
           <AndroidWorkspaceNavigation
             onNewThread={handleStartNewTask}
             rail
+            compactRail={compactAndroidRail}
             onSelect={revealPrimarySidebar}
             onOverlayChange={setRailOverlay}
           />

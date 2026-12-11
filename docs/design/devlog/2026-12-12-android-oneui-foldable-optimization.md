@@ -37,10 +37,15 @@ Baseline: `origin/goat2` `090219f6ddb406a7c27627fcb6e6b20510880644`.
   - `SensorManager` registered `hinge_angle` immediately and kept it registered while backgrounded.
 
 ## Decisions
-- **Android split-view breakpoint (`640x480dp`)**: Selected `ANDROID_SPLIT_LAYOUT_MIN_WIDTH = 640`,
-  `ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 240`, `SPLIT_DETAIL_MIN_WIDTH = 320` so at the 640dp floor
-  `640 - 72 (rail) - 240 (sidebar) = 328dp >= 320dp` detail. `alignListPaneToHinge()` takes an explicit
-  Android-only `minSidebarWidth` override while preserving iOS 720dp / 280dp invariants unchanged.
+- **Android split-view breakpoint (`600x480dp`) & slim foldable rail (`52dp`)**: On compact foldables
+  (`600..839dp`, below the `840dp` large-tablet breakpoint), `GoatWorkspaceNavigationView` switches to a
+  slim `52dp` rail (`compactRail = true`) with a `40dp` rounded-xl compose button (`20dp` icon), primary
+  destinations stacked directly below (`40dp` active pills with `21dp` icons inside `48dp` touch rows),
+  and `Settings` anchored at the bottom above the system taskbar inset; `deriveLayout()` pairs it with a
+  `204–212dp` sidebar (`207dp` on Fold4: `52 + 207 = 259dp` left chrome vs `431dp` detail, +53dp wider
+  chat pane where `ThreadHeader` titles no longer truncate), while tablets `>= 840dp` retain the `72dp`
+  rail and `>= 280dp` sidebar, and iOS `720dp`/`280dp` invariants remain unchanged. `alignListPaneToHinge()`
+  accepts an explicit Android-only `minSidebarWidth` override.
 - **Deferred C4 slice**: Pen multi-window `ON_STOP` deferral (deferring socket quiescing while paused
   in Split-Screen / DeX) spans both native `GoatPenModule` and JS `runtime.ts` / `one-hop-demand-loop.ts`
   / `mobile-socket-governor.ts` / `background-activity.ts` and is intentionally deferred to a dedicated

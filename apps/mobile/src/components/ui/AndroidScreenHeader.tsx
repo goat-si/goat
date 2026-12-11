@@ -35,6 +35,7 @@ export function AndroidHeaderIconButton(props: {
   readonly disabled?: boolean;
   readonly selected?: boolean;
   readonly iconScale?: number;
+  readonly compact?: boolean;
 }) {
   return <IconButton {...props} tintColorClassName="accent-header-foreground" />;
 }
