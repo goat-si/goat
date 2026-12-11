@@ -138,10 +138,20 @@ function maskRust(text: string, keepStrings = false): string {
   return out.join("");
 }
 
+/**
+ * An `all(...)` cfg predicate with `test` as one of its own top-level terms, so it holds only in test builds. Terms
+ * may nest one level of parentheses (`all(test, not(windows))`); `test` inside a nested term (`all(not(test), unix)`,
+ * `all(unix, any(test, feature = "x"))`) does not count, as those predicates also hold outside test builds.
+ */
+const CFG_ALL_TEST = String.raw`all\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*test\s*(?:,(?:[^()]|\([^()]*\))*)?\)`;
+
 /** [start, end) offsets of each #[cfg(test)] / #[test] mod or fn item, found with comments and literals masked. */
 export function rustTestItemSpans(text: string): Array<[number, number]> {
   const code = maskRust(text);
-  const cfg = /#\s*\[\s*(?:cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])/gu;
+  const cfg = new RegExp(
+    String.raw`#\s*\[\s*(?:cfg\s*\(\s*(?:test|${CFG_ALL_TEST})\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])`,
+    "gu",
+  );
   const spans: Array<[number, number]> = [];
   for (const m of code.matchAll(cfg)) {
     let end = (m.index ?? 0) + m[0].length;
@@ -159,7 +169,7 @@ export function rustProductionMask(text: string, keepStrings = false): string {
   return out.join("");
 }
 
-const CFG_TEST = String.raw`#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^()]*\btest\b[^()]*\))\s*\)\s*\]`;
+const CFG_TEST = String.raw`#\s*\[\s*cfg\s*\(\s*(?:test|${CFG_ALL_TEST})\s*\)\s*\]`;
 // rustTestItemSpans covers #[cfg(test)] mod and fn items; the attribute also gates impls, statics, uses, blocks,
 // statements, fields and match arms. Each runs to its first top-level ; or , (outside generics), to the close of its
 // last top-level {} block, or to the bracket that closes around it. A < opens generics only after :: or a type name

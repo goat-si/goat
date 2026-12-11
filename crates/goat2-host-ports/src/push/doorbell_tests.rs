@@ -604,3 +604,26 @@ async fn dismiss_without_a_whole_relay_result_stays_pending() {
     wait_for(&d, |s| s.sent == 2).await;
     task.abort();
 }
+
+/// A panic while the doorbell state is locked must not turn every later ring, run timer and stats
+/// read into a second panic: the doorbell keeps delivering with the state as it stands.
+#[tokio::test]
+async fn a_poisoned_state_lock_keeps_the_doorbell_ringing() {
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let d = setup(url, Arc::new(Gate::with_badge(0)), None);
+    let shared = d.shared.clone().expect("spawned doorbell has shared state");
+    let poisoned = std::thread::spawn(move || {
+        let _guard = shared.state.lock();
+        panic!("poison the doorbell state");
+    })
+    .join();
+    assert!(poisoned.is_err());
+    assert!(d.shared.as_ref().is_some_and(|s| s.state.is_poisoned()));
+
+    d.note_run_started(&tid());
+    assert!(d.take_run_duration_ms(&tid()).is_some());
+    d.ring(event(PushKind::BotReply));
+    assert_eq!(receive(&mut rx).await.1["kind"], "bot_reply");
+    wait_for(&d, |s| s.sent == 1).await;
+    task.abort();
+}

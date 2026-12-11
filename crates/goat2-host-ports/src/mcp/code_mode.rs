@@ -507,4 +507,24 @@ mod tests {
                 .await
         );
     }
+
+    /// A panic while the probe slots are locked must not turn every later probe into a panic.
+    #[tokio::test]
+    async fn a_poisoned_slot_lock_keeps_probes_answering() {
+        let store = std::sync::Arc::new(CodeModeProbeStore::new());
+        let holder = store.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _guard = holder.slots.lock();
+            panic!("poison the probe slots");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(store.slots.is_poisoned());
+
+        let g = grant("thr_poison", 1, Some("codex"), ProviderCodeMode::Auto);
+        store
+            .resolve_exposed(&g, Duration::from_millis(10))
+            .await;
+        store.clear_thread(&ThreadId::new("thr_poison"));
+    }
 }

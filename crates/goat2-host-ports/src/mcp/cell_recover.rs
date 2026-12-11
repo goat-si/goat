@@ -892,4 +892,28 @@ mod tests {
                 .all(|c| c.args_summary.is_none() && c.summary.is_none())
         );
     }
+
+    /// A panic while a recovery map is locked must not turn every later cell into a panic.
+    #[test]
+    fn poisoned_recovery_locks_keep_cells_recovering() {
+        let store = std::sync::Arc::new(CellRecovery::default());
+        let holder = store.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _active = holder.active_code.lock();
+            let _code = holder.completed_code.lock();
+            let _screen = holder.completed_screen.lock();
+            panic!("poison the recovery maps");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(store.active_code.is_poisoned());
+        assert!(store.completed_code.is_poisoned());
+        assert!(store.completed_screen.is_poisoned());
+
+        let thread = ThreadId::new("thr_poison");
+        let run = RunId::new("run-poison");
+        store.clear_active_code(&thread, &run);
+        assert!(store.take_completed_code(&thread, &run, None).is_none());
+        store.end_run(&thread, &run);
+    }
 }

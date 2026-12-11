@@ -608,3 +608,28 @@ fn mcp_keys_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_record
         _ => panic!("expected legacy completed MCP key to replay after migration"),
     }
 }
+
+/// A panic while the keys connection is locked must not turn every later keyed call into a panic:
+/// the panicking holder's open transaction rolls back when its guard drops, and later calls work.
+#[test]
+fn a_poisoned_connection_lock_keeps_keyed_calls_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(KeyStore::open(dir.path(), 0).unwrap());
+    let holder = store.clone();
+    let poisoned = std::thread::spawn(move || {
+        let _guard = holder.db.lock();
+        panic!("poison the keys connection");
+    })
+    .join();
+    assert!(poisoned.is_err());
+    assert!(store.db.is_poisoned());
+
+    let args = json!({"title": "after a poisoned lock"});
+    assert!(matches!(
+        store.reserve(&key("poisoned-k"), &args, 1).unwrap(),
+        Found::Reserved
+    ));
+    store.release(&key("poisoned-k")).unwrap();
+    store.prune(2).unwrap();
+    store.maintain(false);
+}
