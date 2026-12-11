@@ -534,16 +534,21 @@ export class DebuggerManager {
         }
       } else if (method === "Page.frameNavigated") {
         const frame = isRecord(safeParams["frame"]) ? safeParams["frame"] : undefined;
-        if (frame && frame["parentId"] === undefined && typeof frame["id"] === "string") {
-          runtime.mainFrameId = frame["id"];
+        const mainFrameId =
+          frame !== undefined && frame["parentId"] === undefined && typeof frame["id"] === "string"
+            ? frame["id"]
+            : undefined;
+        const isBfCacheRestore = safeParams["type"] === "BackForwardCacheRestore";
+        if (mainFrameId !== undefined) {
+          runtime.mainFrameId = mainFrameId;
           runtime.isolatedWorlds.clear();
-          // Main-frame navigation destroys the document and isolated world; remount the
-          // <html> Shadow DOM control bar and trusted input watcher cleanly in the new world.
+          // Main-frame navigation (including COOP reloads/swaps that survive without onDetach)
+          // replaces the document surface: bump surfaceGeneration and remount the overlay.
+          this.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
           this.humanYield.resetOverlayForNavigation(tabId);
           void this.humanYield.mountOverlayAndWatch(tabId);
-        }
-        if (safeParams["type"] === "BackForwardCacheRestore") {
-          this.bumpSurfaceGeneration(tabId);
+        } else if (isBfCacheRestore) {
+          this.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
         }
       } else if (method === "Page.javascriptDialogOpening") {
         // Record dialog with monotonic seq; NEVER auto-accept JS dialogs.
@@ -992,10 +997,15 @@ export class DebuggerManager {
     }
   }
 
-  private bumpSurfaceGeneration(tabId: number): void {
+  private bumpSurfaceGeneration(
+    tabId: number,
+    options: { readonly markMustLookAgain?: boolean } = { markMustLookAgain: true },
+  ): void {
     const next = (this.surfaceGenerations.get(tabId) ?? 0) + 1;
     this.surfaceGenerations.set(tabId, next);
-    this.humanYield.markMustLookAgain(tabId);
+    if (options.markMustLookAgain !== false) {
+      this.humanYield.markMustLookAgain(tabId);
+    }
   }
 
   private purgePerTabMaps(tabId: number): void {

@@ -302,6 +302,7 @@ async fn every_skipped_engine_is_recorded_with_its_diagnosis() {
             engines,
             vec![
                 (BrowserEngine::Aside, false),
+                (BrowserEngine::Chrome, false),
                 (BrowserEngine::Ego, false),
                 (BrowserEngine::Builtin, true)
             ],

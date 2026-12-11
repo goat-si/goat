@@ -19,9 +19,18 @@ pub(super) fn refusal(
     let target_url = match request {
         ScreenTabRequest::Open { url }
         | ScreenTabRequest::OpenWithProfile { url, .. }
+        | ScreenTabRequest::OpenInEngine { url, .. }
         | ScreenTabRequest::Navigate { url, .. }
         | ScreenTabRequest::Fetch { url, .. }
-        | ScreenTabRequest::SelectTab { url: Some(url), .. } => Some(url.as_str()),
+        | ScreenTabRequest::SelectTab { url: Some(url), .. }
+        | ScreenTabRequest::ClaimExternalTab {
+            expected_url: Some(url),
+            ..
+        }
+        | ScreenTabRequest::ClaimExternalTab {
+            expected_origin: Some(url),
+            ..
+        } => Some(url.as_str()),
         ScreenTabRequest::FillSecret { origin, .. }
         | ScreenTabRequest::FillLogin { origin, .. }
         | ScreenTabRequest::FillCard { origin, .. } => Some(origin.as_str()),

@@ -33,6 +33,10 @@ pub trait ExternalTabEngine: Send + Sync {
     /// This engine's readiness on this machine. Asked only when a tab needs the engine, never at
     /// host start; an implementation may answer from a recent check.
     async fn diagnose(&self) -> EngineDiagnosis;
+    /// Readiness narrowed to a specific profile label/key (default: delegates to [Self::diagnose]).
+    async fn diagnose_profile(&self, _profile: Option<&str>) -> EngineDiagnosis {
+        self.diagnose().await
+    }
     /// Serves an `open` or a call on a tab this engine opened. Tab ids it mints never collide
     /// with GOAT browser's.
     async fn send(
@@ -41,6 +45,8 @@ pub trait ExternalTabEngine: Send + Sync {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend;
+    /// Notifies the external engine that an agent turn ended (e.g. Chrome MV3 idle detach).
+    async fn notify_turn_ended(&self, _thread_key: &ScreenRelayThreadKey) {}
 }
 
 #[derive(Clone)]
@@ -151,6 +157,18 @@ impl RoutingTabPort {
         &self.selection
     }
 
+    /// Spawns a non-blocking turn-end notification to connected external engines (e.g. Chrome MV3
+    /// idle debugger detach). No-op when no Tokio runtime is active.
+    pub fn notify_turn_ended_bg(self: &Arc<Self>, thread: &ThreadId) {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let router = self.clone();
+            let tid = thread.clone();
+            rt.spawn(async move {
+                router.notify_turn_ended(&tid).await;
+            });
+        }
+    }
+
     /// A mark to pass to [Self::choice_since] after a cell ran.
     pub fn choice_mark(&self) -> u64 {
         self.lock().seq
@@ -240,6 +258,124 @@ impl RoutingTabPort {
         TabSend::Unavailable
     }
 
+    async fn open_in_engine(
+        &self,
+        thread: &ThreadId,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        let ScreenTabRequest::OpenInEngine {
+            url,
+            engine,
+            profile,
+        } = request
+        else {
+            return TabSend::Unavailable;
+        };
+        let previous = self
+            .lock()
+            .threads
+            .get(thread_key.as_str())
+            .map(|(_, choice)| choice.engine.clone());
+        let plan = routing::EnginePlan {
+            order: vec![engine.clone()],
+            why: routing::PlanWhy::Requested {
+                local_dev_page: routing::is_local_dev_url(url.as_str()),
+            },
+        };
+        if engine == BrowserEngine::Builtin {
+            let sent = self
+                .builtin
+                .send_with_upload_roots(
+                    thread,
+                    ScreenTabRequest::Open { url },
+                    deadline,
+                    upload_roots,
+                )
+                .await;
+            let attempts = vec![attempt(&BrowserEngine::Builtin, &sent)];
+            return self.settle(
+                thread_key,
+                &plan,
+                &BrowserEngine::Builtin,
+                previous,
+                attempts,
+                sent,
+            );
+        }
+        // Strict per-call engine pinning (PRD Part 6 §7.4): an explicit `engine: "chrome"` call
+        // NEVER silently falls back to `builtin`.
+        let Some(external) = self.external(&engine) else {
+            return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+        };
+        let diagnosis = external
+            .diagnose_profile(profile.as_ref().map(|p| p.as_str()))
+            .await;
+        if diagnosis.state != EngineDiagnosisState::Ready {
+            let attempts = vec![EngineAttempt {
+                engine: engine.clone(),
+                ok: false,
+                reason: Some(routing::diagnosis_reason(&diagnosis)),
+            }];
+            let sent = refused(diagnosis_to_refusal(&diagnosis.state));
+            return self.settle(thread_key, &plan, &engine, previous, attempts, sent);
+        }
+        let sent = external
+            .send(
+                thread_key,
+                ScreenTabRequest::OpenInEngine {
+                    url,
+                    engine: engine.clone(),
+                    profile,
+                },
+                deadline,
+            )
+            .await;
+        let attempts = vec![attempt(&engine, &sent)];
+        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+    }
+
+    async fn claim_external_tab(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        let ScreenTabRequest::ClaimExternalTab {
+            ref engine,
+            ref profile,
+            ..
+        } = request
+        else {
+            return TabSend::Unavailable;
+        };
+        let engine = engine.clone();
+        let profile_str = profile.as_ref().map(|p| p.as_str().to_owned());
+        let Some(external) = self.external(&engine) else {
+            return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+        };
+        let diagnosis = external.diagnose_profile(profile_str.as_deref()).await;
+        if diagnosis.state != EngineDiagnosisState::Ready {
+            return refused(diagnosis_to_refusal(&diagnosis.state));
+        }
+        let previous = self
+            .lock()
+            .threads
+            .get(thread_key.as_str())
+            .map(|(_, choice)| choice.engine.clone());
+        let plan = routing::EnginePlan {
+            order: vec![engine.clone()],
+            why: routing::PlanWhy::Requested {
+                local_dev_page: false,
+            },
+        };
+        let sent = external.send(thread_key, request, deadline).await;
+        let attempts = vec![attempt(&engine, &sent)];
+        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+    }
+
     fn settle(
         &self,
         thread_key: &ScreenRelayThreadKey,
@@ -323,6 +459,26 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     })
 }
 
+fn diagnosis_to_refusal(state: &EngineDiagnosisState) -> ScreenTabRefusalReason {
+    match state {
+        EngineDiagnosisState::ExtensionNotConnected => {
+            ScreenTabRefusalReason::ExtensionNotConnected
+        }
+        EngineDiagnosisState::ProfileSelectionRequired => {
+            ScreenTabRefusalReason::ProfileSelectionRequired
+        }
+        EngineDiagnosisState::VersionMismatch => ScreenTabRefusalReason::VersionMismatch,
+        EngineDiagnosisState::NotRunning | EngineDiagnosisState::NotInstalled => {
+            ScreenTabRefusalReason::Unavailable
+        }
+        EngineDiagnosisState::NotSignedIn => ScreenTabRefusalReason::NotAuthorized,
+        EngineDiagnosisState::Busy => ScreenTabRefusalReason::Unavailable,
+        EngineDiagnosisState::Ready | EngineDiagnosisState::Unknown(_) => {
+            ScreenTabRefusalReason::Unavailable
+        }
+    }
+}
+
 fn is_ok(sent: &TabSend) -> bool {
     matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
 }
@@ -370,6 +526,33 @@ impl TabPort for RoutingTabPort {
             return self
                 .open(thread, &thread_key, request, deadline, upload_roots)
                 .await;
+        }
+        if matches!(request, ScreenTabRequest::OpenInEngine { .. }) {
+            return self
+                .open_in_engine(thread, &thread_key, request, deadline, upload_roots)
+                .await;
+        }
+        if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
+            return self
+                .claim_external_tab(&thread_key, request, deadline)
+                .await;
+        }
+        if let ScreenTabRequest::ListEngineTabs { ref engine, .. } = request {
+            if *engine == BrowserEngine::Builtin {
+                return self
+                    .builtin
+                    .send_with_upload_roots(
+                        thread,
+                        ScreenTabRequest::ListTabs {},
+                        deadline,
+                        upload_roots,
+                    )
+                    .await;
+            }
+            let Some(external) = self.external(engine) else {
+                return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+            };
+            return external.send(&thread_key, request, deadline).await;
         }
         // GOAT browser's list would leave out this thread's tabs in another engine.
         if matches!(request, ScreenTabRequest::ListTabs {})
@@ -436,6 +619,15 @@ impl TabPort for RoutingTabPort {
             self.lock().tabs.remove(key);
         }
         sent
+    }
+
+    async fn notify_turn_ended(&self, thread: &ThreadId) {
+        let Some(thread_key) = self.builtin.thread_key(thread) else {
+            return;
+        };
+        for external in &self.externals {
+            external.notify_turn_ended(&thread_key).await;
+        }
     }
 }
 

@@ -6,6 +6,7 @@
           "enum": [
             "aside",
             "ego",
+            "chrome",
             "builtin"
           ],
           "type": "string"
@@ -23,7 +24,10 @@
             "not_installed",
             "not_running",
             "not_signed_in",
-            "busy"
+            "busy",
+            "extension_not_connected",
+            "profile_selection_required",
+            "version_mismatch"
           ],
           "type": "string"
         },

@@ -1743,6 +1743,7 @@
           "enum": [
             "aside",
             "ego",
+            "chrome",
             "builtin"
           ],
           "type": "string"
@@ -23479,6 +23480,83 @@
           "required": [
             "op",
             "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Open an agent tab explicitly pinned to a named browser engine (e.g. `chrome` or `builtin`)\nand optional Chrome profile label.",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "op": {
+              "const": "open_in_engine",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "url",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List open tabs in an explicitly named browser engine (e.g. `chrome` non-incognito user tabs).",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "op": {
+              "const": "list_engine_tabs",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            }
+          },
+          "required": [
+            "op",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with\noptional origin/URL staleness guards (`stale_tab_mention`).",
+          "properties": {
+            "engine": {
+              "$ref": "#/$defs/BrowserEngine"
+            },
+            "expectedOrigin": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "expectedUrl": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "op": {
+              "const": "claim_external_tab",
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "tabId": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            }
+          },
+          "required": [
+            "op",
+            "engine",
+            "tabId"
           ],
           "type": "object"
         },
