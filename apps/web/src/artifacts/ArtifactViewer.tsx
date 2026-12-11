@@ -8,6 +8,8 @@ import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
@@ -149,6 +151,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [copied, setCopied] = useState(false);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [overwrite, setOverwrite] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDetailsElement | null>(null);
   const workspaceKey = useRef<string | null>(null);
   const updateKey = useRef<string | null>(null);
   const deleteKey = useRef<string | null>(null);
@@ -164,8 +168,46 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   // oxlint-disable-next-line goat/react-effect-budget -- Never carry a draft or delete confirmation into another artifact.
   useEffect(() => {
     setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
-    setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
+    setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); setMoreOpen(false);
+    if (moreMenuRef.current) moreMenuRef.current.open = false;
+    updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
   }, [artifact.artifactId, machineKey]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Dismiss the More <details> menu on outside pointerdown and IME-safe Escape with summary focus restoration.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const closeMenu = (restoreFocus: boolean) => {
+      const details = moreMenuRef.current;
+      if (details) {
+        details.open = false;
+        if (restoreFocus) details.querySelector<HTMLElement>("summary")?.focus();
+      }
+      setMoreOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const details = moreMenuRef.current;
+      if (!details) return;
+      if (event.target instanceof Node && details.contains(event.target)) return;
+      closeMenu(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      const details = moreMenuRef.current;
+      if (details) {
+        for (const modal of document.querySelectorAll(MODAL_SELECTOR)) {
+          if (!isNonBlockingOverlay(modal) && !details.contains(modal) && !modal.contains(details)) return;
+        }
+      }
+      consumeEscape(event);
+      closeMenu(true);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Reads the artifact's versions again whenever the live feed reports a new latest version.
   useEffect(() => {
@@ -187,7 +229,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   // oxlint-disable-next-line goat/react-effect-budget -- Keyboard navigation ignores editing controls.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.key !== "[" && event.key !== "]") || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || draft) return;
+      if ((event.key !== "[" && event.key !== "]") || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented || isImeComposingEvent(event) || draft || escapeOwnedAbove(event.target)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
       const sorted = versions.map((v) => v.version).sort((a, b) => a - b);
@@ -320,7 +362,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
       if (action === "copy") { await navigator.clipboard.writeText(answer.value.text); setCopied(true); }
       else {
         const url = URL.createObjectURL(new Blob([answer.value.text], { type: "text/plain;charset=utf-8" }));
-        const link = document.createElement("a"); link.href = url; link.download = artifactFilename(kind, current.title); link.click(); URL.revokeObjectURL(url);
+        const link = document.createElement("a"); link.href = url; link.download = artifactFilename(kind, current.title); link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
   };
@@ -464,7 +507,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
           {renameDraft === null ? <h2 className="artifact-viewer-title" data-artifact-title="" onDoubleClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{current.title}</h2> : (
             <form onSubmit={(e) => { e.preventDefault(); void rename(); }}>
-              <input autoFocus data-artifact-rename-input="" aria-label={webT("artifacts.actions.rename")} value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setRenameDraft(null); setRenameError(null); } }} />
+              <input autoFocus data-artifact-rename-input="" aria-label={webT("artifacts.actions.rename")} value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && !isImeComposingEvent(e)) { consumeEscape(e); setRenameDraft(null); setRenameError(null); } }} />
               {renameError ? <span role="alert" data-artifact-rename-error="">{renameError}</span> : null}
             </form>
           )}
@@ -517,7 +560,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
           {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-download="" aria-label={webT("artifacts.actions.download")} data-tooltip={webT("artifacts.actions.download")} onClick={() => void sourceAction("download")}><ArtifactDownloadIcon /></button>
-          <details className="artifact-actions-menu" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false; }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
+          <details ref={moreMenuRef} className="artifact-actions-menu" onToggle={(event) => setMoreOpen(event.currentTarget.open)} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) { event.currentTarget.open = false; setMoreOpen(false); } }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
           <div className="artifact-actions-menu-items">
           {/* A narrow viewer (a thread's side panel) folds the header's icon actions in here; a wide one hides these. */}
           {pin !== null && shown !== null ? <button className="artifact-action artifact-menu-compact" type="button" disabled={pin.disabled || pinning} onClick={() => void togglePin()}>{pinLabel}</button> : null}
@@ -582,7 +625,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-ghost" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button>
         </div> : null}
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
-        {workspacePath !== null ? <form className="artifact-delete-confirm" onSubmit={(e) => { e.preventDefault(); void saveWorkspace(overwrite); }}>
+        {workspacePath !== null ? <form className="artifact-delete-confirm" onSubmit={(e) => { e.preventDefault(); void saveWorkspace(overwrite); }} onKeyDown={(e) => { if (e.key !== "Escape" || e.defaultPrevented || isImeComposingEvent(e)) return; consumeEscape(e); if (busy) return; setWorkspacePath(null); setOverwrite(false); workspaceKey.current = null; }}>
           <label>{webT("artifacts.actions.workspacePath")} <input value={workspacePath} onChange={(e) => { setWorkspacePath(e.target.value); setOverwrite(false); workspaceKey.current = null; }} /></label>
           {overwrite ? <p role="alert">{webT("artifacts.actions.overwriteConfirm")}</p> : null}
           <button type="button" onClick={() => { setWorkspacePath(null); setOverwrite(false); workspaceKey.current = null; }}>{webT("artifacts.actions.cancel")}</button>

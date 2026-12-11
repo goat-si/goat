@@ -18,6 +18,8 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { artifactsScopeKey, type ArtifactsScopeList } from "../host/artifacts.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { consumeEscape } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { HubCard } from "../bot-home/ConnectHub.tsx";
 import { ServerChromeIcon } from "../bot-home/BotChromeChips.tsx";
 import { ArtifactKindIcon, ArtifactsIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
@@ -162,6 +164,8 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkConfirming, setBulkConfirming] = useState(false);
+  const bulkConfirmingRef = useRef(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [row, setRow] = useState<HTMLDivElement | null>(null);
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
@@ -189,16 +193,39 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     .sort((a, b) => b.artifact.updatedAtMs - a.artifact.updatedAtMs).slice(0, 6);
   const onSelect = useLatest((key: string, checked: boolean) => setSelected((old) => { const next = new Set(old); if (checked) next.add(key); else next.delete(key); return next; }));
   const chosen = allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).filter((artifact) => selected.has(selectionKey(machine, artifact.artifactId))).map((artifact) => ({ machine, artifact })));
-  const bulkAction = async (action: "delete" | "star") => {
-    if (bulkBusy || chosen.length === 0) return;
+  const bulkAction = async (
+    action: "delete" | "star",
+    targets: readonly { readonly machine: MachineRef | null; readonly artifact: ArtifactRecord }[] = chosen,
+  ) => {
+    if (bulkBusy || targets.length === 0) return;
     setBulkBusy(true); setBulkError(null);
-    const answers = await Promise.all(chosen.map(async ({ machine, artifact }) => ({ machine, artifact, answer: action === "delete"
+    const answers = await Promise.all(targets.map(async ({ machine, artifact }) => ({ machine, artifact, answer: action === "delete"
       ? await deleteArtifact(client, { machine, artifactId: artifact.artifactId }, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()))
       : await setArtifactStarred(client, { machine, artifactId: artifact.artifactId }, true) })));
+    const succeededKeys = new Set(answers.flatMap(({ answer, machine, artifact }) => answer.ok ? [selectionKey(machine, artifact.artifactId)] : []));
     const failures = answers.flatMap(({ answer, machine, artifact }) => answer.ok ? [] : [{ key: selectionKey(machine, artifact.artifactId), message: answer.message }]);
-    setSelected(new Set(failures.map((failure) => failure.key)));
+    setSelected((old) => {
+      const next = new Set(old);
+      for (const key of succeededKeys) next.delete(key);
+      return next;
+    });
     setBulkError(failures.length ? failures.map((failure) => failure.message).join("; ") : null);
     setBulkBusy(false);
+  };
+  const confirmBulkDelete = () => {
+    if (bulkBusy || bulkConfirmingRef.current || chosen.length === 0) return;
+    const snapshot = chosen;
+    bulkConfirmingRef.current = true;
+    setBulkConfirming(true);
+    void confirmDialog(
+      webT("artifacts.bulk.confirm", { count: snapshot.length }) + "\n\n" + webT("artifacts.actions.savedFilesRemain"),
+      { variant: "destructive", initialFocus: "cancel" },
+    )
+      .then((accepted) => (accepted ? bulkAction("delete", snapshot) : undefined))
+      .finally(() => {
+        bulkConfirmingRef.current = false;
+        setBulkConfirming(false);
+      });
   };
   const filters: ArtifactFilters = { query, kind, project, starred, sort };
   const total = shown.reduce((n, m) => n + filterArtifacts(scopeOf(m)?.artifacts ?? [], filters).length, 0);
@@ -262,7 +289,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             placeholder={webT("artifacts.list.searchPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }}
+            onKeyDown={(e) => { if (e.key === "Escape" && query && !isImeComposingEvent(e)) { consumeEscape(e); setQuery(""); } }}
           />
           <button type="button" className="artifact-filter-star" aria-label={webT("artifacts.filters.starred")} aria-pressed={starred} onClick={() => setStarred(!starred)}><ArtifactStarIcon filled={starred} /></button>
           <Popover open={filterOpen} onOpenChange={setFilterOpen}>
@@ -296,7 +323,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         </div>
         <div className="artifact-list-scroll">{list}</div>
         {selecting ? <div className="artifact-bulk-bar">
-          <button type="button" data-artifacts-bulk-delete="" disabled={bulkBusy || chosen.length === 0} onClick={() => { void (async () => { if (await confirmDialog(webT("artifacts.bulk.confirm", { count: chosen.length }) + "\n\n" + webT("artifacts.actions.savedFilesRemain"), { variant: "destructive", initialFocus: "cancel" })) await bulkAction("delete"); })(); }}>{webT("artifacts.bulk.delete", { count: chosen.length })}</button>
+          <button type="button" data-artifacts-bulk-delete="" disabled={bulkBusy || bulkConfirming || chosen.length === 0} onClick={() => void confirmBulkDelete()}>{webT("artifacts.bulk.delete", { count: chosen.length })}</button>
           <button type="button" disabled={bulkBusy || chosen.length === 0} onClick={() => void bulkAction("star")}>{webT("artifacts.actions.star")}</button>
           <button type="button" onClick={() => setSelected(new Set())}>{webT("artifacts.bulk.clear")}</button>
           {bulkError ? <p role="alert">{bulkError}</p> : null}
