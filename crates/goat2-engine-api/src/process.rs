@@ -73,11 +73,11 @@ pub fn bundled_node(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// The V8 old-space ceiling for one of GOAT's own Node helpers (PERF-P1-04), as a command-line flag that goes
 /// before the helper's entry. Without it a helper may grow to V8's default ceiling, which scales with the
-/// machine's memory (2,144 MB for Node 26 on a 15 GB Linux machine, 4,192 MB for Electron as Node), and the engine
-/// helper runs once per thread. The flag rides on the command line because the desktop app's Electron fuses turn
+/// machine's memory (2,144 MB for Node 26 on a 15 GB Linux machine, 4,192 MB for Electron as Node). The flag rides
+/// on the command line because the desktop app's Electron fuses turn
 /// `NODE_OPTIONS` off (apps/desktop/scripts/set-electron-fuses.ts), while Electron as Node still reads V8 flags
 /// from its arguments. A helper that reaches the ceiling ends with V8's out-of-memory error and its caller's
-/// crash handling applies (an engine helper ends its thread's run, the forge helper is started again).
+/// crash handling applies (the forge helper is started again).
 pub fn node_heap_limit_arg(megabytes: u32) -> std::ffi::OsString {
     format!("--max-old-space-size={megabytes}").into()
 }
