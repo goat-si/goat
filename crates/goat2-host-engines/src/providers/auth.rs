@@ -120,7 +120,7 @@ impl Providers {
         Arc::clone(
             self.auth_gates
                 .lock()
-                .expect("auth gates")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(instance_id.to_owned())
                 .or_default(),
         )
