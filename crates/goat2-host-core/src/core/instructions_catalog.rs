@@ -252,6 +252,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "artifact.read",
             "artifact.list",
             "artifact.delete",
+            "artifact.rename",
             "artifact.promote",
             "media.generate_image",
             "media.edit_image",
