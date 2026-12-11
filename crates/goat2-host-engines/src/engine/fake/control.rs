@@ -457,7 +457,10 @@ impl FakeEngine {
     /// From now on auth_start counts the call, then waits until the returned hold is released.
     pub fn hold_auth_start(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").auth_start_hold = Some(held);
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .auth_start_hold = Some(held);
         ProbeHold(open)
     }
 
