@@ -41,6 +41,11 @@ Inferred from code at the baseline:
   percent-decoding the reference itself. P1 Windows: no stable file identity to pin between mint and serve, so the
   download path refuses on non-Unix hosts. P2: every log line counts toward the line limit, and the text limit is
   checked before each string is searched.
+- Review round 2 on 230b5fb4ec: BLOCK on one P1 (a bare path with several space-separated words,
+  `/a/Reports 2026 course/notes.pdf`, still named `/a/Reports`). Fixed: a bare reference counts only when no later word
+  on its line holds a separator or an inner dot; delimited references (links, `<...>`, code, quotes) are unchanged.
+  Both multiword cases are in `a_longer_path_with_a_space_never_names_a_shorter_folder`. The review limit is two rounds, so
+  this fix landed without a third.
 - Web: `bot-home/botPanelFileOpens.ts` subscribes to the bot thread's panel and swaps the thread's panel in for a file or
   Files open; the existing Back bar returns to the overview. Markdown outside the workspace opens in the rendered
   Preview mode: host files are read-only, so the editable WYSIWYG mode is not offered there.

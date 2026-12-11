@@ -138,17 +138,16 @@ fn trim_reference(span: &str, bare: bool) -> &str {
     s.trim_end_matches(['/', '\\'])
 }
 
-/// Whether a bare path that stopped at whitespace may go on past it: the next word holds a
-/// separator or a dot inside it (`/a/Reports 2026/notes.pdf`, `/a/My Report.md`). Such a reference is
-/// dropped rather than read as the shorter path.
+/// Whether a bare path that stopped at whitespace may go on past it: any later word on its line
+/// holds a separator or a dot inside it (`/a/Reports 2026 course/notes.pdf`, `/a/My Report.md`). Such a
+/// reference is dropped rather than read as the shorter path (fail closed: a bare path is only
+/// trusted when nothing after it on the line could be more of it).
 fn bare_may_continue(after: &str) -> bool {
-    let next = after
-        .trim_start_matches(|c: char| c.is_whitespace() && c != '\n')
-        .split(char::is_whitespace)
-        .next()
-        .unwrap_or("");
-    let core = next.trim_end_matches(['.', ',', ';', '!', '?', ':', ')', ']', '*']);
-    core.contains(['/', '\\']) || core.contains('.')
+    let line = after.split('\n').next().unwrap_or("");
+    line.split_whitespace().any(|word| {
+        let core = word.trim_end_matches(['.', ',', ';', '!', '?', ':', ')', ']', '*']);
+        core.contains(['/', '\\']) || core.contains('.')
+    })
 }
 
 /// Every complete path reference in `text` (absolute, `~/`, `file://`), as written and
@@ -333,6 +332,8 @@ mod tests {
             "[r](/home/me/Documents/Reports 2026/notes.pdf)",
             "[r](/home/me/Documents/Reports%202026/notes.pdf)",
             "saved /home/me/Documents/Reports 2026/notes.pdf today",
+            "saved /home/me/Documents/Reports 2026 course/notes.pdf",
+            "saved /home/me/Documents/Reports 2026 course final.pdf for you",
             "saved /home/me/Documents/Reports%202026/notes.pdf",
             "wrote /home/me/Documents/Reports draft.md",
         ] {
