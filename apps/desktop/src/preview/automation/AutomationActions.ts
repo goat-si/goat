@@ -58,6 +58,8 @@ export interface ActionTabRecord {
   openerTabId?: string;
   adopted?: boolean;
   hidden?: boolean;
+  lastEffectAt?: number;
+  lastEffectStartedAt?: number;
 }
 
 export interface ActionLedger {
@@ -710,6 +712,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         try {
           const evalFn = ctx.tabs.evaluateExpression;
           if (!evalFn) return unknownAfterDispatch();
+          const evalStartedAt = ctx.now(); rechecked.tab.lastEffectAt = evalStartedAt; rechecked.tab.lastEffectStartedAt = evalStartedAt;
           const evaluated = await evalFn(ref.tabId, expression, effectiveTimeoutMs);
           if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) return unknownAfterDispatch();
           if ("error" in evaluated) {

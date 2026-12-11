@@ -1,10 +1,15 @@
 // Unit tests for Downloads.ts (GOAT 2 Wave 2 Lane W2-H: S2-12): filename sanitization, collision-safe
 // save paths, idempotent session wiring, progress/done tracking, cancellation, bounded history, and dispose.
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  AGENT_DOWNLOADS_DIR_NAME,
   createBrowserDownloadManager,
   MAX_DOWNLOAD_URL_LENGTH,
+  resolveAgentDownloadsDir,
   resolveUniqueSavePath,
   sanitizeDownloadFilename,
   sanitizeDownloadUrl,
@@ -464,5 +469,120 @@ describe("createBrowserDownloadManager", () => {
     const whileHuman = makeFakeDownloadItem({ url: "https://example.com/b.csv", filename: "b.csv" });
     session.emitWillDownload(whileHuman, { id: 702 });
     assert.equal(whileHuman.setSavePathCalls.length, 0);
+  });
+
+  it("resolves deterministic traversal-safe per-thread agent download directories matching Rust upload_guard", () => {
+    const dataDir = "/data/goat2";
+    assert.equal(
+      resolveAgentDownloadsDir(dataDir, "thr_abc123"),
+      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-thr_abc123-36575414247d"),
+    );
+    assert.equal(
+      resolveAgentDownloadsDir(dataDir, "repl-session:repl-42"),
+      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-repl-session_rep-60d1cf6af9f9"),
+    );
+    assert.equal(
+      resolveAgentDownloadsDir(dataDir, "../../etc/passwd"),
+      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-etc_passwd-3754d6cb3a38"),
+    );
+    assert.equal(
+      resolveAgentDownloadsDir(dataDir, null),
+      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "unscoped"),
+    );
+    assert.equal(
+      resolveAgentDownloadsDir(dataDir, "   "),
+      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "unscoped"),
+    );
+  });
+
+  it("isolates per-thread agent downloads, prevents overwrite, blocks symlink/base escapes, and enforces auto-save size cap", () => {
+    const root = mkdtempSync(join(tmpdir(), "goat2-dl-test-"));
+    try {
+      const dataDir = join(root, "data");
+      const outside = join(root, "outside");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      const baseDir = join(dataDir, AGENT_DOWNLOADS_DIR_NAME);
+      const threadMap = new Map<number, string>([
+        [801, "thr_alpha"],
+        [802, "thr_beta"],
+        [803, "thr_evil"],
+      ]);
+
+      // Plant a symlink at thr_evil's bucket pointing outside agentDownloadsBaseDir.
+      mkdirSync(baseDir, { recursive: true });
+      const evilBucket = resolveAgentDownloadsDir(dataDir, "thr_evil");
+      symlinkSync(outside, evilBucket);
+
+      const manager = createBrowserDownloadManager({
+        isAgentOrBackground: (wc) => threadMap.has(wc.id),
+        agentDownloadsBaseDir: baseDir,
+        getAgentDownloadsDir: (wc) => resolveAgentDownloadsDir(dataDir, threadMap.get(wc.id) ?? null),
+        maxAutoSaveBytes: 1_024,
+      });
+      const session = makeFakeDownloadSession();
+      manager.installOnSession(session);
+
+      // Thread A downloads two files with the same name -> isolated in thread A's bucket, no overwrite.
+      const a1 = makeFakeDownloadItem({ url: "https://example.com/a.csv", filename: "../evil/report.csv", totalBytes: 512 });
+      const a2 = makeFakeDownloadItem({ url: "https://example.com/a2.csv", filename: "report.csv", totalBytes: 512 });
+      session.emitWillDownload(a1, { id: 801 });
+      session.emitWillDownload(a2, { id: 801 });
+      const alphaDirReal = realpathSync(resolveAgentDownloadsDir(dataDir, "thr_alpha"));
+      assert.equal(a1.setSavePathCalls[0], join(alphaDirReal, "report.csv"));
+      assert.equal(a2.setSavePathCalls[0], join(alphaDirReal, "report (1).csv"));
+
+      // Thread B gets its own separate bucket directory.
+      const b1 = makeFakeDownloadItem({ url: "https://example.com/b.csv", filename: "report.csv", totalBytes: 256 });
+      session.emitWillDownload(b1, { id: 802 });
+      const betaDirReal = realpathSync(resolveAgentDownloadsDir(dataDir, "thr_beta"));
+      assert.equal(b1.setSavePathCalls[0], join(betaDirReal, "report.csv"));
+      assert.notEqual(alphaDirReal, betaDirReal);
+
+      // Symlinked bucket pointing outside baseDir -> cancelled fail-closed, setSavePath never called.
+      const evilItem = makeFakeDownloadItem({ url: "https://example.com/e.csv", filename: "escape.csv", totalBytes: 128 });
+      session.emitWillDownload(evilItem, { id: 803 });
+      assert.equal(evilItem.cancelCalls, 1);
+      assert.equal(evilItem.setSavePathCalls.length, 0);
+
+      // Auto-save exceeding maxAutoSaveBytes at start -> cancelled fail-closed.
+      const tooBig = makeFakeDownloadItem({ url: "https://example.com/huge.bin", filename: "huge.bin", totalBytes: 2_048 });
+      session.emitWillDownload(tooBig, { id: 801 });
+      assert.equal(tooBig.cancelCalls, 1);
+      assert.equal(tooBig.setSavePathCalls.length, 0);
+
+      // Auto-save exceeding maxAutoSaveBytes mid-stream -> cancelled during updated.
+      const streamTooBig = makeFakeDownloadItem({ url: "https://example.com/stream.bin", filename: "stream.bin", totalBytes: 0 });
+      session.emitWillDownload(streamTooBig, { id: 802 });
+      assert.equal(streamTooBig.setSavePathCalls.length, 1);
+      streamTooBig.emitUpdated("progressing", 2_048, 2_048);
+      assert.equal(streamTooBig.cancelCalls, 1);
+
+      // Person tab exceeding maxAutoSaveBytes keeps native Save dialog without auto-save cancellation.
+      const personHuge = makeFakeDownloadItem({ url: "https://example.com/movie.mp4", filename: "movie.mp4", totalBytes: 50_000 });
+      session.emitWillDownload(personHuge, { id: 999 });
+      assert.equal(personHuge.cancelCalls, 0);
+      assert.equal(personHuge.setSavePathCalls.length, 0);
+      personHuge.emitUpdated("progressing", 50_000, 50_000);
+      assert.equal(personHuge.cancelCalls, 0);
+
+      // Failing mkdir cancels auto-save fail-closed instead of calling setSavePath.
+      const failMkdirManager = createBrowserDownloadManager({
+        isAgentOrBackground: () => true,
+        getAgentDownloadsDir: () => "/tmp/goat2-broken-dir",
+        mkdir: () => {
+          throw new Error("EACCES");
+        },
+        pathExists: () => false,
+      });
+      const s2 = makeFakeDownloadSession();
+      failMkdirManager.installOnSession(s2);
+      const blocked = makeFakeDownloadItem({ url: "https://example.com/x.txt", filename: "x.txt", totalBytes: 10 });
+      s2.emitWillDownload(blocked, { id: 801 });
+      assert.equal(blocked.cancelCalls, 1);
+      assert.equal(blocked.setSavePathCalls.length, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

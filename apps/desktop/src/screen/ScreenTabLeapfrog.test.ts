@@ -79,6 +79,25 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       cdp: async () => session,
       hasOpenDialog: () => false,
       fillSecretField: async () => "ok",
+      evaluateExpression: async (_id, expression) => {
+        if (expression.includes("triggerDownload")) {
+          const startedAt = Date.now();
+          downloads.push({
+            id: "eval-dl",
+            url: "https://app.example.test/files/from-eval.csv",
+            filename: "from-eval.csv",
+            mimeType: "text/csv",
+            savePath: "/tmp/goat2-agent-downloads/from-eval.csv",
+            totalBytes: 77,
+            receivedBytes: 77,
+            state: "completed",
+            startedAt,
+            completedAt: startedAt,
+            webContentsId: 91,
+          });
+        }
+        return { value: true };
+      },
       guestPartition: () => (options.partition ? options.partition() : GOAT2_BROWSER_PARTITION),
       hasPartition: (partition) => (options.known ?? []).includes(partition),
       downloadsFor: () => downloads,
@@ -333,6 +352,109 @@ test("waitFor download answers a download the tab started after the agent's late
   assert.equal(download.download["url"], "https://app.example.test/export?token=", "the url is scrubbed");
   const again = await serveRequest(h.port, reqId(4), { op: "wait_for_download", tabRef, filename: ".csv", timeoutMs: 200 }, 60_000, () => 0);
   assert.deepEqual((again as { value: unknown }).value, { status: "timeout", met: false }, "consumed once; the older one predates the action");
+});
+
+test("waitFor download catches a fast download that begins during mousePressed before mouseReleased finishes", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  h.answer((method, params) => {
+    if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
+      // Download begins on mousePressed, slightly before mouseReleased runs.
+      const startedAt = Date.now();
+      h.downloads.push({
+        id: "mid-click",
+        url: "https://app.example.test/files/report.csv",
+        filename: "report.csv",
+        mimeType: "text/csv",
+        savePath: "/tmp/goat2-agent-downloads/report.csv",
+        totalBytes: 42,
+        receivedBytes: 42,
+        state: "completed",
+        startedAt,
+        completedAt: startedAt,
+        webContentsId: 91,
+      });
+      return {};
+    }
+    return undefined;
+  });
+  const lease = await h.port.cdp(tabRef);
+  assert.ok(!("kind" in lease), "lease acquired");
+  await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", clickCount: 1 }, reqId(2));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await lease.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10, button: "left", clickCount: 1 }, reqId(3));
+  lease.end();
+  const got = await serveRequest(h.port, reqId(4), { op: "wait_for_download", tabRef, filename: ".csv", timeoutMs: 300 }, 60_000, () => 0);
+  assert.equal(got.kind, "ok", JSON.stringify(got));
+  const value = (got as { value: { met: boolean; download?: Record<string, unknown> } }).value;
+  assert.equal(value.met, true, "download started during mousePressed must not be dropped by mouseReleased timestamp");
+  assert.equal(value.download?.["filename"], "report.csv");
+  assert.equal(value.download?.["bytes"], 42);
+  assert.equal(value.download?.["path"], "/tmp/goat2-agent-downloads/report.csv");
+});
+
+test("waitFor download waits for progressing -> completed transition and works after evaluate-triggered download", async () => {
+  const h = harness();
+  const tabRef = await open(h);
+  // Seed a stale pre-action download that must be ignored.
+  h.downloads.push({
+    id: "stale-before-eval",
+    url: "https://app.example.test/old.csv",
+    filename: "old.csv",
+    mimeType: "text/csv",
+    savePath: "/tmp/goat2-agent-downloads/old.csv",
+    totalBytes: 5,
+    receivedBytes: 5,
+    state: "completed",
+    startedAt: Date.now() - 10_000,
+    completedAt: Date.now() - 10_000,
+    webContentsId: 91,
+  });
+  // Trigger a progressing download that completes asynchronously while waitForDownload is awaiting.
+  assert.equal((await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { colorScheme: "light" } }, 60_000, () => 0)).kind, "ok");
+  const startedAt = Date.now();
+  const liveRecord: DesktopPreviewDownloadRecord = {
+    id: "async-dl",
+    url: "https://app.example.test/export/summary.csv",
+    filename: "summary.csv",
+    mimeType: "text/csv",
+    savePath: "/tmp/goat2-agent-downloads/summary.csv",
+    totalBytes: 128,
+    receivedBytes: 0,
+    state: "progressing",
+    startedAt,
+    completedAt: null,
+    webContentsId: 91,
+  };
+  h.downloads.push(liveRecord);
+  setTimeout(() => {
+    h.downloads[h.downloads.length - 1] = {
+      ...liveRecord,
+      state: "completed",
+      receivedBytes: 128,
+      completedAt: Date.now(),
+    };
+  }, 40);
+  const got = await serveRequest(h.port, reqId(3), { op: "wait_for_download", tabRef, filename: "summary.csv", timeoutMs: 1_500 }, 60_000, () => 0);
+  assert.equal(got.kind, "ok", JSON.stringify(got));
+  const value = (got as { value: { status: string; met: boolean; download?: Record<string, unknown> } }).value;
+  assert.equal(value.status, "met");
+  assert.equal(value.met, true);
+  assert.equal(value.download?.["filename"], "summary.csv");
+  assert.equal(value.download?.["path"], "/tmp/goat2-agent-downloads/summary.csv");
+  assert.equal(value.download?.["bytes"], 128);
+  assert.equal(value.download?.["state"], "completed");
+
+  // evaluate() triggering a download stamps lastEffectStartedAt so waitForDownload matches it deterministically.
+  const evalOut = await serveRequest(h.port, reqId(4), { op: "evaluate", tabRef, expression: "window.triggerDownload()" }, 60_000, () => 0);
+  assert.equal(evalOut.kind, "ok", JSON.stringify(evalOut));
+  const evalDl = await serveRequest(h.port, reqId(5), { op: "wait_for_download", tabRef, filename: "from-eval.csv", timeoutMs: 500 }, 60_000, () => 0);
+  assert.equal(evalDl.kind, "ok", JSON.stringify(evalDl));
+  const evalVal = (evalDl as { value: { met: boolean; download?: Record<string, unknown> } }).value;
+  assert.equal(evalVal.met, true);
+  assert.equal(evalVal.download?.["filename"], "from-eval.csv");
+  assert.equal(evalVal.download?.["bytes"], 77);
+  assert.equal(evalVal.download?.["path"], "/tmp/goat2-agent-downloads/from-eval.csv");
 });
 
 test("openTab in a profile opens on about:blank, reads the partition back and only then loads the page", async () => {

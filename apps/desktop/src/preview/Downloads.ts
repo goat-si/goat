@@ -1,10 +1,10 @@
 // Electron `will-download` manager for the desktop preview browser (GOAT 2 Wave 2 Lane W2-H: S2-12).
 // Pure TypeScript with injectable filesystem/clock ports so every path-sanitization, collision, progress,
 // cancellation, and history-retention rule is unit-testable under `node:test`.
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { extname, isAbsolute, join, relative, sep } from "node:path";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
 
 export const DEFAULT_MAX_COMPLETED_DOWNLOADS = 200;
@@ -14,10 +14,29 @@ export const DEFAULT_MAX_DOWNLOADS_PER_WINDOW = 10;
 export const DEFAULT_RATE_WINDOW_MS = 60_000;
 export const DEFAULT_PROGRESS_THROTTLE_MS = 250;
 export const MAX_DOWNLOAD_URL_LENGTH = 2_048;
+export const AGENT_DOWNLOADS_DIR_NAME = "agent-downloads";
+const DEFAULT_MAX_AUTO_SAVE_BYTES = 100 * 1024 * 1024;
 const MAX_FILENAME_UTF8_BYTES = 200;
 const MAX_PRESERVED_EXT_UTF8_BYTES = 24;
 const MAX_COLLISION_ATTEMPTS = 1_000;
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/**
+ * Deterministic, traversal-safe directory path under `<dataDir>/agent-downloads/` for a thread's
+ * isolated agent browser downloads. Mirrors `agent_downloads_bucket` in Rust `upload_guard.rs`.
+ */
+export const resolveAgentDownloadsDir = (dataDir: string, threadId?: string | null): string => {
+  const base = join(dataDir, AGENT_DOWNLOADS_DIR_NAME);
+  const trimmed = typeof threadId === "string" ? threadId.trim() : "";
+  if (trimmed.length === 0) return join(base, "unscoped");
+  const rawPrefix = [...trimmed]
+    .slice(0, 16)
+    .map((ch) => (/^[A-Za-z0-9_-]$/.test(ch) ? ch.toLowerCase() : "_"))
+    .join("");
+  const prefix = rawPrefix.replace(/^[_-]+|[_-]+$/g, "") || "thread";
+  const hex = createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
+  return join(base, `t-${prefix}-${hex}`);
+};
 
 export interface DownloadWebContentsLike {
   readonly id: number;
@@ -76,10 +95,15 @@ export interface BrowserDownloadManagerDeps {
   /** Returns true when the downloading WebContents belongs to an agent/background tab (BD-205 headless auto-save). */
   readonly isAgentOrBackground?: (webContents: DownloadWebContentsLike) => boolean;
   /** Target directory for headless agent/background downloads (falls back to getDownloadsDir or os.tmpdir()/goat2-downloads). */
-  readonly getAgentDownloadsDir?: () => string;
+  readonly getAgentDownloadsDir?: (webContents: DownloadWebContentsLike) => string;
+  /** Optional containment base root that every auto-save target directory must remain inside after canonicalization. */
+  readonly agentDownloadsBaseDir?: string;
   readonly getDownloadsDir?: () => string;
   readonly pathExists?: (filePath: string) => boolean;
   readonly mkdir?: (dir: string) => void;
+  readonly isSymlink?: (filePath: string) => boolean;
+  readonly realpath?: (filePath: string) => string;
+  readonly maxAutoSaveBytes?: number;
   readonly now?: () => number;
   readonly maxCompletedHistory?: number;
   readonly maxConcurrentPerWebContents?: number;
@@ -205,16 +229,36 @@ interface ActiveDownloadEntry {
   readonly item: DownloadItemLike;
   readonly savePath: string;
   readonly webContentsId: number | null;
+  readonly autoSave: boolean;
   readonly detach: () => void;
 }
+
+const isContainedInside = (baseDir: string, candidate: string): boolean => {
+  const rel = relative(baseDir, candidate);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+};
 
 export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = {}): BrowserDownloadManager {
   const pathExists = deps.pathExists ?? existsSync;
   const mkdir =
     deps.mkdir ??
     ((dir: string) => {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
     });
+  const usesRealFs = deps.mkdir === undefined && deps.pathExists === undefined;
+  const isSymlink =
+    deps.isSymlink ??
+    (usesRealFs
+      ? (filePath: string) => {
+          try {
+            return lstatSync(filePath).isSymbolicLink();
+          } catch {
+            return false;
+          }
+        }
+      : undefined);
+  const realpath = deps.realpath ?? (usesRealFs ? (filePath: string) => realpathSync(filePath) : undefined);
+  const maxAutoSaveBytes = Math.max(1, deps.maxAutoSaveBytes ?? DEFAULT_MAX_AUTO_SAVE_BYTES);
   const now = deps.now ?? (() => Date.now());
   const maxCompletedHistory = Math.max(1, deps.maxCompletedHistory ?? DEFAULT_MAX_COMPLETED_DOWNLOADS);
   const maxConcurrentPerWebContents = Math.max(
@@ -230,13 +274,68 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     ((context: DownloadSaveContext): DownloadSaveDecision => {
       if (deps.isAgentOrBackground?.(context.webContents) === true) {
         const dir =
-          deps.getAgentDownloadsDir?.() ||
+          deps.getAgentDownloadsDir?.(context.webContents) ||
           deps.getDownloadsDir?.() ||
           join(tmpdir(), "goat2-downloads");
         return { mode: "auto", dir };
       }
       return { mode: "dialog" };
     });
+
+  const prepareAutoSaveDir = (rawDir: string): string | null => {
+    if (
+      rawDir.length === 0 ||
+      /[\u0000-\u001f\u007f]/.test(rawDir) ||
+      !isAbsolute(rawDir) ||
+      rawDir.split(/[\\/]/).includes("..")
+    ) {
+      return null;
+    }
+    if (deps.agentDownloadsBaseDir !== undefined) {
+      const base = deps.agentDownloadsBaseDir;
+      if (!isAbsolute(base) || /[\u0000-\u001f\u007f]/.test(base) || base.split(/[\\/]/).includes("..")) {
+        return null;
+      }
+      if (isSymlink?.(base) === true) return null;
+      try {
+        mkdir(base);
+      } catch (error) {
+        deps.log?.(`download base directory creation failed (${base}): ${String(error)}`);
+        return null;
+      }
+      if (isSymlink?.(base) === true) return null;
+    }
+    if (isSymlink?.(rawDir) === true) return null;
+    try {
+      mkdir(rawDir);
+    } catch (error) {
+      deps.log?.(`download directory creation failed (${rawDir}): ${String(error)}`);
+      return null;
+    }
+    if (isSymlink?.(rawDir) === true) return null;
+    let canonicalDir = rawDir;
+    if (realpath !== undefined) {
+      try {
+        canonicalDir = realpath(rawDir);
+      } catch (error) {
+        deps.log?.(`download directory realpath failed (${rawDir}): ${String(error)}`);
+        return null;
+      }
+    }
+    if (deps.agentDownloadsBaseDir !== undefined) {
+      let canonicalBase = deps.agentDownloadsBaseDir;
+      if (realpath !== undefined) {
+        try {
+          canonicalBase = realpath(deps.agentDownloadsBaseDir);
+        } catch (error) {
+          deps.log?.(`download base realpath failed (${deps.agentDownloadsBaseDir}): ${String(error)}`);
+          return null;
+        }
+      }
+      if (!isContainedInside(canonicalBase, canonicalDir)) return null;
+    }
+    return canonicalDir;
+  };
 
   let disposed = false;
   const installedSessions = new WeakSet<DownloadSessionLike>();
@@ -357,6 +456,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
       const filename = sanitizeDownloadFilename(item.getFilename());
       const url = sanitizeDownloadUrl(item.getURL());
       let savePath = item.getSavePath();
+      let isAutoSave = false;
       if (savePath.length === 0) {
         const decision = resolveSaveTarget({ webContents, filename, url });
         if (decision.mode === "cancel") {
@@ -365,22 +465,38 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
           return;
         }
         if (decision.mode === "auto") {
-          const targetDir = decision.dir || deps.getDownloadsDir?.() || "";
-          if (targetDir.length === 0) {
-            deps.log?.(`download cancelled: empty auto-save directory for ${filename}`);
+          isAutoSave = true;
+          if (item.getTotalBytes() > maxAutoSaveBytes) {
+            deps.log?.(`download cancelled: size (${item.getTotalBytes()}) exceeds auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
             item.cancel();
             return;
           }
-          try {
-            mkdir(targetDir);
-          } catch (error) {
-            deps.log?.(`download directory creation failed (${targetDir}): ${String(error)}`);
+          const rawTargetDir = decision.dir || deps.getDownloadsDir?.() || "";
+          const targetDir = prepareAutoSaveDir(rawTargetDir);
+          if (targetDir === null) {
+            deps.log?.(`download cancelled: unsafe or unavailable auto-save directory for ${filename}`);
+            item.cancel();
+            return;
           }
-          savePath = resolveUniqueSavePath(
+          const candidatePath = resolveUniqueSavePath(
             targetDir,
             filename,
             (candidate) => reservedPaths.has(candidate) || pathExists(candidate),
           );
+          const relLeaf = relative(targetDir, candidatePath);
+          if (
+            relLeaf.length === 0 ||
+            !isContainedInside(targetDir, candidatePath) ||
+            relLeaf.includes(sep) ||
+            relLeaf.includes("/") ||
+            relLeaf.includes("\\") ||
+            isSymlink?.(candidatePath) === true
+          ) {
+            deps.log?.(`download cancelled: resolved path escaped auto-save directory for ${filename}`);
+            item.cancel();
+            return;
+          }
+          savePath = candidatePath;
           reservedPaths.add(savePath);
           item.setSavePath(savePath);
         }
@@ -407,12 +523,19 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         if (disposed || !activeDownloads.has(id)) return;
         const current = records.get(id);
         if (current === undefined) return;
+        const receivedBytes = item.getReceivedBytes();
+        const totalBytes = item.getTotalBytes();
+        if (isAutoSave && (receivedBytes > maxAutoSaveBytes || totalBytes > maxAutoSaveBytes)) {
+          deps.log?.(`download cancelled mid-stream: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
+          cancelDownload(id);
+          return;
+        }
         const nextState = state === "interrupted" ? "interrupted" : "progressing";
         const nextSavePath = item.getSavePath() || current.savePath;
         const updated: DesktopPreviewDownloadRecord = {
           ...current,
-          receivedBytes: item.getReceivedBytes(),
-          totalBytes: item.getTotalBytes(),
+          receivedBytes,
+          totalBytes,
           savePath: nextSavePath,
           state: nextState,
         };
@@ -435,7 +558,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         item.off("done", onDone);
       };
 
-      activeDownloads.set(id, { item, savePath, webContentsId, detach });
+      activeDownloads.set(id, { item, savePath, webContentsId, autoSave: isAutoSave, detach });
       item.on("updated", onUpdated);
       item.once("done", onDone);
       emit(initial);

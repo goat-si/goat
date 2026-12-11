@@ -30,7 +30,11 @@ export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./
 export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 export { createBrowserSessionManager } from "./preview/BrowserSession.ts";
-export { createBrowserDownloadManager } from "./preview/Downloads.ts";
+export {
+  AGENT_DOWNLOADS_DIR_NAME,
+  createBrowserDownloadManager,
+  resolveAgentDownloadsDir,
+} from "./preview/Downloads.ts";
 export { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
 export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
 export { createPreviewManager } from "./preview/Manager.ts";

@@ -54,6 +54,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly checkMacAccessibilityAccess: () => boolean;
   readonly livePermissionDockContents: () => Electron.WebContents[];
   readonly livePromptContents: () => Electron.WebContents[];
+  readonly dataDir: string;
 }
 
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
@@ -328,6 +329,7 @@ export function buildLateDesktopSubsystems(
   previewManager: PreviewManager,
 ) {
   const {
+    AGENT_DOWNLOADS_DIR_NAME,
     applyGlobalBrowserUserAgent,
     createBrowserDownloadManager,
     createBrowserPermissionDockBridge,
@@ -336,6 +338,7 @@ export function buildLateDesktopSubsystems(
     createLocalPreviewProtocol,
     installBrowserClientHints,
     installBrowserPermissions,
+    resolveAgentDownloadsDir,
   } = m;
   const {
     log,
@@ -344,6 +347,7 @@ export function buildLateDesktopSubsystems(
     trustedInvoke,
     livePermissionDockContents,
     livePromptContents,
+    dataDir,
   } = deps;
   const localPreviewProtocol = createLocalPreviewProtocol();
   const permissionDock = createBrowserPermissionDockBridge({
@@ -372,11 +376,16 @@ export function buildLateDesktopSubsystems(
       }
     },
   });
-  // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save headlessly
-  // to a sanitized unique path without deadlocking on an OS Save sheet.
+  // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save
+  // headlessly into an isolated per-thread host directory (`<dataDir>/agent-downloads/<bucket>`) that
+  // matches the Rust host's authorized `upload_roots`, avoiding OS Save sheets and personal ~/Downloads.
+  const agentDownloadsBaseDir = join(dataDir, AGENT_DOWNLOADS_DIR_NAME);
   const browserDownloads = createBrowserDownloadManager({
     log,
     isAgentOrBackground: (wc) => previewManager.isAgentOrBackgroundWebContents(wc.id),
+    agentDownloadsBaseDir,
+    getAgentDownloadsDir: (wc) =>
+      resolveAgentDownloadsDir(dataDir, previewManager.agentDownloadThreadId(wc.id)),
     getDownloadsDir: () => app.getPath("downloads"),
   });
   const browserSessions = createBrowserSessionManager<Electron.Session>({
