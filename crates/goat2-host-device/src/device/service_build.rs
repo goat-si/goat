@@ -253,6 +253,14 @@ impl DeviceService {
             config_save_lock: AsyncMutex::new(()),
             ios_control_lock: AsyncMutex::new(()),
             android_settle_lock: AsyncMutex::new(()),
+            unused_device_cleaner: StdRwLock::new(Arc::new({
+                // Unit tests never run real Simulator or AVD tools unless a test injects fakes.
+                #[cfg(test)]
+                let cleaner = emulator_disk_cleaner::UnusedDeviceCleaner::refusing_tools();
+                #[cfg(not(test))]
+                let cleaner = emulator_disk_cleaner::UnusedDeviceCleaner::system();
+                cleaner
+            })),
             presence_probe: StdMutex::new({
                 // Unit tests never touch real usbmuxd/adb unless a test injects a probe.
                 #[cfg(test)]
