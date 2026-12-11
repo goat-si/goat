@@ -1295,7 +1295,7 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // follow-through rule, opt-in final_confirm, and natural-assistant ack without worker jargon).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "c8e77977a9ccba20df554ea013bb3a3d052797824c2c9033b295d89b356a3b21",
+        "b2bf563caf3da25a45b17933155727e52cdb68f098468cba007a776fd6563582",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated
@@ -1373,9 +1373,9 @@ fn instructions_computer_use_l0_block_fits_1200_bytes_and_carries_os_and_refusal
         "resident L0 <computer_use> block exceeded 1,200 B cap: {} B\n{l0_block}",
         l0_block.len()
     );
-    assert!(l0_block.contains("OS/privacy stops (ask person)"));
+    assert!(l0_block.contains("OS/guard stops (ask person)"));
     assert!(!l0_block.contains("Tier 1 Hard-Block"));
-    assert!(!l0_block.contains("confirm/plan guard"));
+    assert!(l0_block.contains("confirm/plan guard"));
     assert!(l0_block.contains("Tier 2"));
     assert!(l0_block.contains("DO NOT STOP"));
     assert!(l0_block.contains("RefusedResult"));

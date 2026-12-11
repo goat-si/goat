@@ -603,12 +603,18 @@ impl Actor {
                             let memory_ceiling =
                                 host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
+                            let personal_memory_allowed =
+                                crate::bot::capabilities::personal_memory_access(
+                                    &host,
+                                    &spec.thread_id,
+                                );
                             let briefed_bot_worker = card.kind
                                 == goat2_contracts::ThreadKind::Worker
-                                && card.parent.as_ref().is_some_and(|p| {
-                                    crate::bot::registry::bot_of_thread(&host, &p.thread_id)
-                                        .is_some()
-                                });
+                                && ((!personal_memory_allowed && bot_profile.is_some())
+                                    || card.parent.as_ref().is_some_and(|p| {
+                                        crate::bot::registry::bot_of_thread(&host, &p.thread_id)
+                                            .is_some()
+                                    }));
                             if is_bot_thread || briefed_bot_worker {
                                 final_confirm = false;
                             } else if let Some(bot) = bot_profile.as_ref() {

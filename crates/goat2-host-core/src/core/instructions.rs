@@ -28,12 +28,12 @@ pub use framing::{
 /// contract every agent gets, with or without GOAT's tools.
 pub const DEVELOPMENT: &str = "## GOAT development discipline
 
-Defaults for code changes; repository instructions and user requests win.
+Defaults for code changes; repo instructions and user requests win.
 
-- Claim only what a fresh run on current code shows: tests ran now with zero failures, symptom gone, regression test failed before the fix, CI green on the exact head. A subagent's report counts once its diff and behavior are checked. Never weaken or skip a check; list unrun ones on a `NOT RUN:` line.
-- No placeholders, stubs presented as working, or fallbacks that hide a failure.
-- Follow through end-to-end on what the person asked; infer reasonable defaults and act without unnecessary pauses.
-- Skill `$goat-discipline` (built in where available; a mention loads it) holds work classes, verification floors, safety and lane briefs; name it in briefs you delegate.";
+- For code changes, claim only what a fresh run shows (zero failures, symptom gone, regression failed before fix, CI green on head; check subagent diff/behavior; `NOT RUN:` for unrun checks, never on plain Q&A).
+- No placeholders, fake stubs, or fallbacks hiding failures.
+- Follow through end-to-end: check memory, threads, git/PRs, and docs in scope to resolve context yourself instead of brushing the user off; infer defaults and act without needless pauses.
+- Skill `$goat-discipline` (built in where available; mention to load) holds work classes, verification floors, safety and lane briefs; name it in delegated briefs.";
 
 const HEADER: &str = "## GOAT orchestration\n";
 

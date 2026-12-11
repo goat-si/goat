@@ -83,19 +83,11 @@ const ENTRY_SPECS = new WeakMap<SettingsSearchEntry, SettingsSearchEntrySpec>();
 export function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): SettingsSearchEntry {
   const entry: SettingsSearchEntry = {
     id: spec.id,
-    get title() {
-      return t(spec.titleKey);
-    },
-    get description() {
-      return t(spec.descriptionKey);
-    },
-    get section() {
-      return t(spec.sectionKey);
-    },
+    get title() { return t(spec.titleKey); },
+    get description() { return t(spec.descriptionKey); },
+    get section() { return t(spec.sectionKey); },
     path: spec.path,
-    get pageLabel() {
-      return t(spec.pageLabelKey);
-    },
+    get pageLabel() { return t(spec.pageLabelKey); },
     ...(spec.targetId !== undefined ? { targetId: spec.targetId } : {}),
     scope: spec.scope,
     keywords: spec.keywords,
@@ -105,14 +97,10 @@ export function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): Settin
   return entry;
 }
 
-function defineSectionAnchor(id: string, labelKey: WebTranslationKey): GeneralSectionAnchor {
-  return {
-    id,
-    get label() {
-      return t(labelKey);
-    },
-  };
-}
+const defineSectionAnchor = (id: string, labelKey: WebTranslationKey): GeneralSectionAnchor => ({
+  id,
+  get label() { return t(labelKey); },
+});
 
 export const GENERAL_SECTION_ANCHORS: ReadonlyArray<GeneralSectionAnchor> = [
   defineSectionAnchor("general", "settings.general.jump.general"),

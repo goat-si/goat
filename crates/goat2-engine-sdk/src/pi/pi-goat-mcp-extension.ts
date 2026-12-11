@@ -43,7 +43,7 @@ function buildComputerUseInstructions(): string {
     "<computer_use>\n" +
     `## GOAT computer use [${tag}]\n` +
     `Priority: shell/API > \`screen.tab()\` (web) > \`screen.app()\` via \`goat_screen_run\` (native, bg; ${osCtx}). State app+purpose; observe first.\n` +
-    `- OS/privacy stops (ask person): permission denied, user_in_control, excluded/private/secret surface, ${tier1Os}lock screen.\n` +
+    `- OS/guard stops (ask person): permission denied, user_in_control, excluded/private/secret surface, confirm/plan guard, ${tier1Os}lock screen.\n` +
     "- Tier 2 Operational & unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; RefusedResult pass-through -> re-observe & adapt (click+type, setValue, menu/key, foreground: true).\n" +
     '- Readback Honesty: `verdict: "unverifiable"` is NEVER confirmation; verify via `observe()`/`waitFor()`/readback.\n' +
     "</computer_use>"

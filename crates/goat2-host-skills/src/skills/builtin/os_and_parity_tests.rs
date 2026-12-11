@@ -26,7 +26,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
         for required in [
             "screen.tab()",
             "screen.app()",
-            "OS/privacy stops (ask person)",
+            "OS/guard stops (ask person)",
             "permission denied",
             "user_in_control",
             "excluded/private/secret surface",
@@ -39,6 +39,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
             "control_unsupported",
             "DO NOT STOP",
             "RefusedResult",
+            "confirm/plan guard",
             "verdict: \"unverifiable\"",
             "NEVER confirmation",
         ] {
@@ -48,7 +49,6 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
             );
         }
         assert!(!core.contains("Tier 1 Hard-Block"));
-        assert!(!core.contains("confirm/plan guard"));
     }
 }
 

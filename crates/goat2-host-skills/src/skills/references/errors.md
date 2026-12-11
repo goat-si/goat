@@ -4,9 +4,10 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 
 ## 2-Tier Refusal Policy (`RefusedResult` vs `ScreenError`)
 
-- **OS & privacy stops (ask person; throws `ScreenError`)**:
+- **OS & guard stops (ask person; throws `ScreenError`)**:
   - OS permissions & prompts: `accessibility_denied`, `screen_recording_denied`, `automation_denied`, `permission_denied`, Windows UAC/UIPI/Session 0 secure desktop, Linux Wayland desktop portal consent.
   - Human control & privacy surfaces: `user_in_control`, `user_intervened`, `stopped`, `stopped_by_person` (`Esc`), `screen_locked`, `app_excluded`, `private` (passwords, OTP, payment, passkey).
+  - Confirmation & plan guards: `confirm_required`, `plan_mode_denied`, and explicit confirmation/plan-mode guards.
 - **Tier 2 Operational & unknown/unmapped driver refusals (DO NOT STOP; pass-through `RefusedResult`)**:
   - Codes such as `driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or **any unfamiliar/unmapped driver refusal code** return `{ ok: false, verdict: "refused", recoverable: true, effectStarted, nothingSent, code, refusalCode, recoveryAction, reason, nextStep, nextCall?, playbook?, retryAfterMs?, warnings?, result? }` non-throwing by default (pass `{ throwOnRefusal: true }` to opt in to throwing `ScreenError`).
   - Do NOT stop or escalate to the human: inspect `res.nextStep`, `res.nextCall`, and `references/playbooks/<res.playbook>.md` (when `res.playbook` is set), re-observe, and adapt with fallback strategies (click-then-type, `setValue`, `app.menu(...)` / shortcut, `app.press(..., { delivery_mode: "foreground" })` for keys only, or `await app.bringToFront()` -> act -> `await app.endForeground()` — never `click(t, { foreground: true })`).

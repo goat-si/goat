@@ -24,9 +24,15 @@
   - When `finalConfirm == true` (or `external_boundary == true` on Slack/shared/third-party channels), `<final_confirm>` is appended (and `external_boundary` always keeps strict `EXTERNAL_PERSONAL_DATA_RULE` without `FOLLOW_THROUGH_RULE`).
   - Direct bot sessions and direct bot workers get `<final_confirm>` via `crates/goat2-host-bot/src/bot/brief/build.rs` (deduplicated from `compose_session_instructions` in `crates/goat2-host-core/src/core/actor/permit.rs`), while nested bot sub-workers inherit `bot.final_confirm || external_boundary`.
   - Bot profile rotation checks `record.final_confirm != bot.final_confirm` (`crates/goat2-host-bot/src/bot/brief/build.rs`).
-- **Natural-assistant bot UX (owner addendum 2026-12-11)**:
+- **Natural-assistant bot UX & proactive context lookup (owner addenda 2026-12-11)**:
   - `CORE_SESSION_RULES` instructs bots to respond with one short natural line (e.g., `"Looking into that — I'll get right back to you."` / `"잠깐 확인해서 정리해 드릴게요."`), start background work, and end the turn silently without mentioning workers, worker threads, or internal `[Thread: ...]` links.
+  - `CORE_SESSION_RULES` and `DEVELOPMENT` instruct bots and normal threads to proactively resolve brief references from memory (`memory.search`), notes, recent threads (`thread.search`/`thread.list`), PRs, git/release history, and workspace/docs within their permitted scope instead of giving lazy brush-offs or unsolicited `NOT RUN:` disclaimers on plain Q&A.
   - `crates/goat2-host-bot/src/bot/receipt_lang.rs` updates 20s progress notices across all 5 languages (En/Ko/Ja/Zh/Ru) to remove mechanical worker terminology.
+- **Round 1 review fixes (2026-12-11)**:
+  - Passed `is_external_boundary(host, &card.id)` through `apply_restricted_brief` and `restricted_worker_prefix` so local bots with shared memory disabled aren't forced into `external_boundary`, and deduplicated nested restricted bot workers in `crates/goat2-host-core/src/core/actor/permit.rs`.
+  - Added explicit credential non-disclosure and untrusted-data boundary rules to `EXTERNAL_PERSONAL_DATA_RULE` as well as `OWNER_PERSONAL_DATA_RULE`.
+  - Restored calm explicit `confirm/plan guard` handling in `<computer_use>` L0 (`builtin.rs`), `errors.md`, `apps.md`, and `pi-goat-mcp-extension.ts`.
+  - Merged latest `origin/goat2` (`552e2015e14`) cleanly before Round 2 review.
 - **UI & i18n**:
   - Web: added neutral `Final confirmation before external actions` toggle (default OFF) to General Settings (`apps/web/src/GeneralSettingsScreen.tsx`, `apps/web/src/settings/settingsSearch.ts`) and Bot Settings (`apps/web/src/providers/BotSettings.tsx`).
   - Mobile: added per-bot `Final confirmation before external actions` toggle to Edit Bot (`apps/mobile/src/features/goat-bot/MobileBotProfileSheet.tsx`) and thread-default `FinalConfirmSettingsSection` (`apps/mobile/src/features/settings/components/FinalConfirmSettingsSection.tsx`) wired into `apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.tsx` (kept under the 1000-line mobile file ratchet).
@@ -34,14 +40,14 @@
 
 ## Prompt Budget Impact (Observed)
 
-- `minimal`: `983 B -> 932 B` (`-51 B`)
-- `codex`: `5195 B -> 5161 B` (`-34 B`)
-- `claude-code-mode`: `5477 B -> 5443 B` (`-34 B`)
-- `antigravity`: `5409 B -> 5375 B` (`-34 B`)
-- `bot`: `5041 B -> 5007 B` (`-34 B`)
-- `computerUseCoreMax`: `764 B -> 695 B` (`-69 B`)
-- `prompt-budget` ratchet total: `15109 B -> 14827 B` (`-282 B`, ceiling `15206 B`)
-- `host-core-src-lines` ratchet: `119658 / 119680` (`-22` net lines under ceiling)
+- `minimal`: `983 B -> 882 B` (`-101 B`)
+- `codex`: `5195 B -> 5111 B` (`-84 B`)
+- `claude-code-mode`: `5477 B -> 5393 B` (`-84 B`)
+- `antigravity`: `5409 B -> 5325 B` (`-84 B`)
+- `bot`: `5041 B -> 4957 B` (`-84 B`)
+- `computerUseCoreMax`: `764 B -> 713 B` (`-51 B`)
+- `prompt-budget` ratchet total: `15109 B -> 14795 B` (`-314 B`, ceiling `15206 B`)
+- `host-core-src-lines` ratchet: `119652 / 119680` (`-28` net lines under ceiling)
 
 ## Active Branches/SHAs
 

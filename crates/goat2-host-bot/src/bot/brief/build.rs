@@ -302,9 +302,15 @@ pub fn restricted_worker_prefix(
     bot: &BotProfile,
     task: &str,
     worker: &ThreadId,
+    external_boundary: bool,
 ) -> (String, std::ops::Range<usize>) {
-    let (prefix, _, range) =
-        worker_prefix_from_snapshot(bot, task, worker, &notes::NotesSnapshot::default(), true);
+    let (prefix, _, range) = worker_prefix_from_snapshot(
+        bot,
+        task,
+        worker,
+        &notes::NotesSnapshot::default(),
+        external_boundary,
+    );
     (prefix, range)
 }
 
