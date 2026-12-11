@@ -1077,6 +1077,10 @@ button.bh-group-row:focus-visible,
   color: var(--goat2-faint, #8F8F8F);
   font-weight: 400;
 }
+/* On the hover fill the count steps up from faint to muted ink so it stays above 4.5:1 (DESIGN.md row promotion). */
+.bh-worker-fold-btn:hover .bh-worker-fold-count {
+  color: var(--goat2-muted, #595D66);
+}
 .bh-worker-fold-steps {
   display: flex;
   flex-direction: column;
