@@ -81,7 +81,7 @@ Independent review with Codex gpt-6.1-terra (high), two rounds:
 Run on this branch (lidge):
 
 - `cargo test -p goat2-contracts --test generated --test usage_ledger_contract --test fleet_usage_contract --test roundtrip`: pass (new additive-field and scoped-frame round trips).
-- `cargo test -p goat2-host-engines usage_ledger`: 76 passed (hourly rows on today only, local-zone keys, distinct session counts, fleet merge of hours/sessions, 731-day cap, scope report order/bounds/pass-through).
+- `cargo test -p goat2-host-engines usage_ledger`: 77 passed (hourly rows on today only, local-zone keys, distinct session counts, fleet merge of hours/sessions, 731-day cap, scope report order/bounds/pass-through, partial-hours merge). `cargo test -p goat2-host-mesh usage`: 3 passed, including the cache incarnation test.
 - `cargo test -p goat2-host-ws usage`: pass, including `scoped_query_usage_reports_the_machines_its_ledger_covers` (fleet, own machine, unreachable peer, machine+fleet refused, plain query unchanged).
 - `cargo clippy --all-targets -p goat2-contracts -p goat2-host-engines -p goat2-host-core -p goat2-host-ws -p goat2-host-ports -p goat2-host-mesh -p goat2-host-mcp-dispatch -p goat2-host-cli -- -D warnings`: clean. `cargo fmt --all --check`: clean.
 - `pnpm --filter @goat2/web typecheck`, usage-model, goat2-client and client-runtime `tsc`: clean.
