@@ -3364,5 +3364,6 @@
   "65ca6ca43f7d2d66": "Keep",
   "dd1a4f937fbfc58e": "Agent theme",
   "a2af8b308068156a": "Reset to default",
-  "f8f5c250ccb8d943": "Removes the theme and layout an agent set on this machine."
+  "f8f5c250ccb8d943": "Removes the theme and layout an agent set on this machine.",
+  "ffeec34a98d4eac1": "The approval request expired. Tap Connect to try again."
 }

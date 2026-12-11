@@ -3364,5 +3364,6 @@
   "65ca6ca43f7d2d66": "Garder",
   "dd1a4f937fbfc58e": "Thème de l'agent",
   "a2af8b308068156a": "Rétablir par défaut",
-  "f8f5c250ccb8d943": "Retire le thème et la disposition qu'un agent a définis sur cette machine."
+  "f8f5c250ccb8d943": "Retire le thème et la disposition qu'un agent a définis sur cette machine.",
+  "ffeec34a98d4eac1": "La demande d’approbation a expiré. Touchez Connecter pour réessayer."
 }

@@ -3364,5 +3364,6 @@
   "65ca6ca43f7d2d66": "Mantener",
   "dd1a4f937fbfc58e": "Tema del agente",
   "a2af8b308068156a": "Restablecer valores predeterminados",
-  "f8f5c250ccb8d943": "Quita el tema y el diseño que un agente configuró en esta máquina."
+  "f8f5c250ccb8d943": "Quita el tema y el diseño que un agente configuró en esta máquina.",
+  "ffeec34a98d4eac1": "La solicitud de aprobación caducó. Toca Conectar para volver a intentarlo."
 }

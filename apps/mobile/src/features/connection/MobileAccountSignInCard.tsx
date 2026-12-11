@@ -3,6 +3,7 @@
  * Uses the system authentication browser ONLY (ASWebAuthenticationSession / Custom Tabs)
  * with PKCE S256 + CSPRNG state, Keychain/Keystore storage, and 6-digit SAS Desktop approval (T6).
  */
+import Constants from "expo-constants";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Platform, Pressable, View } from "react-native";
@@ -10,15 +11,16 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { runWithFinally } from "../../lib/asyncFinally";
-import { MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
 import {
   buildDirectPkceOAuthUrl,
   buildMobileOAuthRedirectUri,
   createMobilePkceSession,
+  mobileApprovalPollDeadlineMs,
   openSystemAuthBrowser,
   parseMobileOAuthCallback,
   pollSignedMobileDeviceTokenOnce,
   redeemMobileOAuthHandoff,
+  resolveMobileOAuthScheme,
   sanitizeMobileAuthError,
   startSignedMobileDeviceLogin,
   type MobileDeviceLoginStart,
@@ -29,11 +31,9 @@ import {
   type MobileCloudMachineEntry,
 } from "../cloud/mobileCloudSession";
 
+// Hermes does not inline process.env.APP_VARIANT; the embedded Expo config carries the scheme this build registered.
 function activeAppScheme(): string {
-  const variant = process.env.APP_VARIANT;
-  if (variant === "development") return MOBILE_APP_IDENTITY.development.scheme;
-  if (variant === "preview") return MOBILE_APP_IDENTITY.preview.scheme;
-  return PRODUCTION_SCHEME;
+  return resolveMobileOAuthScheme(Constants.expoConfig);
 }
 
 function formatSasCode(code: string): string {
@@ -134,7 +134,9 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   const [cachedAssertionJson, setCachedAssertionJson] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approvalStartRef = useRef<{ readonly requestId: string; readonly atMs: number } | null>(null);
   const signInFlowGenRef = useRef(0);
+  const approvalExpiredMessage = gt("The approval request expired. Tap Connect to try again.");
 
   useEffect(() => {
     void mobileCloudSession.restore().catch(() => undefined);
@@ -166,17 +168,38 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
 
     const expectedAccountId = snap.account?.accountId?.trim() ?? "";
     const expectedMeshId = snap.account?.meshId?.trim() ?? "";
+    // Presence updates re-run this effect; the deadline belongs to the request, so it is fixed at its first poll.
+    if (approvalStartRef.current?.requestId !== pending.requestId) {
+      approvalStartRef.current = { requestId: pending.requestId, atMs: Date.now() };
+    }
+    const deadlineMs = mobileApprovalPollDeadlineMs(pending.expiresAt, approvalStartRef.current.atMs);
 
     let stopped = false;
     let inFlight = false;
+    const expire = () => {
+      stopped = true;
+      // restore() leaves awaiting_approval for the signed-in machine list, where Connect asks again.
+      void mobileCloudSession
+        .restore()
+        .then(() => mobileCloudSession.setError(approvalExpiredMessage))
+        .catch(() => undefined);
+    };
     const scheduleNext = () => {
       if (stopped) return;
+      if (Date.now() >= deadlineMs) {
+        expire();
+        return;
+      }
       approvalPollRef.current = setTimeout(() => {
         void checkApprovedOnce();
       }, 2500);
     };
     const checkApprovedOnce = async () => {
       if (stopped || inFlight) return;
+      if (Date.now() >= deadlineMs) {
+        expire();
+        return;
+      }
       inFlight = true;
       let connected = false;
       await runWithFinally(
@@ -219,7 +242,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         approvalPollRef.current = null;
       }
     };
-  }, [snap.status, snap.pendingApproval, snap.account]);
+  }, [snap.status, snap.pendingApproval, snap.account, approvalExpiredMessage]);
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
