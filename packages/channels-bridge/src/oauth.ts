@@ -1,0 +1,599 @@
+import { authenticateHostRequest, validAccountId, type AuthRuntime } from "./auth.ts";
+import {
+  base64UrlEncode,
+  constantTimeEqualText,
+  findDuplicateQueryParam,
+  hexEncode,
+  hmacSha256,
+  isRecord,
+  jsonResponse,
+  parseJsonBody,
+  randomBase64Url,
+  readStringField,
+  sha256Base64Url,
+} from "./crypto.ts";
+import {
+  bridgePublicOrigin,
+  buildCallbackResponse,
+  claimChannelBinding,
+  consumeNonceAtomically,
+  parseOAuthInitInput,
+  rejectClientSuppliedScope,
+  requireStateSecret,
+  signOuterState,
+  validateCallbackTarget,
+  verifyOuterState,
+  verifyTelegramDeepLinkNonce,
+} from "./oauthState.ts";
+import { BridgeError, type Env } from "./types.ts";
+
+export {
+  claimChannelBinding,
+  consumeNonceAtomically,
+  validateCallbackTarget,
+  verifyTelegramDeepLinkNonce,
+};
+
+const OAUTH_STATE_TTL_SECS = 600;
+const OAUTH_HANDOFF_TTL_SECS = 300;
+const DEEPLINK_TTL_SECS = 600;
+const MAX_CONTROL_BODY_BYTES = 16 * 1024;
+
+export async function handleSlackOAuthInit(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const stateSecret = requireStateSecret(env);
+  const clientId = env.SLACK_CLIENT_ID?.trim() ?? "";
+  if (clientId.length === 0) {
+    throw new BridgeError(503, "slack_unconfigured", "SLACK_CLIENT_ID is not configured");
+  }
+
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  const { connectionId, hostState, callbackTarget } = parseOAuthInitInput(rawBody);
+  const nowSec = runtime.nowSec();
+  const stateJti = randomBase64Url(18);
+  const hostStateHash = await sha256Base64Url(hostState);
+  const exp = nowSec + OAUTH_STATE_TTL_SECS;
+
+  const outerState = await signOuterState(stateSecret, {
+    jti: stateJti,
+    platform: "slack",
+    accountId: identity.accountId,
+    hostNodeId: identity.nodeId,
+    connectionId,
+    hostStateHash,
+    callbackTarget: callbackTarget.raw,
+    exp,
+  });
+
+  const redirectUri = `${bridgePublicOrigin(env)}/v1/channels/slack/oauth/callback`;
+  const authUrl = new URL("https://slack.com/oauth/v2/authorize");
+  authUrl.searchParams.set("client_id", clientId);
+  authUrl.searchParams.set(
+    "scope",
+    "app_mentions:read,channels:history,channels:read,chat:write,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read",
+  );
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("state", outerState);
+
+  return jsonResponse({
+    authorizeUrl: authUrl.toString(),
+    stateJti,
+    expiresAt: exp,
+  });
+}
+
+export async function handleSlackOAuthCallback(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const dup = findDuplicateQueryParam(url, ["state", "code", "error", "handoff"]);
+  if (dup !== null) {
+    throw new BridgeError(400, "duplicate_query_param", `Duplicate query parameter '${dup}'`);
+  }
+
+  const stateSecret = requireStateSecret(env);
+  const clientId = env.SLACK_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.SLACK_CLIENT_SECRET?.trim() ?? "";
+  if (clientId.length === 0 || clientSecret.length === 0) {
+    throw new BridgeError(503, "slack_unconfigured", "Slack OAuth credentials are not configured");
+  }
+
+  const oauthError = url.searchParams.get("error");
+  if (oauthError !== null && oauthError.length > 0) {
+    throw new BridgeError(400, "oauth_denied", `Slack OAuth returned error: ${oauthError}`);
+  }
+  const stateParam = url.searchParams.get("state") ?? "";
+  const code = url.searchParams.get("code") ?? "";
+  if (stateParam.length === 0 || code.length === 0) {
+    throw new BridgeError(400, "missing_oauth_params", "Missing state or code parameter");
+  }
+
+  const nowSec = runtime.nowSec();
+  const state = await verifyOuterState(stateSecret, stateParam, "slack", nowSec);
+  const target = validateCallbackTarget(state.callbackTarget);
+
+  const fresh = await consumeNonceAtomically(
+    env.DB,
+    `oauth-state:${state.jti}`,
+    "slack_oauth_state",
+    state.exp,
+    nowSec,
+  );
+  if (!fresh) {
+    throw new BridgeError(409, "state_replayed", "OAuth state has already been consumed");
+  }
+
+  const redirectUri = `${bridgePublicOrigin(env)}/v1/channels/slack/oauth/callback`;
+  const form = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    code,
+    redirect_uri: redirectUri,
+  });
+  const tokenResp = await runtime.fetch("https://slack.com/api/oauth.v2.access", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  });
+  if (!tokenResp.ok) {
+    throw new BridgeError(502, "slack_oauth_exchange_failed", "Slack token exchange failed");
+  }
+  const tokenJson: unknown = await tokenResp.json();
+  if (!isRecord(tokenJson) || tokenJson["ok"] !== true) {
+    throw new BridgeError(502, "slack_oauth_exchange_failed", "Slack oauth.v2.access rejected code");
+  }
+
+  const teamObj = isRecord(tokenJson["team"]) ? tokenJson["team"] : null;
+  const teamId = teamObj !== null ? readStringField(teamObj, "id")?.trim() ?? "" : "";
+  const teamName = teamObj !== null ? readStringField(teamObj, "name")?.trim() ?? "" : "";
+  const botToken = readStringField(tokenJson, "access_token")?.trim() ?? "";
+  const refreshToken = readStringField(tokenJson, "refresh_token")?.trim();
+  const botUserId = readStringField(tokenJson, "bot_user_id")?.trim() ?? "";
+  const scope = readStringField(tokenJson, "scope")?.trim() ?? "";
+
+  if (teamId.length === 0 || botToken.length === 0) {
+    throw new BridgeError(502, "slack_oauth_exchange_failed", "Slack response missing team.id or access_token");
+  }
+
+  const binding = await claimChannelBinding(
+    env.DB,
+    "slack",
+    teamId,
+    state.accountId,
+    state.hostNodeId,
+    state.connectionId,
+    nowSec,
+  );
+
+  const handoffCode = randomBase64Url(24);
+  const handoffExp = nowSec + OAUTH_HANDOFF_TTL_SECS;
+  const handoffPayload = {
+    platform: "slack",
+    connectionId: state.connectionId,
+    teamId,
+    teamName,
+    botUserId,
+    scope,
+    botToken,
+    ...(refreshToken !== undefined && refreshToken.length > 0 ? { refreshToken } : {}),
+    bindingVersion: binding.version,
+  };
+
+  await env.DB.prepare(
+    "INSERT INTO pending_oauth " +
+      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+      "VALUES (?, 'handoff', 'slack', ?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(
+      handoffCode,
+      state.accountId,
+      state.hostNodeId,
+      state.connectionId,
+      state.hostStateHash,
+      teamId,
+      JSON.stringify(handoffPayload),
+      handoffExp,
+      nowSec,
+    )
+    .run();
+
+  return buildCallbackResponse(target, "slack", handoffCode, state.jti);
+}
+
+export async function handleDiscordOAuthInit(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const stateSecret = requireStateSecret(env);
+  const clientId = env.DISCORD_CLIENT_ID?.trim() ?? "";
+  if (clientId.length === 0) {
+    throw new BridgeError(503, "discord_unconfigured", "DISCORD_CLIENT_ID is not configured");
+  }
+
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  const { connectionId, hostState, callbackTarget } = parseOAuthInitInput(rawBody);
+  const nowSec = runtime.nowSec();
+  const stateJti = randomBase64Url(18);
+  const hostStateHash = await sha256Base64Url(hostState);
+  const pkceVerifier = randomBase64Url(32);
+  const pkceChallenge = await sha256Base64Url(pkceVerifier);
+  const exp = nowSec + OAUTH_STATE_TTL_SECS;
+
+  await env.DB.prepare(
+    "INSERT INTO pending_oauth " +
+      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+      "VALUES (?, 'pkce', 'discord', ?, ?, ?, ?, '', ?, ?, ?)",
+  )
+    .bind(
+      `pkce:${stateJti}`,
+      identity.accountId,
+      identity.nodeId,
+      connectionId,
+      hostStateHash,
+      JSON.stringify({ codeVerifier: pkceVerifier }),
+      exp,
+      nowSec,
+    )
+    .run();
+
+  const outerState = await signOuterState(stateSecret, {
+    jti: stateJti,
+    platform: "discord",
+    accountId: identity.accountId,
+    hostNodeId: identity.nodeId,
+    connectionId,
+    hostStateHash,
+    callbackTarget: callbackTarget.raw,
+    exp,
+  });
+
+  const redirectUri = `${bridgePublicOrigin(env)}/v1/channels/discord/oauth/callback`;
+  const authUrl = new URL("https://discord.com/oauth2/authorize");
+  authUrl.searchParams.set("client_id", clientId);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("scope", "bot applications.commands");
+  authUrl.searchParams.set("permissions", "68608");
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("state", outerState);
+  authUrl.searchParams.set("code_challenge", pkceChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+
+  return jsonResponse({
+    authorizeUrl: authUrl.toString(),
+    stateJti,
+    expiresAt: exp,
+  });
+}
+
+export async function handleDiscordOAuthCallback(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const dup = findDuplicateQueryParam(url, ["state", "code", "error", "handoff", "guild_id"]);
+  if (dup !== null) {
+    throw new BridgeError(400, "duplicate_query_param", `Duplicate query parameter '${dup}'`);
+  }
+
+  const stateSecret = requireStateSecret(env);
+  const clientId = env.DISCORD_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.DISCORD_CLIENT_SECRET?.trim() ?? "";
+  if (clientId.length === 0 || clientSecret.length === 0) {
+    throw new BridgeError(503, "discord_unconfigured", "Discord OAuth credentials are not configured");
+  }
+
+  const oauthError = url.searchParams.get("error");
+  if (oauthError !== null && oauthError.length > 0) {
+    throw new BridgeError(400, "oauth_denied", `Discord OAuth returned error: ${oauthError}`);
+  }
+  const stateParam = url.searchParams.get("state") ?? "";
+  const code = url.searchParams.get("code") ?? "";
+  if (stateParam.length === 0 || code.length === 0) {
+    throw new BridgeError(400, "missing_oauth_params", "Missing state or code parameter");
+  }
+
+  const nowSec = runtime.nowSec();
+  const state = await verifyOuterState(stateSecret, stateParam, "discord", nowSec);
+  const target = validateCallbackTarget(state.callbackTarget);
+
+  const fresh = await consumeNonceAtomically(
+    env.DB,
+    `oauth-state:${state.jti}`,
+    "discord_oauth_state",
+    state.exp,
+    nowSec,
+  );
+  if (!fresh) {
+    throw new BridgeError(409, "state_replayed", "OAuth state has already been consumed");
+  }
+
+  const pkceKey = `pkce:${state.jti}`;
+  const pkceRow = await env.DB.prepare(
+    "SELECT payload_json FROM pending_oauth WHERE handoff_code = ? AND kind = 'pkce' AND expires_at > ?",
+  )
+    .bind(pkceKey, nowSec)
+    .first<{ readonly payload_json: string }>();
+  await env.DB.prepare("DELETE FROM pending_oauth WHERE handoff_code = ? AND kind = 'pkce'")
+    .bind(pkceKey)
+    .run();
+
+  if (pkceRow === null) {
+    throw new BridgeError(400, "missing_pkce_verifier", "Missing or expired PKCE transaction");
+  }
+  let codeVerifier = "";
+  try {
+    const parsedPkce: unknown = JSON.parse(pkceRow.payload_json);
+    if (isRecord(parsedPkce)) {
+      codeVerifier = readStringField(parsedPkce, "codeVerifier") ?? "";
+    }
+  } catch {
+    codeVerifier = "";
+  }
+  if (codeVerifier.length === 0) {
+    throw new BridgeError(400, "missing_pkce_verifier", "Corrupt PKCE transaction");
+  }
+
+  const redirectUri = `${bridgePublicOrigin(env)}/v1/channels/discord/oauth/callback`;
+  const form = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: redirectUri,
+    code_verifier: codeVerifier,
+  });
+
+  const tokenResp = await runtime.fetch("https://discord.com/api/v10/oauth2/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  });
+  if (!tokenResp.ok) {
+    throw new BridgeError(502, "discord_oauth_exchange_failed", "Discord token exchange failed");
+  }
+  const tokenJson: unknown = await tokenResp.json();
+  if (!isRecord(tokenJson)) {
+    throw new BridgeError(502, "discord_oauth_exchange_failed", "Invalid Discord token exchange JSON");
+  }
+
+  // Provider-verified scope: guild_id MUST come solely from Discord's token exchange response.
+  const guildObj = isRecord(tokenJson["guild"]) ? tokenJson["guild"] : null;
+  const guildId = guildObj !== null ? readStringField(guildObj, "id")?.trim() ?? "" : "";
+  const guildName = guildObj !== null ? readStringField(guildObj, "name")?.trim() ?? "" : "";
+  if (guildId.length === 0) {
+    throw new BridgeError(502, "discord_oauth_exchange_failed", "Discord token response missing guild.id");
+  }
+
+  const binding = await claimChannelBinding(
+    env.DB,
+    "discord",
+    guildId,
+    state.accountId,
+    state.hostNodeId,
+    state.connectionId,
+    nowSec,
+  );
+
+  // Managed Discord Bot Token NEVER leaves the bridge; hand back non-secret guild metadata only.
+  const handoffCode = randomBase64Url(24);
+  const handoffExp = nowSec + OAUTH_HANDOFF_TTL_SECS;
+  const handoffPayload = {
+    platform: "discord",
+    connectionId: state.connectionId,
+    guildId,
+    guildName,
+    bindingVersion: binding.version,
+  };
+
+  await env.DB.prepare(
+    "INSERT INTO pending_oauth " +
+      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+      "VALUES (?, 'handoff', 'discord', ?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(
+      handoffCode,
+      state.accountId,
+      state.hostNodeId,
+      state.connectionId,
+      state.hostStateHash,
+      guildId,
+      JSON.stringify(handoffPayload),
+      handoffExp,
+      nowSec,
+    )
+    .run();
+
+  return buildCallbackResponse(target, "discord", handoffCode, state.jti);
+}
+
+interface PendingHandoffRow {
+  readonly handoff_code: string;
+  readonly account_id: string;
+  readonly host_node_id: string;
+  readonly host_state_hash: string;
+  readonly payload_json: string;
+  readonly expires_at: number;
+}
+
+export async function handleOAuthRedeem(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  if (!isRecord(rawBody)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
+  const hostState = readStringField(rawBody, "hostState")?.trim() ?? "";
+  if (handoffCode.length < 8 || hostState.length < 16) {
+    throw new BridgeError(400, "invalid_redeem_request", "Missing handoffCode or hostState");
+  }
+
+  const nowSec = runtime.nowSec();
+  const row = await env.DB.prepare(
+    "SELECT handoff_code, account_id, host_node_id, host_state_hash, payload_json, expires_at " +
+      "FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff'",
+  )
+    .bind(handoffCode)
+    .first<PendingHandoffRow>();
+
+  if (row === null) {
+    const spent = await env.DB.prepare(
+      "SELECT nonce FROM spent_nonces WHERE nonce = ?",
+    )
+      .bind(`handoff:${handoffCode}`)
+      .first<{ readonly nonce: string }>();
+    if (spent !== null) {
+      throw new BridgeError(409, "handoff_replayed", "OAuth handoff code has already been redeemed");
+    }
+    throw new BridgeError(404, "handoff_not_found", "OAuth handoff code not found or expired");
+  }
+
+  if (row.expires_at <= nowSec) {
+    await env.DB.prepare("DELETE FROM pending_oauth WHERE handoff_code = ?")
+      .bind(handoffCode)
+      .run();
+    throw new BridgeError(410, "handoff_expired", "OAuth handoff code has expired");
+  }
+
+  if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
+    throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
+  }
+
+  const presentedHash = await sha256Base64Url(hostState);
+  if (!constantTimeEqualText(presentedHash, row.host_state_hash)) {
+    throw new BridgeError(403, "state_mismatch", "hostState does not match OAuth transaction");
+  }
+
+  // Atomically mark spent and delete the handoff row so workspace tokens never stay at rest.
+  const freshHandoff = await consumeNonceAtomically(
+    env.DB,
+    `handoff:${handoffCode}`,
+    "oauth_handoff",
+    row.expires_at + 3600,
+    nowSec,
+  );
+  const deleted = await env.DB.prepare(
+    "DELETE FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff' AND account_id = ? AND host_node_id = ?",
+  )
+    .bind(handoffCode, identity.accountId, identity.nodeId)
+    .run();
+
+  if (!freshHandoff || (deleted.meta.changes ?? 0) !== 1) {
+    throw new BridgeError(409, "handoff_replayed", "OAuth handoff code has already been redeemed");
+  }
+
+  const payload: unknown = JSON.parse(row.payload_json);
+  return jsonResponse({ ok: true, handoff: payload });
+}
+
+export async function handleTelegramDeepLinkStart(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const dup = findDuplicateQueryParam(url);
+  if (dup !== null) {
+    throw new BridgeError(400, "duplicate_query_param", `Duplicate query parameter '${dup}'`);
+  }
+
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const stateSecret = requireStateSecret(env);
+  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim() ?? "";
+  if (botUsername.length === 0) {
+    throw new BridgeError(503, "telegram_unconfigured", "TELEGRAM_BOT_USERNAME is not configured");
+  }
+
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  if (!isRecord(rawBody)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  rejectClientSuppliedScope(rawBody);
+  const connectionId = readStringField(rawBody, "connectionId")?.trim() ?? "";
+  const botId = readStringField(rawBody, "botId")?.trim() || "main";
+  if (!validAccountId(connectionId)) {
+    throw new BridgeError(400, "invalid_connection_id", "Missing or invalid connectionId");
+  }
+  if (!validAccountId(botId)) {
+    throw new BridgeError(400, "invalid_bot_id", "Invalid botId");
+  }
+
+  const randPart = new Uint8Array(16);
+  crypto.getRandomValues(randPart);
+  const mac = await hmacSha256(stateSecret, `tg-deeplink:${hexEncode(randPart)}`);
+  const combined = new Uint8Array(32);
+  combined.set(randPart, 0);
+  combined.set(mac.slice(0, 16), 16);
+  const nonce = base64UrlEncode(combined);
+
+  const nowSec = runtime.nowSec();
+  const expiresAt = nowSec + DEEPLINK_TTL_SECS;
+
+  await env.DB.prepare(
+    "INSERT INTO pending_deeplinks (nonce, platform, account_id, host_node_id, connection_id, bot_id, expires_at, created_at) " +
+      "VALUES (?, 'telegram', ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(nonce, identity.accountId, identity.nodeId, connectionId, botId, expiresAt, nowSec)
+    .run();
+
+  return jsonResponse({
+    deepLinkUrl: `https://t.me/${encodeURIComponent(botUsername)}?start=${nonce}`,
+    nonce,
+    expiresAt,
+  });
+}
+
+export async function handleBindingUnbind(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  if (!isRecord(rawBody)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  const platform = readStringField(rawBody, "platform")?.trim() ?? "";
+  const externalScopeId = readStringField(rawBody, "externalScopeId")?.trim() ?? "";
+  if (platform !== "slack" && platform !== "discord" && platform !== "telegram") {
+    throw new BridgeError(400, "invalid_platform", "platform must be slack, discord, or telegram");
+  }
+  if (externalScopeId.length === 0) {
+    throw new BridgeError(400, "invalid_scope", "externalScopeId is required");
+  }
+
+  const nowSec = runtime.nowSec();
+  const res = await env.DB.prepare(
+    "UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? " +
+      "WHERE platform = ? AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active'",
+  )
+    .bind(nowSec, platform, externalScopeId, identity.accountId, identity.nodeId)
+    .run();
+
+  if ((res.meta.changes ?? 0) === 0) {
+    throw new BridgeError(
+      404,
+      "binding_not_found",
+      "No active binding owned by this host for the requested scope",
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    platform,
+    externalScopeId,
+    status: "revoked",
+  });
+}

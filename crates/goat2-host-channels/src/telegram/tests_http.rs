@@ -1,0 +1,448 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::Path as AxumPath;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use goat2_contracts::{
+    ChannelAuthMode, ChannelConnectionMode, ChannelConnectionStatus, ChannelScope, RuntimeMode,
+};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use super::bot_api::{
+    SendMediaRequest, SendMessageOutcome, SendMessageRequest, TelegramApiError,
+    TelegramBotApiClient,
+};
+use super::config_store::{
+    PersistedTelegramConnection, TelegramConfigStore, TelegramOutboxConfig,
+    TelegramOutboxEnqueueRequest, TelegramOutboxStatus,
+};
+use super::manager::TelegramChannelManager;
+use super::tests::{byob_request, spawn_mock_telegram};
+use super::{redact_telegram_error, telegram_bot_token_secret_name};
+
+#[tokio::test]
+async fn configure_byob_verifies_get_me_live_and_redacts_tokens_on_error() {
+    let secret_token = "123456789:ABCdefGHIjklMNOpqrSTUvwxYZ_012345";
+    let bad_token = "987654321:BADtokenSECRETvalue1234567890";
+
+    let app = Router::new().route(
+        "/bot{token}/getMe",
+        get(move |AxumPath(tok): AxumPath<String>| async move {
+            if tok == secret_token {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "ok": true,
+                        "result": {
+                            "id": 123456789,
+                            "is_bot": true,
+                            "first_name": "GOAT Bot",
+                            "username": "goat_test_bot"
+                        }
+                    })),
+                )
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "ok": false,
+                        "error_code": 401,
+                        "description": format!("Unauthorized token {tok} rejected")
+                    })),
+                )
+            }
+        }),
+    );
+    let base = spawn_mock_telegram(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::new(base),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+
+    let err = mgr
+        .configure_byob(byob_request("tg-bad", bad_token))
+        .await
+        .unwrap_err();
+    let err_msg = err.to_string();
+    assert!(
+        !err_msg.contains(bad_token) && !err_msg.contains("BADtokenSECRET"),
+        "token leaked in error: {err_msg}"
+    );
+    assert!(mgr.get_connection("tg-bad").unwrap().is_none());
+    assert!(mgr.load_bot_token("tg-bad").unwrap().is_none());
+
+    let cfg = mgr
+        .configure_byob(byob_request("tg-ok", secret_token))
+        .await
+        .unwrap();
+    assert_eq!(cfg.mode, ChannelConnectionMode::Byob);
+    assert_eq!(cfg.status, ChannelConnectionStatus::Connected);
+    assert_eq!(cfg.bot_handle.as_deref(), Some("goat_test_bot"));
+    assert!(cfg.has_bot_token);
+    assert!(cfg.attachment_capability.inbound_direct);
+    assert!(cfg.attachment_capability.outbound_direct);
+    assert_eq!(cfg.attachment_capability.note, None);
+    assert!(!serde_json::to_string(&cfg).unwrap().contains(secret_token));
+
+    let redacted = redact_telegram_error(
+        "failed calling https://api.telegram.org/bot123456:ABCdefSecret/getMe",
+        &[],
+    );
+    assert!(!redacted.contains("123456:ABCdefSecret"));
+}
+
+#[tokio::test]
+async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles_409() {
+    let delete_calls = Arc::new(AtomicUsize::new(0));
+    let poll_calls = Arc::new(AtomicUsize::new(0));
+    let seen_offsets = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let seen_allowed = Arc::new(Mutex::new(Vec::<Value>::new()));
+
+    let dc = delete_calls.clone();
+    let pc = poll_calls.clone();
+    let so = seen_offsets.clone();
+    let sa = seen_allowed.clone();
+
+    let app = Router::new()
+        .route(
+            "/bot{token}/deleteWebhook",
+            post(move || {
+                dc.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({ "ok": true, "result": true })) }
+            }),
+        )
+        .route(
+            "/bot{token}/getUpdates",
+            post(move |Json(body): Json<Value>| {
+                let n = pc.fetch_add(1, Ordering::SeqCst);
+                so.lock().unwrap().push(body["offset"].as_i64().unwrap_or(-1));
+                sa.lock().unwrap().push(body["allowed_updates"].clone());
+                async move {
+                    if n == 0 {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "ok": true,
+                                "result": [
+                                    {
+                                        "update_id": 500,
+                                        "message": {
+                                            "message_id": 10,
+                                            "chat": { "id": 77, "type": "private" },
+                                            "text": "first"
+                                        }
+                                    },
+                                    {
+                                        "update_id": 501,
+                                        "message": {
+                                            "message_id": 11,
+                                            "chat": { "id": 77, "type": "private" },
+                                            "text": "second"
+                                        }
+                                    }
+                                ]
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::CONFLICT,
+                            Json(json!({
+                                "ok": false,
+                                "error_code": 409,
+                                "description": "Conflict: terminated by other getUpdates request"
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+    let client = TelegramBotApiClient::new(spawn_mock_telegram(app).await);
+    let store = TelegramConfigStore::open_in_memory().unwrap();
+    store
+        .upsert_connection(&PersistedTelegramConnection {
+            connection_id: "tg-poll".into(),
+            mode: ChannelConnectionMode::Byob,
+            enabled: true,
+            bot_id: Some("1".into()),
+            bot_username: Some("bot".into()),
+            chat_id: None,
+            chat_title: None,
+            auth_mode: ChannelAuthMode::Linked,
+            unlinked_runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
+            channel_scope: ChannelScope::All,
+            allowed_scope_ids: vec![],
+            bot_bindings: vec![],
+            polling_offset: 0,
+            last_error: None,
+            remote_revoke_warning: None,
+        })
+        .unwrap();
+
+    let (_tx, rx) = watch::channel(false);
+    let ingested = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let ing_clone = ingested.clone();
+    let res = client
+        .run_polling_loop(
+            "123456:ABCdefToken",
+            0,
+            Some(1),
+            rx,
+            |upd| {
+                let list = ing_clone.clone();
+                async move {
+                    list.lock().unwrap().push(upd.update_id);
+                    Ok::<(), String>(())
+                }
+            },
+            |next_offset| {
+                store
+                    .commit_polling_offset("tg-poll", next_offset)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .await;
+
+    assert!(matches!(res, Err(TelegramApiError::PollingConflict { .. })));
+    assert_eq!(delete_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*ingested.lock().unwrap(), vec![500, 501]);
+    assert_eq!(*seen_offsets.lock().unwrap(), vec![0, 502]);
+    assert_eq!(seen_allowed.lock().unwrap()[0], json!(["message", "callback_query"]));
+    assert_eq!(store.get_connection("tg-poll").unwrap().unwrap().polling_offset, 502);
+
+    // If ingestion fails on an update, polling_offset MUST NOT advance past that update!
+    let committed = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let cc = committed.clone();
+    let app2 = Router::new()
+        .route(
+            "/bot{token}/deleteWebhook",
+            post(|| async { Json(json!({ "ok": true, "result": true })) }),
+        )
+        .route(
+            "/bot{token}/getUpdates",
+            post(|| async { Json(json!({ "ok": true, "result": [{ "update_id": 900 }] })) }),
+        );
+    let client2 = TelegramBotApiClient::new(spawn_mock_telegram(app2).await);
+    let (_tx2, rx2) = watch::channel(false);
+    let err = client2
+        .run_polling_loop(
+            "123456:ABCdefToken",
+            0,
+            Some(1),
+            rx2,
+            |_upd| async { Err::<(), String>("disk full".into()) },
+            |off| {
+                cc.lock().unwrap().push(off);
+                Ok::<(), String>(())
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, TelegramApiError::InvalidRequest(_)));
+    assert!(committed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn send_message_falls_back_to_plain_text_on_400_and_omits_general_topic_1() {
+    let seen_payloads = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sp = seen_payloads.clone();
+
+    let app = Router::new().route(
+        "/bot{token}/sendMessage",
+        post(move |Json(body): Json<Value>| {
+            let mut list = sp.lock().unwrap();
+            let attempt = list.len();
+            list.push(body);
+            async move {
+                if attempt == 0 {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "ok": false,
+                            "error_code": 400,
+                            "description": "Bad Request: can't parse entities: Unexpected end tag"
+                        })),
+                    )
+                } else {
+                    (StatusCode::OK, Json(json!({ "ok": true, "result": { "message_id": 777 } })))
+                }
+            }
+        }),
+    );
+    let client = TelegramBotApiClient::new(spawn_mock_telegram(app).await);
+
+    let mut req = SendMessageRequest::html(
+        -100123456,
+        "<b>broken".into(),
+        Some("plain fallback text".into()),
+    );
+    req.message_thread_id = Some(1);
+    req.reply_to_message_id = Some(55);
+
+    let outcome = client.send_message("123456:ABCdefToken", &req).await;
+    assert_eq!(
+        outcome,
+        SendMessageOutcome::Delivered {
+            message_id: 777,
+            fell_back_to_plain_text: true,
+        }
+    );
+
+    let payloads = seen_payloads.lock().unwrap();
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(payloads[0]["parse_mode"], json!("HTML"));
+    assert!(payloads[0].get("message_thread_id").is_none());
+    assert_eq!(payloads[0]["reply_to_message_id"], json!(55));
+    assert!(payloads[1].get("parse_mode").is_none());
+    assert_eq!(payloads[1]["text"], json!("plain fallback text"));
+    assert!(payloads[1].get("message_thread_id").is_none());
+}
+
+#[tokio::test]
+async fn outbox_ambiguous_never_auto_retries_on_5xx_or_timeout() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c1 = calls.clone();
+    let app = Router::new()
+        .route(
+            "/bot{token}/getMe",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": { "id": 12345, "username": "ambig_bot", "first_name": "Ambig" }
+                }))
+            }),
+        )
+        .route(
+            "/bot{token}/sendMessage",
+            post(move || {
+                c1.fetch_add(1, Ordering::SeqCst);
+                async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+                    )
+                }
+            }),
+        );
+    let base = spawn_mock_telegram(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::with_timeout(base, Duration::from_secs(5)),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+    mgr.configure_byob(byob_request("tg-amb", "12345:ABCdefToken")).await.unwrap();
+    let lease = mgr.leases().acquire("tg-amb", "mac-1", 1_000).unwrap();
+
+    let enqueued = mgr
+        .enqueue_reply(
+            TelegramOutboxEnqueueRequest {
+                connection_id: "tg-amb".into(),
+                idempotency_key: "reply-1".into(),
+                lease_seq: lease.lease_seq,
+                chat_id: "9001".into(),
+                message_thread_id: None,
+                reply_to_message_id: None,
+                target_external_user_id: Some("9001".into()),
+                text: "Hello!".into(),
+                parse_mode: Some("HTML".into()),
+                max_attempts: None,
+            },
+            1_000,
+        )
+        .unwrap();
+    assert!(enqueued.created);
+
+    let r1 = mgr.flush_outbox("tg-amb", "mac-1", lease.lease_seq, 2_000, 10).await.unwrap();
+    assert_eq!(r1.claimed, 1);
+    assert_eq!(r1.ambiguous, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let lease2 = mgr.leases().acquire("tg-amb", "mac-1", 60_000).unwrap();
+    let r2 = mgr.flush_outbox("tg-amb", "mac-1", lease2.lease_seq, 60_000, 10).await.unwrap();
+    assert_eq!(r2.claimed, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mgr.store().list_outbox("tg-amb").unwrap()[0].status, TelegramOutboxStatus::Ambiguous);
+}
+
+#[tokio::test]
+async fn byob_get_file_and_multipart_send_document_work_end_to_end() {
+    let seen_ct = Arc::new(Mutex::new(String::new()));
+    let ct_clone = seen_ct.clone();
+    let app = Router::new()
+        .route(
+            "/bot{token}/getFile",
+            post(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": {
+                        "file_id": "F123",
+                        "file_unique_id": "U123",
+                        "file_size": 12,
+                        "file_path": "documents/file_0.txt"
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/bot{token}/sendDocument",
+            post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                let ct = headers
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                *ct_clone.lock().unwrap() = ct;
+                let text = String::from_utf8_lossy(&body).into_owned();
+                assert!(text.contains("name=\"document\"; filename=\"report.txt\""));
+                assert!(text.contains("hello bytes"));
+                async { Json(json!({ "ok": true, "result": { "message_id": 888 } })) }
+            }),
+        );
+    let base = spawn_mock_telegram(app).await;
+    let client = TelegramBotApiClient::new(&base);
+
+    let resolved = client
+        .get_file(ChannelConnectionMode::Byob, "12345:USERTOKEN", "F123")
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved.download_url,
+        format!("{base}/file/bot12345:USERTOKEN/documents/file_0.txt")
+    );
+    assert!(!format!("{resolved:?}").contains("USERTOKEN"));
+
+    let outcome = client
+        .send_document(
+            ChannelConnectionMode::Byob,
+            "12345:USERTOKEN",
+            &SendMediaRequest {
+                chat_id: 55,
+                message_thread_id: Some(1),
+                reply_to_message_id: Some(9),
+                caption: Some("Attached"),
+                parse_mode: None,
+                filename: "report.txt",
+                content_type: "text/plain",
+                bytes: b"hello bytes",
+            },
+        )
+        .await;
+    assert_eq!(
+        outcome,
+        SendMessageOutcome::Delivered {
+            message_id: 888,
+            fell_back_to_plain_text: false,
+        }
+    );
+    assert!(seen_ct.lock().unwrap().starts_with("multipart/form-data; boundary="));
+    assert_eq!(telegram_bot_token_secret_name("tg-1"), "telegram-tg-1-bot-token");
+}

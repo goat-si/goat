@@ -1,0 +1,7 @@
+{
+  "authorizeUrl": "https://channels.trygoat.ai/v1/channels/discord/oauth/init",
+  "deepLinkBotHandle": "GoatBot",
+  "expiresAtMs": 1700000600000,
+  "manualHandoffSupported": true,
+  "state": "st-123"
+}

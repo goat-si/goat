@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How a bot channel connection authenticates with its upstream platform.",
+  "oneOf": [
+    {
+      "const": "oauthManaged",
+      "description": "1-click GOAT-managed OAuth / Deep-Link onboarding via the zero-egress bridge.",
+      "type": "string"
+    },
+    {
+      "const": "byob",
+      "description": "Bring-your-own-bot credentials stored locally on the host.",
+      "type": "string"
+    }
+  ],
+  "title": "ChannelConnectionMode"
+}

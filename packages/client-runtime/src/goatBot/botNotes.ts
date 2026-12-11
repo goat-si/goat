@@ -145,6 +145,8 @@ export const GOAT_BOT_NOTES_TRUNCATED_COPY =
 const CHANNEL_LABELS = {
   goat: "GOAT",
   slack: "Slack",
+  discord: "Discord",
+  telegram: "Telegram",
   imessage: "iMessage",
   mcp: "an agent",
 } as const satisfies Record<ChannelKind, string>;

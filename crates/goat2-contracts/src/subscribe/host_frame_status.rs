@@ -489,6 +489,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 slack_channel: bool,
+                /// True when this host serves the unified `bot_channel` command (Slack, Discord, and
+                /// Telegram onboarding, bindings, and routing). Omitted when false (Cycle 2 default-off gate).
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_channels: bool,
                 /// True when this host resolves remote `@thread` composer context records
                 /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when
                 /// false, as a host before this field sends.

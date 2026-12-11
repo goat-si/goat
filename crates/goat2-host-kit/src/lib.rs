@@ -6,6 +6,7 @@ pub mod alias;
 pub mod appearance_sanitizer;
 pub mod auth;
 pub mod build_info;
+pub mod channel_ssrf;
 pub mod chromium;
 pub mod data_dir;
 pub mod fleet_routing;

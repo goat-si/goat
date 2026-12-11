@@ -407,6 +407,8 @@ pub(super) async fn host_status(
                         secrets: host.serves_secrets(),
                         // S4a: Slack settings and the Socket Mode bridge.
                         slack_channel: host.serves_slack_channel(),
+                        // Unified multi-platform bot channels (default-off in Cycle 2).
+                        bot_channels: host.serves_bot_channels(),
                         // CQ remote @thread context resolution capability.
                         remote_thread_context: host.serves_remote_thread_context(),
                         // lane goat2_p7_host_events S2: stall notices and work_stall_wait.

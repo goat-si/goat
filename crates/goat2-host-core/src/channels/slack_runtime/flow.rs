@@ -1,601 +1,383 @@
-//! Inbound Slack messages into bot threads, transport events, and bot notifications back out
-//! (the flow half of [super]).
+//! Inbound Slack messages into bot threads, transport events, and bot notifications back out.
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::{SlackBridgeEvent as Sbe, agent as ag, *};
+use crate::bot::untrusted::frame_channel_inbound;
+use crate::channels::attachments::{HostAttachmentStageSink, staging_dir_for_host};
+use crate::core::commands::{AgentSendError as SendErr, send_with_agent_attachments};
+use goat2_contracts::{ChatAttachment, limits::BLOB_THRESHOLD_BYTES as CAP};
 pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
-use goat2_host_channels::slack_bridge::{inbound_event, short_hash};
+use goat2_host_channels::slack_bridge::inbound_event;
+use goat2_host_channels::{slack_attachments_extract as ext, slack_oauth as oauth};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::spawn_blocking as bg;
 
-// ---------------------------------------------------------------------------------------------
-// Helper events
+type Rt = Arc<SlackRuntime>;
+type Ev = SlackInboundEvent;
+type Acc = AcceptedSlackInput;
+type Rx = mpsc::UnboundedReceiver<Sbe>;
+type Inb = ext::SlackInboundAttachments;
+type Res<T = ()> = Result<T, String>;
+type OptTid = Res<Option<(ThreadId, bool)>>;
 
-pub(super) async fn event_loop(
-    host: Host,
-    rt: Arc<SlackRuntime>,
-    mut events: mpsc::UnboundedReceiver<SlackBridgeEvent>,
-) {
-    while let Some(event) = events.recv().await {
-        match event {
-            SlackBridgeEvent::Inbound {
-                connection_id,
-                handoff_id,
-                envelope,
+fn red(rt: &Rt, cid: &str, e: impl ToString) -> String {
+    rt.manager.redact_error(cid, &e.to_string())
+}
+async fn sb<T: Send + 'static, E: ToString + Send + 'static>(
+    f: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Res<T> {
+    let r = bg(f).await.map_err(|e| e.to_string())?;
+    r.map_err(|e| e.to_string())
+}
+
+pub(super) async fn event_loop(host: Host, rt: Rt, mut rx: Rx) {
+    while let Some(ev) = rx.recv().await {
+        let (h, r) = (host.clone(), rt.clone());
+        match ev {
+            Sbe::Inbound {
+                connection_id: c,
+                handoff_id: id,
+                envelope: e,
             } => {
-                let host = host.clone();
-                let owner = rt.clone();
                 rt.spawn_owned(async move {
-                    let rt = owner;
-                    let answer = handle_inbound(&host, &rt, &connection_id, &envelope).await;
-                    let (ok, reason) = match answer {
-                        Ok(()) => (true, None),
-                        Err(reason) => (false, Some(reason)),
-                    };
-                    let _ = rt
-                        .slot
-                        .request(
-                            "slack/inbound_result",
-                            json!({ "handoffId": handoff_id, "ok": ok, "reason": reason }),
-                            REQUEST_TIMEOUT,
-                        )
-                        .await;
+                    let ans = handle_inbound(&h, &r, &c, &e).await;
+                    let b = json!({ "handoffId": id, "ok": ans.is_ok(), "reason": ans.err() });
+                    let req = r.slot.request("slack/inbound_result", b, REQUEST_TIMEOUT);
+                    let _ = req.await;
                 });
             }
-            // Off the loop, so a slow stop never holds back the next inbound handoff.
-            SlackBridgeEvent::Sidecar {
-                connection_id,
-                event,
+            Sbe::Sidecar {
+                connection_id: c,
+                event: e,
             } => {
-                let host = host.clone();
-                let owner = rt.clone();
-                rt.spawn_owned(async move {
-                    sidecar_event(&host, &owner, &connection_id, &event).await;
-                });
+                rt.spawn_owned(async move { sidecar_event(&h, &r, &c, &e).await });
             }
-            SlackBridgeEvent::Exited { reason } => helper_exited(&host, &rt, &reason).await,
+            Sbe::Exited { reason } => helper_exited(&h, &r, &reason).await,
         }
     }
 }
 
-/// The transport ended: its bridges are gone. Each is marked reconnecting and started again.
-async fn helper_exited(host: &Host, rt: &Arc<SlackRuntime>, reason: &str) {
+async fn helper_exited(host: &Host, rt: &Rt, reason: &str) {
     rt.slot.forget().await;
     let _ops = rt.bridge_ops.lock().await;
-    for connection_id in rt.running() {
-        let removed = rt
-            .bridges
-            .lock()
-            .expect("slack bridges")
-            .remove(&connection_id);
-        rt.retire(removed.into_iter().flat_map(|b| b.tasks));
-        let manager = rt.manager.clone();
-        let id = connection_id.clone();
-        let why = reason.to_owned();
-        let _ = blocking(move || {
-            manager.record_error_status(&id, SlackConnectionStatus::Reconnecting, &why)
-        })
-        .await;
-        super::schedule_restart(host, rt, &connection_id);
+    for cid in rt.running() {
+        let rem = rt.bridges.lock().expect("slack bridges").remove(&cid);
+        rt.retire(rem.into_iter().flat_map(|b| b.tasks));
+        let (m, id, w) = (rt.manager.clone(), cid.clone(), reason.to_owned());
+        let f =
+            blocking(move || m.record_error_status(&id, SlackConnectionStatus::Reconnecting, &w));
+        let _ = f.await;
+        super::schedule_restart(host, rt, &cid);
     }
 }
 
-async fn sidecar_event(host: &Host, rt: &Arc<SlackRuntime>, connection_id: &str, event: &Value) {
-    let kind = event
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    // Slack's agent surface (the bridge runs with `agentEvents`): each is checked there.
-    match kind {
-        "agent_session_stopped" => {
-            return super::agent::agent_session_stopped(host, rt, connection_id, event).await;
+async fn sidecar_event(h: &Host, rt: &Rt, cid: &str, ev: &Value) {
+    use ext::SlackSidecarDirective as Dir;
+    match ext::classify_sidecar_event(ev) {
+        Dir::AgentSessionStopped => ag::agent_session_stopped(h, rt, cid, ev).await,
+        Dir::SurfaceOpened => ag::surface_opened(rt, cid, ev).await,
+        Dir::Interaction => ag::interaction(h, rt, cid, ev).await,
+        Dir::LeaseLost(lost) => super::lease_lost(h, rt, cid, lost, "lease_conflict").await,
+        Dir::FatalError(err) => {
+            stop_bridge(rt, cid, &err).await;
+            let (m, holder, id) = (rt.manager.clone(), rt.holder.clone(), cid.to_owned());
+            let _ = blocking(move || {
+                m.stop_connection(&id, &holder, now_ms())?;
+                m.record_error_status(&id, SlackConnectionStatus::Error, &err)
+            })
+            .await;
         }
-        "surface_opened" => return super::agent::surface_opened(rt, connection_id, event).await,
-        "interaction" => return super::agent::interaction(host, rt, connection_id, event).await,
-        _ => {}
-    }
-    // The transport’s own lease watchdog fired (renewals did not arrive in time): start again under
-    // a new lease, like a lease the host lost.
-    if kind == "lease_lost" {
-        let lost = event.get("leaseSeq").and_then(Value::as_u64);
-        super::lease_lost(host, rt, connection_id, lost, "lease_conflict").await;
-        return;
-    }
-    let error = match kind {
-        // Slack revoked the token or the app was removed: stop, and say which (the settings
-        // page words these codes). Only new tokens bring it back.
-        "revocation" => Some(
-            event
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("token_revoked")
-                .to_owned(),
-        ),
-        "error" if event.get("retryable").and_then(Value::as_bool) == Some(false) => Some(
-            event
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Slack connection error")
-                .to_owned(),
-        ),
-        _ => None,
-    };
-    let Some(error) = error else {
-        return;
-    };
-    stop_bridge(rt, connection_id, &error).await;
-    let manager = rt.manager.clone();
-    let holder = rt.holder.clone();
-    let id = connection_id.to_owned();
-    let _ = blocking(move || {
-        manager.stop_connection(&id, &holder, now_ms())?;
-        manager.record_error_status(&id, SlackConnectionStatus::Error, &error)
-    })
-    .await;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Inbound
-
-/// Commits one inbound Slack message; Ok = the transport may ACK it to Slack.
-pub(crate) async fn handle_inbound(
-    host: &Host,
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-    envelope: &Value,
-) -> Result<(), String> {
-    let event = inbound_event(&rt.holder, connection_id, envelope)?;
-    let message_key = format!(
-        "{}:{}:{}",
-        event.team_id, event.channel_id, event.message_ts
-    );
-    let manager = rt.manager.clone();
-    let admitted = event.clone();
-    let outcome = blocking(move || manager.admit_event(admitted, now_ms()))
-        .await
-        .map_err(|err| rt.manager.redact_error(connection_id, &err.to_string()))?;
-    let reply = |text: &'static str, address: ReplyAddress| {
-        notice(rt, connection_id, &event, &message_key, address, text)
-    };
-    match outcome {
-        SlackIngestOutcome::Accepted(accepted) => {
-            deliver(host, rt, connection_id, &event, *accepted, &message_key).await
-        }
-        SlackIngestOutcome::AccountLinked { reply_address, .. } => {
-            rt.agent
-                .clear_auth_notice_cooldown(connection_id, &event.user_id);
-            reply(
-                "Your Slack account is linked to GOAT. Mention me or send me a DM to start.",
-                reply_address,
-            )
-            .await
-        }
-        SlackIngestOutcome::LinkCodeRejected { reply_address } => {
-            if !rt.agent.allow_auth_notice(connection_id, &event.user_id) {
-                return Ok(());
-            }
-            reply(
-                "That link code is invalid or expired. Create a new one in GOAT under Settings > Channels > Slack.",
-                reply_address,
-            )
-            .await
-        }
-        SlackIngestOutcome::Denied {
-            reason: SlackAuthDenyReason::AccountNotLinked,
-        } => {
-            if !rt.agent.allow_auth_notice(connection_id, &event.user_id) {
-                return Ok(());
-            }
-            reply(
-                "Link your Slack account to GOAT first: in GOAT open Settings > Channels > Slack, create a link code, and send me `link <code>` in a DM.",
-                conversation_of(&event).1,
-            )
-            .await
-        }
-        // The other holder's message: no ACK from this host.
-        SlackIngestOutcome::RejectedStaleLease { .. } => Err("stale Slack lease".into()),
-        // Handled without a reply: the bot never talks in a channel it was not allowed in.
-        SlackIngestOutcome::Denied { .. }
-        | SlackIngestOutcome::Duplicate { .. }
-        | SlackIngestOutcome::OwnMessage => Ok(()),
+        Dir::Ignore => {}
     }
 }
 
-/// A short reply that does not come from a bot thread (link results, how to link). Idempotent per
-/// Slack message, so a redelivery never posts it twice.
-async fn notice(
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-    event: &SlackInboundEvent,
-    message_key: &str,
-    address: ReplyAddress,
-    text: &str,
-) -> Result<(), String> {
-    let manager = rt.manager.clone();
-    let holder = rt.holder.clone();
-    let id = connection_id.to_owned();
-    let key = format!("notice:{message_key}");
-    let text = text.to_owned();
-    let lease_seq = event.lease_seq;
-    blocking(move || manager.enqueue_reply(&id, &holder, lease_seq, key, address, text, now_ms()))
-        .await
-        .map_err(|err| rt.manager.redact_error(connection_id, &err.to_string()))?;
+pub(crate) async fn handle_inbound(h: &Host, rt: &Rt, cid: &str, env: &Value) -> Res {
+    let ev = inbound_event(&rt.holder, cid, env)?;
+    let key = format!("{}:{}:{}", ev.team_id, ev.channel_id, ev.message_ts);
+    let (m, adm) = (rt.manager.clone(), ev.clone());
+    let f = blocking(move || m.admit_event(adm, now_ms()));
+    let out = f.await.map_err(|e| red(rt, cid, e))?;
+    if let SlackIngestOutcome::Accepted(acc) = out {
+        // Auth-before-download: extract attachment metadata ONLY after sender admission passes.
+        let a = ext::extract_slack_attachments(env);
+        return deliver(h, rt, cid, &ev, *acc, &key, a).await;
+    }
+    if matches!(out, SlackIngestOutcome::RejectedStaleLease { .. }) {
+        return Err("stale Slack lease".into());
+    }
+    if let Some((addr, txt)) = oauth::inbound_auth_notice(&out, &ev, &rt.agent, cid) {
+        return notice(rt, cid, ev.lease_seq, &key, addr, txt).await;
+    }
+    Ok(())
+}
+
+async fn notice(rt: &Rt, cid: &str, seq: u64, k: &str, a: ReplyAddress, t: &str) -> Res {
+    let (m, h, id) = (rt.manager.clone(), rt.holder.clone(), cid.to_owned());
+    let (nk, tx) = (format!("notice:{k}"), t.to_owned());
+    let f = blocking(move || m.enqueue_reply(&id, &h, seq, nk, a, tx, now_ms()));
+    f.await.map_err(|e| red(rt, cid, e))?;
     rt.flush.notify_one();
     Ok(())
 }
 
-async fn deliver(
-    host: &Host,
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-    event: &SlackInboundEvent,
-    accepted: AcceptedSlackInput,
-    message_key: &str,
-) -> Result<(), String> {
-    let address = conversation_of(event).1;
-    let Some((thread_id, created)) =
-        conversation_thread(host, rt, connection_id, event, &accepted).await?
-    else {
-        notice(
-            rt,
-            connection_id,
-            event,
-            message_key,
-            address,
-            "The GOAT bot for this channel is not available.",
-        )
-        .await?;
-        return commit(rt, connection_id, &accepted).await;
-    };
-    let input = NewInput {
+type Meta<'a> = (&'a str, &'a str, bool);
+type Ba = (String, Vec<ChatAttachment>);
+
+async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba: Ba) -> Res {
+    const DENY: &str = "This conversation runs with more access than your Slack account allows, so I did not pass your message on.";
+    let ((cid, mk, created), (ev, acc), (text, atts)) = (m, ea, ba);
+    let addr = conversation_of(ev).1;
+    let target = oauth::slack_agent_target(cid, ev, &addr);
+    rt.agent.note_inbound(tid.as_str(), target.clone());
+    let key = format!("slack:{cid}:{mk}");
+    let ceil = acc.effective_runtime_mode.clone();
+    let mk_in = |text, attachments| NewInput {
         caller_run: None,
-        from: accepted.input_source.clone(),
+        from: acc.input_source.clone(),
         created_by: None,
         sender_thread_id: None,
         creation_source: None,
-        text: crate::bot::untrusted::frame_channel_inbound(
-            "slack",
-            &event.user_id,
-            accepted.linked,
-            &accepted.text,
-        ),
-        attachments: Vec::new(),
+        text,
+        attachments,
         context_records: Vec::new(),
         mode: None,
-        // The same Slack message is the same input across redeliveries and restarts.
-        client_request_id: format!("slack:{connection_id}:{message_key}"),
+        client_request_id: key.clone(),
         kind: None,
         source: None,
         request_hash: None,
         target_boundary: None,
         model_override: None,
     };
-    let ceiling = accepted.effective_runtime_mode.clone();
-    // Where the live status and the stream of the run this message starts go. Noted before the
-    // input lands, so the outbox scan that sees the run start already knows it.
-    let target = super::agent::Target {
-        connection_id: connection_id.to_owned(),
-        team_id: event.team_id.clone(),
-        channel_id: event.channel_id.clone(),
-        user_id: event.user_id.clone(),
-        message_ts: event.message_ts.clone(),
-        inbound_thread_ts: event.thread_ts.clone(),
-        is_dm: event.is_direct_message,
-        conversation_thread_ts: address.thread_ts.clone(),
+    let send = |inp: NewInput| ask(h, tid, |tx| Msg::InputWithCeiling(inp, ceil.clone(), tx));
+    let res = if atts.is_empty() {
+        let f = send(mk_in(text, Vec::new()));
+        f.await.map_err(SendErr::Refused)
+    } else {
+        let f = send_with_agent_attachments(h, tid, atts, &key, |x| send(mk_in(text.clone(), x)));
+        let mut r = f.await;
+        if let Err(SendErr::Resolve(err)) = r {
+            let body = ext::staged_failure_notice(text, &err.message, CAP);
+            let f2 = send(mk_in(body, Vec::new()));
+            r = f2.await.map_err(SendErr::Refused);
+        }
+        r
     };
-    rt.agent.note_inbound(thread_id.as_str(), target.clone());
-    match ask(host, &thread_id, |tx| {
-        Msg::InputWithCeiling(input, ceiling, tx)
-    })
-    .await
-    {
+    match res {
         Ok(_) => {
             if created {
-                super::agent::rename_session(rt, &target, event.lease_seq, &event.text);
+                ag::rename_session(rt, &target, ev.lease_seq, &ev.text);
             }
-            super::agent::respin_status(rt, thread_id.as_str());
-            commit(rt, connection_id, &accepted).await
+            ag::respin_status(rt, tid.as_str());
+            Ok(())
         }
-        Err(refusal) if refusal.code == Reason::NotAllowed => {
-            notice(
-                rt,
-                connection_id,
-                event,
-                message_key,
-                address,
-                "This conversation runs with more access than your Slack account allows, so I did not pass your message on.",
-            )
-            .await?;
-            commit(rt, connection_id, &accepted).await
+        Err(SendErr::Refused(r)) if r.code == Reason::NotAllowed => {
+            notice(rt, cid, ev.lease_seq, mk, addr, DENY).await
         }
-        Err(refusal) => Err(refusal.message),
+        Err(SendErr::Refused(r)) => Err(r.message),
+        Err(SendErr::Resolve(e)) => Err(e.message),
     }
 }
 
-async fn commit(
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-    accepted: &AcceptedSlackInput,
-) -> Result<(), String> {
-    let manager = rt.manager.clone();
-    let keys = accepted.dedup_keys.clone();
-    blocking(move || manager.commit_admitted(&keys, now_ms()))
-        .await
-        .map_err(|err| rt.manager.redact_error(connection_id, &err.to_string()))
+async fn deliver(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: Acc, key: &str, inb: Inb) -> Res {
+    const UNAVAIL: &str = "The GOAT bot for this channel is not available.";
+    let addr = conversation_of(ev).1;
+    let Some((tid, created)) = conv_tid(h, rt, cid, ev, &acc).await? else {
+        notice(rt, cid, ev.lease_seq, key, addr, UNAVAIL).await?;
+        return commit(rt, cid, &acc).await;
+    };
+    let framed = frame_channel_inbound("slack", &ev.user_id, acc.linked, &acc.text);
+    if inb.refs.is_empty() {
+        let txt = ext::append_failure_notices(framed, &inb.pre_rejected, CAP);
+        go(h, rt, &tid, (cid, key, created), (ev, &acc), (txt, vec![])).await?;
+        return commit(rt, cid, &acc).await;
+    }
+    let (m, id) = (rt.manager.clone(), cid.to_owned());
+    let cred = blocking(move || Ok::<_, SlackManagerError>(m.socket_credentials(&id).ok()));
+    let tok = cred.await.ok().flatten().map(|c| c.bot_token);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (h2, r2, ev2, acc2) = (h.clone(), rt.clone(), ev.clone(), acc.clone());
+    let (cid2, mk) = (cid.to_owned(), key.to_owned());
+    if !rt.spawn_owned(async move {
+        if rx.await.is_err() { return; }
+        let (dir, scope) = (staging_dir_for_host(&h2), format!("slack:{cid2}:{mk}"));
+        let sink = HostAttachmentStageSink::new(h2.clone(), tid.clone(), scope);
+        let ba = ext::download_slack_attachments_with_text(inb, tok.as_deref(), &dir, &sink, framed, CAP).await;
+        if let Err(e) = go(&h2, &r2, &tid, (&cid2, &mk, created), (&ev2, &acc2), ba).await {
+            tracing::warn!(connection_id = %cid2, thread_id = %tid, error = %red(&r2, &cid2, e), "Slack inbound with attachments failed after ACK");
+        }
+    }) { return Err("Slack runtime is closing".into()); }
+    commit(rt, cid, &acc).await?;
+    let _ = tx.send(());
+    Ok(())
 }
 
-/// The conversation's bot thread, created on its first message as a child of the bound bot's
-/// session (a `kind: bot` thread, which the Threads list does not show), with true when this
-/// message created it. [None] = no usable bot.
-async fn conversation_thread(
-    host: &Host,
-    rt: &Arc<SlackRuntime>,
-    connection_id: &str,
-    event: &SlackInboundEvent,
-    accepted: &AcceptedSlackInput,
-) -> Result<Option<(ThreadId, bool)>, String> {
-    let (mut key, address) = conversation_of(event);
-    // An unlinked sender must never resume a conversation that held a linked person's context.
-    if !accepted.linked {
-        key.push_str(":unlinked:");
-        key.push_str(&event.user_id);
-    }
-    let store = rt.conversations.clone();
-    let lookup = (connection_id.to_owned(), key.clone());
-    let existing = tokio::task::spawn_blocking(move || store.by_key(&lookup.0, &lookup.1))
+async fn commit(rt: &Rt, cid: &str, acc: &Acc) -> Res {
+    let (m, keys) = (rt.manager.clone(), acc.dedup_keys.clone());
+    blocking(move || m.commit_admitted(&keys, now_ms()))
         .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
-    let bot_id = accepted
+        .map_err(|e| red(rt, cid, e))
+}
+
+async fn conv_tid(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: &Acc) -> OptTid {
+    let (key, addr) = oauth::slack_conversation_key_and_address(ev, acc.linked);
+    let (st, c, k) = (rt.conversations.clone(), cid.to_owned(), key.clone());
+    let existing = sb(move || st.by_key(&c, &k)).await?;
+    let bid = acc
         .bound_bot_id
         .clone()
         .unwrap_or_else(|| BotId::new(MAIN_BOT));
-    let Some(bot) = host.bot(&bot_id).filter(|b| b.archived_at.is_none()) else {
+    let Some(bot) = h.bot(&bid).filter(|b| b.archived_at.is_none()) else {
         return Ok(None);
     };
-    if let Some(conversation) = existing {
-        let thread_id = ThreadId::new(conversation.thread_id);
-        let reading = rt.reading_store(host.inner.store.clone());
-        let tid = thread_id.clone();
-        let card = tokio::task::spawn_blocking(move || reading.store().card(&tid))
-            .await
-            .map_err(|err| err.to_string())?;
-        if let Some(thread_bot_id) = card.and_then(|c| c.bot_id)
-            && host
-                .bot(&thread_bot_id)
-                .is_none_or(|b| b.archived_at.is_some())
-        {
-            return Ok(None);
-        }
-        return Ok(Some((thread_id, false)));
+    if let Some(conv) = existing {
+        let tid = ThreadId::new(conv.thread_id);
+        let (rd, chk) = (rt.reading_store(h.inner.store.clone()), tid.clone());
+        let f = bg(move || rd.store().card(&chk));
+        let card = f.await.map_err(|e| e.to_string())?;
+        let gone = |id| h.bot(&id).is_none_or(|b| b.archived_at.is_some());
+        return Ok((!card.and_then(|c| c.bot_id).is_some_and(gone)).then_some((tid, false)));
     }
-    let hash = short_hash(&[connection_id, &key]);
-    let thread_id = ThreadId::new(if accepted.linked {
-        format!("{SLACK_CONVERSATION_THREAD_PREFIX}{hash}")
-    } else {
-        format!("{SLACK_CONVERSATION_THREAD_PREFIX}unlinked_{hash}")
-    });
-    let first = event
-        .text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("message");
-    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
-    let created = create_thread(
-        host,
-        Some(thread_id.clone()),
-        NewThread {
-            kind: ThreadKind::Bot,
-            bot_work_kind: None,
-            title: goat2_contracts::text::clamp_chars(&format!("Slack: {}", first.trim()), 80),
-            bot_id: Some(bot.bot_id.clone()),
-            // The conversation answers in Slack: its routine ends never wake the bot's session.
-            parent: Some(ParentRef::escalation_only(
-                bot.session_thread_id.clone(),
-                ItemId::new(format!("slack-{hash}")),
-            )),
-            launched_by: None,
-            side_chat_of: None,
-            engine: engine_config(
-                &bot.default_model_selection,
-                accepted.effective_runtime_mode.clone(),
-                host.options().default_cwd.clone(),
-            ),
-            project_id: None,
-        },
+    let (tid, item_id, title) = oauth::build_slack_thread_spec(cid, &key, acc.linked, &ev.text);
+    let (kind, bot_id) = (ThreadKind::Bot, Some(bot.bot_id.clone()));
+    let parent = Some(ParentRef::escalation_only(
+        bot.session_thread_id.clone(),
+        item_id,
+    ));
+    let engine = engine_config(
+        &bot.default_model_selection,
+        acc.effective_runtime_mode.clone(),
+        h.options().default_cwd.clone(),
     );
-    drop(capability_fence);
+    let fence = h.inner.secrets.memory().send_fence_read().await;
+    let nt = NewThread {
+        kind,
+        bot_work_kind: None,
+        title,
+        bot_id,
+        parent,
+        launched_by: None,
+        side_chat_of: None,
+        project_id: None,
+        engine,
+    };
+    let created = create_thread(h, Some(tid.clone()), nt);
+    drop(fence);
     match created {
         Ok(_) | Err(StoreError::ThreadExists(_)) => {}
-        Err(err) => return Err(err.to_string()),
+        Err(e) => return Err(e.to_string()),
     }
-    let store = rt.conversations.clone();
-    let record = SlackConversation {
-        connection_id: connection_id.to_owned(),
-        conversation_key: key.clone(),
-        thread_id: thread_id.as_str().to_owned(),
-        reply_address: address,
-        notified_seq: 0,
-        created_at_ms: now_ms(),
-    };
-    let stored = tokio::task::spawn_blocking(move || store.insert_or_get(&record))
-        .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| err.to_string())?;
-    // Replies in a channel thread reach the host without a mention once the key is tracked.
-    let _ = rt
-        .slot
-        .request(
-            "slack/track",
-            json!({ "connectionId": connection_id, "conversationKeys": [key] }),
-            REQUEST_TIMEOUT,
-        )
-        .await;
-    let created = stored.thread_id == thread_id.as_str();
-    Ok(Some((ThreadId::new(stored.thread_id), created)))
+    let st = rt.conversations.clone();
+    let rec = oauth::new_slack_conv(cid, &key, &tid, addr, now_ms());
+    let stored = sb(move || st.insert_or_get(&rec)).await?;
+    let b = json!({ "connectionId": cid, "conversationKeys": [key] });
+    let _ = rt.slot.request("slack/track", b, REQUEST_TIMEOUT).await;
+    let exact = stored.thread_id == tid.as_str();
+    Ok(Some((ThreadId::new(stored.thread_id), exact)))
 }
 
-// ---------------------------------------------------------------------------------------------
-// Outbound
-
-pub(super) async fn outbound_loop(host: Host, rt: Arc<SlackRuntime>) {
-    let mut cards = host.inner.cards_tx.subscribe();
+pub(super) async fn outbound_loop(h: Host, r: Rt) {
+    let mut cards = h.inner.cards_tx.subscribe();
     loop {
         match cards.recv().await {
-            Ok(CardUpdate::Changed(card)) if card.kind == ThreadKind::Bot => {
-                scan_thread(&host, &rt, card.id.as_str()).await;
+            Ok(CardUpdate::Changed(c)) if c.kind == ThreadKind::Bot => {
+                scan_thread(&h, &r, c.id.as_str()).await
             }
             Ok(_) => {}
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                scan_all(&host, &rt).await;
-            }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            Err(RecvError::Lagged(_)) => scan_all(&h, &r).await,
+            Err(RecvError::Closed) => return,
         }
     }
 }
 
-pub(super) async fn scan_all(host: &Host, rt: &Arc<SlackRuntime>) {
-    for connection_id in rt.running() {
-        let store = rt.conversations.clone();
-        let threads = tokio::task::spawn_blocking(move || store.list(&connection_id))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        for conversation in threads {
-            scan_thread(host, rt, &conversation.thread_id).await;
+pub(super) async fn scan_all(host: &Host, rt: &Rt) {
+    for cid in rt.running() {
+        let st = rt.conversations.clone();
+        let list = bg(move || st.list(&cid)).await.ok().and_then(Result::ok);
+        for c in list.unwrap_or_default() {
+            scan_thread(host, rt, &c.thread_id).await;
         }
     }
 }
 
-/// Turns new `user.notified` lines of a conversation thread into outbox rows (none that a Slack
-/// stream of the same run already showed; none at all while a stream is being written, so the
-/// watcher scans again when it ends), follows the thread's runs (live status), and keeps a card
-/// in Slack for each open request.
-pub(crate) async fn scan_thread(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str) {
-    let _one_at_a_time = rt.outbound.lock().await;
-    let store = rt.conversations.clone();
-    let id = thread_id.to_owned();
-    let Ok(Ok(Some(conversation))) =
-        tokio::task::spawn_blocking(move || store.by_thread(&id)).await
-    else {
+pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
+    let _one = rt.outbound.lock().await;
+    let (st, id) = (rt.conversations.clone(), thread_id.to_owned());
+    let Ok(Ok(Some(conv))) = bg(move || st.by_thread(&id)).await else {
         return;
     };
-    let Some(lease_seq) = rt.running_lease(&conversation.connection_id) else {
+    let Some(seq) = rt.running_lease(&conv.connection_id) else {
         return;
     };
-    let tid = ThreadId::new(conversation.thread_id.clone());
-    let after = conversation.notified_seq;
-    let reading = rt.reading_store(host.inner.store.clone());
-    let read_tid = tid.clone();
-    let read = tokio::task::spawn_blocking(move || {
-        let store = reading.store();
-        (store.read_after(&read_tid, after), store.fold(&read_tid))
-    });
-    let Ok((Ok(lines), fold)) = read.await else {
+    let tid = ThreadId::new(conv.thread_id.clone());
+    let rd = rt.reading_store(h.inner.store.clone());
+    let (after, rtid) = (conv.notified_seq, tid.clone());
+    let fut = bg(move || (rd.store().read_after(&rtid, after), rd.store().fold(&rtid)));
+    let Ok((Ok(lines), fold)) = fut.await else {
         return;
     };
     let open = fold.map(|f| f.open_requests).unwrap_or_default();
-    let mut replies: Vec<(u64, super::agent::ReplyLine)> = Vec::new();
-    let mut run_started: Option<bool> = None;
-    let mut resolved = Vec::new();
-    // Waiting question/approval items, filed just before their request (actor RequestOpened).
-    let mut filed: HashMap<goat2_contracts::ItemId, goat2_contracts::TurnItem> = HashMap::new();
-    for line in &lines {
-        match &line.event {
-            LogEvent::UserNotified(n) if !n.text.trim().is_empty() => replies.push((
-                line.seq,
-                super::agent::ReplyLine {
-                    text: n.text.clone(),
-                    is_result: n.kind == goat2_contracts::NotifyKind::Result,
-                    run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
-                },
-            )),
-            LogEvent::RunStarted(_) => run_started = Some(true),
-            LogEvent::RunFinished(_) => run_started = Some(false),
-            LogEvent::RequestResolved(r) => resolved.push(r.request_id.clone()),
-            LogEvent::ItemCompleted(done)
-                if matches!(
-                    done.item.body,
-                    goat2_contracts::TurnItemBody::UserInputRequest { .. }
-                        | goat2_contracts::TurnItemBody::ApprovalRequest { .. }
-                ) =>
-            {
-                filed.insert(done.item.id.clone(), done.item.clone());
-            }
-            _ => {}
-        }
-    }
-    let card = host.inner.store.card(&tid);
-    let bot_name = card
-        .as_ref()
-        .and_then(|c| c.bot_id.clone())
-        .filter(|id| id.as_str() != MAIN_BOT)
-        .and_then(|id| host.bot(&id))
-        .map(|bot| bot.name);
-    rt.agent.set_bot_name(&conversation.thread_id, bot_name);
+    let card = h.inner.store.card(&tid);
+    let scan = ext::collect_slack_scan_items(&lines);
+    let bid = card.as_ref().and_then(|c| c.bot_id.clone());
+    let bid = bid.filter(|id| id.as_str() != MAIN_BOT);
+    let bname = bid.and_then(|id| h.bot(&id)).map(|b| b.name);
+    rt.agent.set_bot_name(&conv.thread_id, bname);
     if let Some(last) = lines.last().map(|l| l.seq) {
-        if !replies.is_empty() && rt.agent.stream_open(&conversation.thread_id) {
-            super::agent::reconcile_cards(host, rt, &conversation, lease_seq, &open, &filed);
+        if !scan.replies.is_empty() && rt.agent.stream_open(&conv.thread_id) {
+            ag::reconcile_cards(h, rt, &conv, seq, &open, &scan.filed);
             return;
         }
-        let manager = rt.manager.clone();
-        let holder = rt.holder.clone();
-        let conversations = rt.conversations.clone();
-        let scanned = conversation.clone();
-        let queued = blocking(move || {
-            let cursor = |_| SlackManagerError::SecretStore("slack conversation cursor");
-            let streamed = conversations.streamed(&scanned.thread_id).map_err(cursor)?;
-            let owned: Vec<super::agent::ReplyLine> =
-                replies.iter().map(|(_, l)| l.clone()).collect();
-            let shown = super::agent::plan(&streamed, &owned);
-            let mut consumed = Vec::new();
-            for ((seq, line), shown) in replies.iter().zip(shown) {
-                let text = match shown {
-                    Some((record, super::agent::Covered::All)) => {
-                        consumed.push(record);
-                        continue;
-                    }
-                    Some((record, super::agent::Covered::Rest(rest))) => {
-                        consumed.push(record);
-                        rest
-                    }
-                    None => line.text.clone(),
-                };
-                manager.enqueue_reply(
-                    &scanned.connection_id,
-                    &holder,
-                    lease_seq,
-                    format!("notify:{}:{seq}", scanned.thread_id),
-                    scanned.reply_address.clone(),
-                    text,
-                    now_ms(),
-                )?;
-            }
-            // The cursor and the streams its lines used up move together.
-            conversations
-                .advance_notified_seq_consuming(&scanned.thread_id, last, &consumed)
-                .map_err(cursor)?;
-            Ok(())
-        })
-        .await;
-        if let Err(err) = queued {
+        let (m, hd) = (rt.manager.clone(), rt.holder.clone());
+        let (cs, sc, rep) = (rt.conversations.clone(), conv.clone(), scan.replies);
+        let f = blocking(move || oauth::enqueue(&m, &cs, &hd, &sc, seq, &rep, last, now_ms()));
+        if let Err(err) = f.await {
             tracing::debug!(thread = %thread_id, %err, "Slack replies not queued yet");
             rt.flush.notify_one();
             return;
         }
-        if let Some(started) = run_started {
-            // A run that finished with another already running (or started) keeps the bot busy.
-            let busy = started || card.as_ref().is_some_and(|c| c.active_run_id.is_some());
-            super::agent::run_changed(host, rt, &conversation.thread_id, busy);
+        if let Some(started) = scan.run_started {
+            let active = started || card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+            ag::run_changed(h, rt, &conv.thread_id, active);
         }
-        for request_id in &resolved {
-            super::agent::request_resolved(
-                rt,
-                &conversation.connection_id,
-                lease_seq,
-                request_id.as_str(),
-            );
+        for req_id in &scan.resolved {
+            ag::request_resolved(rt, &conv.connection_id, seq, req_id.as_str());
         }
     }
-    super::agent::reconcile_cards(host, rt, &conversation, lease_seq, &open, &filed);
+    ag::reconcile_cards(h, rt, &conv, seq, &open, &scan.filed);
     rt.flush.notify_one();
+}
+
+#[cfg(test)]
+mod attachment_extract_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_routed_attachments_raw_files_and_rejected_notices() {
+        let routed = json!({
+            "attachments": [{
+                "id": "F1", "filename": "shot.png", "mimeType": "image/png",
+                "sizeBytes": 42, "downloadUrl": "https://files.slack.com/files-pri/T1-F1/shot.png"
+            }],
+            "rejectedAttachments": [{
+                "id": "F2", "filename": "bad.exe", "reason": "blocked_type", "detail": "Blocked attachment type"
+            }]
+        });
+        let extracted = ext::extract_slack_attachments(&routed);
+        assert_eq!(extracted.refs.len(), 1);
+        assert_eq!(extracted.refs[0].channel_kind, "slack");
+        assert_eq!(extracted.refs[0].external_id, "F1");
+        assert_eq!(extracted.refs[0].declared_size_bytes, Some(42));
+        assert_eq!(extracted.pre_rejected.len(), 1);
+        assert_eq!(extracted.pre_rejected[0].filename, "bad.exe");
+
+        let raw_files = json!({
+            "files": [{
+                "id": "F9", "name": "doc.pdf", "mimetype": "application/pdf", "size": 100,
+                "url_private_download": "https://files.slack.com/files-pri/T1-F9/download/doc.pdf"
+            }]
+        });
+        let from_raw = ext::extract_slack_attachments(&raw_files);
+        assert_eq!(from_raw.refs.len(), 1);
+        assert_eq!(from_raw.refs[0].external_id, "F9");
+        assert_eq!(from_raw.refs[0].filename.as_deref(), Some("doc.pdf"));
+    }
 }

@@ -1,0 +1,578 @@
+import type { D1Database, D1PreparedStatement, D1Result } from "../types.ts";
+
+interface ChannelBindingRecord {
+  platform: string;
+  external_scope_id: string;
+  account_id: string;
+  host_node_id: string;
+  connection_id: string;
+  status: string;
+  version: number;
+  bound_at: number;
+  updated_at: number;
+}
+
+interface SpentNonceRecord {
+  nonce: string;
+  purpose: string;
+  expires_at: number;
+  spent_at: number;
+}
+
+interface PendingOAuthRecord {
+  handoff_code: string;
+  kind: string;
+  platform: string;
+  account_id: string;
+  host_node_id: string;
+  connection_id: string;
+  host_state_hash: string;
+  external_scope_id: string;
+  payload_json: string;
+  expires_at: number;
+  created_at: number;
+}
+
+interface PendingDeepLinkRecord {
+  nonce: string;
+  platform: string;
+  account_id: string;
+  host_node_id: string;
+  connection_id: string;
+  bot_id: string;
+  expires_at: number;
+  created_at: number;
+}
+
+interface RevocationRecord {
+  revocation_id: string;
+  event_id: number;
+  epoch: string;
+  jti: string;
+  sub: string;
+  node_id: string;
+  revoked_at: number;
+  expires_at: number;
+  reason: string;
+}
+
+interface SyncMetaRecord {
+  id: number;
+  epoch: string;
+  last_event_id: number;
+  last_synced_at: number | null;
+  updated_at: number;
+}
+
+interface ActiveSessionRecord {
+  node_id: string;
+  account_id: string;
+  jti: string;
+  connected_at: number;
+  expires_at: number;
+}
+
+interface PendingTerminationRecord {
+  node_id: string;
+  revocation_id: string;
+  attempts: number;
+  created_at: number;
+}
+
+interface DiscordChannelGuildRecord {
+  channel_id: string;
+  guild_id: string;
+  channel_type: number;
+  verified_at: number;
+}
+
+interface WebhookDedupRecord {
+  dedup_key: string;
+  platform: string;
+  expires_at: number;
+}
+
+export class MemoryD1Database implements D1Database {
+  readonly channelBindings = new Map<string, ChannelBindingRecord>();
+  readonly spentNonces = new Map<string, SpentNonceRecord>();
+  readonly pendingOAuth = new Map<string, PendingOAuthRecord>();
+  readonly pendingDeepLinks = new Map<string, PendingDeepLinkRecord>();
+  readonly revocations = new Map<string, RevocationRecord>();
+  syncMeta: SyncMetaRecord | null = null;
+  readonly activeSessions = new Map<string, ActiveSessionRecord>();
+  readonly pendingTerminations = new Map<string, PendingTerminationRecord>();
+  readonly discordChannelGuilds = new Map<string, DiscordChannelGuildRecord>();
+  readonly webhookDedup = new Map<string, WebhookDedupRecord>();
+
+  failNextQuery = false;
+  onAfterSessionUpsert: (() => Promise<void>) | undefined = undefined;
+
+  prepare(query: string): D1PreparedStatement {
+    return new MemoryD1Statement(this, query, []);
+  }
+
+  async batch<T = Record<string, unknown>>(
+    statements: readonly D1PreparedStatement[],
+  ): Promise<readonly D1Result<T>[]> {
+    const out: D1Result<T>[] = [];
+    for (const stmt of statements) {
+      out.push(await stmt.all<T>());
+    }
+    return out;
+  }
+
+  async execute(
+    rawSql: string,
+    params: readonly unknown[],
+  ): Promise<{ rows: Record<string, unknown>[]; changes: number }> {
+    if (this.failNextQuery) {
+      this.failNextQuery = false;
+      throw new Error("Simulated D1 failure");
+    }
+    const sql = rawSql.replace(/\s+/g, " ").trim();
+
+    if (sql.startsWith("SELECT last_synced_at FROM revocation_sync_meta")) {
+      return {
+        rows: this.syncMeta !== null ? [{ last_synced_at: this.syncMeta.last_synced_at }] : [],
+        changes: 0,
+      };
+    }
+    if (sql.startsWith("SELECT epoch, last_event_id, last_synced_at FROM revocation_sync_meta")) {
+      return {
+        rows: this.syncMeta !== null ? [{ ...this.syncMeta }] : [],
+        changes: 0,
+      };
+    }
+    if (sql.startsWith("INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) VALUES (1, ?, ?, NULL, ?)")) {
+      const epoch = String(params[0] ?? "");
+      const eventId = Number(params[1] ?? 0);
+      const updatedAt = Number(params[2] ?? 0);
+      if (this.syncMeta === null) {
+        this.syncMeta = { id: 1, epoch, last_event_id: eventId, last_synced_at: null, updated_at: updatedAt };
+      } else {
+        const epochChanged = epoch.length > 0 && this.syncMeta.epoch.length > 0 && epoch !== this.syncMeta.epoch;
+        this.syncMeta = {
+          id: 1,
+          epoch: epoch.length > 0 ? epoch : this.syncMeta.epoch,
+          last_event_id: epochChanged ? eventId : Math.max(this.syncMeta.last_event_id, eventId),
+          last_synced_at: this.syncMeta.last_synced_at,
+          updated_at: updatedAt,
+        };
+      }
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) VALUES (1, ?, ?, ?, ?)")) {
+      const epoch = String(params[0] ?? "");
+      const lastEventId = Number(params[1] ?? 0);
+      const lastSyncedAt = params[2] === null ? null : Number(params[2]);
+      const updatedAt = Number(params[3] ?? 0);
+      this.syncMeta = { id: 1, epoch, last_event_id: lastEventId, last_synced_at: lastSyncedAt, updated_at: updatedAt };
+      return { rows: [], changes: 1 };
+    }
+
+    if (sql.startsWith("SELECT jti, sub, node_id, revoked_at, expires_at FROM revocations")) {
+      const nowSec = Number(params[0]);
+      const jti = String(params[1] ?? "");
+      const sub = String(params[2] ?? "");
+      const nodeId = String(params[3] ?? "");
+      const rows: Record<string, unknown>[] = [];
+      for (const rec of this.revocations.values()) {
+        if (rec.expires_at <= nowSec) continue;
+        const match =
+          (rec.jti.length > 0 && rec.jti === jti) ||
+          (rec.sub.length > 0 && rec.sub === sub) ||
+          (rec.node_id.length > 0 && rec.node_id === nodeId);
+        if (match) {
+          rows.push({
+            jti: rec.jti,
+            sub: rec.sub,
+            node_id: rec.node_id,
+            revoked_at: rec.revoked_at,
+            expires_at: rec.expires_at,
+          });
+        }
+      }
+      return { rows, changes: 0 };
+    }
+    if (sql.startsWith("INSERT INTO revocations ")) {
+      const revocationId = String(params[0]);
+      const existing = this.revocations.get(revocationId);
+      const next: RevocationRecord = {
+        revocation_id: revocationId,
+        event_id: Number(params[1]),
+        epoch: String(params[2]),
+        jti: String(params[3]),
+        sub: String(params[4]),
+        node_id: String(params[5]),
+        revoked_at: existing !== undefined ? Math.max(existing.revoked_at, Number(params[6])) : Number(params[6]),
+        expires_at: existing !== undefined ? Math.max(existing.expires_at, Number(params[7])) : Number(params[7]),
+        reason: String(params[8]),
+      };
+      this.revocations.set(revocationId, next);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("DELETE FROM revocations WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.revocations, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO active_host_sessions ")) {
+      const rec: ActiveSessionRecord = {
+        node_id: String(params[0]),
+        account_id: String(params[1]),
+        jti: String(params[2]),
+        connected_at: Number(params[3]),
+        expires_at: Number(params[4]),
+      };
+      this.activeSessions.set(rec.node_id, rec);
+      if (this.onAfterSessionUpsert !== undefined) {
+        const hook = this.onAfterSessionUpsert;
+        this.onAfterSessionUpsert = undefined;
+        await hook();
+      }
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT DISTINCT node_id FROM active_host_sessions")) {
+      const nodeId = String(params[0] ?? "");
+      const sub = String(params[2] ?? "");
+      const jti = String(params[4] ?? "");
+      const seen = new Set<string>();
+      for (const sess of this.activeSessions.values()) {
+        if (
+          (nodeId.length > 0 && sess.node_id === nodeId) ||
+          (sub.length > 0 && sess.account_id === sub) ||
+          (jti.length > 0 && sess.jti === jti)
+        ) {
+          seen.add(sess.node_id);
+        }
+      }
+      return { rows: [...seen].map((id) => ({ node_id: id })), changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM active_host_sessions WHERE node_id = ? AND jti = ?")) {
+      const nodeId = String(params[0]);
+      const jti = String(params[1]);
+      const existing = this.activeSessions.get(nodeId);
+      if (existing !== undefined && existing.jti === jti) {
+        this.activeSessions.delete(nodeId);
+        return { rows: [], changes: 1 };
+      }
+      return { rows: [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM active_host_sessions WHERE node_id = ?")) {
+      return { rows: [], changes: this.activeSessions.delete(String(params[0])) ? 1 : 0 };
+    }
+    if (sql.startsWith("DELETE FROM active_host_sessions WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.activeSessions, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO pending_terminations ")) {
+      const nodeId = String(params[0]);
+      const revocationId = String(params[1]);
+      const key = `${nodeId}\u0000${revocationId}`;
+      if (this.pendingTerminations.has(key)) return { rows: [], changes: 0 };
+      this.pendingTerminations.set(key, {
+        node_id: nodeId,
+        revocation_id: revocationId,
+        attempts: 0,
+        created_at: Number(params[2]),
+      });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("DELETE FROM pending_terminations WHERE node_id = ? AND revocation_id = ?")) {
+      const key = `${String(params[0])}\u0000${String(params[1])}`;
+      return { rows: [], changes: this.pendingTerminations.delete(key) ? 1 : 0 };
+    }
+    if (sql.startsWith("UPDATE pending_terminations SET attempts = attempts + 1")) {
+      const key = `${String(params[0])}\u0000${String(params[1])}`;
+      const rec = this.pendingTerminations.get(key);
+      if (rec !== undefined) {
+        rec.attempts += 1;
+        return { rows: [], changes: 1 };
+      }
+      return { rows: [], changes: 0 };
+    }
+    if (sql.startsWith("SELECT pt.node_id, pt.revocation_id, r.event_id")) {
+      const rows: Record<string, unknown>[] = [];
+      for (const pt of this.pendingTerminations.values()) {
+        const rev = this.revocations.get(pt.revocation_id);
+        if (rev === undefined) continue;
+        rows.push({
+          node_id: pt.node_id,
+          revocation_id: pt.revocation_id,
+          event_id: rev.event_id,
+          epoch: rev.epoch,
+          jti: rev.jti,
+          sub: rev.sub,
+          target_node_id: rev.node_id,
+          revoked_at: rev.revoked_at,
+          expires_at: rev.expires_at,
+          reason: rev.reason,
+        });
+      }
+      return { rows, changes: 0 };
+    }
+    if (sql.startsWith("SELECT r.jti, r.sub, r.node_id, r.revoked_at, r.expires_at FROM pending_terminations")) {
+      const nodeId = String(params[0]);
+      const nowSec = Number(params[1]);
+      const rows: Record<string, unknown>[] = [];
+      for (const pt of this.pendingTerminations.values()) {
+        if (pt.node_id !== nodeId) continue;
+        const rev = this.revocations.get(pt.revocation_id);
+        if (rev === undefined || rev.expires_at <= nowSec) continue;
+        rows.push({ jti: rev.jti, sub: rev.sub, node_id: rev.node_id, revoked_at: rev.revoked_at, expires_at: rev.expires_at });
+      }
+      return { rows, changes: 0 };
+    }
+    if (sql.startsWith("SELECT pt.revocation_id, r.jti, r.sub, r.node_id, r.revoked_at, r.reason FROM pending_terminations")) {
+      const nodeId = String(params[0]);
+      const nowSec = Number(params[1]);
+      const rows: Record<string, unknown>[] = [];
+      for (const pt of this.pendingTerminations.values()) {
+        if (pt.node_id !== nodeId) continue;
+        const rev = this.revocations.get(pt.revocation_id);
+        if (rev === undefined || rev.expires_at <= nowSec) continue;
+        rows.push({ revocation_id: pt.revocation_id, jti: rev.jti, sub: rev.sub, node_id: rev.node_id, revoked_at: rev.revoked_at, reason: rev.reason });
+      }
+      return { rows, changes: 0 };
+    }
+
+    if (sql.startsWith("INSERT INTO spent_nonces ")) {
+      const nonce = String(params[0]);
+      if (this.spentNonces.has(nonce)) return { rows: [], changes: 0 };
+      this.spentNonces.set(nonce, {
+        nonce,
+        purpose: String(params[1]),
+        expires_at: Number(params[2]),
+        spent_at: Number(params[3]),
+      });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT nonce FROM spent_nonces WHERE nonce = ?")) {
+      const rec = this.spentNonces.get(String(params[0]));
+      return { rows: rec !== undefined ? [{ nonce: rec.nonce }] : [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM spent_nonces WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.spentNonces, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO channel_bindings ")) {
+      const platform = String(params[0]);
+      const scopeId = String(params[1]);
+      const key = `${platform}\u0000${scopeId}`;
+      if (this.channelBindings.has(key)) return { rows: [], changes: 0 };
+      this.channelBindings.set(key, {
+        platform,
+        external_scope_id: scopeId,
+        account_id: String(params[2]),
+        host_node_id: String(params[3]),
+        connection_id: String(params[4]),
+        status: "active",
+        version: 1,
+        bound_at: Number(params[5]),
+        updated_at: Number(params[6]),
+      });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("UPDATE channel_bindings SET account_id = ?, host_node_id = ?")) {
+      const key = `${String(params[4])}\u0000${String(params[5])}`;
+      const rec = this.channelBindings.get(key);
+      if (rec === undefined || (rec.account_id !== String(params[6]) && rec.status === "active")) {
+        return { rows: [], changes: 0 };
+      }
+      rec.account_id = String(params[0]);
+      rec.host_node_id = String(params[1]);
+      rec.connection_id = String(params[2]);
+      rec.status = "active";
+      rec.version += 1;
+      rec.updated_at = Number(params[3]);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? WHERE platform = ? AND external_scope_id = ? AND account_id = ?")) {
+      const key = `${String(params[1])}\u0000${String(params[2])}`;
+      const rec = this.channelBindings.get(key);
+      if (rec === undefined || rec.status !== "active" || rec.account_id !== String(params[3]) || rec.host_node_id !== String(params[4])) {
+        return { rows: [], changes: 0 };
+      }
+      rec.status = "revoked";
+      rec.version += 1;
+      rec.updated_at = Number(params[0]);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? WHERE platform = 'slack'")) {
+      const rec = this.channelBindings.get(`slack\u0000${String(params[1])}`);
+      if (rec === undefined || rec.status !== "active") return { rows: [], changes: 0 };
+      rec.status = "revoked";
+      rec.version += 1;
+      rec.updated_at = Number(params[0]);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT version FROM channel_bindings WHERE platform = ? AND external_scope_id = ?")) {
+      const rec = this.channelBindings.get(`${String(params[0])}\u0000${String(params[1])}`);
+      return { rows: rec !== undefined ? [{ version: rec.version }] : [], changes: 0 };
+    }
+    if (sql.startsWith("SELECT platform, external_scope_id, account_id")) {
+      const rec = this.channelBindings.get(`${String(params[0])}\u0000${String(params[1])}`);
+      return { rows: rec !== undefined && rec.status === "active" ? [{ ...rec }] : [], changes: 0 };
+    }
+    if (sql.startsWith("SELECT external_scope_id FROM channel_bindings")) {
+      const rec = this.channelBindings.get(`${String(params[0])}\u0000${String(params[1])}`);
+      const ok =
+        rec !== undefined &&
+        rec.status === "active" &&
+        rec.account_id === String(params[2]) &&
+        rec.host_node_id === String(params[3]);
+      return { rows: ok ? [{ external_scope_id: rec.external_scope_id }] : [], changes: 0 };
+    }
+
+    if (sql.startsWith("INSERT INTO pending_oauth ")) {
+      const isPkce = sql.includes("'pkce'");
+      const platform = sql.includes("'slack'") ? "slack" : "discord";
+      const rec: PendingOAuthRecord = isPkce
+        ? {
+            handoff_code: String(params[0]),
+            kind: "pkce",
+            platform,
+            account_id: String(params[1]),
+            host_node_id: String(params[2]),
+            connection_id: String(params[3]),
+            host_state_hash: String(params[4]),
+            external_scope_id: "",
+            payload_json: String(params[5]),
+            expires_at: Number(params[6]),
+            created_at: Number(params[7]),
+          }
+        : {
+            handoff_code: String(params[0]),
+            kind: "handoff",
+            platform,
+            account_id: String(params[1]),
+            host_node_id: String(params[2]),
+            connection_id: String(params[3]),
+            host_state_hash: String(params[4]),
+            external_scope_id: String(params[5]),
+            payload_json: String(params[6]),
+            expires_at: Number(params[7]),
+            created_at: Number(params[8]),
+          };
+      this.pendingOAuth.set(rec.handoff_code, rec);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT payload_json FROM pending_oauth WHERE handoff_code = ? AND kind = 'pkce'")) {
+      const rec = this.pendingOAuth.get(String(params[0]));
+      return { rows: rec !== undefined && rec.kind === "pkce" && rec.expires_at > Number(params[1]) ? [{ payload_json: rec.payload_json }] : [], changes: 0 };
+    }
+    if (sql.startsWith("SELECT handoff_code, account_id, host_node_id, host_state_hash, payload_json, expires_at FROM pending_oauth")) {
+      const rec = this.pendingOAuth.get(String(params[0]));
+      return { rows: rec !== undefined && rec.kind === "handoff" ? [{ ...rec }] : [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff'")) {
+      const rec = this.pendingOAuth.get(String(params[0]));
+      if (rec !== undefined && rec.kind === "handoff" && rec.account_id === String(params[1]) && rec.host_node_id === String(params[2])) {
+        this.pendingOAuth.delete(rec.handoff_code);
+        return { rows: [], changes: 1 };
+      }
+      return { rows: [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM pending_oauth WHERE handoff_code = ?")) {
+      return { rows: [], changes: this.pendingOAuth.delete(String(params[0])) ? 1 : 0 };
+    }
+    if (sql.startsWith("DELETE FROM pending_oauth WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.pendingOAuth, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO pending_deeplinks ")) {
+      const rec: PendingDeepLinkRecord = {
+        nonce: String(params[0]),
+        platform: "telegram",
+        account_id: String(params[1]),
+        host_node_id: String(params[2]),
+        connection_id: String(params[3]),
+        bot_id: String(params[4]),
+        expires_at: Number(params[5]),
+        created_at: Number(params[6]),
+      };
+      this.pendingDeepLinks.set(rec.nonce, rec);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT nonce, account_id, host_node_id, connection_id, bot_id, expires_at FROM pending_deeplinks")) {
+      const rec = this.pendingDeepLinks.get(String(params[0]));
+      return { rows: rec !== undefined && rec.expires_at > Number(params[1]) ? [{ ...rec }] : [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM pending_deeplinks WHERE nonce = ?")) {
+      return { rows: [], changes: this.pendingDeepLinks.delete(String(params[0])) ? 1 : 0 };
+    }
+    if (sql.startsWith("DELETE FROM pending_deeplinks WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.pendingDeepLinks, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO discord_channel_guilds ")) {
+      this.discordChannelGuilds.set(String(params[0]), {
+        channel_id: String(params[0]),
+        guild_id: String(params[1]),
+        channel_type: Number(params[2]),
+        verified_at: Number(params[3]),
+      });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT guild_id FROM discord_channel_guilds WHERE channel_id = ?")) {
+      const rec = this.discordChannelGuilds.get(String(params[0]));
+      return { rows: rec !== undefined ? [{ guild_id: rec.guild_id }] : [], changes: 0 };
+    }
+
+    if (sql.startsWith("INSERT INTO webhook_dedup ")) {
+      const key = String(params[0]);
+      if (this.webhookDedup.has(key)) return { rows: [], changes: 0 };
+      this.webhookDedup.set(key, { dedup_key: key, platform: String(params[1]), expires_at: Number(params[2]) });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("DELETE FROM webhook_dedup WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.webhookDedup, Number(params[0])) };
+    }
+
+    throw new Error(`MemoryD1Database: unsupported SQL: ${sql}`);
+  }
+
+  private pruneByExpiry(map: Map<string, { expires_at: number }>, nowSec: number): number {
+    let changes = 0;
+    for (const [k, v] of map.entries()) {
+      if (v.expires_at <= nowSec) {
+        map.delete(k);
+        changes += 1;
+      }
+    }
+    return changes;
+  }
+}
+
+class MemoryD1Statement implements D1PreparedStatement {
+  private readonly db: MemoryD1Database;
+  private readonly query: string;
+  private readonly params: readonly unknown[];
+
+  constructor(db: MemoryD1Database, query: string, params: readonly unknown[]) {
+    this.db = db;
+    this.query = query;
+    this.params = params;
+  }
+
+  bind(...values: readonly unknown[]): D1PreparedStatement {
+    return new MemoryD1Statement(this.db, this.query, values);
+  }
+
+  async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+    const res = await this.db.execute(this.query, this.params);
+    const row = res.rows[0];
+    if (row === undefined) return null;
+    if (colName !== undefined) return (row[colName] as T | undefined) ?? null;
+    return row as T;
+  }
+
+  async run(): Promise<D1Result<Record<string, unknown>>> {
+    const res = await this.db.execute(this.query, this.params);
+    return { results: res.rows, success: true, meta: { changes: res.changes } };
+  }
+
+  async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+    const res = await this.db.execute(this.query, this.params);
+    return { results: res.rows as T[], success: true, meta: { changes: res.changes } };
+  }
+}

@@ -12,6 +12,14 @@ pub(super) fn box_slack_channel_command<'a>(
 }
 
 #[inline(never)]
+pub(super) fn box_bot_channel_command<'a>(
+    host: &'a Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(bot_channel_command(host, frame))
+}
+
+#[inline(never)]
 pub(super) fn box_managed_secret_command<'a>(
     host: &'a Host,
     frame: Command,
@@ -451,12 +459,53 @@ pub(crate) fn handle_for_connection<'a>(
         if matches!(frame, Command::SlackChannel { .. }) {
             return box_slack_channel_command(host, frame).await;
         }
+        if matches!(frame, Command::BotChannel { .. }) {
+            return box_bot_channel_command(host, frame).await;
+        }
         if is_managed_secret_command(&frame) {
             return box_managed_secret_command(host, frame).await;
         }
         box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive, restrict_workspace)
             .await
     })
+}
+
+pub(crate) fn bot_channels_disabled_error() -> CommandError {
+    CommandError {
+        code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+        reason: "bot_channels_disabled".to_owned(),
+        message: "Multi-platform bot channels are disabled on this host.".to_owned(),
+        retryable: false,
+        details: None,
+    }
+}
+
+/// Unified `bot_channel` command (Slack, Discord, Telegram): bypasses dedupe/command-log and
+/// enforces the server-side `bot_channels_enabled()` admission gate.
+pub(super) async fn bot_channel_command(host: &Host, frame: Command) -> CommandReply {
+    if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
+        return Err(err);
+    }
+    match frame {
+        Command::BotChannel {
+            client_request_id, ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            if !host.bot_channels_enabled() {
+                return Err(bot_channels_disabled_error());
+            }
+            Err(command_error(
+                Reason::NotAvailable,
+                "multi-platform bot channel runtime is not initialized",
+            ))
+        }
+        _ => Err(command_error(Reason::Internal, "not a bot_channel command")),
+    }
 }
 
 /// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries
@@ -495,6 +544,9 @@ pub fn handle_merge_back_for<'a>(
     // reached the 2 MiB test-thread stack on Linux debug builds).
     if matches!(frame, Command::SlackChannel { .. }) {
         return box_slack_channel_command(host, frame);
+    }
+    if matches!(frame, Command::BotChannel { .. }) {
+        return box_bot_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame);

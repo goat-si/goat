@@ -1,0 +1,5 @@
+{
+  "inboundDirect": true,
+  "note": "BYOB required for outbound file uploads",
+  "outboundDirect": false
+}

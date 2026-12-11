@@ -78,6 +78,7 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "restore_bot",
     "delete_bot",
     "slack_channel",
+    "bot_channel",
     // Settings > Security & System > Secrets on the target (MESH_CAP_UI_REMOTE_SECRETS): its vault's
     // metadata, and create, rotate and revoke there (a typed value goes there once, write-only).
     "list_secrets",
@@ -199,6 +200,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::DeleteBot { machine, .. }
         | ClientFrame::ResetBotMemory { machine, .. }
         | ClientFrame::SlackChannel { machine, .. }
+        | ClientFrame::BotChannel { machine, .. }
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
@@ -269,6 +271,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::DeleteBot { machine, .. }
         | ClientFrame::ResetBotMemory { machine, .. }
         | ClientFrame::SlackChannel { machine, .. }
+        | ClientFrame::BotChannel { machine, .. }
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
@@ -396,6 +399,7 @@ pub fn is_bots_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::DeleteBot { .. }
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
+            | ClientFrame::BotChannel { .. }
     )
 }
 
@@ -505,6 +509,15 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
                 request,
                 goat2_contracts::SlackChannelOp::GetSettings
                     | goat2_contracts::SlackChannelOp::ListChannels { .. }
+            )
+    ) || matches!(
+        frame,
+        ClientFrame::BotChannel { request, .. }
+            if !matches!(
+                request,
+                goat2_contracts::BotChannelOp::ListConnections { .. }
+                    | goat2_contracts::BotChannelOp::GetConnection { .. }
+                    | goat2_contracts::BotChannelOp::ListScopes { .. }
             )
     ) || matches!(
         frame,

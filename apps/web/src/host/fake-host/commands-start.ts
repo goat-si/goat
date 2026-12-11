@@ -30,7 +30,7 @@ export type StartCommandType =
   | "memory_approve_pending_l1" | "memory_reject_pending_l1" | "memory_list_history_runs" | "memory_revert_run"
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
-  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "import_from_dev"
+  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "import_from_dev"
   | "dismiss_dev_import_offer";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
@@ -782,6 +782,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "slack_channel":
         // The demo host never advertises host_status.slackChannel, so the web never sends this.
         return this.unavailable("not_available", "unavailable", "Slack is not available on the demo host.");
+      case "bot_channel":
+        // The demo host never advertises host_status.botChannels, so the web never sends this.
+        return this.unavailable("not_available", "unavailable", "Bot channels are not available on the demo host.");
       case "import_from_dev": {
         if (this.devImportStatus === null || !this.devImportStatus.available) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

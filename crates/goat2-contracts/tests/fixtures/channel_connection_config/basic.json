@@ -1,0 +1,30 @@
+{
+  "allowedScopeIds": [
+    "C123"
+  ],
+  "attachmentCapability": {
+    "inboundDirect": true,
+    "outboundDirect": true
+  },
+  "authMode": "linked",
+  "botBindings": [
+    {
+      "botId": "goat",
+      "scopeId": "C123"
+    }
+  ],
+  "channelScope": "listed",
+  "connectionId": "disc-1",
+  "displayName": "Engineering",
+  "enabled": true,
+  "externalScopeId": "G123",
+  "hasAppToken": false,
+  "hasBotToken": true,
+  "hasPublicKey": false,
+  "hasSigningSecret": false,
+  "hasUserToken": false,
+  "mode": "byob",
+  "platform": "discord",
+  "status": "connected",
+  "unlinkedRuntimeModeCeiling": "approval-required"
+}

@@ -54,6 +54,51 @@ pub struct MediaCallerContext {
     pub is_plan_mode: bool,
 }
 
+/// Query parameters for the loopback channel OAuth callback (`GET /api/channels/oauth/callback`).
+/// `Debug` redacts `state` and `handoff`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChannelOAuthCallbackQuery {
+    pub state: Option<String>,
+    pub handoff: Option<String>,
+    pub platform: Option<String>,
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for ChannelOAuthCallbackQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelOAuthCallbackQuery")
+            .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("handoff", &self.handoff.as_ref().map(|_| "<redacted>"))
+            .field("platform", &self.platform)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+/// Failure codes returned by [`ChannelOAuthCallbackApi::complete_loopback_callback`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelOAuthCallbackError {
+    Disabled,
+    InvalidRequest(String),
+    InvalidState,
+    Upstream(String),
+}
+
+/// Port between `goat2-host-ws`'s `/api/channels/oauth/callback` route and the host's channel
+/// OAuth runtime.
+#[async_trait]
+pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
+    /// Server-enforced default-off gate (`Host::bot_channels_enabled()`).
+    fn bot_channels_enabled(&self) -> bool;
+
+    /// Redeems a loopback channel OAuth callback and returns a safe display label (e.g.
+    /// `"Slack (Acme)"`) for the zero-JS HTML completion page.
+    async fn complete_loopback_callback(
+        &self,
+        query: ChannelOAuthCallbackQuery,
+    ) -> Result<String, ChannelOAuthCallbackError>;
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -692,6 +737,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_slack_channel(&self) -> bool {
         false
     }
+    /// True when this host serves the unified `bot_channel` command (Slack, Discord, Telegram):
+    /// sent as `host_status.botChannels`. Default-off (`false`) in Cycle 2.
+    fn serves_bot_channels(&self) -> bool {
+        false
+    }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
     /// `host_status.remoteThreadContext`.
@@ -840,6 +890,12 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The MCP OAuth broker behind `/api/mcp/oauth/*` (W4-5); None leaves those routes unmounted.
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
+        None
+    }
+    /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).
+    fn channel_oauth_callback_api(
+        &self,
+    ) -> Option<std::sync::Arc<dyn ChannelOAuthCallbackApi>> {
         None
     }
     /// Update opt-in Remote MCP settings (`enabled`, `defaultScope`, `gatewayUrl`) and reconcile

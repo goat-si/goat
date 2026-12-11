@@ -2923,3 +2923,88 @@ async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{
+        AgentSurfaceErrorCode, BotChannelOp, ChannelPlatform, ClientFrame, SecretPlaintext,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Default-off gate in Cycle 2
+    assert!(!host.bot_channels_enabled());
+    assert!(!host.serves_bot_channels());
+
+    let frame = ClientFrame::BotChannel {
+        req_id: "r-bot-1".into(),
+        client_request_id: "cid-bot-secret-1".into(),
+        request: BotChannelOp::ConfigureByob {
+            platform: ChannelPlatform::Discord,
+            connection_id: Some("disc-1".into()),
+            enabled: true,
+            auth_mode: None,
+            unlinked_runtime_mode_ceiling: None,
+            channel_scope: None,
+            allowed_scope_ids: None,
+            bot_bindings: None,
+            credentials: Some(goat2_contracts::ChannelCredentialsInput {
+                bot_token: Some(SecretPlaintext::new("DISCORD_CANARY_TOKEN_XYZ")),
+                ..Default::default()
+            }),
+        },
+        machine: None,
+    };
+    assert_eq!(dedupe_args(&frame), serde_json::Value::Null);
+
+    let err = host.command(frame.clone()).await.unwrap_err();
+    assert_eq!(err.code, AgentSurfaceErrorCode::Unavailable);
+    assert_eq!(err.reason, "bot_channels_disabled");
+    assert!(!err.retryable);
+    assert!(!err.message.contains("DISCORD_CANARY_TOKEN_XYZ"));
+    assert!(
+        !host
+            .inner
+            .dedupe
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key("cid-bot-secret-1"),
+        "bot_channel must bypass DedupeCache"
+    );
+
+    // Repeating with the same clientRequestId must not replay from dedupe; it re-runs the gate.
+    let err2 = host.command(frame).await.unwrap_err();
+    assert_eq!(err2.reason, "bot_channels_disabled");
+
+    // Remote PeerSecretFilter boundary also enforces the gate when disabled.
+    let remote_err = crate::ws::remote_settings::execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::BotChannel {
+            req_id: "r-peer-1".into(),
+            client_request_id: "cid-peer-1".into(),
+            request: BotChannelOp::ListConnections { platform: None },
+            machine: None,
+        }),
+        "peer-node",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_err.reason, "bot_channels_disabled");
+
+    host.shutdown().await;
+}

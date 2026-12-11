@@ -208,6 +208,423 @@
       ],
       "type": "object"
     },
+    "BotChannelOp": {
+      "description": "Unified bot channel operation carried by `ClientFrame::BotChannel`.",
+      "oneOf": [
+        {
+          "properties": {
+            "op": {
+              "const": "list_connections",
+              "type": "string"
+            },
+            "platform": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelPlatform"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "get_connection",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "callbackOrigin": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clientSurface": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "connectionId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "start_oauth",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            },
+            "targetBotId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BotId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "platform"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "handoffCode": {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            "op": {
+              "const": "complete_oauth",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            },
+            "state": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "state",
+            "handoffCode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "allowedScopeIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "authMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelAuthMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "botBindings": {
+              "items": {
+                "$ref": "#/$defs/ChannelBotBinding"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "channelScope": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "connectionId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "credentials": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelCredentialsInput"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "configure_byob",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            },
+            "unlinkedRuntimeModeCeiling": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuntimeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "enabled"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "allowedScopeIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "authMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelAuthMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "botBindings": {
+              "items": {
+                "$ref": "#/$defs/ChannelBotBinding"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "channelScope": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "update_routing",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            },
+            "unlinkedRuntimeModeCeiling": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuntimeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "test_ping",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "reconnect",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "disconnect",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "remove_connection",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "issue_link_code",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "externalUserId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "unlink_user",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId",
+            "externalUserId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "list_scopes",
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/$defs/ChannelPlatform"
+            }
+          },
+          "required": [
+            "op",
+            "platform",
+            "connectionId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotChatTabAction": {
       "description": "`bot_chat_tab` (#4246): what to do with one of a bot's chat tabs.",
       "oneOf": [
@@ -432,6 +849,113 @@
         }
       },
       "type": "object"
+    },
+    "ChannelAuthMode": {
+      "description": "Identity authorization policy for inbound external channel messages.\n\nDefaults to [`ChannelAuthMode::Linked`] so unlinked external senders are denied unless an owner\nexplicitly opts into [`ChannelAuthMode::Workspace`].",
+      "enum": [
+        "linked",
+        "workspace"
+      ],
+      "type": "string"
+    },
+    "ChannelBotBinding": {
+      "description": "Maps an external scope (channel ID, guild ID, or chat ID) to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scopeId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "ChannelCredentialsInput": {
+      "description": "Write-only credentials for BYOB channel configuration. Never returned in any host frame.",
+      "properties": {
+        "appToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clearCredentials": {
+          "default": false,
+          "type": "boolean"
+        },
+        "publicKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signingSecret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "userToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ChannelPlatform": {
+      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "enum": [
+        "slack",
+        "discord",
+        "telegram"
+      ],
+      "type": "string"
+    },
+    "ChannelScope": {
+      "description": "Which channels/guilds/chats a connection accepts inbound messages from.",
+      "enum": [
+        "all",
+        "listed"
+      ],
+      "type": "string"
     },
     "ChatAttachmentInput": {
       "properties": {
@@ -8559,6 +9083,39 @@
         },
         "type": {
           "const": "slack_channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unified multi-platform bot channel settings & onboarding (Slack, Discord, Telegram);\nserved when `host_status.botChannels` is true.\nOps such as `configure_byob` and `complete_oauth` carry write-only credentials or\nhandoff codes: never log or persist this frame.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine (only sent when\n`host_status.remoteBots` and `host_status.botChannels` are true)."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/BotChannelOp"
+        },
+        "type": {
+          "const": "bot_channel",
           "type": "string"
         }
       },

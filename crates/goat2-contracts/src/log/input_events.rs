@@ -56,12 +56,38 @@ pub enum InputSource {
         message_ts: String,
         reply_address: crate::slack::ReplyAddress,
     },
+    /// A human message received from a Discord channel, thread, or DM.
+    Discord {
+        connection_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        guild_id: Option<String>,
+        channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread_id: Option<String>,
+        user_id: String,
+        message_id: String,
+    },
+    /// A human message received from a Telegram chat or forum topic.
+    Telegram {
+        connection_id: String,
+        chat_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        message_thread_id: Option<String>,
+        user_id: String,
+        message_id: String,
+    },
 }
 
 impl InputSource {
-    /// Returns `true` for inputs authored directly by a person (local UI or Slack).
+    /// Returns `true` for inputs authored directly by a person (local UI or external channel).
     pub fn is_human(&self) -> bool {
-        matches!(self, Self::User | Self::Slack { .. })
+        matches!(
+            self,
+            Self::User | Self::Slack { .. } | Self::Discord { .. } | Self::Telegram { .. }
+        )
     }
 }
 

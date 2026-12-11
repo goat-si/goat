@@ -38,7 +38,7 @@ export type ChannelQuestionId = typeof ChannelQuestionId.Type;
 export const ChannelTaskEventId = makeChannelId("ChannelTaskEventId");
 export type ChannelTaskEventId = typeof ChannelTaskEventId.Type;
 
-export const ChannelKind = Schema.Literals(["goat", "slack", "mcp", "imessage"]);
+export const ChannelKind = Schema.Literals(["goat", "slack", "discord", "telegram", "mcp", "imessage"]);
 export type ChannelKind = typeof ChannelKind.Type;
 
 /**
@@ -57,6 +57,19 @@ export const ChannelReplyAddress = Schema.Union([
     teamId: TrimmedNonEmptyString,
     channelId: TrimmedNonEmptyString,
     rootTs: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("discord"),
+    connectionId: TrimmedNonEmptyString,
+    guildId: Schema.optional(TrimmedNonEmptyString),
+    channelId: TrimmedNonEmptyString,
+    threadId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("telegram"),
+    connectionId: TrimmedNonEmptyString,
+    chatId: TrimmedNonEmptyString,
+    messageThreadId: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     kind: Schema.Literal("mcp"),

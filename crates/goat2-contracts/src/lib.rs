@@ -19,6 +19,7 @@ pub mod attachment_upload;
 pub mod attention;
 pub mod blocked_browser_hosts;
 pub mod bot;
+pub mod bot_channels;
 pub mod browse;
 pub mod capabilities;
 pub mod card;
@@ -127,6 +128,7 @@ pub use attachment_upload::{
 };
 pub use attention::*;
 pub use bot::*;
+pub use bot_channels::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;

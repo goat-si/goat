@@ -27,6 +27,31 @@ describe("channel addresses", () => {
       decodeMeta({ conversationId: "conv", originKind: "imessage", kind: "inbound" }).originKind,
     ).toBe("imessage");
   });
+  it("round-trips Discord and Telegram reply addresses", () => {
+    const codec = Schema.toCodecJson(ChannelReplyAddress);
+    const discord = {
+      kind: "discord" as const,
+      connectionId: "discord-1",
+      guildId: "G1",
+      channelId: "C1",
+      threadId: "T1",
+    };
+    const telegram = {
+      kind: "telegram" as const,
+      connectionId: "telegram-1",
+      chatId: "-100123",
+      messageThreadId: "42",
+    };
+    expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(discord))).toEqual(discord);
+    expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(telegram))).toEqual(telegram);
+    expect(
+      decodeMeta({ conversationId: "conv", originKind: "discord", kind: "inbound" }).originKind,
+    ).toBe("discord");
+    expect(
+      decodeMeta({ conversationId: "conv", originKind: "telegram", kind: "inbound" }).originKind,
+    ).toBe("telegram");
+  });
+
   it("keeps the Slack thread root and external timestamps as strings", () => {
     const json = Schema.toCodecJson(ChannelReplyAddress);
     const address = Schema.decodeSync(json)(

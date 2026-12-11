@@ -175,6 +175,96 @@ fn phone_slack_channel_ops_allow_only_the_token_free_ones() {
     }
 }
 
+/// Exhaustive paired-phone policy checks for every `BotChannelOp` variant + remote machine denial.
+#[test]
+fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
+    let frame = |request: serde_json::Value, machine: Option<serde_json::Value>| -> ClientFrame {
+        let mut val = json!({
+            "type": "bot_channel",
+            "reqId": "r",
+            "clientRequestId": "c",
+            "request": request,
+        });
+        if let Some(m) = machine {
+            val["machine"] = m;
+        }
+        serde_json::from_value(val).unwrap()
+    };
+
+    let scoped = [
+        (
+            json!({ "op": "list_connections" }),
+            "orchestration:read",
+        ),
+        (
+            json!({ "op": "get_connection", "platform": "discord", "connectionId": "d1" }),
+            "orchestration:read",
+        ),
+        (
+            json!({ "op": "list_scopes", "platform": "telegram", "connectionId": "t1" }),
+            "orchestration:read",
+        ),
+        (
+            json!({ "op": "start_oauth", "platform": "slack" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "complete_oauth", "platform": "discord", "state": "s", "handoffCode": "h" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "test_ping", "platform": "telegram", "connectionId": "t1" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "reconnect", "platform": "discord", "connectionId": "d1" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "issue_link_code", "platform": "telegram", "connectionId": "t1" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "unlink_user", "platform": "discord", "connectionId": "d1", "externalUserId": "u1" }),
+            "settings:write",
+        ),
+        (
+            json!({ "op": "update_routing", "platform": "slack", "connectionId": "s1", "enabled": true }),
+            "settings:write",
+        ),
+    ];
+    let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+    for (request, scope) in scoped {
+        let local = frame(request.clone(), None);
+        assert_eq!(phone_frame_policy(&local), PhoneFramePolicy::Scope(scope));
+        assert!(phone_frame_allowed(&local), "{request}");
+        assert!(phone_frame_allowed_for_scopes(&local, &[scope]), "{request}");
+        assert!(
+            !phone_frame_allowed_for_scopes(&local, &["memory:read"]),
+            "{request} must require {scope}"
+        );
+
+        let remote = frame(request.clone(), Some(json!({"nodeId": "peer-1", "name": "Peer"})));
+        assert_eq!(phone_frame_policy(&remote), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(&remote, &every_scope));
+    }
+
+    for local_only in [
+        json!({
+            "op": "configure_byob",
+            "platform": "discord",
+            "enabled": true,
+            "credentials": { "botToken": "secret-bot-token" }
+        }),
+        json!({ "op": "disconnect", "platform": "telegram", "connectionId": "t1" }),
+        json!({ "op": "remove_connection", "platform": "slack", "connectionId": "s1" }),
+    ] {
+        let denied = frame(local_only.clone(), None);
+        assert_eq!(phone_frame_policy(&denied), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(&denied, &every_scope));
+    }
+}
+
 /// GitHub App sign-in writes this host's forge credentials: never from a phone (forge lane L2).
 #[test]
 fn github_app_sign_in_is_local_ui_only() {

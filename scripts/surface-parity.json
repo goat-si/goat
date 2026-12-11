@@ -234,6 +234,12 @@
       "client:artifact_save_to_workspace": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): writing a file into a project folder happens at that computer; a phone renames, stars, edits, restores and deletes artifacts"
       },
+      "client:bot_channel": {
+        "desktop": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
+        "web": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
+        "hosted": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
+        "mobile": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)"
+      },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },

@@ -1911,6 +1911,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RotateSecret { .. }
         | Command::RevokeSecret { .. }
         | Command::SlackChannel { .. }
+        | Command::BotChannel { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
         | Command::SetPush { .. }
@@ -2204,6 +2205,9 @@ impl WsHost for Host {
     }
     fn serves_slack_channel(&self) -> bool {
         crate::channels::slack_runtime::runtime(self).is_some_and(|rt| rt.serves())
+    }
+    fn serves_bot_channels(&self) -> bool {
+        self.bot_channels_enabled()
     }
     fn serves_remote_thread_context(&self) -> bool {
         true
