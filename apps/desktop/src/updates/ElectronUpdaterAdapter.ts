@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { assertPartialIdentity, matchesResumeValidator, openPartial, partialIdentity, PartialChangedError } from "./partialDownload.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -613,7 +614,6 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       return { offset: 0, ifRange: null };
     }
   }
-
   async downloadUpdate(): Promise<readonly string[]> {
     if (this.downloadInFlight) {
       throw new UpdateDiagnostic("updateDiagnostic25");
@@ -625,15 +625,12 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     if (offer === null) {
       throw new UpdateDiagnostic("updateDiagnostic27");
     }
-
     this.downloadInFlight = true;
     const cacheDir = resolve(this.options.cacheDir);
     const finalPath = resolveContainedPath(cacheDir, offer.targetFileName);
     const { partPath, metaPath } = this.partialPaths(cacheDir, offer);
-
     let fileHandle: Awaited<ReturnType<typeof open>> | null = null;
     let preservePartialForResume = false;
-
     try {
       await this.ensureBundleSnapshot();
       const cmp = compareSemverVersions(offer.version, this.options.currentVersion);
@@ -642,7 +639,6 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
       const artifactUrl = validateFeedUrl(offer.artifactUrl, offer.urlPolicy);
       await mkdir(cacheDir, { recursive: true, mode: 0o700 });
-
       const totalBytes = offer.expectedSize;
       if (totalBytes > this.maxDownloadBytes) {
         throw new UpdateDiagnostic("updateDiagnostic28");
@@ -662,8 +658,9 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       ) {
         throw new UpdateDiagnostic("updateDiagnostic50");
       }
-
       let resumable = await this.readResumableState(partPath, metaPath, offer);
+      const resumeIdentity = resumable.offset > 0 ? await partialIdentity(partPath) : null;
+      preservePartialForResume = resumable.offset > 0;
       let response = await this.fetchValidated(artifactUrl, {
         ...(resumable.offset > 0
           ? {
@@ -677,6 +674,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         urlPolicy: offer.urlPolicy,
       });
 
+      preservePartialForResume = false;
       if (response.status === 416 && resumable.offset > 0) {
         await response.body?.cancel().catch(() => undefined);
         await rm(partPath, { force: true }).catch(() => undefined);
@@ -696,9 +694,10 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
       let bytesTransferred = 0;
       let writePos = 0;
+      let partialFileIdentity: Awaited<ReturnType<typeof partialIdentity>>;
       if (response.status === 206 && resumable.offset > 0) {
         const range = parseContentRange(response.headers.get("content-range"));
-        if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize) {
+        if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize || !matchesResumeValidator(response, resumable.ifRange)) {
           await response.body?.cancel().catch(() => undefined);
           throw new UpdateDiagnostic("updateDiagnostic30");
         }
@@ -710,14 +709,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         }
         bytesTransferred = resumable.offset;
         writePos = resumable.offset;
-        fileHandle = await open(partPath, "r+");
+        ({ handle: fileHandle, identity: partialFileIdentity } = await openPartial(partPath, writePos, resumeIdentity));
       } else {
         const contentLength = parseContentLength(response.headers.get("content-length"));
         if (contentLength !== null && contentLength !== offer.expectedSize) {
           await response.body?.cancel().catch(() => undefined);
           throw new UpdateDiagnostic("updateDiagnostic32", { v1: String(offer.expectedSize), v2: String(contentLength) });
         }
-        fileHandle = await open(partPath, "w", 0o600);
+        ({ handle: fileHandle, identity: partialFileIdentity } = await openPartial(partPath, 0, null));
       }
 
       const meta: PartialMeta = {
@@ -748,13 +747,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       const processChunk = async (chunk: Uint8Array) => {
         if (chunk.byteLength === 0) return;
         bytesTransferred += chunk.byteLength;
-        if (bytesTransferred > this.maxDownloadBytes) {
+        if (bytesTransferred > this.maxDownloadBytes || bytesTransferred > totalBytes) {
           preservePartialForResume = false;
           throw new UpdateDiagnostic("updateDiagnostic33");
         }
         if (fileHandle !== null) {
           let offset = 0;
           while (offset < chunk.byteLength) {
+            await assertPartialIdentity(partPath, fileHandle, partialFileIdentity, writePos);
             const { bytesWritten } = await fileHandle.write(
               chunk,
               offset,
@@ -795,6 +795,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (
           bytesTransferred > 0 &&
           bytesTransferred < offer.expectedSize &&
+          !(streamError instanceof PartialChangedError) &&
           !(streamError instanceof Error && /maximum allowed download size/i.test(streamError.message))
         ) {
           preservePartialForResume = true;
@@ -802,6 +803,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw streamError;
       }
 
+      await assertPartialIdentity(partPath, fileHandle, partialFileIdentity, writePos);
       await fileHandle.close();
       fileHandle = null;
 
