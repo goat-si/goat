@@ -87,4 +87,41 @@ for (index, start) in layout.starts.enumerated() {
   reconstructed += segment
 }
 check(reconstructed == ascii)
+
+// A payload without weights (or with a weight the parser does not know) must match what JS sends:
+// code and line numbers stay regular, so a missing field never turns the code body bold.
+for style in [
+  ReviewDiffNativeStyle.resolve(nil),
+  ReviewDiffNativeStyle.resolve(try JSONDecoder().decode(ReviewDiffNativeStylePayload.self, from: Data("{}".utf8))),
+  ReviewDiffNativeStyle.resolve(try JSONDecoder().decode(ReviewDiffNativeStylePayload.self, from: Data(
+    "{\"codeFontWeight\":\"unknown\",\"lineNumberFontWeight\":\"unknown\"}".utf8
+  ))),
+] {
+  check(style.codeFontWeight == .regular, "Code text must fall back to regular, got \(style.codeFontWeight.rawValue)")
+  check(style.lineNumberFontWeight == .regular, "Line numbers must fall back to regular, got \(style.lineNumberFontWeight.rawValue)")
+  check(style.hunkFontWeight == .medium, "Hunk headers must fall back to medium")
+  check(style.fileHeaderFontWeight == .semibold, "File header paths must fall back to semibold")
+  check(style.fileHeaderMetaFontWeight == .semibold, "File header counts must fall back to semibold")
+  check(style.fileHeaderSubtextFontWeight == .medium, "File header subtext must fall back to medium")
+  check(style.fileHeaderStatusFontWeight == .bold, "File header status must fall back to bold")
+  check(style.emptyStateFontWeight == .medium, "Empty state must fall back to medium")
+}
+
+// Comment cards show the section title JS sends, like the JS comment card; English is only a fallback.
+private func commentRow(_ fields: [String: Any]) throws -> ReviewDiffNativeRow {
+  try JSONDecoder().decode(ReviewDiffNativeRow.self, from: JSONSerialization.data(
+    withJSONObject: ["kind": "comment", "id": "c1"].merging(fields) { _, new in new }
+  ))
+}
+for (fields, expected) in [
+  (["commentSectionTitle": "작업 트리", "commentRangeLabel": "L3 to L5"], "작업 트리 · L3 to L5"),
+  (["commentSectionTitle": "Working tree", "commentRangeLabel": ""], "Working tree"),
+  (["commentSectionTitle": "  ", "commentRangeLabel": "+1"], "Comment on +1"),
+  (["commentRangeLabel": "+1"], "Comment on +1"),
+  ([:], "Comment on line"),
+] as [([String: Any], String)] {
+  let title = try commentRow(fields).commentTitle
+  check(title == expected, "Comment title must be \(expected), got \(title)")
+}
+
 print("Passed \(cases) Unicode/width and unwrapped cases, color-update geometry, and ASCII coverage")
