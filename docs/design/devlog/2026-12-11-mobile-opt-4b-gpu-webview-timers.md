@@ -69,6 +69,7 @@ Inferred from code at the baseline:
   ownership test, not a render or animation loop. Gating it in `useMobileGoatBotSession.ts` would have pulled
   `react-native` into four suites that do not mock it, for negligible saving. The bot animations already stop when
   covered, backgrounded or reduced.
+- Review: one Codex `gpt-6.1-terra` (high) round on `ab80fa28d5..ac263ed26f`. P1: Library in a presented iPad primary column would hold stale data while the detail route had the focus. Fixed by deciding on the column's presentation there, as Home's `paneVisible` does, with a RED-then-GREEN test. No other P0/P1.
 - Delegation: two Codex `gpt-6.1-terra` (high) lanes. Lane W changed `NoteLiveEditor.tsx` and `McpAppWebView.tsx` (MCP
   blur test RED then GREEN); the lead narrowed its resync change to ask only on resume and wrote the editor test. Lane L
   reported its audit (poll scope, Library ranking by `updatedAt`) and stopped without changes; the lead did its files.
@@ -77,7 +78,7 @@ Inferred from code at the baseline:
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `mobile-opt-4b-thermal` | Mobile-Opt-4B lead (Opus 5.5) | all of the above | see the PR head (2026-12-11) |
+| `goat2_mobile-opt-4b` | Mobile-Opt-4B lead (Opus 5.5) | all of the above | see the PR head (2026-12-11) |
 | lane W (shared worktree) | Codex `gpt-6.1-terra` high | WebViews | taken into `4086d730c9` |
 | lane L (shared worktree) | Codex `gpt-6.1-terra` high | audit only | no commits |
 

@@ -324,6 +324,7 @@ vi.mock("./WorkspaceMuseDock", () => ({
 import { getFleetUiState, resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
 import { remoteMachineKey } from "../fleet/threadMachine";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -526,6 +527,27 @@ describe("LibraryTabScreen live production data", () => {
     expect(new Set(mocks.gateReads.map((read) => read.atom))).toEqual(gated);
     expect(mocks.gateReads.every((read) => read.visible)).toBe(true);
     shown.unmount();
+  });
+
+  it("stays live in a presented iPad primary column while the detail route has the focus", () => {
+    mocks.routeVisible = false;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const column = (presented: boolean) => (
+      <NativePrimaryColumnContext
+        value={{ presented, selectedThreadKey: null, selectedPullRequestKey: null }}
+      >
+        <LibraryTabScreen onOpenAccountMenu={() => {}} />
+      </NativePrimaryColumnContext>
+    );
+    act(() => root.render(column(true)));
+    expect(mocks.gateReads.length).toBeGreaterThan(0);
+    expect(mocks.gateReads.every((read) => read.visible)).toBe(true);
+
+    mocks.gateReads = [];
+    act(() => root.render(column(false)));
+    expect(mocks.gateReads.every((read) => !read.visible)).toBe(true);
+    act(() => root.unmount());
   });
 
   it("adds an Artifacts segment after Files and Memory that opens the machine's artifacts and their thread links", () => {
