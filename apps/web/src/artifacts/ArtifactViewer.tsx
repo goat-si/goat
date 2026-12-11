@@ -430,6 +430,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
               ))}
             </select>
           </label>
+          {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <span className="artifact-header-spacer" />
           <div className="artifact-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
             {tabs.map((t) => (
@@ -453,7 +454,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
               <span className="artifact-sr-only">{webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin")}</span>
             </button>
           ) : null}
-          {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <button className="artifact-action artifact-icon-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} aria-label={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} data-tooltip={webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")} disabled={busy} onClick={() => void toggleStar()}><ArtifactStarIcon filled={starOverride ?? current.starred ?? false} /></button>
           <button className="artifact-action artifact-icon-action" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
           {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
