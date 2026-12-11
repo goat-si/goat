@@ -2902,6 +2902,64 @@ async fn a_cleared_probe_drops_a_stale_secure_box_and_an_incomplete_probe_keeps_
     assert_eq!(srv.state.act_calls.lock().unwrap().len(), 2);
 }
 
+/// Completeness flags must be explicit booleans: a string or null `truncated` /
+/// `elementsMalformed`, or an element whose `isSecure` is null or missing, cannot prove that no
+/// secure element is hidden. A tree with explicit `false` flags and boolean `isSecure` is complete.
+#[test]
+fn secure_box_completeness_needs_explicit_boolean_flags() {
+    use crate::swipe::parse_cached_observation;
+    let receipt = |detail: Value| crate::CommandReceipt {
+        verdict: CommandVerdict::Confirmed,
+        effect: ActionEffect::Done,
+        snapshot_id: None,
+        error_code: None,
+        nothing_sent: false,
+        detail,
+    };
+    let field = |is_secure: Value| {
+        let mut el = json!({ "role": "text_field", "label": "Name",
+            "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 } });
+        if !is_secure.is_null() {
+            el["isSecure"] = is_secure;
+        }
+        el
+    };
+    let complete = |detail: Value| parse_cached_observation(&receipt(detail)).secure_boxes_complete;
+
+    assert!(complete(
+        json!({ "elements": [field(json!(false))], "truncated": false })
+    ));
+    assert!(complete(json!({ "elements": [field(json!(true))] })));
+    for (name, detail) in [
+        (
+            "truncated string",
+            json!({ "elements": [field(json!(false))], "truncated": "true" }),
+        ),
+        (
+            "truncated null",
+            json!({ "elements": [field(json!(false))], "truncated": null }),
+        ),
+        (
+            "malformed string",
+            json!({ "elements": [field(json!(false))], "elementsMalformed": "yes" }),
+        ),
+        (
+            "isSecure null",
+            json!({ "elements": [{ "role": "text_field", "isSecure": null,
+            "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 } }] }),
+        ),
+        (
+            "isSecure missing",
+            json!({ "elements": [field(Value::Null)] }),
+        ),
+    ] {
+        assert!(
+            !complete(detail),
+            "{name} must not count as a complete tree"
+        );
+    }
+}
+
 /// A swipe that needs fresh secure boxes is refused when the probe cannot account for every
 /// element (no tree, a null entry, a malformed isSecure flag, a truncated tree): an unread
 /// element could be a password field that just appeared. Nothing is sent, crossing or not.
@@ -2941,9 +2999,21 @@ async fn an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box(
         "role": "secure_text_field", "label": "Password", "isSecure": "yes",
         "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
     }]);
-    let cases: [(&str, Option<Value>, bool); 3] = [
+    let null_flag = json!([{
+        "elementRef": { "snapshotId": "bg", "refId": "@e1" },
+        "role": "secure_text_field", "label": "Password", "isSecure": null,
+        "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
+    }]);
+    let no_flag = json!([{
+        "elementRef": { "snapshotId": "bg", "refId": "@e1" },
+        "role": "secure_text_field", "label": "Password",
+        "bounds": { "x": 50.0, "y": 50.0, "width": 120.0, "height": 40.0 }
+    }]);
+    let cases: [(&str, Option<Value>, bool); 5] = [
         ("null entry", Some(null_entry), false),
         ("malformed isSecure", Some(bad_flag), false),
+        ("null isSecure", Some(null_flag), false),
+        ("missing isSecure", Some(no_flag), false),
         ("truncated", None, true),
     ];
     for (name, elements, truncated) in cases {

@@ -45,11 +45,12 @@ Baseline `origin/goat2` at `853902ddd3`. Inferred from reading code on that comm
   earlier observation no longer excuses a later hang), and the fingerprint includes non-secure element `value` (a
   flipping switch is not settled). Kept as a documented tolerance: the window counts from the start of the first
   observation, so it can overstate the layout's age by at most that observation's latency.
-- Secure boxes: a probe's list is complete only when the tree is neither `truncated` nor `elementsMalformed`, every
-  entry is an object whose `isSecure` / `is_secure` is a boolean or absent, and every secure element has finite
-  bounds. A complete probe replaces the cached boxes (including with none); any other probe adds its boxes to the
-  cached ones, and a swipe that needs fresh boxes is refused `policy_denied` (nothing sent) on it, crossing a known
-  box or not, since an unread entry could be a new password field (review round 1, P1).
+- Secure boxes: a probe's list is complete only when `truncated` and `elementsMalformed` are absent or `false`,
+  every entry is an object carrying a boolean `isSecure` or `is_secure` (null, missing or any other type is not
+  proof), and every secure element has finite bounds. A complete probe replaces the cached boxes (including with
+  none); any other probe adds its boxes to the cached ones, and a swipe that needs fresh boxes is refused
+  `policy_denied` (nothing sent) on it, crossing a known box or not, since an unread entry could be a new password
+  field (review round 1 P1; round 2 P1 tightened null and missing flags).
   Sidecar swipes are screened once, inside `act_with_locked` after the probe (or against the caller's observation on
   the fast path, as before); in-process devices keep the pre-dispatch cache check. After an app switch the swipe is
   now refused `foreground_changed` (re-observe) instead of `policy_denied` for a box from the previous app.
@@ -69,6 +70,11 @@ Baseline `origin/goat2` at `853902ddd3`. Inferred from reading code on that comm
   treated complete). RED for the fixes on `dee855dfe3`: `an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box`
   (null-entry probe let the swipe through), `an_earlier_slow_observation_does_not_excuse_a_hang_at_the_deadline` (settled)
   and `a_changing_element_value_never_settles` (settled); GREEN after.
+- Review round 2 (same reviewer, head `9f85d9093c`): P0 0, P1 1 (`isSecure: null` and string `truncated` still
+  counted as complete). RED on `9f85d9093c`: `secure_box_completeness_needs_explicit_boolean_flags` and the null /
+  missing `isSecure` cases of `an_incomplete_probe_refuses_swipes_and_never_clears_a_known_secure_box`; GREEN after.
+  Round-2 P2 kept as a documented tolerance: a hang shorter than the last frame's own latency is indistinguishable
+  from a slow observation in flight, so the deadline settle can still cover it.
 - Live, pinned `agent-iphone v0.1.0-alpha.13` darwin-arm64 (SHA-256 matches `crates/goat2-phone/src/pin.rs`) under
   `serve --mock` on a scratch socket, temporary test not committed: a `background: true` observe returns the full
   tree (2 object elements with boolean `isSecure` and finite bounds, no `truncated`), so the probe counts as complete.

@@ -112,15 +112,15 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
 }
 
 /// Bounds of every secure element (`isSecure` or `is_secure` true) in an observation, and whether
-/// that list is complete: the tree is neither `truncated` nor `elementsMalformed`, every entry is
-/// an object whose `isSecure` / `is_secure` is a boolean or absent, and every secure element has
-/// finite bounds. Anything else could hide a secure element.
+/// that list is complete: `truncated` and `elementsMalformed` are absent or `false`, every entry is
+/// an object carrying a boolean `isSecure` or `is_secure` (no null, no other type), and every
+/// secure element has finite bounds. Anything else could hide a secure element.
 fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
-    let flag = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(true);
+    let explicitly_false = |key: &str| matches!(detail.get(key), None | Some(Value::Bool(false)));
     let Some(items) = detail.get("elements").and_then(Value::as_array) else {
         return (Vec::new(), false);
     };
-    let mut complete = !flag("truncated") && !flag("elementsMalformed");
+    let mut complete = explicitly_false("truncated") && explicitly_false("elementsMalformed");
     let mut boxes = Vec::new();
     for el in items {
         let Some(fields) = el.as_object() else {
@@ -128,12 +128,19 @@ fn parse_secure_boxes(detail: &Value) -> (Vec<BoundingBox>, bool) {
             continue;
         };
         let mut secure = false;
+        let mut flagged = false;
         for key in ["isSecure", "is_secure"] {
             match fields.get(key) {
-                None | Some(Value::Null) => {}
-                Some(Value::Bool(b)) => secure |= *b,
+                None => {}
+                Some(Value::Bool(b)) => {
+                    flagged = true;
+                    secure |= *b;
+                }
                 Some(_) => complete = false,
             }
+        }
+        if !flagged {
+            complete = false;
         }
         if !secure {
             continue;
