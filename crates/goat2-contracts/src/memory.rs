@@ -224,6 +224,76 @@ pub struct MemoryExternalSourceRef {
     pub label: String,
 }
 
+/// State of one external read-only markdown folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryExternalSourceState {
+    /// Indexed; search and recall read it.
+    Ready,
+    /// An index pass is running.
+    Indexing,
+    /// The last pass failed (see `error`); earlier rows stay searchable.
+    Error,
+    /// The folder is gone, moved, or no longer passes validation; its rows are not searched.
+    Missing,
+}
+
+/// Files an index pass left out, by reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSkipCounts {
+    /// Over the per-file size cap.
+    pub too_large: u32,
+    /// The secret scanner fired; the file is never indexed.
+    pub secret: u32,
+    /// Inside a hidden, credential or system folder.
+    pub denied: u32,
+    /// Symlinks (never followed).
+    pub symlink: u32,
+    /// Not UTF-8 text, or failed the open-handle identity check.
+    pub unreadable: u32,
+    /// Forgotten with `memory.forget`.
+    pub forgotten: u32,
+    /// The file or byte cap stopped the walk early.
+    pub truncated: bool,
+}
+
+/// One registered external read-only markdown folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourceStatus {
+    pub id: String,
+    pub label: String,
+    /// Absolute folder path on the machine that owns the memory store.
+    pub path: String,
+    pub added_at: String,
+    pub state: MemoryExternalSourceState,
+    pub file_count: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub indexed_bytes: u64,
+    #[serde(default)]
+    pub skipped: MemoryExternalSkipCounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_indexed_at: Option<String>,
+    /// Stable error code of the last failed pass or validation (`external_source_*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// Every registered external folder, answered by each external source command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryExternalSourcesResult {
+    #[serde(default)]
+    pub sources: Vec<MemoryExternalSourceStatus>,
+    /// False on hosts that cannot read external folders safely (non-Unix); add is refused there.
+    pub supported: bool,
+}
+
 /// Result of searching the memory store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -13,6 +13,7 @@ pub mod chunker;
 pub mod compaction;
 pub mod context;
 pub mod episodic;
+pub mod external;
 pub mod forget;
 pub mod history;
 pub mod hlc;
