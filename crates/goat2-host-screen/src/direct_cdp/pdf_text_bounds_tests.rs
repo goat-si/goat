@@ -2,6 +2,7 @@
 //! copy; apps/desktop/src/screen/PdfTextBounds.test.ts checks the TypeScript copy alike.
 
 use super::extract;
+use super::parse::{Doc, Pv};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(3);
@@ -134,4 +135,118 @@ fn one_differences_array_shared_by_many_fonts_is_not_walked_once_per_font() {
     .join("\n");
     let (took, _) = timed(&pdf(&body));
     assert!(took < LIMIT, "{took:?}");
+}
+
+// Review round 6: shared page-tree arrays, content arrays and filter arrays are work per visit, and parsing keeps a
+// bounded number of values however often one region is re-parsed.
+
+#[test]
+fn a_kids_array_shared_by_many_page_tree_nodes_is_not_walked_once_per_node() {
+    let nodes = (0..1_000)
+        .map(|i| format!("{} 0 obj << /Type /Pages /Kids 5 0 R >> endobj", 10 + i))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refs = (0..1_000)
+        .map(|i| format!("{} 0 R", 10 + i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = [
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj".to_owned(),
+        format!("2 0 obj << /Type /Pages /Kids [{refs}] >> endobj"),
+        format!("5 0 obj [{}] endobj", "6 0 R ".repeat(600_000)),
+        nodes,
+    ]
+    .join("\n");
+    let (took, truncated) = timed(&pdf(&body));
+    assert!(took < LIMIT, "{took:?}");
+    assert!(truncated);
+}
+
+#[test]
+fn pages_that_share_one_large_contents_array_of_references_leading_nowhere_stop_at_the_work_budget()
+{
+    let pages = (0..1_000)
+        .map(|i| format!("{} 0 obj << /Type /Page /Contents 5 0 R >> endobj", 10 + i))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refs = (0..1_000)
+        .map(|i| format!("{} 0 R", 10 + i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = [
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj".to_owned(),
+        format!("2 0 obj << /Type /Pages /Kids [{refs}] >> endobj"),
+        format!("5 0 obj [{}] endobj", "9 0 R ".repeat(100_000)),
+        // Each reference follows a chain of 16 references that ends in a number, not a stream.
+        (0..16)
+            .map(|i| {
+                let num = if i == 0 { 9 } else { 2000 + i };
+                let next = if i == 15 {
+                    "1".to_owned()
+                } else {
+                    format!("{} 0 R", 2001 + i)
+                };
+                format!("{num} 0 obj {next} endobj")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        pages,
+    ]
+    .join("\n");
+    let (took, truncated) = timed(&pdf(&body));
+    assert!(took < LIMIT, "{took:?}");
+    assert!(truncated);
+}
+
+#[test]
+fn an_empty_stream_with_a_large_shared_filter_array_is_not_re_filtered_per_reference() {
+    let body = [
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj".to_owned(),
+        "2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj".to_owned(),
+        "3 0 obj << /Type /Page /Contents 5 0 R >> endobj".to_owned(),
+        format!("5 0 obj [{}] endobj", "6 0 R ".repeat(2_000)),
+        "6 0 obj << /Filter 7 0 R /Length 0 >>\nstream\n\nendstream\nendobj".to_owned(),
+        format!("7 0 obj [{}] endobj", "/AHx ".repeat(100_000)),
+    ]
+    .join("\n");
+    let (took, truncated) = timed(&pdf(&body));
+    assert!(took < LIMIT, "{took:?}");
+    assert!(truncated);
+}
+
+/// Values the loaded document holds, nested ones included.
+fn retained_values(bytes: &[u8]) -> usize {
+    let mut doc = Doc::new(bytes);
+    let mut extra = Vec::new();
+    doc.load(&mut extra);
+    let mut stack: Vec<&Pv> = doc.objects.values().map(|o| &o.value).collect();
+    let mut count = 0usize;
+    while let Some(v) = stack.pop() {
+        count += 1;
+        match v {
+            Pv::Arr(items) => stack.extend(items.iter()),
+            Pv::Dict(d) => stack.extend(d.values()),
+            _ => {}
+        }
+    }
+    count
+}
+
+#[test]
+fn object_stream_offsets_into_whitespace_before_one_large_array_keep_at_most_a_million_parsed_values()
+ {
+    let head = (0..200)
+        .map(|i| format!("{} {i}", 100 + i))
+        .collect::<Vec<_>>()
+        .join(" ")
+        + "\n";
+    let data = format!("{head}{}[{}]", " ".repeat(200), "1 ".repeat(1_800_000));
+    let body = format!(
+        "7 0 obj\n<< /Type /ObjStm /N 200 /First {} /Length {} >>\nstream\n{data}\nendstream\nendobj",
+        head.len(),
+        data.len()
+    );
+    let count = retained_values(&pdf(&body));
+    // A million values is the per-document parse budget: about 64 MiB here.
+    assert!(count <= 1_000_000, "{count}");
 }

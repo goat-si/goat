@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { extractPdfText } from "./PdfText.ts";
+import { Budget, PdfDoc, type PdfValue } from "./PdfTextParse.ts";
 
 const LIMIT_MS = 3_000;
 
@@ -90,3 +91,74 @@ test("one Differences array shared by many fonts is not walked once per font", (
   assert.ok(out.ms < LIMIT_MS, out.ms.toFixed(0) + "ms");
 });
 
+
+// Review round 6: shared page-tree arrays, content arrays and filter arrays are work per visit, and parsing keeps a
+// bounded number of values however often one region is re-parsed.
+
+test("a /Kids array shared by many page-tree nodes is not walked once per node", () => {
+  const nodes = Array.from({ length: 1_000 }, (_, i) => 10 + i + " 0 obj << /Type /Pages /Kids 5 0 R >> endobj").join("\n");
+  const refs = Array.from({ length: 1_000 }, (_, i) => 10 + i + " 0 R").join(" ");
+  const body = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [" + refs + "] >> endobj",
+    "5 0 obj [" + "6 0 R ".repeat(600_000) + "] endobj",
+    nodes,
+  ].join("\n");
+  const out = timed(pdf(body));
+  assert.ok(out.ms < LIMIT_MS, out.ms.toFixed(0) + "ms");
+  assert.equal(out.truncated, true);
+});
+
+test("pages that share one large /Contents array of references leading nowhere stop at the work budget", () => {
+  const pages = Array.from({ length: 1_000 }, (_, i) => 10 + i + " 0 obj << /Type /Page /Contents 5 0 R >> endobj").join("\n");
+  const refs = Array.from({ length: 1_000 }, (_, i) => 10 + i + " 0 R").join(" ");
+  const body = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [" + refs + "] >> endobj",
+    "5 0 obj [" + "9 0 R ".repeat(100_000) + "] endobj",
+    // Each reference follows a chain of 16 references that ends in a number, not a stream.
+    Array.from({ length: 16 }, (_, i) => (i === 0 ? 9 : 2000 + i) + " 0 obj " + (i === 15 ? "1" : 2001 + i + " 0 R") + " endobj").join("\n"),
+    pages,
+  ].join("\n");
+  const out = timed(pdf(body));
+  assert.ok(out.ms < LIMIT_MS, out.ms.toFixed(0) + "ms");
+  assert.equal(out.truncated, true);
+});
+
+test("an empty stream with a large shared /Filter array is not re-filtered per reference", () => {
+  const body = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj",
+    "3 0 obj << /Type /Page /Contents 5 0 R >> endobj",
+    "5 0 obj [" + "6 0 R ".repeat(2_000) + "] endobj",
+    "6 0 obj << /Filter 7 0 R /Length 0 >>\nstream\n\nendstream\nendobj",
+    "7 0 obj [" + "/AHx ".repeat(100_000) + "] endobj",
+  ].join("\n");
+  const out = timed(pdf(body));
+  assert.ok(out.ms < LIMIT_MS, out.ms.toFixed(0) + "ms");
+  assert.equal(out.truncated, true);
+});
+
+/** Values the loaded document holds, nested ones included. */
+function retainedValues(bytes: Uint8Array): number {
+  const doc = new PdfDoc(bytes, new Budget());
+  doc.load();
+  const stack: PdfValue[] = [...doc.objects.values()].map((o) => o.value);
+  let count = 0;
+  while (stack.length > 0) {
+    const v = stack.pop() as PdfValue;
+    count += 1;
+    if (Array.isArray(v)) for (const item of v) stack.push(item);
+    else if (v instanceof Map) for (const item of v.values()) stack.push(item);
+  }
+  return count;
+}
+
+test("object-stream offsets into whitespace before one large array keep at most a million parsed values", () => {
+  const head = Array.from({ length: 200 }, (_, i) => 100 + i + " " + i).join(" ") + "\n";
+  const data = head + " ".repeat(200) + "[" + "1 ".repeat(1_800_000) + "]";
+  const bytes = pdf("7 0 obj\n<< /Type /ObjStm /N 200 /First " + head.length + " /Length " + data.length + " >>\nstream\n" + data + "\nendstream\nendobj");
+  const count = retainedValues(bytes);
+  // A million values is the per-document parse budget: about 64 MiB in the Rust copy, less here.
+  assert.ok(count <= 1_000_000, String(count));
+});

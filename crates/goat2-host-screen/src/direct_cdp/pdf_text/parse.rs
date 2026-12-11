@@ -46,6 +46,9 @@ impl Dict {
     pub(super) fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
+    pub(super) fn values(&self) -> impl Iterator<Item = &Pv> {
+        self.0.values()
+    }
 }
 
 pub(super) fn name_of(v: Option<&Pv>) -> Option<&str> {
