@@ -323,3 +323,67 @@ test("the tab.pdf() secret scan is incomplete when a content stream cannot be de
   assert.equal(scanPdfText(fixture("chrome-report.pdf")).complete, true);
 });
 
+
+// ---- Review round 2: per-glyph work, raw re-reads, and a print scan that never passes what it did not read ----
+
+function cmapPdf(rangeCount: number, shownBytes: number): Buffer {
+  const spaces = Array.from({ length: rangeCount }, (_, i) => "<" + (0x10000000 + i * 2).toString(16).toUpperCase() + "> <" + (0x10000000 + i * 2).toString(16).toUpperCase() + ">").join("\n");
+  const cmap = "begincmap\n" + rangeCount + " begincodespacerange\n" + spaces + "\nendcodespacerange\n1 beginbfchar <0041> <0041> endbfchar\nendcmap";
+  const content = "BT /F1 12 Tf <" + "00".repeat(shownBytes) + "> Tj ET";
+  return pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>"],
+    [5, "<< /Length " + cmap.length + " >>\nstream\n" + cmap + "\nendstream"],
+    [6, "<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream"],
+  ]);
+}
+
+test("many codespace ranges and a long shown string stay within bounded work", () => {
+  const started = performance.now();
+  extractPdfText(cmapPdf(50_000, 400_000));
+  assert.ok(performance.now() - started < 2_000, "bounded time: " + (performance.now() - started).toFixed(0) + "ms");
+});
+
+test("a large raw stream referenced many times stops at the budget without re-reading it", () => {
+  const raw = "%" + "x".repeat(2_000_000);
+  const refs = Array.from({ length: 300_000 }, () => "5 0 R").join(" ");
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Contents [" + refs + "] >>"],
+    [5, "<< /Length " + raw.length + " >>\nstream\n" + raw + "\nendstream"],
+  ]);
+  const started = performance.now();
+  const result = extractPdfText(pdf);
+  assert.ok(performance.now() - started < 2_000, "bounded time");
+  assert.equal(result.truncated, true);
+});
+
+test("the print scan is incomplete when content, forms, glyphs or objects could not be read", () => {
+  const page = (contents: string, extra: Array<[number, string]> = [], resources = "") =>
+    pdfWith([
+      [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+      [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+      [3, "<< /Type /Page /Parent 2 0 R " + resources + " /Contents 4 0 R >>"],
+      [4, "<< /Length " + contents.length + " >>\nstream\n" + contents + "\nendstream"],
+      ...extra,
+    ]);
+  // Content that stops parsing before its text.
+  assert.equal(scanPdfText(page("] BT (Token) Tj ET")).complete, false, "aborted content");
+  // Text five forms deep, past the form-depth cap.
+  const forms: Array<[number, string]> = [];
+  for (let i = 0; i < 6; i += 1) {
+    const body = i < 5 ? "/X" + (i + 1) + " Do" : "BT (Deep secret) Tj ET";
+    forms.push([10 + i, "<< /Type /XObject /Subtype /Form /Resources << /XObject << /X" + (i + 1) + " " + (11 + i) + " 0 R >> >> /Length " + body.length + " >>\nstream\n" + body + "\nendstream"]);
+  }
+  assert.equal(scanPdfText(page("/X0 Do", forms, "/Resources << /XObject << /X0 10 0 R >> >>")).complete, false, "form depth");
+  // Glyphs of a composite font without a Unicode map.
+  assert.equal(scanPdfText(page("BT /F1 12 Tf <00410042> Tj ET", [[5, "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H >>"]], "/Resources << /Font << /F1 5 0 R >> >>")).complete, false, "unmapped glyphs");
+  // An object that does not parse.
+  assert.equal(scanPdfText(page("BT (Fine) Tj ET", [[7, "<< /Length 4 /Broken [ >>"]])).complete, false, "unparsed object");
+  // A clean print is complete.
+  assert.equal(scanPdfText(page("BT (Fine) Tj ET")).complete, true);
+});
+

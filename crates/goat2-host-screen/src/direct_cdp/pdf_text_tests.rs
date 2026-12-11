@@ -183,3 +183,57 @@ fn to_unicode_ranges_that_overwrite_the_same_codes_stop_at_the_mapping_budget() 
     );
     assert!(out.truncated);
 }
+
+#[test]
+fn many_codespace_ranges_and_a_long_shown_string_stay_within_bounded_work() {
+    let spaces: Vec<String> = (0..50_000u32)
+        .map(|i| {
+            let code = 0x1000_0000 + i * 2;
+            format!("<{code:08X}> <{code:08X}>")
+        })
+        .collect();
+    let cmap = format!(
+        "begincmap\n50000 begincodespacerange\n{}\nendcodespacerange\n1 beginbfchar <0041> <0041> endbfchar\nendcmap",
+        spaces.join("\n")
+    );
+    let content = format!("BT /F1 12 Tf <{}> Tj ET", "00".repeat(400_000));
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 5 0 R >>".to_vec()),
+        (5, stream(cmap.as_bytes())),
+        (6, stream(content.as_bytes())),
+    ]);
+    let started = Instant::now();
+    let _ = extract(&pdf, false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_large_raw_stream_referenced_many_times_stops_at_the_budget_without_re_reading_it() {
+    let mut raw = b"%".to_vec();
+    raw.extend(std::iter::repeat_n(b'x', 2_000_000));
+    let refs = vec!["5 0 R"; 300_000].join(" ");
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /Contents [{refs}] >>").into_bytes(),
+        ),
+        (5, stream(&raw)),
+    ]);
+    let started = Instant::now();
+    let out = extract(&pdf, false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(out.truncated);
+}
