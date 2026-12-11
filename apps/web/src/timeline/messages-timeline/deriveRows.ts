@@ -127,6 +127,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
           runlessWorkActive,
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
+          hostFoldedTurns: input.hostFoldedTurns,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
   const collapsedEntryIds = new Set<string>();
@@ -357,6 +358,9 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
         kind: "turn-fold",
         id: `turn-fold:${turnFold.runId}`,
         ...(deferredWorkItemIds.length > 0 ? { deferredWorkItemIds } : {}),
+        ...(turnFold.hostFold
+          ? { hostFold: { loading: turnFold.hostFold.loading, error: turnFold.hostFold.error } }
+          : {}),
         createdAt: turnFold.createdAt,
         runId: turnFold.runId,
         status: turnFold.status,

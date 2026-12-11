@@ -245,6 +245,13 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "    setFindListReady(true);\n    setLoadedListIdentity(listIdentityKey);\n", "    setFindListReady(true);\n");
   s = cut(s, "      setLoadedListIdentity(null);\n", "");
   s = cut(s, " &&\n                loadedListIdentity !== listIdentityKey\n", "\n");
+  // Perf-R6a (2026-12-12): settled turns the host's replay folded keep a fold row that loads their work on open
+  // (turnFolds.ts hostFoldedTurns, useDeferredWorkLoading's host branch).
+  s = cut(s, 'import type { HostFoldedTurn } from "../../timeline/messages-timeline/turnFolds";\n', "");
+  s = cut(s, "  /** Settled turns the host's replay folded (Perf-R6a), by run: each keeps a fold row that loads its work on open. */\n  hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;\n  /** Loads one host-folded turn's work (HostClient.expandFoldedTurn). */\n  onExpandHostFoldedTurn?: ((runId: RunId) => void) | undefined;\n", "");
+  s = cut(s, "  historyControls,\n  hostFoldedTurns,\n  onExpandHostFoldedTurn,\n", "  historyControls,\n");
+  s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    hostFoldedTurns,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
+  s = cut(s, "    onToggleTurnFold,\n    onExpandHostFoldedTurn: onExpandHostFoldedTurn ?? null,\n", "    onToggleTurnFold,\n");
   // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
   // open does not push the rows under the reader down by the page's height.
   s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");

@@ -1,0 +1,124 @@
+import { describe, expect, it, vi } from "vitest";
+// Perf-R6a: a settled turn the host's replay folded (subscribe_thread foldSettledTurns) arrives without its work; its
+// fold row still shows, carries the host's duration and opens by loading the omitted lines.
+import { RunId } from "@goat2/contracts";
+import { line, item } from "../../host/fakeHost.ts";
+import type { LogLine } from "../../host/wire.ts";
+import { projectGoat2Thread } from "../projectThread.ts";
+import { deriveTimelineEntriesFromVisibleTurnItems, formatDuration } from "../../session-logic.ts";
+import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic.ts";
+import { hostFoldedTurnsByRunId, threadFindHistory, type HostFoldedTurn } from "./turnFolds.ts";
+
+const T = "2026-12-12T01:00:00.000Z";
+const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
+const accepted = (seq: number, id: string, text: string): LogLine =>
+  line(seq, at(seq), { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
+const started = (seq: number, runId: string, inputIds: string[]): LogLine =>
+  line(seq, at(seq), { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
+const finished = (seq: number, runId: string): LogLine => line(seq, at(seq), { type: "run.finished", runId, outcome: "completed" });
+const answer = (seq: number, runId: string, id: string, text: string): LogLine =>
+  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+const command = (seq: number, runId: string, id: string, input: string): LogLine =>
+  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "command_execution", input, exitCode: 0, output: "ok" }) });
+
+// r1 is settled and folded by the host: its command (seq 3) is not in the replay. r2 is the latest turn, sent whole.
+const foldedReplay = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), answer(4, "r1", "a1", "Done with the first."), finished(5, "r1"),
+  accepted(6, "i2", "second"), started(7, "r2", ["i2"]), command(8, "r2", "c2", "ls"), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
+const r1 = RunId.make("r1");
+
+function rows(lines: LogLine[], extra: { hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn>; expandedRunIds?: ReadonlySet<RunId> } = {}) {
+  const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
+  const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
+  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, ...extra });
+}
+const turnFolds = (list: ReturnType<typeof rows>) => list.flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
+
+describe("host-folded turns (Perf-R6a)", () => {
+  it("a folded turn without its work has no fold row unless the host said it folded it", () => {
+    expect(turnFolds(rows(foldedReplay)).map((row) => row.runId)).toEqual(["r2"]);
+    const folds = turnFolds(rows(foldedReplay, { hostFoldedTurns: new Map([[r1, { durationMs: 65_000, loading: false, error: null }]]) }));
+    expect(folds.map((row) => row.runId)).toEqual(["r1", "r2"]);
+    expect(folds[0]).toMatchObject({ expanded: false, hostFold: { loading: false, error: null } });
+    // The host's run time wins over the entry timestamps, which miss the folded work.
+    expect(folds[0]?.duration).toBe(formatDuration(65_000));
+    expect(folds[1]?.hostFold).toBeUndefined();
+  });
+
+  it("an opened folded turn shows its loading state until the work arrives, then folds as any other turn", () => {
+    const loading = turnFolds(rows(foldedReplay, { hostFoldedTurns: new Map([[r1, { loading: true, error: null }]]), expandedRunIds: new Set([r1]) }));
+    expect(loading[0]).toMatchObject({ runId: "r1", expanded: true, hostFold: { loading: true, error: null } });
+    const loaded = [...foldedReplay.slice(0, 2), command(3, "r1", "c1", "ls"), ...foldedReplay.slice(2)];
+    const after = rows(loaded, { expandedRunIds: new Set([r1]) });
+    expect(turnFolds(after)[0]).toMatchObject({ runId: "r1", expanded: true });
+    expect(turnFolds(after)[0]?.hostFold).toBeUndefined();
+    expect(after.some((row) => row.kind === "work")).toBe(true);
+  });
+
+  it("builds the host-folded map from the view's digests and pages", () => {
+    const digest = (runId: string, durationMs?: number) => ({ turnIndex: 0, runId, fromSeq: 1, toSeq: 2, omittedItems: 1, omittedBytes: 1, ...(durationMs === undefined ? {} : { durationMs }) });
+    expect(hostFoldedTurnsByRunId(undefined, undefined)).toBeUndefined();
+    const map = hostFoldedTurnsByRunId([digest("r1", 5), digest("r2"), digest("r3")], { r2: { reqId: "fold:r2:3" }, r3: { reqId: null, error: "boom" } });
+    expect([...map!.entries()]).toEqual([
+      ["r1", { durationMs: 5, loading: false, error: null }],
+      ["r2", { loading: true, error: null }],
+      ["r3", { loading: false, error: "boom" }],
+    ]);
+  });
+});
+
+describe("host-folded turns without an answer (Perf-R6a review)", () => {
+  // r1 settled without any assistant message: the host folded all of its work, so nothing of it is drawn.
+  const answerless = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), finished(5, "r1"),
+    accepted(6, "i2", "second"), started(7, "r2", ["i2"]), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
+
+  it("draws the fold row right after the turn's prompt", () => {
+    const list = rows(answerless, { hostFoldedTurns: new Map([[r1, { durationMs: 3_000, loading: false, error: null }]]) });
+    const kinds = list.map((row) => (row.kind === "turn-fold" ? `fold:${row.runId}` : row.kind === "message" ? `${row.message.role}:${row.message.text}` : row.kind));
+    const fold = kinds.indexOf("fold:r1");
+    expect(fold).toBeGreaterThan(kinds.indexOf("user:first"));
+    expect(fold).toBeLessThan(kinds.indexOf("user:second"));
+  });
+
+  it("draws the row of a run that started without a prompt at the run's start", () => {
+    // r1 started on its own (no input) and settled without an answer: nothing of it is drawn, and no prompt marks it.
+    const promptless = [accepted(1, "i0", "zero"), started(2, "r0", ["i0"]), answer(3, "r0", "a0", "Done with zero."), finished(4, "r0"),
+      started(5, "r1", []), finished(7, "r1"),
+      accepted(8, "i2", "second"), started(9, "r2", ["i2"]), answer(10, "r2", "a2", "Done with the second."), finished(11, "r2")];
+    const folds = hostFoldedTurnsByRunId([{ runId: "r1", durationMs: 2_000 }], undefined, promptless);
+    expect(folds?.get(r1)?.startedAt).toBe(at(5));
+    const list = rows(promptless, { hostFoldedTurns: folds! });
+    const kinds = list.map((row) => (row.kind === "turn-fold" ? `fold:${row.runId}` : row.kind === "message" ? `${row.message.role}:${row.message.text}` : row.kind));
+    const fold = kinds.indexOf("fold:r1");
+    expect(fold).toBeGreaterThan(kinds.indexOf("assistant:Done with zero."));
+    expect(fold).toBeLessThan(kinds.indexOf("user:second"));
+  });
+});
+
+describe("thread find over folded turns (Perf-R6a review)", () => {
+  const history = { hasOlder: false, loading: false, error: null, onLoadOlder: () => { throw new Error("no older pages here"); } };
+  const digest = (runId: string) => ({ runId });
+
+  it("loads the newest folded turn first, then older history once none is left", () => {
+    const expanded: string[] = [];
+    const find = threadFindHistory(history, [digest("r1"), digest("r2")], undefined, (runId) => expanded.push(runId));
+    expect(find).toMatchObject({ hasOlder: true, loading: false, pageError: null });
+    find.onLoadOlder();
+    expect(expanded).toEqual(["r2"]);
+    expect(threadFindHistory(history, [digest("r1"), digest("r2")], { r2: { reqId: "x" } }, () => {})).toMatchObject({ hasOlder: true, loading: true });
+    expect(threadFindHistory(history, [digest("r1")], { r1: { reqId: null, error: "boom" } }, () => {})).toMatchObject({ hasOlder: true, pageError: "boom" });
+    const loadOlder = vi.fn();
+    const plain = threadFindHistory({ ...history, hasOlder: true, onLoadOlder: loadOlder }, undefined, undefined, undefined);
+    expect(plain).toMatchObject({ hasOlder: true, loading: false, pageError: null });
+    plain.onLoadOlder();
+    expect(loadOlder).toHaveBeenCalledOnce();
+    expect(threadFindHistory(undefined, [digest("r1")], undefined, undefined)).toMatchObject({ hasOlder: false });
+  });
+
+  it("retries a failed folded turn before starting another", () => {
+    const expanded: string[] = [];
+    const find = threadFindHistory(history, [digest("r1"), digest("r2"), digest("r3")], { r3: { reqId: null, error: "boom" } }, (runId) => expanded.push(runId));
+    expect(find.pageError).toBe("boom");
+    find.onLoadOlder();
+    expect(expanded).toEqual(["r3"]);
+  });
+});

@@ -1,12 +1,13 @@
 // The published host snapshot's card draft, card watcher clock and local cache (web HostClient snapshot.ts / cache.ts),
 // shared by every client. Pure: timers, the clock, idle callbacks and storage come in through ports, so the platform
 // decides between localStorage, requestIdleCallback and pagehide (Web) or its own store and app state (phone).
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { FoldedTurnDigest, ThreadCard } from "@goat2/contracts-rs";
 import { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 import { isEndedCardStatus } from "./cardSync.ts";
 import { parseAccessRefusal, type HostAccessRefusal } from "./connectionLifecycle.ts";
 import type { StoragePort, TimerPort } from "./ports.ts";
 import { loadStoredJson, saveStoredJson } from "./storage.ts";
+import { foldedTurnsFrom } from "./threadSync.ts";
 
 /** Trailing debounce window for synchronous cache writes (avoids main-thread stalls on reconnect bursts). */
 export const SNAPSHOT_CACHE_DEBOUNCE_MS = 2_000;
@@ -110,6 +111,8 @@ export interface CacheableThreadView<Line> {
   readonly lines: readonly Line[];
   /** The host replay rule the lines were kept under (thread_caught_up replayRule; G28). */
   readonly replayRule?: number | undefined;
+  /** Settled turns the replay folded (Perf-R6a): a cursor resume never sends their lines again, so they go with them. */
+  readonly foldedTurns?: readonly FoldedTurnDigest[] | undefined;
 }
 
 export interface SnapshotCacheLimits {
@@ -124,12 +127,13 @@ export interface SnapshotCachePayload<C, B, Line> {
   bots: B;
   lines: Record<string, Line[]>;
   replayRules: Record<string, number>;
+  foldedTurns: Record<string, FoldedTurnDigest[]>;
 }
 
 /**
  * What a client caches of its state: the cards selectCachedCards keeps, the bots, and the last lines of the newest
- * threads with their replay rules. `sharesCards` is true when the payload holds the state's own card map, which then
- * left the client (a later card must copy it first).
+ * threads with their replay rules and the folded-turn digests that reach those lines. `sharesCards` is true when the
+ * payload holds the state's own card map, which then left the client (a later card must copy it first).
  */
 export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends CacheableThreadView<unknown>>(
   state: { readonly cards: Record<string, C>; readonly bots: B; readonly threads: Readonly<Record<string, V>> },
@@ -138,11 +142,16 @@ export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends Cac
   const cards = selectCachedCards(state.cards, limits.cards);
   const lines: Record<string, Array<V["lines"][number]>> = {};
   const replayRules: Record<string, number> = {};
+  const foldedTurns: Record<string, FoldedTurnDigest[]> = {};
   for (const view of selectCachedThreads(Object.values(state.threads), state.cards, limits.threads)) {
-    lines[view.threadId] = view.lines.slice(-limits.lines);
+    const kept = view.lines.slice(-limits.lines);
+    lines[view.threadId] = kept;
     if (view.replayRule !== undefined) replayRules[view.threadId] = view.replayRule;
+    const first = kept[0] as { readonly seq?: unknown } | undefined;
+    const digests = typeof first?.seq === "number" ? foldedTurnsFrom(view.foldedTurns, first.seq) : undefined;
+    if (digests) foldedTurns[view.threadId] = digests;
   }
-  return { payload: { cards, bots: state.bots, lines, replayRules }, sharesCards: cards === state.cards };
+  return { payload: { cards, bots: state.bots, lines, replayRules, foldedTurns }, sharesCards: cards === state.cards };
 }
 
 /**
