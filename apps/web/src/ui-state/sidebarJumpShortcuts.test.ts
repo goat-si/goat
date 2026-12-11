@@ -135,6 +135,13 @@ describe("Cmd+1..9 inner sidebar vs Cmd+Option+1..9 far-left rail: resolver", ()
       expect(resolveDailyShortcut(key("¡", { metaKey: true, altKey: true, code: "Digit1" }), ctx({ hasOverlay: true }), lookup)).toBeNull();
     }
   });
+
+  it("leaves Ctrl+Alt+digit to a focused terminal", () => {
+    for (const lookup of [undefined, liveDailyShortcutLookup]) {
+      expect(resolveDailyShortcut(key("2", { ctrlKey: true, altKey: true, code: "Digit2" }), ctx({ platform: "Linux x86_64", inTerminal: true }), lookup)).toBeNull();
+      expect(resolveDailyShortcut(key("™", { metaKey: true, altKey: true, code: "Digit2" }), ctx({ inTerminal: true }), lookup)).toBeNull();
+    }
+  });
 });
 
 describe("Cmd+1..9 inner sidebar dispatch", () => {

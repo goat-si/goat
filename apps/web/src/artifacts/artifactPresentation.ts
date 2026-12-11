@@ -47,8 +47,12 @@ export function canvasZoom(current: number, direction: "in" | "out" | "reset"): 
   return [...CANVAS_ZOOM_STEPS].reverse().find((step) => step < current - 1e-9) ?? CANVAS_ZOOM_MIN;
 }
 
-/** Kinds whose two versions can be read side by side as previews (code compares line by line only). */
+/**
+ * Kinds whose two versions can be read side by side as previews. Code compares line by line only, and so does HTML:
+ * the host keeps one live render per artifact and connection (goat2-host-assets artifact_render generation), so a
+ * second frame of the same artifact would cut the first one's storage bridge.
+ */
 export function comparesVisually(kind: string): boolean {
-  return kind === "markdown" || kind === "html" || kind === "svg" || kind === "mermaid" || kind === "chart_json";
+  return kind === "markdown" || kind === "svg" || kind === "mermaid" || kind === "chart_json";
 }
 

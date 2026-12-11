@@ -375,15 +375,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   // The Code view's language (a code artifact's comes from its title), and the two ways Compare can read.
   const language = artifactCodeLanguage(kind, current.title);
   const visualCompare = compareMode === "visual" && comparesVisually(kind);
-  /** One version as the reader sees it: the sandboxed frame, the drawing, or the chat renderer's Markdown. */
+  /** One version as the reader sees it (Compare and the canvas): the drawing, or the chat renderer's Markdown. */
   const previewBody = (version: number, source: string): ReactNode => {
-    if (kind === "html") {
-      return (
-        <div className="artifact-viewport" data-artifact-viewport="" data-viewport={viewport}>
-          <ArtifactFrame key={String(version) + ":" + String(attempt)} client={client} artifact={artifact} version={version} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />
-        </div>
-      );
-    }
     if (kind === "svg") return <img className="artifact-svg" alt={current.title} src={svgDataUrl(source)} draggable={false} />;
     return <div className="artifact-preview-text" data-artifact-text="">{props.renderMarkdown(previewMarkdown(kind, source) ?? source)}</div>;
   };

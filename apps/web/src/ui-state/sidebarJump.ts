@@ -62,3 +62,35 @@ export function railSlotEntries(doc: QueryDoc | null | undefined): Array<{ reado
   return entries.toSorted((a, b) => a.index - b.index);
 }
 
+const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
+
+/** True when ThreadSidebarList is currently mounted in the DOM. */
+export function hasMountedSidebarThreadList(
+  doc: Pick<Document, "querySelectorAll"> | null | undefined,
+): boolean {
+  if (!doc) return false;
+  const querySelector = (doc as Partial<Document>).querySelector;
+  return typeof querySelector === "function" && querySelector.call(doc, "[data-goat2-thread-list]") !== null;
+}
+
+/** Reads visible sidebar thread IDs in display order for Cmd+1..9 thread jumping (v1 THREAD_JUMP_KEYBINDING_COMMANDS). */
+export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> | null | undefined): string[] {
+  if (!doc) return [];
+  const listRoot = (doc as Partial<Document>).querySelector?.<HTMLElement>("[data-goat2-thread-list]");
+  const virtualOrder = listRoot
+    ? (listRoot as unknown as Record<symbol, unknown>)[SIDEBAR_THREAD_ORDER_SYMBOL]
+    : undefined;
+  if (Array.isArray(virtualOrder)) {
+    return virtualOrder.filter((id): id is string => typeof id === "string" && id.length > 0);
+  }
+  const rows = doc.querySelectorAll<HTMLElement>("[data-goat2-thread-list] [data-sidebar-row]");
+  const ids: string[] = [];
+  for (const row of rows) {
+    const raw = row.getAttribute("data-sidebar-row");
+    if (!raw || raw.endsWith(":more") || raw.startsWith("shelf:")) continue;
+    const sep = raw.indexOf("::");
+    const threadId = sep >= 0 ? raw.slice(sep + 2) : raw;
+    if (threadId) ids.push(threadId);
+  }
+  return ids;
+}

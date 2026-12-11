@@ -1451,7 +1451,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   overflow: auto;
   padding: 1.5rem 1.75rem;
 }
-.artifact-compare-pane-body > .artifact-viewport { margin: -1.5rem -1.75rem; }
 .artifact-compare-pane-body > .artifact-svg { align-self: center; }
 @container artifact-viewer (max-width: 40rem) {
   .artifact-compare { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
