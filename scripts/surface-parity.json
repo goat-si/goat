@@ -468,6 +468,11 @@
         "hosted": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",
         "mobile": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket"
       },
+      "host:phone_alert": {
+        "desktop": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
+        "web": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)",
+        "hosted": "na: the host sends phone alerts only to paired phone connections (phone_alerts/1, crates/goat2-host-ws/src/ws/connection/dispatch.rs); desktop and web show their own banners from host cards (apps/web/src/notifications/coordinator.ts)"
+      },
       "host:screen_browser_policy": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
         "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
