@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "アーカイブ済みのスレッド",
   "settings.section.bots": "ボット",
   "settings.section.botsChannels": "ボットとチャンネル",
+  "settings.section.browser": "ブラウザ",
   "settings.section.channels": "チャンネル",
   "settings.section.computerUse": "コンピューター操作",
   "settings.section.developer": "開発者",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "メモリとストレージ",
   "settings.section.notifications": "通知",
   "settings.section.permissions": "権限",
+  "settings.section.phoneDevices": "スマホ・デバイス",
   "settings.section.projects": "プロジェクト",
   "settings.section.projectsGit": "プロジェクトと Git",
   "settings.section.providers": "プロバイダー",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "スナップショット",
   "settings.section.sourceControl": "ソース管理",
   "settings.section.storage": "ストレージ",
+  "settings.section.vaultSecrets": "ボールト・シークレット",
   "settings.section.voice": "音声"
 }

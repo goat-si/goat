@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "已归档的线程",
   "settings.section.bots": "机器人",
   "settings.section.botsChannels": "机器人与频道",
+  "settings.section.browser": "浏览器",
   "settings.section.channels": "频道",
   "settings.section.computerUse": "电脑操作",
   "settings.section.developer": "开发者",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "记忆与存储",
   "settings.section.notifications": "通知",
   "settings.section.permissions": "权限",
+  "settings.section.phoneDevices": "手机与设备",
   "settings.section.projects": "项目",
   "settings.section.projectsGit": "项目与 Git",
   "settings.section.providers": "提供方",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "快照",
   "settings.section.sourceControl": "源代码管理",
   "settings.section.storage": "存储",
+  "settings.section.vaultSecrets": "保险库与密钥",
   "settings.section.voice": "语音"
 }

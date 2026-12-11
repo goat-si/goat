@@ -114,7 +114,7 @@ export function AgentBrowserCard({
           onChange={(next) => save({ enableAgentBrowserAccess: next })}
         />
       </SettingRow>
-      <div data-agent-browser-blocked="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div id="agent-browser-blocked" tabIndex={-1} data-agent-browser-blocked="" style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))", paddingTop: 14 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <span style={text(13, INK, 500)}>{t("settings.computerUse.browser.blockedTitle")}</span>
           <span style={text(12, MUTED)}>{t("settings.computerUse.browser.blockedDescription")}</span>

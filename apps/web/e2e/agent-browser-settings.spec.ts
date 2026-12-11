@@ -13,7 +13,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/?fake=1");
     await page.getByRole("button", { name: "Account and settings" }).click();
     await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-    await page.locator("[data-settings-nav]").getByRole("button", { name: "Computer use", exact: true }).click();
+    await page.locator("[data-settings-nav]").getByRole("button", { name: "Browser", exact: true }).click();
     const card = page.locator("[data-agent-browser-card]");
     await card.scrollIntoViewIfNeeded();
     await expect(card.getByRole("switch", { name: "Let agents use the browser" })).toBeVisible();

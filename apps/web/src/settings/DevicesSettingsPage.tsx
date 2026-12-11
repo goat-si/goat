@@ -10,8 +10,10 @@ import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { PhoneUseSetupDialog } from "./setup/PhoneUseSetupDialog.tsx";
 import { SETTINGS_DEVICES_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH } from "./SettingsPageShell.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
+import { INK, MUTED, text } from "../providers/ui.tsx";
 
 export { SETTINGS_DEVICES_PATH };
 
@@ -45,13 +47,13 @@ const TOP_BUTTON_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  minHeight: 32,
-  padding: "5px 12px",
+  minHeight: 30,
+  padding: "5px 11px",
   borderRadius: 8,
-  border: "1px solid var(--goat2-input-border, #DFDFDF)",
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  color: "var(--goat2-ink, #0D0D0D)",
-  fontFamily: '"SF Pro", system-ui, sans-serif',
+  border: "1px solid var(--border-bevel-inner, var(--goat2-input-border, #DFDFDF))",
+  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
+  color: "var(--fg-primary, var(--goat2-ink, #0D0D0D))",
+  fontFamily: "var(--font-sans, system-ui, sans-serif)",
   fontSize: 12,
   fontWeight: 500,
   cursor: "pointer",
@@ -111,29 +113,44 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
       data-settings-page="devices"
       style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
-      {onOpenFleetControlCenter || canSetUpPhone ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 8,
-            padding: "12px 24px 0",
-            flexShrink: 0,
-          }}
-        >
-          {canSetUpPhone ? (
-            <button type="button" data-open-phone-setup="" onClick={() => setPhoneSetupOpen(true)} style={TOP_BUTTON_STYLE}>
-              {webT("settings.devices.phoneSetup.open")}
-            </button>
-          ) : null}
-          {onOpenFleetControlCenter ? (
-            <button type="button" data-open-fleet-control-center="" onClick={onOpenFleetControlCenter} style={TOP_BUTTON_STYLE}>
-              {webT("fleet.openControlCenter")}
-            </button>
-          ) : null}
+      <header
+        id="phone-use-overview"
+        tabIndex={-1}
+        style={{
+          boxSizing: "border-box",
+          marginInline: "auto",
+          maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH,
+          width: "100%",
+          padding: "24px 28px 0",
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 16,
+          flexWrap: "wrap",
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: "1 1 260px" }}>
+          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.section.phoneDevices")}</h1>
+          <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "60ch" }}>
+            {webT("settings.devices.overviewSubtitle")}
+          </p>
         </div>
-      ) : null}
+        {onOpenFleetControlCenter || canSetUpPhone ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+            {canSetUpPhone ? (
+              <button type="button" data-open-phone-setup="" onClick={() => setPhoneSetupOpen(true)} style={TOP_BUTTON_STYLE}>
+                {webT("settings.devices.phoneSetup.open")}
+              </button>
+            ) : null}
+            {onOpenFleetControlCenter ? (
+              <button type="button" data-open-fleet-control-center="" onClick={onOpenFleetControlCenter} style={TOP_BUTTON_STYLE}>
+                {webT("fleet.openControlCenter")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </header>
       {client && canSetUpPhone ? (
         <PhoneUseSetupDialog open={phoneSetupOpen} onClose={() => setPhoneSetupOpen(false)} client={client} />
       ) : null}
