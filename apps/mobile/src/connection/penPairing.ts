@@ -590,6 +590,14 @@ export function createPenPairing(options: PenPairingOptions) {
         await noteSessionIssued({ store: pairingStore }, nodeId, key, deviceId);
       } catch { throw new Error("could not record Pen machine session"); }
     },
+    /**
+     * Forgets the machines an account approved for this phone (stored with the account's phone key) when the account
+     * signs out, so no record keeps pointing at the deleted key. Paired machines with their own keys stay.
+     */
+    async removeAccountApprovedMachines(phoneKeyRef: string): Promise<readonly string[]> {
+      try { return (await machines.removeByPhoneKeyRef(phoneKeyRef)).map((machine) => machine.nodeId); }
+      catch { throw new Error("could not remove the account's Pen machines"); }
+    },
   };
 }
 

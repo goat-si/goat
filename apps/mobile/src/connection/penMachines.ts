@@ -169,5 +169,16 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     if (!machine) throw new Error("Pen machine is unavailable");
     await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
   });
-  return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect };
+  /** Removes every machine stored with this phone key (an account's machines on sign-out) in one queued step. */
+  const removeByPhoneKeyRef = (phoneKeyRef: string) => write(async () => {
+    const removed: PenMachine[] = [];
+    for (const nodeId of await items.ids()) {
+      const stored = await read(nodeId);
+      if (stored?.phoneKeyRef !== phoneKeyRef) continue;
+      await items.remove(nodeId);
+      removed.push(stored);
+    }
+    return removed;
+  });
+  return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect, removeByPhoneKeyRef };
 }

@@ -84,9 +84,13 @@ export interface MobileAccountRoomBridge {
   }): Promise<string>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
   stopAccountRoom(roomId: string): Promise<void>;
-  onAccountRoomPresence(cb: (ev: { roomId: string; snapshot?: AccountRoomPresenceSnapshot; snapshotJson: string }) => void): { remove(): void };
-  onAccountRoomState(cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
-  onAccountRoomError(cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
+  // Same shape as @goat/mobile-pen-native: listeners are registered per room and only see that room's events.
+  onAccountRoomPresence(
+    roomId: string,
+    cb: (ev: { roomId: string; snapshot?: AccountRoomPresenceSnapshot; snapshotJson: string }) => void,
+  ): { remove(): void };
+  onAccountRoomState(roomId: string, cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
+  onAccountRoomError(roomId: string, cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
   requestAccountPhoneAdmit?(options: {
     noiseKey: string;
     requestId: string;
@@ -102,9 +106,48 @@ export interface MobileAccountRoomBridge {
 }
 
 const MAX_SECURE_STORE_BYTES = 2048;
+/** Account metadata (the machine list) grows with the account; it is stored as <= 2048-byte parts behind a header. */
+const META_PART_BYTES = 1800;
+const MAX_META_PARTS = 32;
+const metaPartKey = (index: number) => `${MOBILE_CLOUD_META_KEY}.part${index}`;
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+/** Splits on code point boundaries so every part stays valid UTF-8 within `maxBytes`. */
+function splitUtf8(value: string, maxBytes: number): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const ch of value) {
+    const chBytes = utf8Bytes(ch);
+    if (currentBytes + chBytes > maxBytes) {
+      parts.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+    current += ch;
+    currentBytes += chBytes;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+function metaPartCount(raw: string | null): number {
+  if (!raw) return 0;
+  try {
+    const header = JSON.parse(raw) as { v?: unknown; parts?: unknown };
+    return header.v === 2 && typeof header.parts === "number" && Number.isInteger(header.parts)
+      ? Math.min(Math.max(header.parts, 0), MAX_META_PARTS)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function assertWithinSecureStoreCap(key: string, value: string): void {
-  const bytes = new TextEncoder().encode(value).length;
+  const bytes = utf8Bytes(value);
   if (bytes > MAX_SECURE_STORE_BYTES) {
     throw new Error(`SecureStore value for ${key} exceeds ${MAX_SECURE_STORE_BYTES} bytes`);
   }
@@ -144,8 +187,11 @@ export function mergePresenceIntoMachines(
 export function createMobileCloudSessionController(deps?: {
   readonly store?: SecureKeyValueStore;
   readonly loadPenBridge?: () => Promise<MobileAccountRoomBridge>;
+  /** Forgets the Pen machines stored with the account's phone key; the app singleton wires PenMachines. */
+  readonly pruneAccountMachines?: (phoneKeyRef: string) => Promise<unknown>;
 }) {
   const store = deps?.store ?? defaultSecureStore;
+  const pruneAccountMachines = deps?.pruneAccountMachines;
   const loadBridge =
     deps?.loadPenBridge ??
     (async () => (await import("@goat/mobile-pen-native")) as unknown as MobileAccountRoomBridge);
@@ -334,8 +380,48 @@ export function createMobileCloudSessionController(deps?: {
 
   const persistAccountMeta = async (meta: MobileCloudAccountMeta): Promise<void> => {
     const encoded = JSON.stringify(meta);
-    assertWithinSecureStoreCap(MOBILE_CLOUD_META_KEY, encoded);
-    await store.setItemAsync(MOBILE_CLOUD_META_KEY, encoded);
+    const previousParts = metaPartCount(await store.getItemAsync(MOBILE_CLOUD_META_KEY));
+    let parts: string[] = [];
+    if (utf8Bytes(encoded) <= MAX_SECURE_STORE_BYTES) {
+      await store.setItemAsync(MOBILE_CLOUD_META_KEY, encoded);
+    } else {
+      parts = splitUtf8(encoded, META_PART_BYTES);
+      if (parts.length > MAX_META_PARTS) {
+        throw new Error("Account machine list is too large to store on this phone.");
+      }
+      // Parts first, header last: a reader never follows a header to parts that are not written yet.
+      for (const [index, part] of parts.entries()) {
+        assertWithinSecureStoreCap(metaPartKey(index), part);
+        await store.setItemAsync(metaPartKey(index), part);
+      }
+      await store.setItemAsync(MOBILE_CLOUD_META_KEY, JSON.stringify({ v: 2, parts: parts.length }));
+    }
+    for (let index = parts.length; index < previousParts; index++) {
+      await store.deleteItemAsync(metaPartKey(index)).catch(() => undefined);
+    }
+  };
+
+  /** The stored metadata JSON, joined from its parts when the header points at them. */
+  const readAccountMetaJson = async (raw: string): Promise<string> => {
+    const count = metaPartCount(raw);
+    if (count === 0) return raw;
+    let joined = "";
+    for (let index = 0; index < count; index++) {
+      const part = await store.getItemAsync(metaPartKey(index));
+      if (part === null) throw new Error("Account metadata is incomplete.");
+      joined += part;
+    }
+    return joined;
+  };
+
+  const deleteAccountMeta = async (): Promise<void> => {
+    const raw = await store.getItemAsync(MOBILE_CLOUD_META_KEY).catch(() => null);
+    // When the header cannot be read every possible part is removed.
+    const count = raw === null ? MAX_META_PARTS : metaPartCount(raw);
+    await store.deleteItemAsync(MOBILE_CLOUD_META_KEY);
+    for (let index = 0; index < count; index++) {
+      await store.deleteItemAsync(metaPartKey(index)).catch(() => undefined);
+    }
   };
 
   const startAccountRoomIfProvisioned = async (): Promise<void> => {
@@ -384,7 +470,7 @@ export function createMobileCloudSessionController(deps?: {
     activeRoomId = roomId;
 
     roomSubs.push(
-      bridge.onAccountRoomPresence((ev) => {
+      bridge.onAccountRoomPresence(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId || !snapshot.account) return;
         let parsed = ev.snapshot;
         if (!parsed && ev.snapshotJson) {
@@ -401,7 +487,7 @@ export function createMobileCloudSessionController(deps?: {
           account: { ...snapshot.account, machines: merged },
         });
       }),
-      bridge.onAccountRoomState((ev) => {
+      bridge.onAccountRoomState(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId) return;
         const normalized =
           ev.state === "connected"
@@ -413,7 +499,7 @@ export function createMobileCloudSessionController(deps?: {
                 : "disconnected";
         emit({ ...snapshot, roomState: normalized });
       }),
-      bridge.onAccountRoomError((ev) => {
+      bridge.onAccountRoomError(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId) return;
         emit({
           ...snapshot,
@@ -447,7 +533,9 @@ export function createMobileCloudSessionController(deps?: {
       return snapshot;
     }
     try {
-      const meta = JSON.parse(rawMeta) as MobileCloudAccountMeta;
+      const metaJson = await readAccountMetaJson(rawMeta);
+      if (myGen !== sessionGen) return snapshot;
+      const meta = JSON.parse(metaJson) as MobileCloudAccountMeta;
       if (myGen !== sessionGen) return snapshot;
       emit({
         status: "signed_in",
@@ -460,7 +548,7 @@ export function createMobileCloudSessionController(deps?: {
       return snapshot;
     } catch {
       if (myGen === sessionGen) {
-        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY);
+        await deleteAccountMeta();
       }
       return snapshot;
     }
@@ -494,7 +582,7 @@ export function createMobileCloudSessionController(deps?: {
     if (myGen !== sessionGen) return;
     await persistAccountMeta(meta);
     if (myGen !== sessionGen) {
-      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+      await deleteAccountMeta().catch(() => undefined);
       return;
     }
     if (input.entitlement) {
@@ -534,7 +622,7 @@ export function createMobileCloudSessionController(deps?: {
       const updated: MobileCloudAccountMeta = { ...snapshot.account, relayUrl: params.relayUrl };
       await persistAccountMeta(updated);
       if (myGen !== sessionGen) {
-        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+        await deleteAccountMeta().catch(() => undefined);
         return;
       }
       emit({ ...snapshot, account: updated });
@@ -670,17 +758,26 @@ export function createMobileCloudSessionController(deps?: {
     sessionGen += 1;
     const stopErr = await stopAccountRoom();
     await Promise.all([
-      store.deleteItemAsync(MOBILE_CLOUD_META_KEY),
+      deleteAccountMeta(),
       store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);
+    // The account key is gone, so machines stored with it could never connect again; forget them.
+    let pruneErr: string | null = null;
+    if (pruneAccountMachines) {
+      try {
+        await pruneAccountMachines(MOBILE_CLOUD_NOISE_KEY);
+      } catch (err: unknown) {
+        pruneErr = sanitizeMobileAuthError(err, "Could not remove this account's machines from the phone.");
+      }
+    }
     emit({
       status: "signed_out",
       account: null,
       roomState: "disconnected",
       pendingApproval: null,
-      error: stopErr,
+      error: stopErr ?? pruneErr,
     });
   };
 
@@ -716,4 +813,10 @@ export function createMobileCloudSessionController(deps?: {
   };
 }
 
-export const mobileCloudSession = createMobileCloudSessionController();
+export const mobileCloudSession = createMobileCloudSessionController({
+  pruneAccountMachines: async (phoneKeyRef) => {
+    const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
+    const machines = await getMobilePenMachines();
+    return machines.removeAccountApprovedMachines(phoneKeyRef);
+  },
+});
