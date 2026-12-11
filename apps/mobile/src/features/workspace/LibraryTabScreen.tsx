@@ -1,5 +1,4 @@
 import { useNavigation } from "@react-navigation/native";
-import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
@@ -10,7 +9,6 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useHardwareBack } from "../../lib/backHandler";
-import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import {
   GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
@@ -18,7 +16,9 @@ import {
   useGoat2PhoneCapabilities,
 } from "../../state/goat2PhoneCapabilities";
 import { useWorkspaceState } from "../../state/workspace";
-import { hotShellSnapshotAtom } from "../../state/threads";
+import { environmentProjects as projectAtoms } from "../../state/projects";
+import { environmentThreadShells, hotShellSnapshotAtom } from "../../state/threads";
+import { useAtomValueWhileVisible, useHomeRouteVisibility } from "../home/home-route-visibility";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import {
@@ -113,9 +113,12 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const workspace = useWorkspaceState();
   const fleetUi = useFleetUiState();
   const { presentationById } = useEnvironments();
-  const projects = useProjects();
-  const threads = useThreadShells();
-  const hotShell = useAtomValue(hotShellSnapshotAtom);
+  // Library stays mounted under an open thread, whose streaming rewrites thread shells many times a
+  // second. While covered it holds the last values; it reads current ones as it starts to reappear.
+  const { visible: routeVisible } = useHomeRouteVisibility();
+  const projects = useAtomValueWhileVisible(projectAtoms.projectsAtom, routeVisible);
+  const threads = useAtomValueWhileVisible(environmentThreadShells.threadShellsAtom, routeVisible);
+  const hotShell = useAtomValueWhileVisible(hotShellSnapshotAtom, routeVisible);
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
 

@@ -7,7 +7,7 @@ import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { requireOptionalNativeModule } from "expo";
 import * as Linking from "expo-linking";
 import { useNavigation } from "@react-navigation/native";
-import { use, useCallback, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -61,6 +61,7 @@ import {
   type WorkspaceTab,
 } from "./workspace-tabs-state";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
+import { useAppActive } from "../../lib/appState";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import {
   useCompactWorkspaceTabs,
@@ -169,48 +170,53 @@ function WorkspaceRootBody(props: {
   }, [dispatch, navigation, props.linkedTab]);
 
   // Dev/showcase deep-link and file-trigger controller (goat2-dev://demo?... or Library/Caches/GoatShowcaseScene)
+  const applyDemoRequest = useEffectEvent((parsed: ReturnType<typeof parseDemoDeepLink>) => {
+    if (!parsed) return;
+    if (parsed.reset) {
+      setMobilePreviewDemoState(null);
+      return;
+    }
+    setMobilePreviewDemoState({
+      empty: parsed.empty ?? false,
+      accountMenuOpen: parsed.accountMenuOpen ?? false,
+      ...(parsed.librarySegment ? { librarySegment: parsed.librarySegment } : {}),
+    });
+    if (parsed.tab) {
+      dispatch({ type: "select", tab: parsed.tab });
+    }
+  });
+  // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: applies demo deep links
   useEffect(() => {
     if (!isMobilePreviewDemoAllowed()) return;
-    const applyParsed = (parsed: ReturnType<typeof parseDemoDeepLink>) => {
-      if (!parsed) return;
-      if (parsed.reset) {
-        setMobilePreviewDemoState(null);
-        return;
-      }
-      setMobilePreviewDemoState({
-        empty: parsed.empty ?? false,
-        accountMenuOpen: parsed.accountMenuOpen ?? false,
-        ...(parsed.librarySegment ? { librarySegment: parsed.librarySegment } : {}),
-      });
-      if (parsed.tab) {
-        dispatch({ type: "select", tab: parsed.tab });
-      }
-    };
     const applyUrl = (url: string | null) => {
-      if (url) applyParsed(parseDemoDeepLink(url));
+      if (url) applyDemoRequest(parseDemoDeepLink(url));
     };
     void Linking.getInitialURL().then(applyUrl);
     const sub = Linking.addEventListener("url", (event) => applyUrl(event.url));
-
+    return () => sub.remove();
+  }, []);
+  // The scene file poll runs every 300 ms, so it stops while the app is not active. The last
+  // applied scene survives the pause, so returning does not apply the same scene again.
+  const appActive = useAppActive();
+  const lastSceneSpec = useRef("");
+  // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: polls the scene file the capture runner writes
+  useEffect(() => {
+    if (!isMobilePreviewDemoAllowed() || !appActive) return;
     const nativeControls = requireOptionalNativeModule<{
       getShowcaseScene?: () => string | null;
     }>("GoatNativeControls");
-    let lastSceneSpec = "";
     const pollScene = () => {
       const raw = nativeControls?.getShowcaseScene?.()?.trim() ?? "";
-      if (!raw || raw === lastSceneSpec) return;
+      if (!raw || raw === lastSceneSpec.current) return;
       const parsed = parseDemoSceneSpec(raw);
       if (!parsed) return;
-      lastSceneSpec = raw;
-      applyParsed(parsed);
+      lastSceneSpec.current = raw;
+      applyDemoRequest(parsed);
     };
     pollScene();
     const timer = setInterval(pollScene, 300);
-    return () => {
-      sub.remove();
-      clearInterval(timer);
-    };
-  }, [dispatch]);
+    return () => clearInterval(timer);
+  }, [appActive]);
 
   const openAccountMenu = useCallback(() => setAccountMenuOpen(true), []);
   const closeAccountMenu = useCallback(() => setAccountMenuOpen(false), []);

@@ -16,7 +16,6 @@ import { pickableProjectGroups } from "@goat/client-runtime/state/project-groupi
 import { threadSearchMatchKey } from "@goat/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useFocusEffect } from "@react-navigation/native";
 import {
   use,
   useEffect,
@@ -42,6 +41,8 @@ import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSw
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { cn } from "../../lib/cn";
+import { useAppActive } from "../../lib/appState";
+import { isoNow, useLiveClock } from "../../lib/useLiveClock";
 import { useSafeGT } from "../../i18n/safeGT";
 import {
   ANDROID_READING_MAX_WIDTH,
@@ -415,14 +416,14 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
-  // Keep time in state; the compiler would cache a render-time new Date().
-  const [now, setNow] = useState(() => new Date().toISOString());
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
-  useFocusEffect(() => {
-    setNow(new Date().toISOString());
-    const id = setInterval(() => setNow(new Date().toISOString()), 60_000);
-    return () => clearInterval(id);
-  });
+  const appActive = useAppActive();
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const paneVisible =
+    primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
+  // Ticks only while the list is on screen and the app is active; an iPad pane stays visible without focus.
+  const clockLive = paneVisible && appActive;
+  const [now, refreshNow] = useLiveClock(clockLive, isoNow);
   const environmentHues = useEnvironmentHues();
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -482,7 +483,7 @@ export function HomeScreen(props: HomeScreenProps) {
     if (Number.isNaN(wakeAtMs)) return;
     const delayMs = Math.min(Math.max(0, wakeAtMs - Date.now()) + 50, 2_147_483_647);
     const id = setTimeout(() => {
-      setNow(new Date().toISOString());
+      refreshNow();
       bumpSnoozeWakeTick((tick) => tick + 1);
     }, delayMs);
     return () => clearTimeout(id);
@@ -736,9 +737,6 @@ export function HomeScreen(props: HomeScreenProps) {
       workingShelfEnabled,
     ],
   );
-  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
-  const paneVisible =
-    primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
   // Bots' running coding work, which can exist when no row is listed (a bot's child thread), heads the list. Other
   // machines' live threads with no shell loaded here (#4502 live heads; they carry no project, so a project filter hides
   // them) follow the list, so Priority stays first.
@@ -833,7 +831,7 @@ export function HomeScreen(props: HomeScreenProps) {
           {otherMachines}
           {emptyState.showSkeleton ? (
             <View className="flex-1 pt-2">
-              <ThreadListSkeleton rows={6} label={emptyState.title} />
+              <ThreadListSkeleton rows={6} label={emptyState.title} animated={clockLive} />
             </View>
           ) : (
             <View className="flex-1 items-center justify-center">
