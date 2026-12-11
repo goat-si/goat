@@ -47,6 +47,7 @@ export const REMOTE_THREAD_OPS = {
   artifact_list: { remote: "owner", since: "remoteArtifacts", what: "Reading artifacts from" },
   artifact_create: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
   artifact_promote: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
+  artifact_save_to_workspace: { remote: "owner", since: "remoteArtifacts", what: "Saving an artifact into the workspace of" },
   locate_thread: { remote: "local", why: "The connected host locates a thread across its linked peers." },
   work_stall_wait: {
     remote: "local",
