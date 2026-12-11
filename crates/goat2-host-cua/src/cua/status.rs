@@ -224,18 +224,9 @@ pub async fn read_waiting(
         Some(launch) => {
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
-            let waited = match wait {
-                ProbeWait::Peek => Duration::ZERO,
-                ProbeWait::Soft => PROBE_DEADLINES.soft,
-                ProbeWait::Full => PROBE_DEADLINES.hard,
-            };
-            bounded_driver_probe(
-                &slot,
-                PROBE_DEADLINES,
-                waited,
-                through_helper,
-                move || async move { probe(&launch).await },
-            )
+            driver_check(&slot, wait, through_helper, move || async move {
+                probe(&launch).await
+            })
             .await
         }
     };
@@ -310,6 +301,13 @@ pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::one
     release_tx
 }
 
+/// Test seam: returns once `launch`'s running check (if any) has returned and recorded its
+/// answer, without moving the clock.
+#[cfg(test)]
+pub(crate) async fn settle_driver_check(launch: &DriverLaunch) {
+    launch_slot(launch).settled().await;
+}
+
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
@@ -321,6 +319,25 @@ fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
         .entry((launch.executable.clone(), launch.state_dir.clone()))
         .or_default()
         .clone()
+}
+
+/// Runs (or joins) the driver check in `slot`, waiting on it as `wait` says.
+async fn driver_check<F, Fut>(
+    slot: &ProbeSlot<Probe>,
+    wait: ProbeWait,
+    through_helper: bool,
+    start: F,
+) -> Probe
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Probe> + Send + 'static,
+{
+    let waited = match wait {
+        ProbeWait::Peek => Duration::ZERO,
+        ProbeWait::Soft => PROBE_DEADLINES.soft,
+        ProbeWait::Full => PROBE_DEADLINES.hard,
+    };
+    bounded_driver_probe(slot, PROBE_DEADLINES, waited, through_helper, start).await
 }
 
 /// Runs (or joins) the check in `slot` and turns a check that has not answered into a typed

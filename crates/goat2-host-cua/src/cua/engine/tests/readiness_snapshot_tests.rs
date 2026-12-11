@@ -62,3 +62,31 @@ async fn readiness_for_an_app_call_still_waits_for_the_whole_check() {
         }
     );
 }
+
+/// PR-074 review P1: what the snapshot took from a check that answered after its caller left
+/// is never cached as an app action's readiness (an app call checks again).
+#[cfg(target_os = "macos")]
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_answer_is_never_cached_for_app_calls() {
+    let (dir, engine, held) = engine_with_a_stuck_check().await;
+    held.send(()).expect("release the held check");
+    let launch = DriverLaunch::through(
+        crate::cua::driver::HelperApp {
+            app: dir.path().join("Never Started.app"),
+            executable: dir.path().join("never-started"),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: crate::cua::helper::HelperSource::Bundled,
+        },
+        dir.path().join("probe"),
+    );
+    crate::cua::status::settle_driver_check(&launch).await;
+    let diag = engine.availability_snapshot(&ThreadId::new("thread-a")).await;
+    assert_ne!(
+        diag.code, "computer_use_permission_pending",
+        "the snapshot took the recorded answer: {diag:?}"
+    );
+    assert!(
+        engine.ready.lock().unwrap().is_none(),
+        "a snapshot answer was cached as app readiness: {diag:?}"
+    );
+}

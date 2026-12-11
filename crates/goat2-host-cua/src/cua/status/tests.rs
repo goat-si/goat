@@ -963,6 +963,57 @@ async fn a_full_wait_takes_an_answer_after_the_soft_deadline() {
     assert!(matches!(task.await.unwrap(), Probe::Answered(_)));
 }
 
+/// PR-074 review P1: a grant a check recorded after its Peek caller left is never an app
+/// action's answer. After the 10 s readiness reuse the person revoked the grants; a Full wait
+/// checks again and reads them missing.
+#[tokio::test(start_paused = true)]
+async fn a_full_wait_never_takes_a_grant_recorded_for_a_peek() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let slot = ProbeSlot::new();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let before = tokio::time::Instant::now();
+    let peek = driver_check(&slot, ProbeWait::Peek, true, move || async move {
+        let _ = started_tx.send(());
+        let _ = release_rx.await;
+        Probe::Answered(status(true, true, 500))
+    })
+    .await;
+    assert!(matches!(peek, Probe::Pending { .. }), "{peek:?}");
+    started_rx.await.expect("the peeked check started");
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "the check started before the clock moved"
+    );
+    release_tx.send(()).expect("release the check");
+    slot.settled().await;
+    // Past the 10 s an app action's readiness answer is reused for.
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let fresh = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&fresh);
+    let full = driver_check(&slot, ProbeWait::Full, true, move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        async { Probe::Answered(status(false, false, 500)) }
+    })
+    .await;
+    assert_eq!(
+        fresh.load(Ordering::SeqCst),
+        1,
+        "an app action's readiness started no fresh check: {full:?}"
+    );
+    assert_eq!(slot.started_probes(), 2);
+    let answer = answer_with_meta_for_os(
+        &full,
+        &goat("si.goat.goat2.dev"),
+        1,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(answer.state, ComputerUseReadiness::PermissionMissing);
+}
+
 #[test]
 fn cross_os_serves_and_panes_avoid_macos_urls_on_windows_and_linux() {
     assert!(serves_for_os("macos"));
