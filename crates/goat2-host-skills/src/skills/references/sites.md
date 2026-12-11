@@ -30,7 +30,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 ## SPA hydration and async loading
 
 - Modern SPAs frequently render shells before client-side hydration finishes or re-render controls after route changes.
-- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, value, checked, selected, state }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements. The timeout is the second argument; tabs refuse `waitFor({ download })` as `unsupported`. Use `await sleep(ms)` (or a bounded `setTimeout(fn, ms)`) only when nothing observable can be waited on.
+- Wait with `await tab.waitFor({ load, text, url, role, name, target, enabled, value, checked, selected, state }, { timeoutMs })` instead of fixed sleeps, then re-observe once hydrated so refs point at the live mounted elements. The timeout is the second argument; a download wait is its own condition (`tab.waitFor({ download: true })`). Use `await sleep(ms)` (or a bounded `setTimeout(fn, ms)`) only when nothing observable can be waited on.
 - An action receipt (`confirmed`) only confirms dispatch; observe the post-action state before claiming the UI update succeeded.
 
 ## Authentication, SSO, OAuth, and secrets

@@ -80,7 +80,8 @@ export interface AutomationTabSource {
   uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after"; readonly frameId?: string }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
+  /** readOnly: V8's side-effect check proved the expression changed nothing (ReadOnlyEvaluate.ts). */
+  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown; readonly readOnly?: true } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
   fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
   mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
@@ -89,6 +90,8 @@ export interface AutomationTabSource {
   /** Awaits an expression in the main frame's isolated world (AutomationPageWitness.ts): the in-page wait and action witness. */
   runInPage?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<InPageRun>;
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
+  /** Read-only pre-click hit test (ClickTargetProbe.ts); point is in the target frame's viewport, else the node's center. */
+  probeClickTarget?(runtimeTabId: string, backendNodeId: number, opts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }): Promise<"visible" | "not_in_viewport" | "occluded" | "unknown" | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;

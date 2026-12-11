@@ -10,6 +10,7 @@ import type {
 } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
+import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import {
   MAX_DRAG_POINTS,
@@ -403,6 +404,9 @@ export async function serveExtendedTabOp(input: {
       const outcome = await withLease(port, tabRef, async (lease) => {
         const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode);
         if ("kind" in pt) return pt;
+        // The scroll into view is not the click: a target still clipped or covered is refused before any mouse event.
+        const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline);
+        if (blocked) return refused(blocked);
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
@@ -927,7 +931,11 @@ export async function serveExtendedTabOp(input: {
       const res = await port.evaluate(id, tabRef, expression, { deadlineAt: deadline });
       const base = receiptToOutcome(res.receipt);
       if (base.kind !== "ok") return base;
-      const value = { result: res.result ?? null };
+      // V8's side-effect check proved the expression read only: the call did all it was asked, so it reads confirmed.
+      const value = {
+        result: res.result ?? null,
+        ...(res.readOnly === true ? { _verification: { verdict: "confirmed", evidence: ["observed:side_effect_free"] } } : {}),
+      };
       // Expression already ran on the page: if the serialized reply exceeds maxReplyBytes,
       // withhold it as unknown (possibly landed) and never claim refused / nothingSent.
       return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes

@@ -154,7 +154,9 @@ export async function finalizeAgentTabOpen(input: {
   readonly settleOpen: (outcome: AgentTabRef | AutomationRefusal, alive?: boolean) => void;
 }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>> {
   const { settled, requestId, runtimeTabId, openWaitMs, openCommitWaitMs, deadlineAt } = input;
-  if (!settled.closed && !input.isCancelled() && !input.isInitialNavSettled()) {
+  // A profile tab attaches on about:blank, which never reports a committed page: its partition is fixed at attach, so
+  // it lands at once (navigate waits for the page and the DOM check below still runs). Others wait for their commit.
+  if (!input.profile && !settled.closed && !input.isCancelled() && !input.isInitialNavSettled()) {
     const left = Math.min(
       openCommitWaitMs,
       Math.max(0, openWaitMs - Math.max(0, deadlineClock() - input.startedAt)),
