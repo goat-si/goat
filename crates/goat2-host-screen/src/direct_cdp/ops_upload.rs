@@ -10,6 +10,7 @@
 use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
+use super::transport::{CdpError, CdpTarget};
 use crate::screen::upload_guard::{StagedUpload, StagedUploadDir, stage_upload_file_path};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;
 /// cancelled/dropped mid-flight.
 struct FileChooserDisarmGuard {
     browser: Arc<Browser>,
-    session_id: String,
+    target: CdpTarget,
     tab_id: String,
     armed: bool,
 }
@@ -40,7 +41,7 @@ impl FileChooserDisarmGuard {
     fn new(handle: &TabHandle) -> Self {
         Self {
             browser: handle.browser.clone(),
-            session_id: handle.session_id.clone(),
+            target: handle.target(),
             tab_id: handle.tab_id.clone(),
             armed: true,
         }
@@ -54,9 +55,9 @@ impl FileChooserDisarmGuard {
         let disarm_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         let _ = self
             .browser
-            .conn
+            .transport
             .call(
-                Some(&self.session_id),
+                &self.target,
                 "Page.setInterceptFileChooserDialog",
                 json!({"enabled": false}),
                 disarm_until,
@@ -74,16 +75,16 @@ impl Drop for FileChooserDisarmGuard {
         }
         self.armed = false;
         let browser = self.browser.clone();
-        let session_id = self.session_id.clone();
+        let target = self.target.clone();
         let tab_id = self.tab_id.clone();
         browser.with_tab(&tab_id, |t| t.pending_file_chooser = None);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
                 let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
                 let _ = browser
-                    .conn
+                    .transport
                     .call(
-                        Some(&session_id),
+                        &target,
                         "Page.setInterceptFileChooserDialog",
                         json!({"enabled": false}),
                         until,
@@ -215,6 +216,21 @@ pub(crate) async fn run(
     let Some(target) = super::ops_input::parse_target(request.get("target")) else {
         return refused("params_not_allowed");
     };
+    // Fail closed BEFORE staging if the target points at an OOPIF child frame session
+    // (`ScreenTabTarget::Ref` carries `target.elementRef.frameId`).
+    if let Some(frame_id) = request
+        .get("target")
+        .and_then(|t| {
+            t.pointer("/elementRef/frameId")
+                .or_else(|| t.get("frameId"))
+        })
+        .and_then(Value::as_str)
+        && handle
+            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
+            .unwrap_or(false)
+    {
+        return refused("unsupported_oopif_upload");
+    }
     let files: Option<Vec<String>> = request
         .get("files")
         .and_then(Value::as_array)
@@ -318,18 +334,34 @@ pub(crate) async fn run(
         .map(|s| s.path.to_string_lossy().into_owned())
         .collect();
     let set = handle
-        .cdp(
+        .cdp_raw(
             "DOM.setFileInputFiles",
             json!({"files": paths, "objectId": object_id}),
+            handle.deadline,
         )
         .await;
     let _ = handle
         .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
         .await;
-    if set.is_err() {
+    if let Err(err) = set {
+        if is_file_access_not_enabled(&err) {
+            return refused("file_access_not_enabled");
+        }
         return lost_channel();
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
     keep_staged(handle, staged);
     dispatched_ok(&handle.request_id, None)
+}
+
+/// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"
+/// is disabled for the extension (`-32000 "Not allowed"`).
+pub(crate) fn is_file_access_not_enabled(err: &CdpError) -> bool {
+    match err {
+        CdpError::Protocol { code, message } => {
+            (*code == -32000 && message.to_ascii_lowercase().contains("not allowed"))
+                || message.contains("file_access_not_enabled")
+        }
+        _ => false,
+    }
 }

@@ -6,16 +6,123 @@
 //! socket close, an invalid frame) every pending call fails with [CdpError::Closed] and
 //! [CdpConnection::is_closed] turns true. No frame content is ever logged.
 
+use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+
+use crate::chrome_bridge::broker::{ChromeBridgeBrokerHandle, ChromeBridgeError};
+
+/// Target address for a CDP command.
+/// - Headless Chromium addresses tabs by `session_id` on one browser WS.
+/// - Chrome MV3 addresses tabs by `external_tab_id` + optional child `session_id` (Chrome 125+ flat sessions).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CdpTarget {
+    /// Extension numeric tab id when using the Chrome MV3 backend; `None` for headless browser-root WS.
+    pub external_tab_id: Option<i64>,
+    /// Flattened CDP session id (main page session in headless; child OOPIF/worker session in MV3).
+    pub session_id: Option<String>,
+}
+
+impl CdpTarget {
+    pub fn browser() -> Self {
+        Self {
+            external_tab_id: None,
+            session_id: None,
+        }
+    }
+
+    pub fn session(session_id: impl Into<String>) -> Self {
+        Self {
+            external_tab_id: None,
+            session_id: Some(session_id.into()),
+        }
+    }
+
+    pub fn chrome_tab(external_tab_id: i64, session_id: Option<String>) -> Self {
+        Self {
+            external_tab_id: Some(external_tab_id),
+            session_id,
+        }
+    }
+}
+
+/// Reason a tab's CDP transport detached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportDetachReason {
+    CanceledByUser,
+    ReplacedWithDevtools,
+    TargetClosed,
+    TransportLost,
+}
+
+/// Unified inbound event stream emitted by either headless WebSocket CDP or Chrome MV3 bridge.
+#[derive(Debug, Clone)]
+pub enum TransportEvent {
+    Cdp {
+        target: CdpTarget,
+        method: String,
+        params: Value,
+    },
+    Detached {
+        external_tab_id: Option<i64>,
+        session_id: Option<String>,
+        reason: TransportDetachReason,
+    },
+    HumanYield {
+        external_tab_id: i64,
+        reason: String,
+    },
+    HumanResume {
+        external_tab_id: i64,
+    },
+    DownloadObserved {
+        external_tab_id: Option<i64>,
+        download_id: String,
+        filename: String,
+        state: String,
+        mime: Option<String>,
+        total_bytes: Option<u64>,
+    },
+    TabUpdated {
+        external_tab_id: i64,
+        url: Option<String>,
+        title: Option<String>,
+        status: Option<String>,
+        discarded: bool,
+        minimized: bool,
+    },
+    TabRemoved {
+        external_tab_id: i64,
+    },
+}
+
+/// Abstract CDP command transport shared between headless Chromium and Chrome MV3 extension.
+#[async_trait]
+pub trait CdpTransport: Send + Sync {
+    /// Sends one CDP command to the root browser or a specific tab/child session.
+    async fn call(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, CdpError>;
+
+    fn is_closed(&self) -> bool;
+
+    async fn close(&self);
+}
+
+/// Type alias naming the headless WebSocket implementation of [`CdpTransport`].
+pub type WsCdpTransport = CdpConnection;
 
 /// Largest frame accepted from the browser (a full-page screenshot or PDF in base64 fits).
 pub(crate) const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -42,7 +149,7 @@ pub(crate) type CdpEvents = mpsc::UnboundedReceiver<CdpEvent>;
 
 /// Why a call failed. Display never includes browser-provided text (it may quote a URL).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum CdpError {
+pub enum CdpError {
     #[error("the browser connection is closed")]
     Closed,
     #[error("the browser did not answer in time")]
@@ -56,12 +163,13 @@ pub(crate) enum CdpError {
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
 
 /// A live browser connection. Dropping it stops its reader and writer tasks.
-pub(crate) struct CdpConnection {
+pub struct CdpConnection {
     next_id: AtomicU64,
     pending: Pending,
     out: mpsc::UnboundedSender<String>,
+    closed_tx: watch::Sender<bool>,
     closed: watch::Receiver<bool>,
-    tasks: Vec<JoinHandle<()>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for CdpConnection {
@@ -74,8 +182,10 @@ impl std::fmt::Debug for CdpConnection {
 
 impl Drop for CdpConnection {
     fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
+        if let Ok(tasks) = self.tasks.lock() {
+            for task in tasks.iter() {
+                task.abort();
+            }
         }
     }
 }
@@ -153,14 +263,15 @@ impl CdpConnection {
         let wiring = Wiring {
             pending: pending.clone(),
             events: events_tx,
-            closed: closed_tx,
+            closed: closed_tx.clone(),
         };
         let connection = Self {
             next_id: AtomicU64::new(1),
             pending,
             out,
+            closed_tx,
             closed: closed_rx,
-            tasks: Vec::new(),
+            tasks: Mutex::new(Vec::new()),
         };
         (wiring, out_rx, events_rx, connection)
     }
@@ -196,7 +307,7 @@ impl CdpConnection {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let (wiring, mut out_rx, events, mut connection) = Self::wire();
+        let (wiring, mut out_rx, events, connection) = Self::wire();
         let (mut sink, mut stream) = ws.split();
         let writer = tokio::spawn(async move {
             while let Some(frame) = out_rx.recv().await {
@@ -222,7 +333,9 @@ impl CdpConnection {
             }
             wiring.close();
         });
-        connection.tasks = vec![writer, reader];
+        if let Ok(mut guard) = connection.tasks.lock() {
+            *guard = vec![writer, reader];
+        }
         (connection, events)
     }
 
@@ -279,6 +392,135 @@ impl CdpConnection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
+    }
+
+    pub(crate) fn close_now(&self) {
+        let _ = self.closed_tx.send(true);
+        if let Ok(mut tasks) = self.tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
+        }
+        let waiters: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, waiter)| waiter)
+            .collect();
+        for waiter in waiters {
+            let _ = waiter.send(Err(CdpError::Closed));
+        }
+    }
+}
+
+#[async_trait]
+impl CdpTransport for CdpConnection {
+    async fn call(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        CdpConnection::call(self, target.session_id.as_deref(), method, params, deadline).await
+    }
+
+    fn is_closed(&self) -> bool {
+        CdpConnection::is_closed(self)
+    }
+
+    async fn close(&self) {
+        self.close_now();
+    }
+}
+
+/// Chrome MV3 Native Messaging implementation of [`CdpTransport`] backed by
+/// [`ChromeBridgeBrokerHandle`].
+pub struct NativeMessagingCdpTransport {
+    broker: ChromeBridgeBrokerHandle,
+    profile_key: String,
+    closed: AtomicBool,
+}
+
+impl NativeMessagingCdpTransport {
+    pub fn new(broker: ChromeBridgeBrokerHandle, profile_key: impl Into<String>) -> Self {
+        Self {
+            broker,
+            profile_key: profile_key.into(),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn profile_key(&self) -> &str {
+        &self.profile_key
+    }
+}
+
+#[async_trait]
+impl CdpTransport for NativeMessagingCdpTransport {
+    async fn call(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CdpError::Closed);
+        }
+        let Some(tab_id) = target.external_tab_id else {
+            return Err(CdpError::Protocol {
+                code: -32602,
+                message: "Chrome MV3 transport requires external_tab_id".to_owned(),
+            });
+        };
+        self.broker
+            .send_cdp_call(
+                &self.profile_key,
+                tab_id,
+                target.session_id.as_deref(),
+                method,
+                params,
+                deadline,
+            )
+            .await
+            .map_err(|err| match err {
+                ChromeBridgeError::Timeout => CdpError::Timeout,
+                ChromeBridgeError::Disconnected
+                | ChromeBridgeError::ExtensionNotConnected
+                | ChromeBridgeError::ProfileNotFound(_) => CdpError::Closed,
+                ChromeBridgeError::Remote {
+                    code,
+                    cdp_code,
+                    message,
+                    ..
+                } => CdpError::Protocol {
+                    code: cdp_code.unwrap_or(-32000),
+                    message: format!("{code}: {message}"),
+                },
+                ChromeBridgeError::ProfileSelectionRequired { .. }
+                | ChromeBridgeError::Framing(_)
+                | ChromeBridgeError::Startup(_) => CdpError::Protocol {
+                    code: -32000,
+                    message: err.to_string(),
+                },
+            })
+    }
+
+    fn is_closed(&self) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return true;
+        }
+        !self
+            .broker
+            .connected_profiles()
+            .iter()
+            .any(|p| p.profile_key == self.profile_key)
+    }
+
+    async fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 }
 
