@@ -90,8 +90,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
   useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
+  // ratchet-allow react-effect-hooks -- Subscribe to Studio navigation requests from artifact shelves.
   useEffect(() => onOpenArtifactsStudio(() => setUi({ mode: "artifacts" })), [setUi]);
+  // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
   useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
+  // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);

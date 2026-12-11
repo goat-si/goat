@@ -2,7 +2,7 @@
 // Header: title, owning machine, a vN picker and Preview | Code | Diff; an older version offers "Restore as vN+1",
 // which writes a new latest version with that text (history is never rewritten). The record comes from the live
 // feed, so a new version written anywhere (an agent, another window, another machine) shows up here.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason } from "@goat2/client";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -83,6 +83,7 @@ type TextState = { readonly version: number; readonly text: string } | { readonl
 
 function ArtifactPaletteBridge({ perform }: { readonly perform: (action: ArtifactPaletteAction) => void }) {
   const current = useLatestRef(perform);
+  // ratchet-allow react-effect-hooks -- Register the mounted viewer's current actions with the command palette.
   useEffect(() => {
     const target = { perform: (action: ArtifactPaletteAction) => current.current(action) };
     setArtifactPaletteTarget(target);
@@ -117,6 +118,7 @@ function useVersionText(client: HostClient, artifact: ArtifactRef, version: numb
 export function ArtifactViewer(props: ArtifactViewerProps) {
   const { client, artifact, record } = props;
   const webT = useWebT();
+  const helpId = useId();
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
   const viewerRoot = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
@@ -249,7 +251,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const remove = async () => {
     if (busy) return;
-    deleteKey.current ??= newRequestKey();
+    if (!deleteKey.current) deleteKey.current = newRequestKey();
     setBusy(true);
     const answer = await deleteArtifact(client, artifact, latest, deleteKey.current);
     setBusy(false);
@@ -267,7 +269,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const saveDraft = async () => {
     if (!draft || busy) return;
-    updateKey.current ??= newRequestKey();
+    if (!updateKey.current) updateKey.current = newRequestKey();
     setBusy(true);
     const answer = await updateArtifactText(client, artifact, draft.base, draft.text, updateKey.current);
     setBusy(false);
@@ -302,7 +304,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const saveWorkspace = async (replace: boolean) => {
     if (!current.threadId || !workspacePath || shown === null || busy) return;
-    workspaceKey.current ??= newRequestKey();
+    if (!workspaceKey.current) workspaceKey.current = newRequestKey();
     setBusy(true);
     const answer = await saveArtifactToWorkspace(client, artifact, { threadId: current.threadId, path: workspacePath, version: shown, overwrite: replace }, workspaceKey.current);
     setBusy(false);
@@ -405,9 +407,10 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} disabled={busy} onClick={() => void toggleStar()}>{webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
           <button className="artifact-action" type="button" data-artifact-copy="" onClick={() => void sourceAction("copy")}>{webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
           <button className="artifact-action" type="button" data-artifact-download="" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
-          {["svg", "mermaid", "chart_json"].includes(kind) ? <button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} title={kind !== "svg" && tab !== "preview" ? webT("artifacts.actions.previewForExport") : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button> : null}
-          <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} title={!current.threadId ? webT("artifacts.actions.noThread") : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
-          {current.threadId ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => openArtifactSourceThread(current.threadId!, artifact.machine)}>{webT("artifacts.actions.openSourceThread")}</button> : null}
+          {["svg", "mermaid", "chart_json"].includes(kind) ? <><button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} aria-describedby={kind !== "svg" && tab !== "preview" ? helpId + "-preview" : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button>{kind !== "svg" && tab !== "preview" ? <span id={helpId + "-preview"}>{webT("artifacts.actions.previewForExport")}</span> : null}</> : null}
+          <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} aria-describedby={!current.threadId ? helpId + "-thread" : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
+          {!current.threadId ? <span id={helpId + "-thread"}>{webT("artifacts.actions.noThread")}</span> : null}
+          {current.threadId ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => { if (current.threadId) openArtifactSourceThread(current.threadId, artifact.machine); }}>{webT("artifacts.actions.openSourceThread")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-revise="" onClick={revise}>{webT("artifacts.actions.revise")}</button>
           {props.placement === "panel" ? <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: current.artifactId, machine: artifact.machine, title: current.title, version: shown })}>{webT("artifacts.actions.openStudio")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>

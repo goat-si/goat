@@ -34,18 +34,18 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
     try {
       if (action === "copy" || action === "download") {
         const answer = await readArtifactText(client, ref, artifact.latestVersion);
-        if (!answer.ok) { setError(answer.message); return; }
+        if (!answer.ok) { setError(answer.message); setBusy(false); return; }
         if (action === "copy") { await navigator.clipboard.writeText(answer.value.text); setCopied(true); }
         else { const url = URL.createObjectURL(new Blob([answer.value.text], { type: "text/plain;charset=utf-8" })); const link = document.createElement("a"); link.href = url; link.download = artifactFilename(artifact.kind, artifact.title); link.click(); URL.revokeObjectURL(url); }
       } else {
         const answer = action === "rename" ? await renameArtifact(client, ref, title)
           : action === "star" ? await setArtifactStarred(client, ref, !artifact.starred)
             : await deleteArtifact(client, ref, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()));
-        if (!answer.ok) { setError(answer.message); return; }
+        if (!answer.ok) { setError(answer.message); setBusy(false); return; }
         setDraft(null); setConfirm(false);
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
+    setBusy(false);
   };
   return <div className="artifact-quick-actions" data-artifact-quick-actions="">
     <details className="artifact-actions-menu">

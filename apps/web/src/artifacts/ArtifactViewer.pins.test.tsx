@@ -87,7 +87,7 @@ describe("ArtifactViewer retention pins", () => {
     const container = await render(new ArtifactHost());
     const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
     expect(save?.disabled).toBe(true);
-    expect(save?.title).toBeTruthy();
+    expect(document.getElementById(save?.getAttribute("aria-describedby") ?? "")?.textContent).toContain("source thread");
   });
   it("offers to open a source thread when one exists", async () => {
     const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
@@ -141,15 +141,16 @@ describe("ArtifactViewer retention pins", () => {
     act(() => { edit?.click(); });
     const draft = container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]");
     expect(draft?.value).toBe("# Plan");
+    act(() => { if (draft) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft, "my unsaved draft"); draft.dispatchEvent(new Event("input", { bubbles: true })); } });
     act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.click(); });
     await flush();
     expect(container.querySelector("[data-artifact-conflict]")).not.toBeNull();
-    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
     act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-conflict] button")?.click(); });
     await flush();
     expect(container.querySelector("[data-artifact-conflict]")).toBeNull();
     expect(container.querySelector("pre")?.textContent).toBe("# Plan");
-    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("# Plan");
+    expect(container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]")?.value).toBe("my unsaved draft");
   });
   it("opens inline rename on double click and rejects an empty title", async () => {
     const container = await render(new ArtifactHost());

@@ -269,9 +269,12 @@ export class FakeArtifacts {
       if (!a) return { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
       if (frame.expectedVersion !== a.record.latestVersion) return { ok: false, code: "conflict", reason: "version_conflict", message: "The artifact changed; open its latest version and try again." };
       const from = a.versions.find((x) => x.record.version === frame.version);
-      if (frame.type === "artifact_restore" && !from) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
       stored = a;
-      const text = frame.type === "artifact_restore" ? from!.text : String(frame.text ?? "");
+      let text: string;
+      if (frame.type === "artifact_restore") {
+        if (!from) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        text = from.text;
+      } else text = String(frame.text ?? "");
       version = { text, record: this.versionRecord(a.record.artifactId, a.record.latestVersion + 1, text, frame.type === "artifact_restore" ? "restore" : "replace", at) };
       a.versions.push(version);
     } else {

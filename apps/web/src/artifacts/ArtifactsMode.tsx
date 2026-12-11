@@ -9,7 +9,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // each machine's section re-renders only when its own list changes, a machine with nothing to show stays out of the
 // list instead of appearing and vanishing as it answers or times out, and the footer counts the machines that answered
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
@@ -62,7 +62,11 @@ interface MachineSectionProps {
   /** The machine's list as the feed published it; the same object while it does not change. */
   readonly scope: ArtifactsScopeList | undefined;
   readonly showLabel: boolean;
-  readonly filters: ArtifactFilters;
+  readonly query: string;
+  readonly kind: string;
+  readonly project: string;
+  readonly starred: boolean;
+  readonly sort: ArtifactFilters["sort"];
   /** Minutes since the epoch, for "3 min ago": a section re-renders at most once a minute for it. */
   readonly minute: number;
   /** The artifact open in the page's panel when it is on this machine. */
@@ -87,7 +91,8 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   const webT = useWebT();
   const locale = useWebLocale();
   const { machine, scope } = props;
-  const projects = byProject(scope?.artifacts ?? [], props.filters)
+  const filters: ArtifactFilters = { query: props.query, kind: props.kind, project: props.project, starred: props.starred, sort: props.sort };
+  const projects = byProject(scope?.artifacts ?? [], filters)
     .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }));
   const count = projects.reduce((n, p) => n + p.artifacts.length, 0);
   if (machine !== null && count === 0) return null;
@@ -102,9 +107,9 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
       {count === 0 ? (
         status === "loading" ? <LoadingArtifacts />
           : status === "unavailable" ? null
-          : <div className="artifact-list-state">{props.filters.query || props.filters.kind || props.filters.project || props.filters.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
+          : <div className="artifact-list-state">{props.query || props.kind || props.project || props.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
       ) : projects.map((project) => (
-        <div key={(project.projectId ?? "") + ":" + project.artifacts[0]!.artifactId} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
+        <div key={(project.projectId ?? "") + ":" + (project.artifacts[0]?.artifactId ?? "")} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
           <div className="artifact-list-project-label">{project.projectId === null ? webT("artifacts.list.noProject") : (project.title ?? project.projectId)}</div>
           {project.artifacts.map((artifact) => <div className="artifact-list-select-row" key={artifact.artifactId}>
             {props.selecting ? <input type="checkbox" data-artifact-select="" aria-label={artifact.title} checked={props.selected.has(selectionKey(machine, artifact.artifactId))} onChange={(e) => props.onSelect(selectionKey(machine, artifact.artifactId), e.target.checked)} /> : null}
@@ -165,15 +170,15 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const bulkAction = async (action: "delete" | "star") => {
     if (bulkBusy || chosen.length === 0) return;
     setBulkBusy(true); setBulkError(null);
-    const answers = await Promise.all(chosen.map(({ machine, artifact }) => action === "delete"
-      ? deleteArtifact(client, { machine, artifactId: artifact.artifactId }, artifact.latestVersion, "ui-artifact-" + crypto.randomUUID())
-      : setArtifactStarred(client, { machine, artifactId: artifact.artifactId }, true)));
-    const failures = answers.flatMap((answer, index) => answer.ok ? [] : [{ key: selectionKey(chosen[index]!.machine, chosen[index]!.artifact.artifactId), message: answer.message }]);
+    const answers = await Promise.all(chosen.map(async ({ machine, artifact }) => ({ machine, artifact, answer: action === "delete"
+      ? await deleteArtifact(client, { machine, artifactId: artifact.artifactId }, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()))
+      : await setArtifactStarred(client, { machine, artifactId: artifact.artifactId }, true) })));
+    const failures = answers.flatMap(({ answer, machine, artifact }) => answer.ok ? [] : [{ key: selectionKey(machine, artifact.artifactId), message: answer.message }]);
     setSelected(new Set(failures.map((failure) => failure.key)));
     setBulkError(failures.length ? failures.map((failure) => failure.message).join("; ") : null);
     setBulkConfirm(false); setBulkBusy(false);
   };
-  const filters = useMemo<ArtifactFilters>(() => ({ query, kind, project, starred, sort }), [query, kind, project, starred, sort]);
+  const filters: ArtifactFilters = { query, kind, project, starred, sort };
   const total = shown.reduce((n, m) => n + filterArtifacts(scopeOf(m)?.artifacts ?? [], filters).length, 0);
   const projects = [...new Set(allMachines.flatMap((machine) => (scopeOf(machine)?.artifacts ?? []).flatMap((artifact) => artifact.projectId ? [artifact.projectId] : [])))].sort();
   const answered = shown.filter((m) => scopeOf(m)?.status === "ready").length;
@@ -190,7 +195,11 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         machine={machine}
         scope={scopeOf(machine)}
         showLabel={showLabel}
-        filters={filters}
+        query={query}
+        kind={kind}
+        project={project}
+        starred={starred}
+        sort={sort}
         minute={minute}
         activeId={(machine?.nodeId ?? "local") === activeNode ? activeId : null}
         onOpen={onOpen}
