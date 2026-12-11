@@ -463,10 +463,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
   // Logs each undecodable item once; new items only arrive with a new projection.
   reportUndecodableItems(threadId, projected.undecodable);
-  // A bot on another machine names its thread by id and card machine; its panel, file links and Finder actions use the
-  // machine-keyed id, so they reach that machine's panel and never offer this machine's file manager.
-  const panelThreadId = card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId;
-  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(panelThreadId));
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
 
   // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta

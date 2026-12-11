@@ -356,7 +356,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
           this.emit({ ...this.ok({ assetUrl: { relativeUrl: "/api/assets/demo-host-file/" + encodeURIComponent(frame.relativePath.split("/").at(-1) ?? "file"), expiresAt: Date.now() + 3_600_000 } }), reqId: frame.reqId } as CommandResult);
         } else refuse("workspace_path_outside_root", "Not a download.");
       } else if (entry.kind === "directory") refuse("path_not_file", "The path is a folder.");
-      else if (entry.kind === "binary") refuse("binary_file", "The file is not text.");
+      else if (!("contents" in entry)) refuse("binary_file", "The file is not text.");
       else {
         const bytes = new TextEncoder().encode(entry.contents).length;
         this.emit({ ...this.ok({ workspaceFile: { relativePath: frame.relativePath, contents: entry.contents, byteLength: bytes, truncated: false, version: "v1" } }), reqId: frame.reqId } as CommandResult);

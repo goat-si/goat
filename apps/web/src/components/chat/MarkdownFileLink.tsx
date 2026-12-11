@@ -120,20 +120,21 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
       {content}
     </ContextChip>
   );
+  const { panelPath, onOpenInPanel, onReveal, revealLabel, resolveCopyPaths } = props;
   const menuItems = [
-    canOpenPanel && props.panelPath
-      ? { id: "open-in-sidebar", label: webT("chat.openInSidebar"), run: () => props.onOpenInPanel?.(props.panelPath!) }
+    panelPath && onOpenInPanel
+      ? { id: "open-in-sidebar", label: webT("chat.openInSidebar"), run: () => onOpenInPanel(panelPath) }
       : null,
-    canReveal ? { id: "reveal", label: props.revealLabel!, run: () => props.onReveal?.() } : null,
+    onReveal && revealLabel !== undefined ? { id: "reveal", label: revealLabel, run: () => onReveal() } : null,
     props.onOpen
       ? { id: "open", label: props.openInEditorMenuLabel ?? webT("chat.openFile"), run: () => props.onOpen?.() }
       : null,
-    props.resolveCopyPaths
+    resolveCopyPaths
       ? {
           id: "copy-full",
           label: webT("chat.copyFullPath"),
           run: async () => {
-            const paths = await props.resolveCopyPaths!();
+            const paths = await resolveCopyPaths();
             await copyFilePath(paths.fullPath, "Full path");
           },
         }
