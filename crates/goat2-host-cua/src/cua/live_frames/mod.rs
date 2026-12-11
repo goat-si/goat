@@ -28,6 +28,7 @@ mod tests;
 pub use driver_source::DriverFrameSource;
 pub use fake_source::{FakeE2eControlProvider, FakeE2eFrameSource};
 pub use helper_source::{HelperFrameSource, parse_helper_frame_event};
+pub(crate) use hub::CAPTURE_STOP_DEADLINE;
 pub use hub::{LiveFramesHub, LiveStateSignal, PreviewFrameSubscription};
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -77,6 +77,18 @@ pub trait PeerTransport: Send + Sync + 'static {
         Box::pin(async move { open.await.map(|io| (io, None)) })
     }
 
+    /// A stream over the dialing node's primary relay only, with its path, for a link that runs on `current_relay`.
+    /// None when that relay already is the primary (the node answers no_better_path without dialing), the primary does
+    /// not carry the member now, or the transport or Pen node cannot dial it — never a stream on another relay or a
+    /// direct path. Default: None.
+    fn open_primary_relay(
+        &self,
+        _target: ServiceTarget,
+        _current_relay: String,
+    ) -> DirectTransportFuture {
+        Box::pin(std::future::ready(None))
+    }
+
     /// A stream over a direct path only, with its path (PERF-P1-08). None when nothing direct can be opened from here
     /// (no member address, no answer, a transport or Pen node that cannot) — never a relayed stream. Default: None.
     fn open_direct(&self, _target: ServiceTarget) -> DirectTransportFuture {
@@ -143,6 +155,27 @@ impl PeerTransport for PenServiceTransport {
             .ok()??;
             let path = stream.path();
             matches!(*path.borrow(), Some(PenPath::Direct(_)))
+                .then(|| (Box::pin(stream) as PeerIo, path.clone()))
+        })
+    }
+
+    fn open_primary_relay(
+        &self,
+        target: ServiceTarget,
+        current_relay: String,
+    ) -> DirectTransportFuture {
+        let node = self.node.clone();
+        Box::pin(async move {
+            let stream = crate::pen_dial::open_pen_service_primary(
+                &node,
+                &target,
+                crate::pen_service::SERVICE,
+                &current_relay,
+            )
+            .await
+            .ok()??;
+            let path = stream.path();
+            matches!(&*path.borrow(), Some(PenPath::Relay(Some(url))) if url != &current_relay)
                 .then(|| (Box::pin(stream) as PeerIo, path.clone()))
         })
     }

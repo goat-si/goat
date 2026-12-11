@@ -531,6 +531,9 @@ func (c *clientConn) stopWatchdog() {
 
 func (c *clientConn) readLoop() {
 	defer close(c.done)
+	// The socket is closed when its reader ends, whatever ended it (see Uplink.runOnce): a network error leaves it
+	// open otherwise, until the owner's Close or a GC.
+	defer c.ws.CloseNow()
 	defer c.stopWatchdog()
 	defer c.cancel()
 	var ack acker

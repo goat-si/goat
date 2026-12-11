@@ -203,6 +203,10 @@ type Options struct {
 	// RelayFallbackAfter is how long no configured or learned uplink may be up before fallback uplinks open; zero
 	// uses defaultRelayFallbackAfter.
 	RelayFallbackAfter time.Duration
+	// UplinkRenewGap is the pause between two relays' uplink renewals after an entitlement refresh, and
+	// UplinkRenewTimeout bounds the wait for a relay to take a renewed uplink (uplink_renew.go); zero uses the
+	// defaults (tests shorten them).
+	UplinkRenewGap, UplinkRenewTimeout time.Duration
 	// HasHostPhones, when set, reports whether the host's <data_dir>/mesh/phones.json currently lists paired phones
 	// (fail-closed T2 guard for solo mesh transitions even before service.register).
 	HasHostPhones func() bool
@@ -289,6 +293,14 @@ type Daemon struct {
 	// fallbackOn is set while the fallback uplinks are open (relayrecovery.go); upMu guards it.
 	fallbackOn bool
 	runCtx     context.Context
+	// renewing are the renewal uplinks waiting for their relay (uplink_renew.go), under upMu. renewMu guards
+	// renewCancel and renewDone, the cancel and end of the renewal run under way (a later one cancels and waits for it).
+	renewing []*uplinkSlot
+	// renewAbandoned is when this node last gave up a renewal uplink to each relay URL, under upMu (uplink_renew.go).
+	renewAbandoned map[string]time.Time
+	renewMu        sync.Mutex
+	renewCancel    context.CancelFunc
+	renewDone      chan struct{}
 
 	mu       sync.Mutex
 	sessions map[uint64]*live
@@ -342,6 +354,8 @@ type Daemon struct {
 	dialSlots         chan struct{}
 	entRefreshCh      chan struct{}
 	entAuthRejectedCh chan struct{}
+	// entRefreshPokes counts the pokes of the entitlement refresh loop (tests).
+	entRefreshPokes atomic.Uint64
 
 	khMu sync.Mutex
 	// sshUser is published in this node's hostkeys records.
@@ -716,6 +730,25 @@ type uplinkSlot struct {
 	state  string
 	rtt    time.Duration
 	rttAt  time.Time
+	// dialed is the digest of the entitlement token the slot's last dial sent (uplink_renew.go); mu guards it.
+	dialed [32]byte
+
+	// connected follows the uplink's own OnState, whatever is published for it.
+	connected atomic.Bool
+	// retired is set once the slot was replaced or given up by a renewal: its late callbacks change nothing.
+	retired atomic.Bool
+	// renews is the slot this one replaces once its relay took it (a renewal uplink, uplink_renew.go); nil otherwise.
+	renews atomic.Pointer[uplinkSlot]
+	// renewal is the renewal uplink under way for this slot; replacedDuringRenewal records that the relay replaced
+	// this slot's socket (4409) meanwhile, which is the relay taking the renewal uplink.
+	renewal               atomic.Pointer[uplinkSlot]
+	replacedDuringRenewal atomic.Bool
+	// taken closes once the relay took this renewal uplink: its first pong, or the 4409 the old socket got for it.
+	taken     chan struct{}
+	takenOnce sync.Once
+	// dropped closes when a restart of the uplinks ended this renewal uplink before its relay took it.
+	dropped     chan struct{}
+	droppedOnce sync.Once
 }
 
 func (sl *uplinkSlot) set(state string) {
@@ -736,6 +769,22 @@ func (sl *uplinkSlot) setRTT(rtt time.Duration, at time.Time) {
 	sl.mu.Unlock()
 }
 
+func (sl *uplinkSlot) setDialed(digest [32]byte) {
+	sl.mu.Lock()
+	sl.dialed = digest
+	sl.mu.Unlock()
+}
+
+func (sl *uplinkSlot) dialedDigest() [32]byte {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	return sl.dialed
+}
+
+func (sl *uplinkSlot) markTaken() { sl.takenOnce.Do(func() { close(sl.taken) }) }
+
+func (sl *uplinkSlot) markDropped() { sl.droppedOnce.Do(func() { close(sl.dropped) }) }
+
 // startUplinks (re)connects one uplink per relay, unless ZeroRelayAnonymous gates anonymous mode.
 func (d *Daemon) startUplinks() {
 	d.relaysMu.Lock()
@@ -750,6 +799,7 @@ func (d *Daemon) startUplinks() {
 	for _, sl := range d.slots {
 		sl.cancel()
 	}
+	d.cancelRenewalsLocked()
 	if !allowed {
 		d.slots = nil
 		if d.halted == "" {
@@ -787,25 +837,84 @@ func (d *Daemon) startUplinks() {
 
 // addSlotLocked starts one uplink to url (upMu held, runCtx set).
 func (d *Daemon) addSlotLocked(url, source string) {
+	d.slots = append(d.slots, d.newSlotLocked(url, source, nil))
+}
+
+// newSlotLocked starts one uplink to url without listing it (upMu held, runCtx set). renews, when set, is the slot a
+// renewal replaces (uplink_renew.go): until the swap, that slot's replacement by this uplink is not reported as one.
+func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSlot {
 	ctx, cancel := context.WithCancel(d.runCtx)
-	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting"}
+	sl := &uplinkSlot{url: url, source: source, cancel: cancel, state: "connecting", taken: make(chan struct{}),
+		dropped: make(chan struct{})}
+	if renews != nil {
+		sl.renews.Store(renews)
+		renews.replacedDuringRenewal.Store(false)
+		renews.renewal.Store(sl)
+	}
 	sl.up = relay.NewUplinkInto(url, d.id, d.accept)
-	sl.up.Entitlement = d.entitlementToken
+	sl.up.Entitlement = func() string {
+		tok := d.entitlementToken()
+		sl.setDialed(tokenDigest(tok))
+		if EntitlementRefusesRelay(tok) {
+			// A relay that checks entitlements refuses every socket carrying this one, and one that takes anonymous
+			// uplinks takes the node without it (issue #4252, as for client sockets).
+			return ""
+		}
+		return tok
+	}
 	sl.up.OnAuthRejected = d.onUplinkAuthRejected
-	sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
-	sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
-	sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }
+	sl.up.Logf = func(format string, args ...any) {
+		if sl.retired.Load() || sl.renewal.Load() != nil {
+			// A socket a renewal is replacing: its 4409 and close are the handover, not news.
+			return
+		}
+		d.opt.Logf(url+": "+format, args...)
+	}
+	sl.up.OnState = func(up bool) {
+		sl.connected.Store(up)
+		if sl.retired.Load() {
+			return
+		}
+		if !up && sl.renewal.Load() != nil {
+			// Most likely the relay replacing this socket with the renewal uplink; renewSlot settles the state.
+			return
+		}
+		d.onUplink(sl, up)
+	}
+	sl.up.OnPong = func(rtt time.Duration) {
+		sl.setRTT(rtt, d.now())
+		if sl.renews.Load() != nil {
+			// The relay answers a ping only after the authentication answer sent before it.
+			sl.markTaken()
+		}
+	}
 	sl.up.ReplacedBackoff, sl.up.ReplacedMaxBackoff = d.replacedBackoff()
 	sl.up.OnReplaced = func(retryIn time.Duration) {
+		if sl.retired.Load() {
+			return
+		}
+		if fresh := sl.renewal.Load(); fresh != nil {
+			sl.replacedDuringRenewal.Store(true)
+			fresh.markTaken()
+			return
+		}
+		if d.takeAbandonedRenewal(url) {
+			// The relay took a renewal uplink this node had already given up, and that socket is closed: the relay has
+			// no uplink for the node now, so this one dials again at once instead of waiting out the replaced backoff.
+			d.opt.Logf("%s: the relay took a renewal uplink this node had given up; dialing again at once", url)
+			d.setUplinkState(sl, "connecting")
+			sl.up.Redial()
+			return
+		}
 		d.opt.Logf("%s: uplink replaced by another pen for this node (4409); dialing again in %v", url, retryIn.Round(time.Second))
 		d.setUplinkState(sl, "replaced")
 		d.writeDaemonJSON(d.now())
 	}
-	d.slots = append(d.slots, sl)
 	d.spawn(func() {
 		// With ReplacedBackoff set, Run outlives a 4409 and returns only when ctx ends (the slot is cancelled).
 		sl.up.Run(ctx)
 	})
+	return sl
 }
 
 // Defaults for an uplink's next dial after a 4409 (contract "Node side of the uplink"): a node that a stale socket
@@ -862,6 +971,11 @@ func (d *Daemon) reconcileAccountUplinks(entChanged bool) {
 func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
+	d.setUplinkStateLocked(sl, state)
+}
+
+// setUplinkStateLocked is setUplinkState with relaysMu held.
+func (d *Daemon) setUplinkStateLocked(sl *uplinkSlot, state string) {
 	wasUp := sl.get() == "up"
 	sl.set(state)
 	usable := d.slotConfigured(sl) && !d.deletionHolds()
@@ -952,6 +1066,7 @@ func (d *Daemon) stopUplinks(why string) {
 	for _, sl := range d.slots {
 		sl.cancel()
 	}
+	d.cancelRenewalsLocked()
 	d.fallbackOn = false
 	if d.halted != "stopped" && d.halted != "left" {
 		d.halted = why

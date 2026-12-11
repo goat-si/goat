@@ -1,4 +1,4 @@
-//! The single-hop action witness (apps/browser-helper/src/tabWitness.ts): one in-page read before an
+//! The single-hop action witness (the retired Node helper's tabWitness.ts): one in-page read before an
 //! input or navigation op and one after it, turned into `_verification` evidence. Hashes, counters
 //! and booleans only; no evidence leaves the outcome honestly unverified.
 

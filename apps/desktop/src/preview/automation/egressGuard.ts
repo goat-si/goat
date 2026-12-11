@@ -1,4 +1,4 @@
-// Network egress guard for Electron desktop agent tabs & agent popups (FA-P0-1 / W9 P0-1 parity with @goat2/browser-helper).
+// Network egress guard for Electron desktop agent tabs & agent popups.
 // Enforces direct, redirect, subresource, subframe, WebSocket, and DNS-resolved egress checks while
 // preserving normal non-agent user tabs and explicit same-origin localhost dev previews.
 import * as NodeDnsPromises from "node:dns/promises";

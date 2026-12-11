@@ -203,11 +203,18 @@ impl Call {
         if let Some(fence) = &self.fence {
             fence.run(|| ())?;
         }
-        let request = match &self.identity {
+        let mut request = match &self.identity {
             Some(identity) => request.credential(identity),
             None => request,
         };
-        Ok(client.send(request).await)
+        if let Some(fence) = &self.fence {
+            request = request.fence(fence.clone());
+        }
+        match client.send(request).await {
+            // Refused before it was written: the fence's own error, like the check above.
+            Err(ForgeHttpError::Fenced(error)) => Err(error),
+            answer => Ok(answer),
+        }
     }
 
     /// `new Date().toISOString()` for this call (`2026-01-01T00:00:00.000Z` form).

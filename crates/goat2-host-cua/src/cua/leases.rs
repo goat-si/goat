@@ -32,11 +32,9 @@ pub const REPORT_SKEW_MS: i64 = 60_000;
 pub const EMERGENCY_STOP_ESC_REASON: &str = "Stopped computer use";
 
 /// Tracks uninterrupted inactivity before reclaiming idle resources.
-#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
 pub(crate) const DEFAULT_IDLE_RECLAIM_GRACE: std::time::Duration =
     std::time::Duration::from_secs(90);
 
-#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
 pub(crate) struct IdleReclaimTracker {
     grace: std::time::Duration,
     idle_since: Option<std::time::Instant>,
@@ -48,7 +46,6 @@ impl Default for IdleReclaimTracker {
     }
 }
 
-#[allow(dead_code)] // Wired into engine.rs in Wave 3B.
 impl IdleReclaimTracker {
     pub(crate) fn new(grace: std::time::Duration) -> Self {
         Self {
@@ -619,6 +616,15 @@ impl AppLeases {
             .map(|l| l.thread.as_str())
             .collect::<HashSet<_>>()
             .len()
+    }
+
+    /// Earliest expiry among leases still live at the supplied wall clock time.
+    pub(crate) fn next_expiry(&self, now: i64) -> Option<i64> {
+        self.leases
+            .iter()
+            .filter(|lease| lease.live(now))
+            .map(|lease| lease.used_at.saturating_add(APP_LEASE_IDLE_MS))
+            .min()
     }
 }
 

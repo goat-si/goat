@@ -1,4 +1,4 @@
-//! Input ops (parity with apps/browser-helper/src/tabActions.ts and tabDrag.ts): click, hover,
+//! Input ops (parity with the retired Node helper's tabActions.ts and tabDrag.ts): click, hover,
 //! type_text, press_key, scroll, set_value, drag, select, select_text, through CDP `Input.*` on
 //! the tab session and the isolated-world element registry (element refs are ids assigned by the
 //! observe walker in the same world).

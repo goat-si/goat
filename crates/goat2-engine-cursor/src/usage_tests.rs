@@ -134,3 +134,84 @@ fn the_key_follows_the_backend_the_cli_uses() {
     assert_eq!(effective_backend(&instance, Some("  ")), None);
     assert_eq!(effective_backend(&instance, None), None);
 }
+
+/// GOAT's stored browser sign-in (crate::stored_sign_in) reads usage like an API key, as the engine
+/// helper did, and only for the backend it was made for.
+#[tokio::test]
+async fn a_stored_sign_in_reads_usage_for_its_backend() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("provider-auth/cursor-test/cursor.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        serde_json::json!({"version":1, "backendUrl":endpoint, "apiKey":"stored-key", "createdAtMs":1})
+            .to_string(),
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        for (path, token, response) in [
+            (
+                "/auth/exchange_user_api_key",
+                "stored-key",
+                r#"{"accessToken":"access"}"#,
+            ),
+            (
+                "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+                "access",
+                r#"{"planUsage":{"totalPercentUsed":25}}"#,
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut data = vec![0; 8192];
+            let n = stream.read(&mut data).await.unwrap();
+            let request = String::from_utf8_lossy(&data[..n]).to_ascii_lowercase();
+            assert!(request.starts_with(&format!("post {} ", path.to_ascii_lowercase())));
+            assert!(request.contains(&format!("authorization: bearer {token}")));
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK
+Content-Length: {}
+Connection: close
+
+{}",
+                        response.len(),
+                        response
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let mut instance = target(&endpoint);
+    instance
+        .launch
+        .as_mut()
+        .unwrap()
+        .env
+        .remove("CURSOR_API_KEY");
+    assert!(matches!(
+        read_usage_limits_with(&instance, Some(data.path()), "now", Duration::from_secs(5)).await,
+        ProbeUsageUpdate::Snapshot(_)
+    ));
+    server.await.unwrap();
+    // Without the data dir there is no credential: the last observation stays.
+    assert!(matches!(
+        read_usage_limits_with(&instance, None, "now", Duration::from_secs(5)).await,
+        ProbeUsageUpdate::Unchanged
+    ));
+    // A sign-in made for another backend is never sent to this one.
+    instance
+        .launch
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("CURSOR_BACKEND_URL".into(), "http://127.0.0.1:9".into());
+    assert!(matches!(
+        read_usage_limits_with(&instance, Some(data.path()), "now", Duration::from_secs(5)).await,
+        ProbeUsageUpdate::Unchanged
+    ));
+}

@@ -1,7 +1,7 @@
 [package]
 name = "goat2-engine-cursor"
 version = "0.0.0"
-description = "Native Cursor driver: a Cursor flavor of the shared ACP driver over cursor-agent acp (opt-in GOAT2_CURSOR_NATIVE=1)."
+description = "Native Cursor driver: a Cursor flavor of the shared ACP driver over cursor-agent acp (default on; GOAT2_CURSOR_NATIVE=0 falls back to apps/engine-helper)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

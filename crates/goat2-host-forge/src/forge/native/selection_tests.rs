@@ -1,12 +1,45 @@
 use super::selection::*;
 
 #[test]
-fn unset_empty_and_none_keep_every_provider_on_the_helper() {
-    for value in [None, Some(""), Some("   "), Some("none"), Some(" NONE ")] {
+fn unset_and_blank_route_every_provider_natively_by_default() {
+    for value in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("all"),
+        Some("1"),
+        Some(" On "),
+        Some("TRUE"),
+    ] {
         let selection = NativeSelection::parse(value).unwrap();
+        assert_eq!(selection, NativeSelection::all(), "{value:?}");
+        assert!(!selection.uses_helper(), "{value:?}");
+        for provider in NativeProvider::ALL {
+            assert!(selection.is_native(provider), "{value:?} {provider:?}");
+        }
+    }
+}
+
+#[test]
+fn the_escape_hatch_keeps_every_provider_on_the_helper() {
+    for value in [
+        "0", "off", " OFF ", "false", "False", "helper", " Helper", "none", " NONE ",
+    ] {
+        let selection = NativeSelection::parse(Some(value)).unwrap();
         assert!(selection.is_helper_only(), "{value:?}");
+        assert!(selection.uses_helper(), "{value:?}");
         assert_eq!(selection, NativeSelection::helper_only());
     }
+}
+
+#[test]
+fn a_partial_list_still_needs_the_helper_for_the_rest() {
+    let selection = NativeSelection::parse(Some("github,gitlab")).unwrap();
+    assert!(selection.uses_helper());
+    let every = NativeProvider::ALL.map(NativeProvider::slug).join(",");
+    let selection = NativeSelection::parse(Some(&every)).unwrap();
+    assert_eq!(selection, NativeSelection::all());
+    assert!(!selection.uses_helper());
 }
 
 #[test]
@@ -56,7 +89,7 @@ fn slugs_round_trip_and_match_the_helper_registry() {
 
 #[test]
 fn anything_else_is_an_error() {
-    let cases: [(&str, NativeConfigError); 7] = [
+    let cases: [(&str, NativeConfigError); 11] = [
         (
             "github,gitea",
             NativeConfigError::UnknownProvider("gitea".into()),
@@ -70,6 +103,10 @@ fn anything_else_is_an_error() {
         ("github,", NativeConfigError::EmptyItem),
         ("all,github", NativeConfigError::MixedKeyword),
         ("none,gitlab", NativeConfigError::MixedKeyword),
+        ("github,0", NativeConfigError::MixedKeyword),
+        ("helper,gitlab", NativeConfigError::MixedKeyword),
+        ("off,on", NativeConfigError::MixedKeyword),
+        ("yes", NativeConfigError::UnknownProvider("yes".into())),
     ];
     for (value, expected) in cases {
         assert_eq!(

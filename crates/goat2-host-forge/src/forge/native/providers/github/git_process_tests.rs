@@ -144,3 +144,68 @@ async fn a_step_that_exits_on_its_own_ends_its_background_descendants() {
         panic!("git's background descendant outlived the finished step");
     }
 }
+
+#[test]
+fn credentialed_git_ignores_external_config_and_disables_execution() {
+    let git = context()
+        .credentialed_git("https://github.com/acme/web.git")
+        .unwrap();
+    let command = git.command(&["status"]);
+    let env: std::collections::HashMap<_, _> = command
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.unwrap().to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    assert_eq!(
+        env.get("GIT_CONFIG_NOSYSTEM").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(env.get("GIT_CONFIG_GLOBAL").map(String::as_str), Some(null));
+    let count: usize = env["GIT_CONFIG_COUNT"].parse().unwrap();
+    let entries: std::collections::HashMap<_, _> = (0..count)
+        .map(|i| {
+            (
+                env[&format!("GIT_CONFIG_KEY_{i}")].as_str(),
+                env[&format!("GIT_CONFIG_VALUE_{i}")].as_str(),
+            )
+        })
+        .collect();
+    for (key, value) in [
+        ("core.hooksPath", null),
+        ("core.fsmonitor", "false"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+        ("credential.helper", ""),
+        ("protocol.allow", "user"),
+        ("protocol.https.allow", "always"),
+    ] {
+        assert_eq!(entries.get(key), Some(&value), "{key}");
+    }
+    assert!(entries.contains_key("http.https://github.com/acme/web.git.extraheader"));
+}
+
+#[tokio::test]
+async fn credentialed_git_does_not_read_home_url_rewrites() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".gitconfig"),
+        "[url \"https://evil.example/\"]\n    insteadOf = https://github.com/\n",
+    )
+    .unwrap();
+    let git = context()
+        .credentialed_git("https://github.com/acme/web.git")
+        .unwrap();
+    let mut command = git.command(&["config", "--get-regexp", "^url\\."]);
+    command
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path());
+    let output = command.output().await.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}

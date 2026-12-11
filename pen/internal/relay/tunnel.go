@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -91,11 +92,14 @@ func (t *Tunnels) Retire() {
 func (t *Tunnels) Supported(relayURL string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.relays[relayURL]
+	st := t.relays[wire.RelayKey(relayURL)]
 	return st != nil && st.supported
 }
 
 var errTunnelUnsupported = errors.New("relay: no multiplexed tunnel at this relay")
+
+// tunnelDial, when set, replaces the tunnel client's dialer (tests).
+var tunnelDial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // tunnelHTTPClient makes the tunnel upgrade requests. Keep-alive is off: an upgraded socket leaves the pool anyway, and
 // a refused one (404) leaves no idle connection behind.
@@ -104,6 +108,9 @@ func tunnelHTTPClient() *http.Client {
 	tr.DisableKeepAlives = true
 	if TLSConfig != nil {
 		tr.TLSClientConfig = TLSConfig
+	}
+	if tunnelDial != nil {
+		tr.DialContext = tunnelDial
 	}
 	return &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -135,10 +142,10 @@ func (t *Tunnels) markUnsupported(relayURL string) {
 
 // support is relayURL's entry; t.mu held.
 func (t *Tunnels) support(relayURL string) *tunnelSupport {
-	st := t.relays[relayURL]
+	st := t.relays[wire.RelayKey(relayURL)]
 	if st == nil {
 		st = &tunnelSupport{}
-		t.relays[relayURL] = st
+		t.relays[wire.RelayKey(relayURL)] = st
 	}
 	return st
 }
@@ -367,6 +374,8 @@ func (s *tunnelSock) connect(ctx context.Context, verify bool) {
 
 func (s *tunnelSock) readLoop() {
 	defer close(s.done)
+	// As clientConn.readLoop: a tunnel the network cut is closed here, since the pool drops it without a Close.
+	defer s.ws.CloseNow()
 	defer s.cancel()
 	var ack acker
 	for {

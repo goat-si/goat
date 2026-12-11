@@ -12,6 +12,7 @@ export interface StreamingWordRevealProps {
   readonly text: string;
   readonly active?: boolean | undefined;
   readonly className?: string | undefined;
+  readonly onSelectionHoldChange?: ((held: boolean) => void) | undefined;
 }
 
 function readSelectionRangeWithin(root: HTMLElement | null): TextRevealRange | null {
@@ -37,9 +38,14 @@ export function StreamingWordReveal({
   text,
   active = false,
   className,
+  onSelectionHoldChange,
 }: StreamingWordRevealProps) {
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const [controller] = useState(() => createStreamingTextReveal());
+  const heldRef = useRef(false);
+  const [held, setHeld] = useState(false);
+  const seededRef = useRef(false);
+  const [selectionEpoch, setSelectionEpoch] = useState(0);
   const [view, setView] = useState<{
     readonly text: string;
     readonly snapshot: StreamingTextRevealSnapshot;
@@ -54,9 +60,11 @@ export function StreamingWordReveal({
 
   // oxlint-disable-next-line goat/react-effect-budget -- advances word-reveal offsets as streaming chunks arrive and collapses settled spans after the fade window
   useEffect(() => {
+    if (heldRef.current) return;
     const reduced = isDocumentReducedMotion();
     if (!active || reduced) {
       controller.reset();
+      seededRef.current = false;
       setView({
         text,
         snapshot: {
@@ -70,7 +78,12 @@ export function StreamingWordReveal({
 
     const nowMs = typeof performance === "undefined" ? 0 : performance.now();
     const startMs = nowMs;
-    controller.push(text, nowMs);
+    if (!seededRef.current) {
+      controller.push(text, nowMs - MOTION_TOKENS.governance.wordFadeWindowMs - 1);
+      seededRef.current = true;
+    } else {
+      controller.push(text, nowMs);
+    }
     const next = controller.snapshot(text, nowMs, false);
     const endMs = typeof performance === "undefined" ? nowMs : performance.now();
     controller.recordStepDuration(endMs - startMs);
@@ -78,6 +91,7 @@ export function StreamingWordReveal({
 
     if (next.drawsWhole) return;
     const settleTimer = window.setTimeout(() => {
+      if (heldRef.current) return;
       const settleNow =
         typeof performance === "undefined"
           ? nowMs + MOTION_TOKENS.governance.wordFadeWindowMs + 16
@@ -89,45 +103,51 @@ export function StreamingWordReveal({
     }, MOTION_TOKENS.governance.wordFadeWindowMs + 16);
 
     return () => window.clearTimeout(settleTimer);
-  }, [active, controller, text]);
+  }, [active, controller, text, selectionEpoch]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- holds active drag selection offsets while streaming so user text selection never collapses
   useEffect(() => {
-    if (!active || isDocumentReducedMotion()) return;
     const handleSelectionChange = () => {
       const nextHold = readSelectionRangeWithin(containerRef.current);
+      const wasHeld = heldRef.current;
+      heldRef.current = nextHold !== null;
+      if (wasHeld !== heldRef.current) {
+        setHeld(heldRef.current);
+        onSelectionHoldChange?.(heldRef.current);
+      }
       controller.setHoldRange(nextHold);
-      if (nextHold === null) {
-        const nowMs = typeof performance === "undefined" ? 0 : performance.now();
-        setView({
-          text,
-          snapshot: controller.snapshot(text, nowMs, isDocumentReducedMotion()),
-        });
+      if (nextHold === null && wasHeld) {
+        setSelectionEpoch((epoch) => epoch + 1);
       }
     };
     document.addEventListener("selectionchange", handleSelectionChange);
     return () => {
       document.removeEventListener("selectionchange", handleSelectionChange);
       controller.setHoldRange(null);
+      heldRef.current = false;
     };
-  }, [active, controller, text]);
+  }, [controller, onSelectionHoldChange]);
 
   if (
-    !active ||
-    view.text !== text ||
+    (!active && !held) ||
+    (view.text !== text && !held) ||
     view.snapshot.drawsWhole ||
     view.snapshot.segments.length <= 1
   ) {
     return (
       <span ref={containerRef} className={className}>
-        {text}
+        {held ? view.text : text}
       </span>
     );
   }
 
+  const segments = view.snapshot.segments;
+  const wordStart = Math.max(0, segments.length - 64);
+  const prefix = segments.slice(0, wordStart).map((segment) => segment.text).join("");
   return (
     <span ref={containerRef} className={className}>
-      {view.snapshot.segments.map((segment) =>
+      {prefix}
+      {segments.slice(wordStart).map((segment) =>
         segment.kind === "plain" ? (
           segment.text
         ) : (

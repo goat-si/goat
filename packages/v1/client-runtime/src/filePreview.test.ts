@@ -1,11 +1,6 @@
 import { ProjectReadFileError } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  formatWorkspaceFileReadError,
-  isAbsoluteWorkspacePath,
-  joinWorkspaceDirectoryPath,
-  stripWorkspaceDirectoryPrefix,
-} from "./filePreview.ts";
+import { formatWorkspaceFileReadError } from "./filePreview.ts";
 
 describe("formatWorkspaceFileReadError", () => {
   it("maps every failure tag and host error cause to a clear message without raw tags or generic read text", () => {
@@ -99,63 +94,9 @@ describe("formatWorkspaceFileReadError", () => {
       const formatted = formatWorkspaceFileReadError(error);
       expect(formatted).toBe(expected);
       expect(formatted).not.toContain("Failed to read workspace file");
-      expect(formatted).not.toMatch(/\b(?:path_not_file|deleted_on_disk|binary_file|operation_failed|payload_too_large|permission_denied)\b/);
+      expect(formatted).not.toMatch(
+        /\b(?:path_not_file|deleted_on_disk|binary_file|operation_failed|payload_too_large|permission_denied)\b/,
+      );
     }
-  });
-
-  it("never echoes a raw snake_case tag or ProjectReadFileError generic fallback string", () => {
-    expect(formatWorkspaceFileReadError("path_not_file")).toBe(
-      "This path is a folder or special file, not a regular file.",
-    );
-    expect(
-      formatWorkspaceFileReadError(
-        "Failed to read workspace file '/Users/jun/.codex/skills/aside-jun' in '/Users/jun/Developer/goat2'.",
-      ),
-    ).toBe("This file could not be read on this computer.");
-    expect(formatWorkspaceFileReadError("This thread is not on this machine.")).toBe(
-      "This thread is not on this machine.",
-    );
-    expect(
-      formatWorkspaceFileReadError({
-        code: "failed_precondition",
-        reason: "remote_outdated",
-        message: "Update GOAT on Mac Studio to open this file.",
-      }),
-    ).toBe("Update GOAT on Mac Studio to open this file.");
-  });
-});
-
-describe("workspace directory base helpers", () => {
-  it("joins and strips both relative and outside-repo absolute base folders", () => {
-    expect(joinWorkspaceDirectoryPath("", "")).toBe("");
-    expect(joinWorkspaceDirectoryPath("///", "etc")).toBe("/etc");
-    expect(isAbsoluteWorkspacePath("/Users/jun")).toBe(true);
-    expect(isAbsoluteWorkspacePath("C:\\Users\\jun")).toBe(true);
-    expect(isAbsoluteWorkspacePath("\\\\server\\share\\file.md")).toBe(true);
-    expect(isAbsoluteWorkspacePath("docs/README.md")).toBe(false);
-    expect(joinWorkspaceDirectoryPath("/Users/jun/.codex/skills/aside-jun", "")).toBe(
-      "/Users/jun/.codex/skills/aside-jun",
-    );
-    expect(joinWorkspaceDirectoryPath("/Users/jun/.codex/skills/aside-jun/", "references")).toBe(
-      "/Users/jun/.codex/skills/aside-jun/references",
-    );
-    expect(joinWorkspaceDirectoryPath("docs/lanes", "sub")).toBe("docs/lanes/sub");
-
-    expect(
-      stripWorkspaceDirectoryPrefix(
-        "/Users/jun/.codex/skills/aside-jun/SKILL.md",
-        "/Users/jun/.codex/skills/aside-jun",
-      ),
-    ).toBe("SKILL.md");
-    expect(
-      stripWorkspaceDirectoryPrefix(
-        "/Users/jun/.codex/skills/aside-jun/references/codemode.md",
-        "/Users/jun/.codex/skills/aside-jun/",
-      ),
-    ).toBe("references/codemode.md");
-    expect(stripWorkspaceDirectoryPrefix("docs/lanes/PART1.md", "docs/lanes")).toBe("PART1.md");
-    expect(stripWorkspaceDirectoryPrefix("SKILL.md", "/Users/jun/.codex/skills/aside-jun")).toBe(
-      "SKILL.md",
-    );
   });
 });

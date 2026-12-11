@@ -1,11 +1,9 @@
-//! The backend choice: real hosts build `BrowserHelperClient::new_direct` unless
-//! `GOAT2_HEADLESS_CDP_DIRECT=0`, fake-engine hosts keep the Node helper path unless `=1`, and the
-//! fallback port routes headless tab calls through the direct client to the direct backend (no Node child).
+//! The host's headless browser is the direct backend: it starts no browser until a tab opens, and the fallback
+//! port routes headless tab calls, live frames and policy pushes through it.
 
-use super::HeadlessBackend::{DirectCdp, NodeHelper};
 use super::test_support::Server;
-use crate::screen::browser_helper::{
-    BrowserHelperClient, BrowserHelperConfig, BrowserHelperReadiness, FallbackTabPort,
+use crate::screen::headless_browser::{
+    FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
 use crate::screen::relay::{TabPort, TabRelay, TabSend};
 use goat2_contracts::ThreadId;
@@ -15,65 +13,24 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[test]
-fn real_hosts_default_to_direct_and_zero_brings_back_the_node_helper() {
-    use std::ffi::OsStr;
-    let backend = super::headless_backend;
-    // Real hosts: direct by default and for any value but "0".
-    assert_eq!(backend(None, true), DirectCdp);
-    for value in ["1", "", "true", "yes", "off"] {
-        assert_eq!(backend(Some(OsStr::new(value)), true), DirectCdp, "{value}");
-    }
-    assert_eq!(backend(Some(OsStr::new("0")), true), NodeHelper);
-    // Fake-engine test hosts: the Node helper path unless "1" opts them in.
-    assert_eq!(backend(None, false), NodeHelper);
-    for value in ["0", "", "true"] {
-        assert_eq!(
-            backend(Some(OsStr::new(value)), false),
-            NodeHelper,
-            "{value}"
-        );
-    }
-    assert_eq!(backend(Some(OsStr::new("1")), false), DirectCdp);
-}
-
-#[test]
-fn the_host_config_follows_the_backend_choice() {
-    use std::ffi::OsStr;
-    if std::env::var_os(crate::screen::browser_helper::ENV_BROWSER_HELPER).as_deref()
-        == Some(OsStr::new("0"))
-    {
-        eprintln!("NOT RUN: GOAT2_BROWSER_HELPER=0 switches every headless backend off");
-        return;
-    }
-    let data = std::env::temp_dir().join("goat2-direct-cdp-host-config-test");
-    // A real host with the variable unset runs the direct backend: no Node child to start.
-    let (config, direct) = BrowserHelperConfig::for_headless_host(true, &data, None).unwrap();
-    assert!(direct);
-    assert!(config.program.as_os_str().is_empty());
-    assert!(BrowserHelperClient::new_direct(config).is_direct());
-    // "0" never yields the direct backend: the Node helper when one is found, else nothing.
-    let zero = BrowserHelperConfig::for_headless_host(true, &data, Some(OsStr::new("0")));
-    if let Some((config, direct)) = zero {
-        assert!(!direct);
-        assert!(!config.program.as_os_str().is_empty());
-        assert!(!BrowserHelperClient::new(config).is_direct());
-    }
-    // "1" opts a fake-engine host into the direct backend.
-    let (_, direct) =
-        BrowserHelperConfig::for_headless_host(false, &data, Some(OsStr::new("1"))).unwrap();
-    assert!(direct);
-}
-
-#[test]
-fn the_direct_config_starts_no_helper_child() {
+#[tokio::test]
+async fn a_host_browser_starts_nothing_until_a_tab_opens_and_closes_for_good() {
     let data = std::env::temp_dir().join("goat2-direct-cdp-config-test");
-    let config = BrowserHelperConfig::for_direct_cdp(&data).unwrap();
-    assert!(config.program.as_os_str().is_empty());
-    assert!(config.args.is_empty());
+    let config = HeadlessBrowserConfig::from_vars(None, None, None, &data).expect("on");
     assert!(config.chrome_headless_shell_dir.is_some());
-    let client = BrowserHelperClient::new_direct(config);
-    assert!(client.is_direct());
+    let client = HeadlessBrowser::new(config);
+    assert!(!client.is_closed());
+    client.shutdown().await;
+    assert!(client.is_closed());
+    assert_eq!(client.readiness(), HeadlessReadiness::Unavailable);
+    let thread = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t1").unwrap();
+    let open: ScreenTabRequest =
+        serde_json::from_value(json!({"op": "open", "url": "https://example.com/"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(matches!(
+        client.send(&thread, open, deadline).await,
+        TabSend::Unavailable
+    ));
 }
 
 #[tokio::test]
@@ -83,14 +40,14 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
         return;
     }
     let data = std::env::temp_dir().join("goat2-direct-cdp-wiring-test");
-    let client = Arc::new(BrowserHelperClient::new_direct(
-        BrowserHelperConfig::for_direct_cdp(&data).unwrap(),
+    let client = Arc::new(HeadlessBrowser::new(
+        HeadlessBrowserConfig::from_vars(None, None, None, &data).expect("on"),
     ));
     let relay = TabRelay::new().disabled();
     relay.set_environment("env".to_owned());
     let port = FallbackTabPort::new(Arc::new(relay), Some(client.clone()));
     assert!(port.enabled());
-    assert_eq!(client.readiness(), BrowserHelperReadiness::Ready);
+    assert_eq!(client.readiness(), HeadlessReadiness::Ready);
     let server = Server::start(Arc::new(|_| {
         (
             "text/html".to_owned(),
@@ -148,8 +105,5 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     );
     port.shutdown().await;
     assert!(client.is_closed());
-    assert_eq!(
-        client.readiness(),
-        BrowserHelperReadiness::HelperUnavailable
-    );
+    assert_eq!(client.readiness(), HeadlessReadiness::Unavailable);
 }

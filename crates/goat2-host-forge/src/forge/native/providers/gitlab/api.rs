@@ -90,6 +90,7 @@ fn from_http(error: ForgeHttpError) -> GlError {
         ForgeHttpError::BodyTooLarge => GlError::TooLarge,
         ForgeHttpError::UnknownOutcome => GlError::UnknownOutcome,
         ForgeHttpError::Decode => GlError::Decode,
+        ForgeHttpError::Fenced(error) => GlError::Forge(error),
         ForgeHttpError::CrossOrigin
         | ForgeHttpError::InvalidRequest
         | ForgeHttpError::Redirected { .. }
@@ -120,6 +121,8 @@ pub(crate) struct GitLabApi {
     identity: CredentialIdentity,
     fence: Option<DispatchFence>,
     binding: Option<std::sync::Arc<super::checkout::Binding>>,
+    /// Mutating requests of this call handed to the transport and not refused by its fence.
+    wrote: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl std::fmt::Debug for GitLabApi {
@@ -138,6 +141,7 @@ impl GitLabApi {
             identity,
             fence: None,
             binding: None,
+            wrote: Default::default(),
         }
     }
 
@@ -146,6 +150,12 @@ impl GitLabApi {
     pub fn with_fence(mut self, fence: DispatchFence) -> Self {
         self.fence = Some(fence);
         self
+    }
+
+    /// Whether a mutating request of this call may have been written: one was handed to the
+    /// transport and its fence did not refuse it. A failure before that is not an unknown outcome.
+    pub(crate) fn wrote(&self) -> bool {
+        self.wrote.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
     /// Re-prove the checkout binding before every request, as the helper re-read the folder's
@@ -182,7 +192,9 @@ impl GitLabApi {
 
     /// `GET /api/v4/<path>` whose body must stay within `cap` bytes (never re-paged).
     pub async fn get_capped(&self, path: &str, cap: usize) -> Result<Answer, GlError> {
-        let answer = self.send(ForgeMethod::Get, &rest_path(path)?, None).await?;
+        let answer = self
+            .send(ForgeMethod::Get, &rest_path(path)?, None, false)
+            .await?;
         if answer.body.len() > cap {
             return Err(GlError::TooLarge);
         }
@@ -199,7 +211,12 @@ impl GitLabApi {
     pub async fn graphql(&self, query: &str, variables: Value) -> Result<Answer, GlError> {
         let body = serde_json::json!({"query": query, "variables": variables});
         let answer = self
-            .send(ForgeMethod::Post, "/api/graphql", Some(&body))
+            .send(
+                ForgeMethod::Post,
+                "/api/graphql",
+                Some(&body),
+                graphql_writes(query),
+            )
             .await;
         // A GraphQL read is sent once like a mutation; an unknown outcome of a read is a failure.
         answer.map_err(|error| match error {
@@ -222,14 +239,17 @@ impl GitLabApi {
         if path.split('?').next().unwrap_or("").contains("..") {
             return Err(GlError::Transport);
         }
-        self.send(method, &rest_path(path)?, body).await
+        self.send(method, &rest_path(path)?, body, true).await
     }
 
+    /// `writes`: the request may change state (a REST mutation or a GraphQL mutation); only such
+    /// a request counts toward [GitLabApi::wrote].
     async fn send(
         &self,
         method: ForgeMethod,
         path_and_query: &str,
         body: Option<&Value>,
+        writes: bool,
     ) -> Result<Answer, GlError> {
         let url = self.http.url(path_and_query).map_err(from_http)?;
         let mut request = ForgeRequest::new(method, url)
@@ -239,6 +259,11 @@ impl GitLabApi {
         if let Some(body) = body {
             request = request.json(body);
         }
+        // The fence also rides on the request, so the client checks it again once connected,
+        // even from the spawned revert-branch cleanup that runs outside the dispatch's task.
+        if let Some(fence) = &self.fence {
+            request = request.fence(fence.clone());
+        }
         if let Some(binding) = &self.binding {
             binding.check().await.map_err(GlError::Forge)?;
         }
@@ -246,7 +271,20 @@ impl GitLabApi {
         if let Some(fence) = &self.fence {
             fence.run(|| ()).map_err(GlError::Forge)?;
         }
-        let response = self.http.send(request).await.map_err(from_http)?;
+        if writes {
+            self.wrote.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let response = match self.http.send(request).await {
+            Ok(response) => response,
+            Err(ForgeHttpError::Fenced(error)) => {
+                // The connector refused it: it was never written.
+                if writes {
+                    self.wrote.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Err(GlError::Forge(error));
+            }
+            Err(error) => return Err(from_http(error)),
+        };
         let status = response.status();
         if (200..300).contains(&status) {
             let headers = response.headers().clone();
@@ -430,6 +468,16 @@ fn positive(value: &str) -> Option<usize> {
 }
 
 /// `/api/v4/<path>` for a relative API path; an absolute or scheme-bearing path is refused.
+/// Whether a GraphQL document may change state. Only a document that opens with the `query`
+/// keyword is a read; anything else (a `mutation`, or a shape this cannot tell) counts as a write.
+fn graphql_writes(query: &str) -> bool {
+    query
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        != Some("query")
+}
+
 fn rest_path(path: &str) -> Result<String, GlError> {
     let route = path.split('?').next().unwrap_or("");
     if path.is_empty()
@@ -543,5 +591,98 @@ mod tests {
             GlError::RateLimited { retry_at: Some(5) }.into_forge(),
             ForgeError::RateLimited { retry_at: Some(5) }
         );
+    }
+
+    /// Step 6A review: only a request that may change state counts as written, so a refused
+    /// mutation after a GraphQL read still answers the fence's error.
+    #[tokio::test]
+    async fn only_writes_count_as_written() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut buf, mut pending) = (vec![0u8; 65536], Vec::new());
+                    loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        pending.extend_from_slice(&buf[..n]);
+                        while let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head =
+                                String::from_utf8_lossy(&pending[..end]).to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if pending.len() < end + 4 + length {
+                                break;
+                            }
+                            pending.drain(..end + 4 + length);
+                            let answer = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
+                            if socket.write_all(answer).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let api = || {
+            let http = crate::forge::native::ForgeHttpClient::new(
+                &origin,
+                crate::forge::native::ForgeHttpConfig {
+                    system_proxy: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let identity = crate::forge::credentials::CredentialSnapshot::external(
+                crate::forge::credentials::CredentialMetadata {
+                    provider: "gitlab".into(),
+                    origin: origin.clone(),
+                    account: Some("octo".into()),
+                    secret_kind: None,
+                },
+                SecretValue::new("t"),
+            )
+            .unwrap()
+            .identity()
+            .clone();
+            GitLabApi::new(http, SecretValue::new("t"), identity)
+        };
+        let reads = api();
+        reads.get("user").await.unwrap();
+        reads
+            .graphql(
+                "query($a: ID!) { project(fullPath: $a) { id } }",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        assert!(!reads.wrote(), "a GraphQL query is a read");
+        let graphql = api();
+        graphql
+            .graphql(
+                "mutation($a: ID!) { x(input: {}) { errors } }",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        assert!(graphql.wrote());
+        let rest = api();
+        rest.mutate(ForgeMethod::Put, "projects/1", None)
+            .await
+            .unwrap();
+        assert!(rest.wrote());
+        assert!(
+            graphql_writes("{ project { id } }"),
+            "unclear shapes count as writes"
+        );
+        assert!(!graphql_writes("  query Q { x }"));
+        assert!(graphql_writes("queryX { x }"));
     }
 }

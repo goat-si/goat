@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import Foundation
 import GoatPen
+import UIKit
 
 private func decodeKey(_ value: String) throws -> Data {
   let base = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
@@ -91,6 +92,8 @@ public class GoatPenModule: Module {
   private var destroyed = false
   private let lanDiscovery = PenLANDiscovery()
   private let networkPath = PenNetworkPath()
+  /// The app-lifecycle observers that pause LAN discovery in the background and browse again in the foreground.
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); only touched on `batchQueue`.
   private lazy var batcher = InboundBatcher<String, String>(
@@ -178,17 +181,34 @@ public class GoatPenModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved")
     OnCreate {
       // Caches is not backed up and may be purged by the system: the entries are only hints.
       if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
         PenbridgeSetDirectAddrCacheFile(caches.appendingPathComponent("goat-pen-direct-addrs.json").path)
       }
+      // A new direct address for a node: JS runs that machine's upgrade probe (debounced in PenLANDiscovery).
+      self.lanDiscovery.onCandidate = { [weak self] nodeId in
+        self?.emitAccountRoomEvent("onLanCandidateResolved", payload: ["nodeId": nodeId])
+      }
       self.lanDiscovery.startIfUsedBefore()
       // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
+      // LAN discovery drops the old network's addresses and browses the new one.
       self.networkPath.start { [weak self] summary, satisfied in
+        self?.lanDiscovery.networkChanged(summary: summary)
         self?.emitAccountRoomEvent("onNetworkPathChanged", payload: ["summary": summary, "satisfied": satisfied])
       }
+      // mDNS browsing keeps the Wi-Fi radio busy with multicast: never in the background. Each window is bounded
+      // (PenLANDiscovery.browseWindow); a return to the foreground opens one again.
+      let center = NotificationCenter.default
+      self.lifecycleObservers = [
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
+          self?.lanDiscovery.pause()
+        },
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
+          self?.lanDiscovery.startIfUsedBefore()
+        },
+      ]
     }
     // Expo runs an AsyncFunction without its own queue on "expo.modules.AsyncFunctionQueue": ONE serial queue shared by
     // every Expo module (SecureStore, SQLite, expo-network, FileSystem...). A Go call there that waits (a lock a dial
@@ -197,6 +217,10 @@ public class GoatPenModule: Module {
     // (`.runOnQueue(self.ioQueue)`) or takes a Promise and dispatches to it (native-queue.test.ts).
     AsyncFunction("networkPathSummary") { () -> String? in
       self.networkPath.current()
+    }.runOnQueue(self.ioQueue)
+    // What LAN discovery knows of a node (Local Network permission, browse, resolution) for the Direct connection view.
+    AsyncFunction("lanDiscoveryStatus") { (nodeId: String) -> [String: Any] in
+      self.lanDiscovery.status(for: nodeId)
     }.runOnQueue(self.ioQueue)
     AsyncFunction("localTailnet") { () -> Bool in
       PenbridgeLocalTailnet()
@@ -870,6 +894,8 @@ public class GoatPenModule: Module {
       let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
       let proxy = self.mediaProxy; self.mediaProxy = nil
       self.lock.unlock()
+      for observer in self.lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+      self.lifecycleObservers.removeAll()
       self.lanDiscovery.stop()
       self.networkPath.stop()
       self.batchQueue.async { self.batcher.reset() }

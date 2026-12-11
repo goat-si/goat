@@ -10,7 +10,7 @@ import {
   type MobileSocketRole,
   type MobileSocketRouteKind,
 } from "./mobile-socket-governor";
-import { allowedPenRelays, loadPenRelays } from "./penRelays";
+import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
 
 type EventType = "open" | "message" | "close" | "error";
@@ -33,6 +33,13 @@ export interface PenSocketOptions {
   purpose?: PenModule.SocketPurpose;
   /** Dialed beside a resumed socket for the same machine (resume race); see the governor. */
   racing?: boolean;
+  /**
+   * The upgrade probe's dial: the machine's relay winner is forgotten first, so its direct candidates get their head
+   * start again (a relay that won the last dial would otherwise win this one by default).
+   */
+  preferDirect?: boolean;
+  /** Whether the app is in the foreground; an upgrade dial (preferDirect) fails at once when it is not. */
+  isForeground?: () => boolean;
 }
 
 let nextRequest = 0;
@@ -129,6 +136,9 @@ const liveMachineSockets = new Map<string, Set<PenSocket>>();
 /** Close code of a socket ended so its machine redials over the direct path: retryable, never a refusal. */
 export const PEN_REDIAL_CLOSE_CODE = 4000;
 
+/** How long an upgrade dial waits for the relay winner to be forgotten (a native call on a shared queue) before dialing. */
+export const FORGET_NODE_RELAY_WINNER_WAIT_MS = 1_500;
+
 /**
  * Ends one machine's open machine sockets so the supervisor dials it again at once (its backoff is reset first). The
  * person asked for it ("Try direct connection"); the caller forgot the node's relay win first, so the new dial gives the
@@ -164,6 +174,22 @@ export function resetPenSocketBackoffOnNetworkChange(
   }
 }
 
+/** Forgets one node's relay winner, waiting at most ms; a failure or an older native build dials anyway. */
+function forgetRelayWinnerWithin(Pen: typeof PenModule, nodeId: string, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    try {
+      Pen.forgetNodeRelayWinner(nodeId).then(done, done);
+    } catch {
+      done();
+    }
+  });
+}
+
 export class PenSocket implements Socket.WebSocketLike {
   readyState = 0;
   /** The native error that failed this socket (e.g. a CodedError with code ERR_PEN_REFUSED for a 4401 at dial). */
@@ -182,6 +208,8 @@ export class PenSocket implements Socket.WebSocketLike {
   private lastGovernorTouchMs = 0;
   /** Set while this machine socket counts in penPaths (Part 8 TS-4: the machine's path and diagnosis). */
   private pathRecorded = false;
+  /** The open session's path as native reports it; null while unknown. */
+  private pathRead: Promise<"direct" | "relay" | null> | undefined;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -274,6 +302,12 @@ export class PenSocket implements Socket.WebSocketLike {
     return this.backoff.getAttempt();
   }
 
+  /** The open session's path ("direct" or "relay"); null before it opened, after close, or when native cannot tell. */
+  penPath(): Promise<"direct" | "relay" | null> {
+    if (this.readyState !== 1 || this.pathRead === undefined) return Promise.resolve(null);
+    return this.pathRead.then((path) => (this.readyState === 1 ? path : null));
+  }
+
   addEventListener(type: EventType, listener: Listener, options?: { readonly once?: boolean }): void {
     let entries = this.listeners.get(type);
     if (!entries) this.listeners.set(type, entries = new Set());
@@ -320,14 +354,23 @@ export class PenSocket implements Socket.WebSocketLike {
 
   private async open(): Promise<void> {
     try {
+      if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
+        // The upgrade probe is optional work: in the background it would only wake the radio. The lease backs off and a
+        // return to the foreground schedules it again.
+        throw new Error("upgrade dial skipped: the app is in the background");
+      }
       const noiseKey = await this.options.loadNoiseKey();
       if (this.readyState !== 0) return;
       const Pen = await import("@goat/mobile-pen-native");
       if (this.readyState !== 0) return;
       this.native = Pen;
       const direct = [...(this.options.direct ?? [])];
-      const relays = allowedPenRelays(await loadPenRelays(), this.options.relays, direct);
+      const relays = dialPenRelays(await loadPenRelays(), this.options.relays, direct);
       if (this.readyState !== 0) return;
+      if (this.options.preferDirect === true) {
+        await forgetRelayWinnerWithin(Pen, this.options.nodeId, FORGET_NODE_RELAY_WINNER_WAIT_MS);
+        if (this.readyState !== 0) return;
+      }
       this.opening = true;
       const socketId = await Pen.openSocket({
         nodeId: this.options.nodeId,
@@ -383,8 +426,13 @@ export class PenSocket implements Socket.WebSocketLike {
     try {
       pending = Pen.socketPath(socketId);
     } catch {
+      this.pathRead = Promise.resolve(null);
       return;
     }
+    this.pathRead = pending.then(
+      (path) => (path === "direct" || path === "relay" ? path : null),
+      () => null,
+    );
     void pending.then(
       (path) => {
         if (this.readyState === 1 && this.pathRecorded) penPaths.opened(this.options.nodeId, this.requestId, path);
@@ -420,6 +468,10 @@ export class PenSocket implements Socket.WebSocketLike {
     this.failure ??= error;
     if (isPenOverCapError(error)) {
       this.recordOverCap();
+    }
+    if (this.options.preferDirect === true && this.socketId === undefined) {
+      // An upgrade dial that never opened is optional work beside a live session: it leaves the node's backoff alone.
+      this.backoffDisconnected = true;
     }
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;

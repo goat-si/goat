@@ -71,6 +71,8 @@ type Request struct {
 	Reason string `json:"reason,omitempty"`
 	// NoisePub is op service.dial's member Noise key, with NodeID and Name (servicedial.go).
 	NoisePub string `json:"noisePub,omitempty"`
+	// Relay is op service.dial.primary's relay the caller's current session runs on (servicedial.go).
+	Relay string `json:"relay,omitempty"`
 	// CallerNoisePub and CallerPairedAt are op account.room.key's listed phone (the host checked the
 	// pairing) and its RFC 3339 pairing time; RevokePhones is op account.room.rotate's removed phones
 	// (Noise key -> removal time in ms).
@@ -292,8 +294,8 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	case "service.register":
 		owned = d.controlRegister(ctx, c, r, lr, req, reply, fail)
 		return
-	case "service.dial", "service.dial.direct":
-		d.controlServiceDial(ctx, c, r, req, reply, fail, req.Op == "service.dial.direct")
+	case "service.dial", "service.dial.direct", "service.dial.primary":
+		d.controlServiceDial(ctx, c, r, req, reply, fail, req.Op == "service.dial.direct", req.Op == "service.dial.primary")
 		return
 	case "watch.snapshot":
 		d.controlSnapshot(ctx, c, fail)

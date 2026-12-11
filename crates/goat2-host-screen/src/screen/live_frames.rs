@@ -28,7 +28,7 @@ use goat2_contracts::{
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::browser_helper::FallbackTabPort;
+use super::headless_browser::FallbackTabPort;
 use super::live_control::{
     ControlAlive, ControlRevokedCallback, LiveControlTable, LiveViewControlError,
 };
@@ -46,7 +46,7 @@ pub const DEFAULT_BROWSER_INTERVAL_MS: u32 = 250;
 pub const MIN_BROWSER_INTERVAL_MS: u32 = 100;
 /// Maximum browser live frame interval (ms).
 pub const MAX_BROWSER_INTERVAL_MS: u32 = 5_000;
-/// Per-frame capture deadline sent to desktop / browser-helper.
+/// Per-frame capture deadline sent to the desktop or the headless browser.
 const CAPTURE_DEADLINE: Duration = Duration::from_millis(2_500);
 /// Default JPEG quality requested for browser live frames.
 const DEFAULT_LIVE_FRAME_QUALITY: u8 = 70;

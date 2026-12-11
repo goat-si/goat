@@ -123,6 +123,12 @@ impl Shared {
                 ExtRequest::Respond(result) => {
                     let _ = responder.respond(result);
                 }
+                ExtRequest::RespondWithEvents { response, events } => {
+                    for event in events {
+                        self.on_flavor_event(event);
+                    }
+                    let _ = responder.respond(response);
+                }
                 ExtRequest::Unhandled => {
                     let _ = responder
                         .respond_with_error(agent_client_protocol::Error::method_not_found());
@@ -302,6 +308,7 @@ impl Shared {
             }
             Some(
                 ExtRequest::Unhandled
+                | ExtRequest::RespondWithEvents { .. }
                 | ExtRequest::CapturePlan { .. }
                 | ExtRequest::ReviewPlan { .. },
             ) => {

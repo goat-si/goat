@@ -2,7 +2,7 @@ import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@goat/contracts";
 import {
   downscalableImageMimeType,
   fitImageAttachmentSize,
-} from "@goat/client-runtime/image-attachment-size";
+} from "@goat2/client/image-attachment-size";
 import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/client/image-dimensions";
 import { estimateBase64ByteSize } from "./base64";
 
