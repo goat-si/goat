@@ -85,6 +85,15 @@
     return parts.join(" ").trim();
   }
 
+  function findInRoot(el, id) {
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    if (rootNode && typeof rootNode.getElementById === "function") {
+      var inRoot = rootNode.getElementById(id);
+      if (inRoot) return inRoot;
+    }
+    return typeof document.getElementById === "function" ? document.getElementById(id) : null;
+  }
+
   function allLabelTextsForInput(el) {
     var collected = [];
     var aria = el.getAttribute("aria-label");
@@ -94,7 +103,7 @@
       var ids = labelledBy.trim().split(/\s+/);
       var texts = [];
       for (var i = 0; i < ids.length; i += 1) {
-        var ref = document.getElementById(ids[i]);
+        var ref = findInRoot(el, ids[i]);
         if (ref && ref.textContent) {
           var t = ref.textContent.replace(/\s+/g, " ").trim();
           if (t) texts.push(t);
@@ -111,10 +120,11 @@
       if (labelTexts.length > 0) collected.push(labelTexts.join(" "));
     }
     var elId = el.getAttribute("id");
-    if (elId && typeof document.querySelector === "function") {
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    if (elId && rootNode && typeof rootNode.querySelector === "function") {
       try {
         var escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\]/g, "\\$&");
-        var forLabel = document.querySelector('label[for="' + escapedId + '"]');
+        var forLabel = rootNode.querySelector('label[for="' + escapedId + '"]') || (rootNode !== document && typeof document.querySelector === "function" ? document.querySelector('label[for="' + escapedId + '"]') : null);
         if (forLabel && forLabel.textContent) {
           var flt = forLabel.textContent.replace(/\s+/g, " ").trim();
           if (flt) collected.push(flt);
@@ -160,6 +170,7 @@
     }
     if (/^H[1-6]$/.test(tag)) return "heading";
     if (tag === "IMG") return "img";
+    if (tag === "CANVAS") return "canvas";
     if (tag === "NAV") return "navigation";
     if (tag === "MAIN") return "main";
     if (tag === "HEADER") return "banner";
@@ -265,11 +276,21 @@
     var states = [];
     if (el.disabled === true || el.getAttribute("aria-disabled") === "true") states.push("disabled");
     if (el.checked === true || el.getAttribute("aria-checked") === "true") states.push("checked");
-    if (el.getAttribute("aria-checked") === "mixed") states.push("mixed");
-    if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
+    if (el.getAttribute("aria-checked") === "mixed" || el.getAttribute("aria-pressed") === "mixed") states.push("mixed");
+    var exp = el.getAttribute("aria-expanded");
+    if (exp === "true") states.push("expanded");
+    else if (exp === "false") states.push("collapsed");
     if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
     if (el.getAttribute("aria-selected") === "true") states.push("selected");
-    if (document.activeElement === el) states.push("focused");
+    if (el.readOnly === true || el.hasAttribute("readonly") || el.getAttribute("aria-readonly") === "true") states.push("readonly");
+    if (el.required === true || el.hasAttribute("required") || el.getAttribute("aria-required") === "true") states.push("required");
+    var inv = el.getAttribute("aria-invalid");
+    if (inv && inv !== "false") states.push("invalid");
+    if (el.getAttribute("aria-modal") === "true") states.push("modal");
+    var cur = el.getAttribute("aria-current");
+    if (cur && cur !== "false") states.push("active");
+    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+    if (document.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
     if (style && style.cursor === "pointer") states.push("pointer");
     var vw = window.innerWidth || 0;
     var vh = window.innerHeight || 0;
@@ -305,18 +326,94 @@
 
   var root = document.body || document.documentElement;
   if (root) {
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    var current = root;
-    while (current) {
+    var visitedNodes = new WeakSet();
+    var MAX_COMPOSED_DEPTH = 128;
+
+    function composedParentId(node, fallbackParentId) {
+      if (fallbackParentId !== null) return fallbackParentId;
+      var anc = node.parentElement;
+      while (anc) {
+        var aid = parentIds.get(anc);
+        if (aid !== undefined) return aid;
+        anc = anc.parentElement;
+      }
+      return null;
+    }
+
+    function walkComposed(node, parentId, inField, depth, fromSlot) {
+      if (!node || depth > MAX_COMPOSED_DEPTH) return;
+      if (visitedNodes.has(node)) return;
+      visitedNodes.add(node);
+
+      if (node.nodeType === 3) {
+        if (!fromSlot || inField) return;
+        var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+        if (!slottedText) return;
+        var textBounds = null;
+        if (typeof document.createRange === "function") {
+          try {
+            var tr = document.createRange();
+            tr.selectNodeContents(node);
+            var trect = tr.getBoundingClientRect();
+            if (trect.width < 1 && trect.height < 1) return;
+            textBounds = {
+              x: Math.round(trect.left + offsetX),
+              y: Math.round(trect.top + offsetY),
+              width: Math.round(trect.width),
+              height: Math.round(trect.height)
+            };
+          } catch (e) {}
+        }
+        var textEntry = {
+          frameId: currentFrameId,
+          backendNodeId: getOrAssignId(node),
+          parentBackendNodeId: parentId,
+          role: "text",
+          text: slottedText
+        };
+        if (textBounds) textEntry.bounds = textBounds;
+        if (!matchesQuery(textEntry)) return;
+        if (elements.length >= maxElements) {
+          omittedCap += 1;
+          return;
+        }
+        elements.push(textEntry);
+        return;
+      }
+
+      if (node.nodeType === 11) {
+        var fragKids = node.childNodes || [];
+        for (var fi = 0; fi < fragKids.length; fi += 1) {
+          walkComposed(fragKids[fi], parentId, inField, depth + 1, false);
+        }
+        return;
+      }
+
+      if (node.nodeType !== 1) return;
+      var current = node;
       var tag = current.tagName.toUpperCase();
       if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-        current = walker.nextNode();
-        continue;
+        return;
       }
+
       var style = window.getComputedStyle(current);
       if (!isVisible(current, style)) {
-        current = walker.nextNode();
-        continue;
+        return;
+      }
+
+      if (tag === "SLOT" && typeof current.assignedNodes === "function") {
+        var assigned = current.assignedNodes({ flatten: true });
+        if (assigned && assigned.length > 0) {
+          for (var ai = 0; ai < assigned.length; ai += 1) {
+            walkComposed(assigned[ai], parentId, inField, depth + 1, true);
+          }
+          return;
+        }
+        var fallbackKids = current.childNodes || [];
+        for (var si = 0; si < fallbackKids.length; si += 1) {
+          walkComposed(fallbackKids[si], parentId, inField, depth + 1, true);
+        }
+        return;
       }
       if (tag === "IFRAME" && !skipInlineIframes) {
         var fid = "frame-" + frameIndex;
@@ -337,13 +434,15 @@
 
       var role = computeRole(current);
       var fInfo = fieldInfo(current, style);
-      var ownText = fInfo ? "" : directText(current);
+      var hasShadow = Boolean(current.shadowRoot);
+      var ownText = (fInfo || hasShadow) ? "" : directText(current);
       var isInteractive =
         fInfo !== null ||
         role === "button" ||
         role === "link" ||
         role === "heading" ||
         role === "img" ||
+        role === "canvas" ||
         role === "checkbox" ||
         role === "radio" ||
         role === "tab" ||
@@ -352,82 +451,93 @@
         current.hasAttribute("onclick") ||
         current.tabIndex >= 0;
 
-      if (!isInteractive && !ownText) {
-        current = walker.nextNode();
-        continue;
-      }
+      var nextParentId = parentId;
+      var nextInField = inField || fInfo !== null;
 
-      if (!query && elements.length >= maxElements) {
-        omittedCap += 1;
-        current = walker.nextNode();
-        continue;
-      }
-
-      var backendNodeId = getOrAssignId(current);
-      parentIds.set(current, backendNodeId);
-
-      var parentBackendNodeId = null;
-      var ancestor = current.parentElement;
-      while (ancestor) {
-        var ancId = parentIds.get(ancestor);
-        if (ancId !== undefined) {
-          parentBackendNodeId = ancId;
-          break;
-        }
-        ancestor = ancestor.parentElement;
-      }
-
-      var rect = current.getBoundingClientRect();
-      var bounds = {
-        x: Math.round(rect.left + offsetX),
-        y: Math.round(rect.top + offsetY),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height)
-      };
-      var states = computeStates(current, rect, style);
-
-      var entry = {
-        frameId: currentFrameId,
-        backendNodeId: backendNodeId,
-        parentBackendNodeId: parentBackendNodeId,
-        role: role,
-        bounds: bounds
-      };
-      if (states.length > 0) entry.states = states;
-      if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
-
-      if (fInfo) {
-        entry.field = fInfo.field;
-        if (fInfo.sensitive) {
-          entry.sensitive = true;
+      if (isInteractive || ownText) {
+        if (!query && elements.length >= maxElements) {
+          omittedCap += 1;
         } else {
-          var fieldLabel = labelForInput(current);
-          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
-          if (fieldLabel) entry.name = fieldLabel;
+          var backendNodeId = getOrAssignId(current);
+          parentIds.set(current, backendNodeId);
+          var parentBackendNodeId = composedParentId(current, parentId);
+          var rect = current.getBoundingClientRect();
+          var bounds = {
+            x: Math.round(rect.left + offsetX),
+            y: Math.round(rect.top + offsetY),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height)
+          };
+          var states = computeStates(current, rect, style);
+
+          var entry = {
+            frameId: currentFrameId,
+            backendNodeId: backendNodeId,
+            parentBackendNodeId: parentBackendNodeId,
+            role: role,
+            bounds: bounds
+          };
+          if (states.length > 0) entry.states = states;
+          if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
+
+          if (fInfo) {
+            entry.field = fInfo.field;
+            if (fInfo.sensitive) {
+              entry.sensitive = true;
+            } else {
+              var fieldLabel = labelForInput(current);
+              if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+              if (fieldLabel) entry.name = fieldLabel;
+            }
+          } else {
+            var name = (current.getAttribute("aria-label") || "").trim();
+            if (!name && tag === "IMG") name = (current.getAttribute("alt") || "").trim();
+            if (!name && (role === "button" || role === "link" || role === "heading")) {
+              var lightText = (current.textContent || "").replace(/\s+/g, " ").trim();
+              if (lightText) {
+                name = lightText;
+              } else if (hasShadow && current.shadowRoot) {
+                var srParts = [];
+                var srKids = current.shadowRoot.childNodes || [];
+                for (var sk = 0; sk < srKids.length; sk += 1) {
+                  var sn = srKids[sk];
+                  if (sn && sn.nodeType === 1) {
+                    var sTag = (sn.tagName || "").toUpperCase();
+                    if (sTag === "STYLE" || sTag === "SCRIPT") continue;
+                  }
+                  var st = sn && sn.textContent ? sn.textContent.replace(/\s+/g, " ").trim() : "";
+                  if (st) srParts.push(st);
+                }
+                name = srParts.join(" ").trim();
+              }
+            }
+            if (name) entry.name = name;
+            if (ownText && ownText !== name) entry.text = ownText;
+            if (tag === "A" && current.href) entry.href = current.href;
+          }
+
+          if (matchesQuery(entry)) {
+            if (elements.length >= maxElements) {
+              omittedCap += 1;
+            } else {
+              elements.push(entry);
+              nextParentId = backendNodeId;
+            }
+          }
         }
-      } else {
-        var name = (current.getAttribute("aria-label") || "").trim();
-        if (!name && tag === "IMG") name = (current.getAttribute("alt") || "").trim();
-        if (!name && (role === "button" || role === "link" || role === "heading")) {
-          name = (current.textContent || "").replace(/\s+/g, " ").trim();
-        }
-        if (name) entry.name = name;
-        if (ownText && ownText !== name) entry.text = ownText;
-        if (tag === "A" && current.href) entry.href = current.href;
       }
 
-      if (!matchesQuery(entry)) {
-        current = walker.nextNode();
-        continue;
+      if (hasShadow) {
+        walkComposed(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
+      } else {
+        var childEls = current.children || [];
+        for (var ci = 0; ci < childEls.length; ci += 1) {
+          walkComposed(childEls[ci], nextParentId, nextInField, depth + 1, false);
+        }
       }
-      if (elements.length >= maxElements) {
-        omittedCap += 1;
-        current = walker.nextNode();
-        continue;
-      }
-      elements.push(entry);
-      current = walker.nextNode();
     }
+
+    walkComposed(root, null, false, 0, false);
   }
 
   return {

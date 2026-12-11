@@ -36,9 +36,9 @@ pub const MAX_BOT_PURPOSE_CHARS: usize = 2000;
 pub const MAX_BOT_INSTRUCTIONS_CHARS: usize = 16_384;
 pub const MAX_SKILL_NAME_LEN: usize = 128;
 
-pub const VALID_BOT_SHAPES: [&str; 12] = [
-    "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop", "diamond",
-    "shield", "tall",
+pub const VALID_BOT_SHAPES: [&str; 17] = [
+    "goat", "round", "squircle", "bean", "pebble", "hex", "tri", "cloud", "flower", "drop",
+    "diamond", "shield", "tall", "cat", "star", "clover", "ghost",
 ];
 pub const VALID_BOT_COLORS: [&str; 11] = [
     "zinc", "slate", "stone", "clay", "ember", "wheat", "moss", "glacier", "goat", "dusk",
@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 48] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 49] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -674,6 +674,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 48] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses whether input guards restrict agents."),
+    },
+    SettingSchemaSpec {
+        key: "finalConfirm",
+        value_type: "boolean",
+        description: "Whether normal threads pause once via request.ask before externally visible sends, posts, purchases, deletions, or final submits (default false).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "A person chooses whether agents pause for final confirmation before external actions.",
+        ),
     },
     SettingSchemaSpec {
         key: "enableAgentBrowserAccess",

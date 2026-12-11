@@ -10,7 +10,7 @@ export function faceMotionStillFraction(motion: FaceMotion): number {
     const previous = motion.frames[index - 1];
     const frame = motion.frames[index];
     if (previous === undefined || frame === undefined) continue;
-    if (previous.x === frame.x && previous.scaleY === frame.scaleY) still += frame.at - previous.at;
+    if (previous.x === frame.x && (previous.y ?? 0) === (frame.y ?? 0) && previous.scaleY === frame.scaleY) still += frame.at - previous.at;
   }
   return still;
 }

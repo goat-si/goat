@@ -43,7 +43,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 28] = [
+pub const PERSON_ONLY_KEYS: [&str; 29] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -56,6 +56,7 @@ pub const PERSON_ONLY_KEYS: [&str; 28] = [
     "automaticServerUpdates",
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
+    "finalConfirm",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "showAgentCursor",
@@ -74,11 +75,12 @@ pub const PERSON_ONLY_KEYS: [&str; 28] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 48] = [
+pub const ALL_KNOWN_KEYS: [&str; 49] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
+    "finalConfirm",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "newWorktreesStartFromOrigin",
@@ -135,7 +137,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 48] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 49] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -317,6 +319,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 48] = [
         description: "Enforce strict computer-use input guards (paste block, chat send confirmation, table-cell edit guard).",
     },
     SettingDescriptor {
+        key: "finalConfirm",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Pause once before externally visible sends, posts, purchases, deletions, or final submits in normal threads (default false).",
+    },
+    SettingDescriptor {
         key: "enableAgentBrowserAccess",
         value_type: "boolean",
         agent_writable: false,
@@ -457,6 +465,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         }
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
         "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
+        "finalConfirm" => {
+            "A person chooses whether agents pause for final confirmation before external actions."
+        }
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
         "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
@@ -1066,6 +1077,7 @@ pub fn build_update_frame(
         automatic_server_updates: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
+        final_confirm: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
         show_agent_cursor: None,
@@ -1207,6 +1219,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "automaticServerUpdates"
         | "enableAgentThemeWrites"
         | "cuaStrictInputGuards"
+        | "finalConfirm"
         | "enableAgentBrowserAccess"
         | "showAgentCursor"
         | "cursorWindowBorder"
@@ -1341,6 +1354,7 @@ pub fn build_human_update_frame(
     let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
     let mut cua_strict_input_guards = None;
+    let mut final_confirm = None;
     let mut enable_agent_browser_access = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
@@ -1415,6 +1429,9 @@ pub fn build_human_update_frame(
             }
             "cuaStrictInputGuards" => {
                 cua_strict_input_guards = Some(parse_bool_value(key, value)?);
+            }
+            "finalConfirm" => {
+                final_confirm = Some(parse_bool_value(key, value)?);
             }
             "enableAgentBrowserAccess" => {
                 enable_agent_browser_access = Some(parse_bool_value(key, value)?);
@@ -1545,6 +1562,7 @@ pub fn build_human_update_frame(
         automatic_server_updates,
         computer_use_enabled,
         cua_strict_input_guards,
+        final_confirm,
         enable_agent_browser_access,
         blocked_browser_hosts,
         show_agent_cursor,
@@ -1728,6 +1746,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "automaticServerUpdates"
             | "enableAgentThemeWrites"
             | "cuaStrictInputGuards"
+            | "finalConfirm"
             | "enableAgentBrowserAccess"
             | "showAgentCursor"
             | "cursorWindowBorder"

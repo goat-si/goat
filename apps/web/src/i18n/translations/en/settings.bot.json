@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Manage machines",
   "settings.bot.computers.title": "Computers and channels",
   "settings.bot.discard": "Discard",
+  "settings.bot.finalConfirm.description": "Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.",
+  "settings.bot.finalConfirm.title": "Final confirmation before external actions",
   "settings.bot.identity.color": "Color",
   "settings.bot.identity.colorAria": "Color {color}",
   "settings.bot.identity.description": "How this bot looks and what it's for.",

@@ -34,6 +34,7 @@ impl EngineSelection {
         match raw.to_ascii_lowercase().as_str() {
             "auto" => Ok(Self::Auto),
             "aside" => Ok(Self::Explicit(BrowserEngine::Aside)),
+            "chrome" => Ok(Self::Explicit(BrowserEngine::Chrome)),
             "ego" => Ok(Self::Explicit(BrowserEngine::Ego)),
             "builtin" => Ok(Self::Explicit(BrowserEngine::Builtin)),
             _ => Err(raw.to_owned()),
@@ -133,6 +134,7 @@ pub fn plan(selection: &EngineSelection, url: &str) -> EnginePlan {
         EngineSelection::Auto => EnginePlan {
             order: vec![
                 BrowserEngine::Aside,
+                BrowserEngine::Chrome,
                 BrowserEngine::Ego,
                 BrowserEngine::Builtin,
             ],
@@ -158,6 +160,7 @@ pub fn plan(selection: &EngineSelection, url: &str) -> EnginePlan {
 pub fn engine_name(engine: &BrowserEngine) -> &str {
     match engine {
         BrowserEngine::Aside => "Aside",
+        BrowserEngine::Chrome => "Chrome",
         BrowserEngine::Ego => "Ego",
         BrowserEngine::Builtin => "GOAT browser",
         BrowserEngine::Unknown(other) => other.as_str(),
@@ -176,6 +179,9 @@ pub fn diagnosis_reason(diagnosis: &EngineDiagnosis) -> String {
         EngineDiagnosisState::NotRunning => "not running",
         EngineDiagnosisState::NotSignedIn => "not signed in",
         EngineDiagnosisState::Busy => "busy",
+        EngineDiagnosisState::ExtensionNotConnected => "extension not connected",
+        EngineDiagnosisState::ProfileSelectionRequired => "profile selection required",
+        EngineDiagnosisState::VersionMismatch => "version mismatch",
         EngineDiagnosisState::Unknown(_) => "not ready",
     };
     match diagnosis.next_step.as_deref().filter(|s| !s.is_empty()) {
@@ -202,7 +208,7 @@ pub fn choice_reason(
             }
             PlanWhy::Automatic => {
                 format!(
-                    "{} is the first ready engine in the order Aside, Ego, GOAT browser",
+                    "{} is the first ready engine in the order Aside, Chrome, Ego, GOAT browser",
                     engine_name(chosen)
                 )
             }

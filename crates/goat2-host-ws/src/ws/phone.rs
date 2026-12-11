@@ -344,9 +344,12 @@ pub fn phone_router_with_services_and_mode(
         });
     let media_gen_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
         (Some(assets), Some(data_dir)) => Some(
-            crate::media_gen_http::phone_router(host.clone(), assets, data_dir).route_layer(
-                axum::middleware::from_fn_with_state(auth.clone(), require_phone_speech_scope),
-            ),
+            crate::media_gen_http::phone_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::bot_avatar_http::phone_router(host.clone(), data_dir))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    auth.clone(),
+                    require_phone_speech_scope,
+                )),
         ),
         _ => None,
     };

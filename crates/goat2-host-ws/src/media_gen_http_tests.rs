@@ -64,6 +64,7 @@ async fn library_auth_files_ranges_and_mutations() {
     let full = library_http::file(
         State(state.clone()),
         AxumPath(token.clone()),
+        RawQuery(None),
         HeaderMap::new(),
     )
     .await;
@@ -77,7 +78,8 @@ async fn library_auth_files_ranges_and_mutations() {
     );
     let mut range = HeaderMap::new();
     range.insert("range", "bytes=1-3".parse().unwrap());
-    let partial = library_http::file(State(state.clone()), AxumPath(token), range).await;
+    let partial =
+        library_http::file(State(state.clone()), AxumPath(token), RawQuery(None), range).await;
     assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(partial.headers()["content-range"], "bytes 1-3/16");
     let mut invalid_range = HeaderMap::new();
@@ -91,15 +93,21 @@ async fn library_auth_files_ranges_and_mutations() {
         .unwrap()
         .to_owned();
     assert_eq!(
-        library_http::file(State(state.clone()), AxumPath(token), invalid_range)
-            .await
-            .status(),
+        library_http::file(
+            State(state.clone()),
+            AxumPath(token),
+            RawQuery(None),
+            invalid_range
+        )
+        .await
+        .status(),
         StatusCode::RANGE_NOT_SATISFIABLE
     );
     assert_eq!(
         library_http::file(
             State(state.clone()),
             AxumPath("unknown".into()),
+            RawQuery(None),
             HeaderMap::new()
         )
         .await
@@ -226,6 +234,7 @@ async fn omitted_thread_id_resolves_studio_and_denies_output_path() {
     assert!(context.workspace_root.is_none());
     let response = handle_generate_image(
         State(state),
+        RawQuery(None),
         headers,
         Body::from(r#"{"prompt":"test","outputPath":"/tmp/out.png"}"#),
     )
@@ -309,8 +318,13 @@ async fn library_file_is_served_with_nosniff_sandbox_and_a_safe_file_name() {
         if let Some(range) = range {
             headers.insert("range", range.parse().unwrap());
         }
-        let response =
-            library_http::file(State(state.clone()), AxumPath(file_token(&item)), headers).await;
+        let response = library_http::file(
+            State(state.clone()),
+            AxumPath(file_token(&item)),
+            RawQuery(None),
+            headers,
+        )
+        .await;
         assert_eq!(
             response.headers()["x-content-type-options"],
             "nosniff",
@@ -341,8 +355,13 @@ async fn library_video_range_reads_only_the_requested_bytes() {
     let mut headers = HeaderMap::new();
     headers.insert("range", "bytes=2048000-2049023".parse().unwrap());
     library_http::reset_file_bytes_loaded();
-    let response =
-        library_http::file(State(state.clone()), AxumPath(file_token(&item)), headers).await;
+    let response = library_http::file(
+        State(state.clone()),
+        AxumPath(file_token(&item)),
+        RawQuery(None),
+        headers,
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         response.headers()["content-range"],
@@ -368,6 +387,7 @@ async fn library_video_range_reads_only_the_requested_bytes() {
     let response = library_http::file(
         State(state.clone()),
         AxumPath(file_token(&item)),
+        RawQuery(None),
         HeaderMap::new(),
     )
     .await;
@@ -388,8 +408,13 @@ async fn library_video_range_reads_only_the_requested_bytes() {
     ] {
         let mut headers = HeaderMap::new();
         headers.insert("range", range.parse().unwrap());
-        let response =
-            library_http::file(State(state.clone()), AxumPath(file_token(&item)), headers).await;
+        let response = library_http::file(
+            State(state.clone()),
+            AxumPath(file_token(&item)),
+            RawQuery(None),
+            headers,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

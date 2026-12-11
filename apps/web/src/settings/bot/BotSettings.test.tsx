@@ -214,6 +214,17 @@ describe("Settings > Bots identity, instructions and memory", () => {
     expect(client.getSnapshot().state.bots.scout?.runtimeMode).toBe("approval-required");
     expect(client.getSnapshot().state.cards["t-scout"]?.engine.runtimeMode).toBe("approval-required");
   });
+  it("defaults finalConfirm to off and sends update_bot when toggled", async () => {
+    const { host, sent } = await mountFake("scout");
+    const toggle = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Final confirmation before external actions"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { toggle.click(); });
+    await flush();
+    expect(commands(sent, "update_bot")).toContainEqual(
+      expect.objectContaining({ type: "update_bot", botId: "scout", finalConfirm: true }),
+    );
+  });
   it("saves only changed identity fields with update_bot and keeps member faces goat:false", async () => {
     const { host, sent } = await mountFake("scout");
     const identity = cardOf(host, "Identity")!;
@@ -245,12 +256,19 @@ describe("Settings > Bots identity, instructions and memory", () => {
     expect(commands(sent, "update_bot")).toHaveLength(0);
   });
 
-  it("keeps the main bot's face fixed (no shape or color editors)", async () => {
-    const { host } = await mountFake("main");
+  it("allows editing the main bot's face with animated presets, AI generation, and upload", async () => {
+    const { host, sent } = await mountFake("main");
     const identity = cardOf(host, "Identity")!;
-    expect(identity.querySelector("[data-shape]")).toBeNull();
-    expect(button(identity, "Shuffle")).toBeNull();
-    expect(identity.textContent).toContain("GOAT's face is fixed");
+    expect(identity.querySelector('button[data-shape="goat"]')).not.toBeNull();
+    expect(identity.querySelector('button[data-shape="cat"]')).not.toBeNull();
+    expect(identity.querySelector('button[data-face-tab="generate"]')).not.toBeNull();
+    expect(identity.querySelector('button[data-face-tab="upload"]')).not.toBeNull();
+    act(() => identity.querySelector<HTMLButtonElement>('button[data-shape="cat"]')!.click());
+    await act(async () => { button(identity, "Save")!.click(); });
+    await flush();
+    expect(commands(sent, "update_bot")).toEqual([
+      expect.objectContaining({ botId: "main", face: expect.objectContaining({ shape: "cat" }) }),
+    ]);
   });
 
   it("highlights the active color swatch and renders the hex fill when a bot stores its face color as hex", () => {

@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "マシンを管理",
   "settings.bot.computers.title": "コンピューターとチャンネル",
   "settings.bot.discard": "破棄",
+  "settings.bot.finalConfirm.description": "デフォルトはオフ（最後まで自動で実行）。オンにすると送信・投稿・購入・削除・最終提出の前に一度だけ確認します。",
+  "settings.bot.finalConfirm.title": "外部アクション前の最終確認",
   "settings.bot.identity.color": "色",
   "settings.bot.identity.colorAria": "色：{color}",
   "settings.bot.identity.description": "このボットの外見と、何のためのボットかを設定します。",

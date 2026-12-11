@@ -16,7 +16,8 @@ use std::time::Instant;
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Request, State, WebSocketUpgrade};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, HostFrame};
@@ -153,9 +154,21 @@ struct PeerApp {
     search_gate: crate::search::ws::Gate,
 }
 
+async fn require_peer_capability(
+    State((access, cap)): State<(Arc<PeerAccess>, PeerCapability)>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !access.peer_may(&peer.node_id, cap) {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
 /// The peer router (only ever served by [serve_peers]).
 pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOptions) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route(PEER_CARDS_PATH, axum::routing::get(upgrade))
         .route(PEER_THREAD_PATH, axum::routing::get(upgrade_thread))
         .route(
@@ -173,11 +186,29 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
         .route(PEER_SEARCH_PATH, axum::routing::get(upgrade_search))
         .with_state(PeerApp {
-            host,
-            access,
+            host: host.clone(),
+            access: access.clone(),
             options,
             search_gate: crate::search::ws::Gate::default(),
-        })
+        });
+    if let Some(data_dir) = host.files_internal_dir() {
+        let avatar_reads = crate::bot_avatar_http::peer_read_router(data_dir.clone()).layer(
+            middleware::from_fn_with_state(
+                (access.clone(), PeerCapability::ReadCards),
+                require_peer_capability,
+            ),
+        );
+        let avatar_writes = crate::bot_avatar_http::peer_write_router(data_dir.clone())
+            .merge(crate::media_gen_http::peer_bot_avatar_router(
+                host, data_dir,
+            ))
+            .layer(middleware::from_fn_with_state(
+                (access, PeerCapability::ManageSettings),
+                require_peer_capability,
+            ));
+        router = router.merge(avatar_reads).merge(avatar_writes);
+    }
+    router
 }
 
 async fn upgrade_memory(

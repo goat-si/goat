@@ -380,8 +380,8 @@ impl CellActions {
             }
             // Closing, reading, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
-            | Claim | Keep | Status | ReadPage | Fetch | ReadSiteNote | Network | WsFrames
-            | Analyze | WaitForFunction | Pdf | ExportHar => {}
+            | Claim | ClaimExternalTab | Keep | Status | ReadPage | Fetch | ReadSiteNote
+            | Network | WsFrames | Analyze | WaitForFunction | Pdf | ExportHar => {}
         }
         let verb = match method {
             Open => "openTab",
@@ -394,6 +394,7 @@ impl CellActions {
             ListTabs => "listTabs",
             SelectTab => "selectTab",
             Claim => "claim",
+            ClaimExternalTab => "claimTab",
             Keep => "keep",
             Reload => "reload",
             Status => "status",

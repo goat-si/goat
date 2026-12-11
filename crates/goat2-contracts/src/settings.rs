@@ -394,6 +394,11 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub cua_strict_input_guards: bool,
+    /// Whether normal threads pause once via `request.ask` before externally visible sends, posts,
+    /// purchases, deletions, or final submits not yet confirmed (default false = follow through).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub final_confirm: bool,
     /// Whether agents may use browser tabs on this host (default true; persisted in settings.json;
     /// v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
     /// person's setting: when false, every agent tab call is refused `browser_disabled` before
@@ -636,6 +641,7 @@ impl Default for HostSettings {
             automatic_server_updates: true,
             computer_use_enabled: true,
             cua_strict_input_guards: true,
+            final_confirm: false,
             enable_agent_browser_access: true,
             blocked_browser_hosts: Vec::new(),
             show_agent_cursor: true,
@@ -737,6 +743,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
         cua_strict_input_guards: bool,
+        #[serde(default)]
+        final_confirm: bool,
         #[serde(default = "default_true")]
         enable_agent_browser_access: bool,
         #[serde(
@@ -817,6 +825,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
         cua_strict_input_guards: f.cua_strict_input_guards,
+        final_confirm: f.final_confirm,
         enable_agent_browser_access: f.enable_agent_browser_access,
         blocked_browser_hosts: f.blocked_browser_hosts,
         show_agent_cursor: f.show_agent_cursor,

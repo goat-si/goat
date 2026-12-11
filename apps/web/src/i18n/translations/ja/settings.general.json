@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "差分パネルとインラインのファイル差分で、空白のみの行の変更を既定で非表示にします。",
   "settings.general.diff.whitespaceResetLabel": "差分で空白を無視",
   "settings.general.diff.whitespaceTitle": "差分で空白を無視",
+  "settings.general.finalConfirm.description": "デフォルトはオフ（最後まで自動で実行）。オンにすると送信・投稿・購入・削除・最終提出の前に一度だけ確認します。",
+  "settings.general.finalConfirm.title": "外部アクション前の最終確認",
   "settings.general.hostLoading": "ホストの設定を読み込み中…",
   "settings.general.hostUnavailable": "この接続ではホストの設定を利用できません。",
   "settings.general.jump.composer": "メッセージ入力欄",

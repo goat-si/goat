@@ -12,15 +12,20 @@
 //! the automatic order on. It stays opt-in until Aside serves observe, click and type.
 
 pub mod aside;
+pub mod chrome;
 mod mcp_stdio;
 pub mod port;
 pub mod routing;
 
 pub use aside::{AsideCli, AsideEngine};
+pub use chrome::ChromeExtensionEngine;
 pub use port::{ExternalTabEngine, RoutingTabPort};
 pub use routing::{ENGINE_ENV, EngineSelection};
 
+use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::chrome_bridge::broker::ChromeBridgeBrokerHandle;
 
 /// The routing port a host serves screen cells with: `builtin` for GOAT browser, Aside through
 /// its CLI when the selection can use it, and the selection read from [ENGINE_ENV].
@@ -28,15 +33,40 @@ pub fn host_routing_port(
     builtin: Arc<dyn crate::screen::relay::TabPort>,
     device: impl Into<String>,
 ) -> RoutingTabPort {
+    host_routing_port_with_chrome(builtin, device, None, None)
+}
+
+/// Like [host_routing_port], also registering [ChromeExtensionEngine] backed by the running
+/// [ChromeBridgeBrokerHandle] so `screen.openTab({ engine: "chrome" })`,
+/// `screen.listTabs({ engine: "chrome" })`, `screen.claimTab({ engine: "chrome", ... })`, and
+/// `GOAT2_BROWSER_ENGINE=chrome|auto` can drive connected Chrome profiles.
+pub fn host_routing_port_with_chrome(
+    builtin: Arc<dyn crate::screen::relay::TabPort>,
+    device: impl Into<String>,
+    chrome_bridge: Option<ChromeBridgeBrokerHandle>,
+    data_dir: Option<PathBuf>,
+) -> RoutingTabPort {
     let selection = EngineSelection::from_env();
     let device = device.into();
-    let externals: Vec<Arc<dyn ExternalTabEngine>> = if selection.uses_external_engines() {
-        vec![Arc::new(AsideEngine::new(
+    let mut externals: Vec<Arc<dyn ExternalTabEngine>> = Vec::new();
+    if selection.uses_external_engines() {
+        externals.push(Arc::new(AsideEngine::new(
             device.clone(),
             Arc::new(AsideCli),
-        ))]
-    } else {
-        Vec::new()
-    };
+        )));
+    }
+    if chrome_bridge.is_some()
+        || matches!(
+            selection,
+            EngineSelection::Auto
+                | EngineSelection::Explicit(goat2_contracts::BrowserEngine::Chrome)
+        )
+    {
+        externals.push(Arc::new(ChromeExtensionEngine::new(
+            device.clone(),
+            chrome_bridge,
+            data_dir,
+        )));
+    }
     RoutingTabPort::new(builtin, externals, selection, device)
 }

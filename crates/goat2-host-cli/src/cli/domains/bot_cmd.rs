@@ -220,12 +220,15 @@ async fn execute_create(
         shape: DEFAULT_BOT_FACE_SHAPE.to_owned(),
         color: DEFAULT_BOT_FACE_COLOR.to_owned(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let purpose = format!("Bot {trimmed_name}");
 
     let req_id = client.next_id("bot-create");
     let frame = ClientFrame::CreateBot {
         runtime_mode: None,
+        final_confirm: None,
         machine: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
@@ -266,6 +269,7 @@ async fn execute_create(
         let update_req_id = client.next_id("bot-update");
         let update_frame = ClientFrame::UpdateBot {
             runtime_mode: None,
+            final_confirm: None,
             machine: None,
             tools: None,
             req_id: update_req_id.clone(),
@@ -466,6 +470,7 @@ async fn execute_update(
     let req_id = client.next_id("bot-update");
     let frame = ClientFrame::UpdateBot {
         runtime_mode: None,
+        final_confirm: None,
         machine: None,
         tools: None,
         req_id: req_id.clone(),

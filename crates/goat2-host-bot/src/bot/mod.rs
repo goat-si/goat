@@ -411,9 +411,11 @@ pub(crate) fn apply_restricted_brief(
         return None;
     }
     let bot = crate::core::actor::resolve_owning_bot(host, card)?;
+    let external_boundary = crate::bot::capabilities::is_external_boundary(host, &card.id);
     let first = inputs.first_mut()?;
     if card.kind == ThreadKind::Worker {
-        let (prefix, task_range) = brief::restricted_worker_prefix(&bot, &first.text, &card.id);
+        let (prefix, task_range) =
+            brief::restricted_worker_prefix(&bot, &first.text, &card.id, external_boundary);
         first.authored_range = first
             .authored_range
             .take()
@@ -428,7 +430,7 @@ pub(crate) fn apply_restricted_brief(
     }
     let parts = brief::Parts {
         identity: brief::identity_section(&bot),
-        standing: brief::SESSION_RULES.join("\n"),
+        standing: brief::session_rules_for(external_boundary, bot.final_confirm),
         message: first.text.clone(),
         ..Default::default()
     };

@@ -87,6 +87,7 @@ impl Receipts {
 
 struct PortInner {
     config: DirectCdpConfig,
+    external_only: bool,
     policy: Arc<Mutex<ScreenBrowserPolicy>>,
     browser: tokio::sync::Mutex<Option<Arc<Browser>>>,
     closed: AtomicBool,
@@ -119,11 +120,16 @@ fn agent_policy(policy: &ScreenBrowserPolicy) -> AgentPolicy {
 
 impl DirectCdpTabPort {
     pub fn new(config: DirectCdpConfig) -> Self {
+        Self::new_with_mode(config, false)
+    }
+
+    fn new_with_mode(config: DirectCdpConfig, external_only: bool) -> Self {
         use rand::RngCore;
         let mut rng = rand::rng();
         Self {
             inner: Arc::new(PortInner {
                 config,
+                external_only,
                 policy: Arc::new(Mutex::new(ScreenBrowserPolicy {
                     generation: 0,
                     agent_access: true,
@@ -140,13 +146,13 @@ impl DirectCdpTabPort {
     }
 
     /// Wraps an already-constructed `Browser` (for external transports such as Chrome MV3 or tests).
-    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+    /// Marks the port `external_only` so a mid-session disconnect never spawns a local headless browser.
     pub(crate) async fn from_browser(
         browser: Arc<Browser>,
         config: DirectCdpConfig,
         policy: ScreenBrowserPolicy,
     ) -> Self {
-        let port = Self::new(config);
+        let port = Self::new_with_mode(config, true);
         *port.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
         *port.inner.browser.lock().await = Some(browser);
         port
@@ -225,12 +231,25 @@ impl DirectCdpTabPort {
             .and_then(|b| b.pid())
     }
 
-    async fn ensure_browser(&self, deadline: Instant) -> Result<Arc<Browser>, Value> {
+    async fn ensure_browser(
+        &self,
+        deadline: Instant,
+        effecting: bool,
+    ) -> Result<Arc<Browser>, Value> {
         let mut slot = self.inner.browser.lock().await;
         if let Some(browser) = slot.as_ref()
             && !browser.is_closed()
         {
             return Ok(browser.clone());
+        }
+        // External-only ports (Chrome MV3) must NEVER spawn a local headless Chromium process on
+        // mid-session disconnect: fail closed with lost_channel (effecting) or disconnected (read).
+        if self.inner.external_only {
+            return Err(if effecting {
+                outcome::lost_channel()
+            } else {
+                refused("disconnected")
+            });
         }
         if let Some(stale) = slot.take() {
             stale.shutdown().await;
@@ -347,7 +366,10 @@ impl DirectCdpTabPort {
         if !policy.agent_access && op != "close" {
             return refused("blocked_host");
         }
-        let browser = match self.ensure_browser(deadline).await {
+        let browser = match self
+            .ensure_browser(deadline, outcome::is_effecting(op))
+            .await
+        {
             Ok(browser) => browser,
             Err(refusal) => return refusal,
         };

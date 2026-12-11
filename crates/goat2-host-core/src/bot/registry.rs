@@ -494,6 +494,7 @@ fn create_bot_with_id_chosen_by(
         capabilities: None,
         trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
+        final_confirm: false,
         chat_tabs: Vec::new(),
     };
     save_bot_record(
@@ -895,6 +896,8 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                 shape: "goat".to_owned(),
                 color: "#0169CC".to_owned(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             initial.clone(),
             BotRole::Main,
@@ -984,6 +987,8 @@ mod tests {
                 shape: "goat".into(),
                 color: "#0169CC".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             role: BotRole::Main,
             session_thread_id: ThreadId::new("t-main"),
@@ -998,6 +1003,7 @@ mod tests {
             capabilities: None,
             trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
+            final_confirm: false,
             chat_tabs: Vec::new(),
         };
 
@@ -1147,6 +1153,7 @@ mod tests {
         host1
             .command(ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),
@@ -1285,6 +1292,7 @@ mod tests {
         host1
             .command(ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),

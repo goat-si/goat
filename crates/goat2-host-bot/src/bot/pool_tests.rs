@@ -184,6 +184,7 @@ async fn create_member(host: &Host, name: &str) -> BotProfile {
     let reply = host
         .command(ClientFrame::CreateBot {
             runtime_mode: None,
+            final_confirm: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: format!("create-{name}"),
@@ -193,6 +194,8 @@ async fn create_member(host: &Host, name: &str) -> BotProfile {
                 shape: "circle".into(),
                 color: "#225588".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::new("codex"),

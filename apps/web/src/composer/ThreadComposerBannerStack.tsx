@@ -92,6 +92,8 @@ export interface ThreadComposerBannerStackProps {
   /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
+  /** Suppresses the background-work banner when an adjacent right sidebar already displays active workers. */
+  readonly hideBackgroundWorkBanner?: boolean | undefined;
 }
 
 const dismissedUsageForSession = new Set<string>();
@@ -283,16 +285,18 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     );
   }
 
-  const backgroundTasks = derivePendingBackgroundWorkTasks({
-    parentThreadId: props.threadId,
-    cards: props.cards,
-    parentCard: props.card,
-    agents: props.agents,
-    runningItems: props.runningItems,
-    isParentRunning: props.isRunning,
-    fenced: props.fenced,
-    localNodeId,
-  });
+  const backgroundTasks = props.hideBackgroundWorkBanner
+    ? []
+    : derivePendingBackgroundWorkTasks({
+        parentThreadId: props.threadId,
+        cards: props.cards,
+        parentCard: props.card,
+        agents: props.agents,
+        runningItems: props.runningItems,
+        isParentRunning: props.isRunning,
+        fenced: props.fenced,
+        localNodeId,
+      });
   const backgroundBanner =
     backgroundTasks.length > 0
       ? backgroundWorkBannerItem({

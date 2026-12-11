@@ -196,6 +196,9 @@ export interface CapturePngResult {
   readonly height: number;
   readonly cssWidth?: number;
   readonly cssHeight?: number;
+  readonly dpr?: number;
+  readonly pageScaleFactor?: number;
+  readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number };
   readonly mimeType: "image/png" | "image/jpeg";
 }
 
@@ -400,6 +403,10 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
   /** Host-only payment card form fill; returns only value-free delivery metadata. */
   fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
+  /** Read-only editable target classification (specialized vs rich_editor vs native_textarea vs native_input). */
+  classifyEditableInput?(ref: AgentTabRef, backendNodeId?: number, options?: { readonly frameId?: string }): Promise<{ readonly kind: "specialized" | "rich_editor" | "native_textarea" | "native_input" } | AutomationRefusal>;
+  /** Sets specialized non-text <input> values (date/time/color/range); returns not_specialized + inputKind for text/rich editors. */
+  setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly inputKind?: "rich_editor" | "native_textarea" | "native_input"; readonly receipt?: AutomationReceipt } | AutomationReceipt>;
   /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */
@@ -411,13 +418,9 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
 
 /** Lease methods with an effect on the page: they need a requestId and get a receipt. Their results are empty. */
 export const EFFECTING_CDP_METHODS: ReadonlySet<string> = new Set([
-  "DOM.scrollIntoViewIfNeeded",
-  "Input.dispatchDragEvent",
-  "Input.dispatchKeyEvent",
-  "Input.dispatchMouseEvent",
-  "Input.dispatchTouchEvent",
-  "Input.insertText",
-  "Page.handleJavaScriptDialog",
+  "DOM.scrollIntoViewIfNeeded", "Input.dispatchDragEvent", "Input.dispatchKeyEvent",
+  "Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.imeSetComposition",
+  "Input.insertText", "Page.handleJavaScriptDialog",
 ]);
 
 /**
@@ -458,18 +461,9 @@ export const CDP_RESULT_SCHEMAS: Readonly<Record<string, { readonly [key: string
 };
 
 const LIFECYCLE_NAMES: ReadonlySet<string> = new Set([
-  "init",
-  "commit",
-  "DOMContentLoaded",
-  "load",
-  "firstPaint",
-  "firstContentfulPaint",
-  "firstImagePaint",
-  "firstMeaningfulPaintCandidate",
-  "firstMeaningfulPaint",
-  "networkAlmostIdle",
-  "networkIdle",
-  "InteractiveTime",
+  "init", "commit", "DOMContentLoaded", "load", "firstPaint", "firstContentfulPaint",
+  "firstImagePaint", "firstMeaningfulPaintCandidate", "firstMeaningfulPaint",
+  "networkAlmostIdle", "networkIdle", "InteractiveTime",
 ]);
 
 /** Content-free events: page lifecycle and dialog open/close (type only; the message, URL and prompt are dropped). */
@@ -525,6 +519,7 @@ export const CDP_PARAM_SCHEMAS: Readonly<Record<string, { readonly [key: string]
   "Page.getLayoutMetrics": {},
   "Page.handleJavaScriptDialog": { accept: "boolean", promptText: "string" },
   "Input.insertText": { text: "string" },
+  "Input.imeSetComposition": { text: "string", selectionStart: "number", selectionEnd: "number", replacementStart: "number", replacementEnd: "number" },
   "Input.dispatchKeyEvent": {
     type: new Set(["keyDown", "keyUp", "rawKeyDown", "char"]),
     modifiers: MODIFIERS,

@@ -430,8 +430,12 @@ export const ChannelUpdateBotInput = Schema.Struct({
   defaultModelSelection: Schema.optionalKey(BotProfile.fields.defaultModelSelection),
   runtimeMode: BotProfile.fields.runtimeMode,
   color: Schema.optionalKey(Schema.NullOr(BotColor)),
+  avatarImageUrl: BotProfile.fields.avatarImageUrl,
+  avatarCrop: BotProfile.fields.avatarCrop,
   /** Needs `goatBotMemoryIsolation`; the bot's session picks it up with its next message. */
   excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
+  /** Pause once before externally visible actions; default false (follow through). */
+  finalConfirm: Schema.optionalKey(Schema.Boolean),
 });
 export const ChannelUpdateBotResult = Schema.Struct({ bot: BotProfile });
 

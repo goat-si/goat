@@ -4,7 +4,7 @@
 
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
-use super::tab::PendingDialog;
+use super::tab::{FileChooserEvent, PendingDialog};
 use super::transport::{CdpEvent, CdpEvents, CdpTarget, TransportDetachReason, TransportEvent};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
@@ -336,6 +336,33 @@ fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Optio
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
+        "Page.fileChooserOpened" => {
+            let tab = tab_of_session(browser, session).or_else(|| {
+                let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                match state.sessions.get(session?) {
+                    Some(SessionRole::Child { tab: Some(t), .. }) => Some(t.clone()),
+                    _ => None,
+                }
+            });
+            if let Some(tab) = tab {
+                let backend_node_id = params
+                    .get("backendNodeId")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let frame_id = str_at(params, "/frameId").unwrap_or("").to_owned();
+                let mode = str_at(params, "/mode").unwrap_or("selectSingle").to_owned();
+                let ev = FileChooserEvent {
+                    session_id: session.map(str::to_owned),
+                    frame_id,
+                    backend_node_id,
+                    mode,
+                };
+                browser.with_tab(&tab, |t| {
+                    t.pending_file_chooser = Some(ev);
+                    t.changed.notify_waiters();
+                });
+            }
+        }
         // The tab's console, exceptions and requests for logs (ops_logs.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if let Some(tab) = tab_of_session(browser, session) {
@@ -590,6 +617,8 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.surface_generation += 1;
         entry.world = None;
         entry.pierced_closed_nodes.clear();
+        entry.pending_file_chooser = None;
+        entry.screenshot_scale = None;
     }
     entry.changed.notify_waiters();
 }

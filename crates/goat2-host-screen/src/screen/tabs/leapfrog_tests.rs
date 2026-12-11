@@ -957,3 +957,53 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
         eval_exprs[0]
     ));
 }
+
+#[tokio::test]
+async fn b6_mixed_element_and_point_drag_routes_through_host() {
+    let relay = relay();
+    let (_desktop, seen) = collect(&relay, move |req| match req {
+        ScreenTabRequest::Drag { .. } => Some(ok(Some(json!({})))),
+        other => desktop(other),
+    });
+
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-b6-drag",
+        "c-b6-drag",
+        r#"
+            const t = await screen.openTab({url: 'https://canvas.example/'});
+            const d1 = await t.drag('#card', { x: 400, y: 250 }, { steps: 4 });
+            const d2 = await t.drag({ x: 10, y: 20 }, '#dropzone');
+            return { d1: d1.ok, d2: d2.ok };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(res.frame["value"], json!({"d1": true, "d2": true}));
+
+    let drags: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "drag")
+        .cloned()
+        .collect();
+    assert_eq!(drags.len(), 2, "{drags:?}");
+    assert_eq!(
+        drags[0]["from"],
+        json!({"kind": "selector", "selector": "#card"})
+    );
+    assert_eq!(
+        drags[0]["to"],
+        json!({"kind": "point", "point": {"x": 400, "y": 250, "coordinateSpace": "css"}})
+    );
+    assert_eq!(
+        drags[1]["from"],
+        json!({"kind": "point", "point": {"x": 10, "y": 20, "coordinateSpace": "css"}})
+    );
+    assert_eq!(
+        drags[1]["to"],
+        json!({"kind": "selector", "selector": "#dropzone"})
+    );
+}

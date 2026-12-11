@@ -17,11 +17,49 @@ const EXPECTED_PERMISSIONS = [
 ];
 const EXPECTED_OPTIONAL_PERMISSIONS = ["downloads", "notifications"];
 const EXPECTED_CSP = "script-src 'self'; object-src 'self'";
+const ICON_SIZES = [16, 32, 48, 128];
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const findings = [];
 
 function fail(message) {
   findings.push(message);
+}
+
+function validatePngDimensions(filePath, expectedSize, label) {
+  if (!fs.existsSync(filePath)) {
+    fail(`${label}: missing PNG file at ${filePath}`);
+    return;
+  }
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    fail(`${label}: invalid PNG signature`);
+    return;
+  }
+  const ihdrType = buf.subarray(12, 16).toString("ascii");
+  if (ihdrType !== "IHDR") {
+    fail(`${label}: first PNG chunk must be IHDR, got "${ihdrType}"`);
+    return;
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width !== expectedSize || height !== expectedSize) {
+    fail(`${label}: expected ${expectedSize}x${expectedSize} PNG IHDR, got ${width}x${height}`);
+  }
+}
+
+function validateIconMapping(iconObj, label) {
+  if (typeof iconObj !== "object" || iconObj === null) {
+    fail(`${label}: missing icon map`);
+    return;
+  }
+  for (const size of ICON_SIZES) {
+    const key = String(size);
+    const expected = `icons/icon-${size}.png`;
+    if (iconObj[key] !== expected) {
+      fail(`${label}[${key}]: expected "${expected}", got ${JSON.stringify(iconObj[key])}`);
+    }
+  }
 }
 
 function validateManifest(manifestPath, label) {
@@ -68,6 +106,9 @@ function validateManifest(manifestPath, label) {
   if (csp !== EXPECTED_CSP) {
     fail(`${label}: content_security_policy.extension_pages must be "${EXPECTED_CSP}"`);
   }
+
+  validateIconMapping(manifest.icons, `${label}.icons`);
+  validateIconMapping(manifest.action?.default_icon, `${label}.action.default_icon`);
 
   for (const forbiddenKey of [
     "host_permissions",
@@ -131,6 +172,15 @@ for (const rel of REQUIRED_FILES) {
 validateManifest(path.join(rootDir, "manifest.json"), "manifest.json");
 validateManifest(path.join(distDir, "manifest.json"), "dist/manifest.json");
 
+for (const size of ICON_SIZES) {
+  validatePngDimensions(path.join(rootDir, "icons", `icon-${size}.png`), size, `icons/icon-${size}.png`);
+  validatePngDimensions(
+    path.join(distDir, "icons", `icon-${size}.png`),
+    size,
+    `dist/icons/icon-${size}.png`,
+  );
+}
+
 const FORBIDDEN_BUNDLE_PATTERNS = [
   { name: "eval(", regex: /\beval\s*\(/u },
   { name: "new Function", regex: /\bnew\s+Function\b/u },
@@ -143,10 +193,22 @@ const FORBIDDEN_BUNDLE_PATTERNS = [
 ];
 
 for (const filePath of listFilesRecursive(distDir)) {
+  const rel = path.relative(rootDir, filePath).split(path.sep).join("/");
   const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".svg") {
+    fail(`${rel}: vector source (.svg) must not be shipped inside dist/`);
+    continue;
+  }
+  if (ext === ".map") {
+    fail(`${rel}: source map (.map) must not be shipped inside dist/`);
+    continue;
+  }
+  if (rel.includes("store-assets")) {
+    fail(`${rel}: store-assets must not be shipped inside dist/`);
+    continue;
+  }
   if (![".js", ".mjs", ".html", ".css", ".json"].includes(ext)) continue;
   const content = fs.readFileSync(filePath, "utf8");
-  const rel = path.relative(rootDir, filePath);
   for (const rule of FORBIDDEN_BUNDLE_PATTERNS) {
     if (rule.regex.test(content)) {
       fail(`${rel}: forbidden pattern matched (${rule.name})`);

@@ -5,6 +5,8 @@ import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
 import { createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import { BotActiveWorkPill } from "./BotActiveWorkPill.tsx";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";
+import { Face } from "./Face.tsx";
+import type { BotRowData } from "../host/store.ts";
 import { useBotHomeCopy } from "./copy.ts";
 import { useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -113,21 +115,32 @@ function TypingDots() {
 }
 
 /** The Active Work pill shows while the bot has running workers, except when the conversation waits on the person (the
- * ask speaks), the bot is fenced, or the composer's background-work banner already lists that work (the bot is idle). */
+ * ask speaks), the bot is fenced, the right sidebar already shows those workers, or the composer's background-work banner already lists them. */
 export function showBotActiveWork(input: {
   readonly count: number;
   readonly fenced?: boolean | undefined;
   readonly awaitingUser: boolean;
   readonly composerShowsBackgroundWork?: boolean | undefined;
+  readonly rightPanelOpen?: boolean | undefined;
 }): boolean {
-  return input.count > 0 && !input.fenced && !input.awaitingUser && !input.composerShowsBackgroundWork;
+  return (
+    input.count > 0 &&
+    !input.fenced &&
+    !input.awaitingUser &&
+    !input.composerShowsBackgroundWork &&
+    !input.rightPanelOpen
+  );
 }
 
 export interface BotLiveStatusFooterProps extends BotLiveStatusInput {
+  /** Optional bot profile for showing the animated bot face beside the calm status text. */
+  readonly bot?: BotRowData | undefined;
   /** The bot's running workers (useBotActiveWork). */
   readonly activeWork?: readonly BotActiveWorkItem[] | undefined;
   /** The composer's background-work banner lists the bot's work now, so the pill stays hidden. */
   readonly composerShowsBackgroundWork?: boolean | undefined;
+  /** The right sidebar is open and displays active worker activity, so the inline worker pill stays quiet. */
+  readonly rightPanelOpen?: boolean | undefined;
   /** Opens one worker by its store key. */
   readonly onOpenTask?: ((key: string) => void) | undefined;
   /** Opens the bot's Tasks list (the pill's picker, All tasks). */
@@ -135,6 +148,7 @@ export interface BotLiveStatusFooterProps extends BotLiveStatusInput {
 }
 
 export function BotLiveStatusFooter({
+  bot,
   fenced = false,
   awaitingUser,
   running,
@@ -143,6 +157,7 @@ export function BotLiveStatusFooter({
   resultDelivered,
   activeWork,
   composerShowsBackgroundWork,
+  rightPanelOpen,
   onOpenTask,
   onOpenWork,
 }: BotLiveStatusFooterProps) {
@@ -162,7 +177,7 @@ export function BotLiveStatusFooter({
   if (connection !== "open") return null;
   const work = activeWork ?? [];
   const pill =
-    onOpenTask && showBotActiveWork({ count: work.length, fenced, awaitingUser, composerShowsBackgroundWork })
+    onOpenTask && showBotActiveWork({ count: work.length, fenced, awaitingUser, composerShowsBackgroundWork, rightPanelOpen })
       ? <BotActiveWorkPill key={work.length > 1 ? "many" : "one"} items={work} onOpenTask={onOpenTask} onOpenWork={onOpenWork} />
       : null;
   if (status.kind === "quiet") return pill ? <div className="bot-live-status-wrap bot-live-status-row">{pill}</div> : null;
@@ -185,7 +200,7 @@ export function BotLiveStatusFooter({
         data-bot-live-status={status.kind}
         data-reduced-motion={reduced ? "true" : undefined}
       >
-        <TypingDots />
+        {bot ? <Face bot={bot} size={18} live={!reduced} reading={status.kind === "thinking"} /> : <TypingDots />}
         <span className="bot-live-status-text">{label}</span>
       </div>
       {pill}
