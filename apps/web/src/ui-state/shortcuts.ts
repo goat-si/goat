@@ -34,8 +34,7 @@ export type DailyShortcutAction =
   | { readonly type: "open_settings" }
   | { readonly type: "toggle_shortcuts_help" }
   | { readonly type: "navigate_history"; readonly direction: "back" | "forward" }
-  | { readonly type: "open_usage" }
-  | { readonly type: "open_artifacts" }
+  | { readonly type: "open_usage" } | { readonly type: "open_artifacts" }
   | { readonly type: "open_inbox" }
   | { readonly type: "next_needs_answer" }
   | { readonly type: "open_composer_control"; readonly command: ComposerControlCommand }
@@ -292,15 +291,9 @@ export function resolveDailyShortcut(
         case "thread.stop":
           if (!ctx.canStopTurn || ctx.hasOverlay || ctx.inTerminal || ctx.inSideChat || ctx.inNonComposerInput) return null;
           return { type: "stop_turn" };
-        case "usage.open":
-          if (ctx.hasOverlay || ctx.inTerminal) return null;
-          return { type: "open_usage" };
-        case "artifacts.open":
-          if (ctx.hasOverlay || ctx.inTerminal) return null;
-          return { type: "open_artifacts" };
-        case "inbox.open":
-          if (ctx.hasOverlay || ctx.inTerminal) return null;
-          return { type: "open_inbox" };
+        case "usage.open": return ctx.hasOverlay || ctx.inTerminal ? null : { type: "open_usage" };
+        case "artifacts.open": return ctx.hasOverlay || ctx.inTerminal ? null : { type: "open_artifacts" };
+        case "inbox.open": return ctx.hasOverlay || ctx.inTerminal ? null : { type: "open_inbox" };
         case "workspace.nextNeedsAnswer":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "next_needs_answer" };
