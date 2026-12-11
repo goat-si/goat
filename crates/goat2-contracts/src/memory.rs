@@ -351,6 +351,10 @@ pub struct MemoryForgetResult {
     pub purged_ops: u32,
     pub removed_conflicts: u32,
     pub noop: bool,
+    /// External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the
+    /// files themselves are never changed.
+    #[serde(default)]
+    pub external_untouched: Vec<String>,
 }
 
 /// Result of resetting a single bot's durable memory (`bots/<botId>/*`).

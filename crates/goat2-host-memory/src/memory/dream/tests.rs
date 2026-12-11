@@ -3939,3 +3939,135 @@ async fn crash_recovery_blocks_l1_shrink_when_l2_archive_conflicts() {
     let l2_after = fs::read_to_string(root.join("concepts/inbox.md")).unwrap();
     assert_eq!(l2_after, l2_concurrent);
 }
+
+#[test]
+fn v3_topic_routing_files_taxonomy_entries_after_existing_concept_facts() {
+    let none = |_: &str| false;
+    let route = |bullets: &[&str]| {
+        topic_path_for_episodic(
+            &plain_entry(bullets, None),
+            &none,
+            &ConceptFactIndex::default(),
+        )
+    };
+    assert_eq!(
+        route(&["Dana Kim is my thesis advisor."]),
+        "entities/dana-kim.md"
+    );
+    assert_eq!(
+        route(&["Need to submit the grant report by 2026-12-20."]),
+        "tasks/open.md"
+    );
+    assert_eq!(
+        route(&["How to renew the passport: book online and bring two photos."]),
+        "playbooks/renew-the-passport.md"
+    );
+    assert_eq!(
+        route(&["Never force-push a PR branch; merge goat2 once."]),
+        "concepts/workflow.md"
+    );
+    assert_eq!(
+        route(&["Lunch is at noon on Fridays."]),
+        "concepts/inbox.md"
+    );
+    // A project entry and an entry whose fact already lives on a concept page keep their v2 route.
+    assert_eq!(
+        topic_path_for_episodic(
+            &plain_entry(&["Dana Kim reviews the API design."], Some("goat2")),
+            &none,
+            &ConceptFactIndex::default()
+        ),
+        "projects/goat2.md"
+    );
+    let facts = ConceptFactIndex::from_pages([(
+        "concepts/general.md",
+        "## Current\n<!-- fact:dana-kim observed:2026-01-01 src:user -->\n- Dana Kim: thesis advisor\n",
+    )]);
+    assert_eq!(
+        topic_path_for_episodic(
+            &plain_entry(&["Dana Kim: thesis advisor"], None),
+            &none,
+            &facts
+        ),
+        "concepts/general.md"
+    );
+}
+
+#[tokio::test]
+async fn v3_dream_consolidates_episodic_items_into_taxonomy_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    write_episodic_shard(
+        &svc,
+        "2026-12-02",
+        "home-mac",
+        concat!(
+            "# Episodic Log — 2026-12-02 (device: home-mac)\n\n",
+            "## 10:00 UTC · thread:t1\n",
+            "<!-- e:01JE9V30000000000000000001 src:user observed:2026-12-02 scope:shared -->\n",
+            "- Dana Kim is my thesis advisor at Hanbit University.\n\n",
+            "<!-- e:01JE9V30000000000000000002 src:user observed:2026-12-02 scope:shared -->\n",
+            "- Need to submit the grant report by 2026-12-20.\n\n",
+            "<!-- e:01JE9V30000000000000000003 src:user observed:2026-12-02 scope:shared -->\n",
+            "- How to renew the passport: book online and bring two photos.\n",
+        ),
+    );
+    let res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+    let read = |p: &str| {
+        let root = svc.memory_root().to_path_buf();
+        let p = p.to_owned();
+        async move { fs::read_to_string(root.join(&p)).unwrap_or_default() }
+    };
+    let entity = read("entities/dana-kim.md").await;
+    assert!(
+        entity.contains("thesis advisor"),
+        "entities/dana-kim.md:\n{entity}"
+    );
+    assert!(entity.contains("kind: person"), "{entity}");
+    let tasks = read("tasks/open.md").await;
+    assert!(tasks.contains("grant report"), "tasks/open.md:\n{tasks}");
+    let playbook = read("playbooks/renew-the-passport.md").await;
+    assert!(playbook.contains("two photos"), "{playbook}");
+    for legacy in ["concepts/general.md", "concepts/inbox.md"] {
+        let page = read(legacy).await;
+        assert!(
+            !page.contains("thesis advisor")
+                && !page.contains("grant report")
+                && !page.contains("two photos"),
+            "{legacy} must not collect taxonomy facts:\n{page}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn v3_archive_resolved_task_pages_moves_done_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    svc.write_file(goat2_memory::EditRequest {
+        path: "tasks/open.md".into(),
+        content: "# Open tasks\n\n## Current\n- [ ] Call the landlord\n- [x] Renew the passport (done 2026-12-02)\n".into(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "test".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(svc.archive_resolved_task_pages().await.unwrap(), 1);
+    let page = fs::read_to_string(svc.memory_root().join("tasks/open.md")).unwrap();
+    let (current, history) = page.split_once("## History").expect("history");
+    assert!(current.contains("Call the landlord"));
+    assert!(history.contains("Renew the passport"));
+    assert_eq!(svc.archive_resolved_task_pages().await.unwrap(), 0);
+}

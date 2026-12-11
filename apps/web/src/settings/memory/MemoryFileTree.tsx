@@ -31,17 +31,22 @@ export interface MemoryFileTreeProps {
 }
 
 const GROUP_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
-  core: "settings.memory.tree.group.core",
+  core: "settings.memory.v3.me",
   conflicts: "settings.memory.tree.group.conflicts",
-  projects: "settings.memory.tree.group.projects",
+  projects: "settings.memory.v3.workProjects",
+  entities: "settings.memory.v3.entities",
+  work: "settings.memory.v3.work",
+  playbooks: "settings.memory.v3.playbooks",
+  tasks: "settings.memory.v3.tasks",
+  external: "settings.memory.v3.external",
   machines: "settings.memory.tree.group.machines",
   companies: "settings.memory.tree.group.companies",
-  people: "settings.memory.tree.group.people",
+  people: "settings.memory.v3.people",
   concepts: "settings.memory.tree.group.concepts",
   sites: "settings.memory.tree.group.sites",
   agent: "settings.memory.tree.group.agent",
   bots: "settings.memory.tree.group.bots",
-  episodic: "settings.memory.tree.group.episodic",
+  episodic: "settings.memory.v3.journal",
   threads: "settings.memory.tree.group.threads",
   other: "settings.memory.tree.group.other",
 };
@@ -98,6 +103,7 @@ export function MemoryFileTree({
     NEW_PAGE_FOLDER_OPTIONS[0]?.prefix ?? "projects/",
   );
   const [newPageName, setNewPageName] = useState("");
+  const [entityKind, setEntityKind] = useState<string>("all");
   const [firstEpisodicDefaultOpen, setFirstEpisodicDefaultOpen] = useState(true);
 
   const groups = groupMemoryFiles(files, scopeFilter ?? "all");
@@ -329,9 +335,15 @@ export function MemoryFileTree({
           const isOpen =
             isTopLevel ||
             expandedFolders.has(group.id) ||
-            (group.prefix !== null && expandedFolders.has(group.prefix));
+            (group.prefix !== null && expandedFolders.has(group.prefix)) ||
+            (group.id === "people" && ["people/", "companies/"].some((key) => expandedFolders.has(key))) ||
+            (group.id === "projects" && expandedFolders.has("work/")) ||
+            (group.id === "playbooks" && expandedFolders.has("agent/"));
           const hasConflicts = group.isConflictGroup && group.files.length > 0;
           const groupLabel = resolveGroupLabel(group.id, group.label);
+          const entityKinds = ["person", "org", "school", "course", "service", "place", "other"] as const;
+          const presentKinds = entityKinds.filter((kind) => group.files.some((file) => file.entityKind === kind));
+          const shownFiles = group.id === "people" && entityKind !== "all" ? group.files.filter((file) => file.entityKind === entityKind) : group.files;
           const episodicMonths = group.id === "episodic" ? groupEpisodicByMonth(group.files) : null;
 
           return (
@@ -344,7 +356,35 @@ export function MemoryFileTree({
                 gap: 2,
               }}
             >
-              {isTopLevel ? (
+              {group.id === "external" && group.files.length === 0 ? (
+                <button
+                  type="button"
+                  className="memory-tree-btn"
+                  data-memory-external-jump=""
+                  onClick={() =>
+                    document.getElementById("memory-external-sources")?.scrollIntoView({ block: "start" })
+                  }
+                  style={{
+                    all: "unset",
+                    boxSizing: "border-box",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <Chevron />
+                    <span style={{ ...text(12, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {groupLabel}
+                    </span>
+                  </span>
+                  <span style={{ ...text(12, FAINT) }}>{webT("settings.memory.v3.readOnly")}</span>
+                </button>
+              ) : isTopLevel ? (
                 <div
                   style={{
                     padding: "2px 8px 4px",
@@ -420,6 +460,15 @@ export function MemoryFileTree({
                     paddingLeft: isTopLevel ? 0 : 12,
                   }}
                 >
+                  {group.id === "people" && presentKinds.length > 0 ? (
+                    <div role="group" aria-label={webT("settings.memory.v3.people")} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {(["all", ...presentKinds] as const).map((kind) => (
+                        <button key={kind} type="button" className="memory-tree-btn" aria-pressed={entityKind === kind} onClick={() => setEntityKind(kind)}>
+                          {webT(`settings.memory.v3.${kind}`)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                   {episodicMonths !== null ? (
                     episodicMonths.map((month, idx) => {
                       const monthToggleKey = `episodic-month:${month.monthKey}`;
@@ -476,8 +525,17 @@ export function MemoryFileTree({
                         </div>
                       );
                     })
+                  ) : group.id === "bots" ? (
+                    Array.from(new Set(group.files.map((file) => file.path.split("/")[1]).filter((id): id is string => Boolean(id)))).map((botId) => {
+                      const botPrefix = `bots/${botId}/`;
+                      const open = expandedFolders.has(botPrefix);
+                      return <div key={botId} data-memory-bot-group={botId}>
+                        <button type="button" className="memory-tree-btn" aria-expanded={open} onClick={() => onToggleFolder(botPrefix)}><Chevron open={open} /> {botId}</button>
+                        {open ? <div>{group.files.filter((file) => file.path.startsWith(botPrefix)).map((file) => renderFileRow(file, botPrefix))}</div> : null}
+                      </div>;
+                    })
                   ) : (
-                    group.files.map((file) => renderFileRow(file, group.prefix))
+                    shownFiles.map((file) => renderFileRow(file, group.prefix))
                   )}
                 </div>
               ) : null}

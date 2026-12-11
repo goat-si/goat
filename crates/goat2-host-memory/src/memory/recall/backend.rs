@@ -21,6 +21,22 @@ use crate::memory::bot_notes::{BotNotesError, bot_scope_key};
 use crate::memory::service::MemoryService;
 
 impl TurnRecallBackend for MemoryService {
+    fn search_external<'a>(
+        &'a self,
+        query: &'a str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Vec<MemorySearchHit>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.external_search(query, limit).await {
+                Ok(hits) => hits,
+                Err(e) => {
+                    tracing::debug!(code = e.code, "external recall search failed");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
     fn search_shared<'a>(
         &'a self,
         query: &'a str,
@@ -141,6 +157,8 @@ impl TurnRecallBackend for MemoryService {
                         exact_match: hit.match_kind == MemoryMatchKind::Exact,
                         match_kind: hit.match_kind,
                         semantic_cosine_bps: None,
+                        source_label: None,
+                        entity_kind: None,
                     });
                 }
             }
@@ -204,6 +222,16 @@ async fn hybrid_multi_term_v2(
     let mut probes = vec![substantive.join(" ")];
     if substantive.len() > 1 {
         probes.extend(pick_top_signal_terms(&substantive, 2));
+    }
+    // Memory v3: a person, organization or service named in the message is searched on its own,
+    // so its `entities/` page is found even when the rest of the message shares nothing with it.
+    for name in goat2_memory::taxonomy::name_phrases(query)
+        .into_iter()
+        .take(2)
+    {
+        if !probes.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
+            probes.push(name);
+        }
     }
 
     // The joined query gets most of the budget; single-term probes share the rest. All probes run

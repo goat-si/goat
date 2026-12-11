@@ -828,6 +828,59 @@ fn work_subject(text: &str) -> Option<String> {
     None
 }
 
+static EN_NAME_RUN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[A-Z][A-Za-z0-9'&\-]+(?:\s+[A-Z][A-Za-z0-9'&\-]+){0,3}")
+        .expect("valid name run regex")
+});
+
+/// Proper-name phrases a message names (`Dana Kim`, `Hanbit University`, `김민수`, `한빛대학교`), at most
+/// four, in order. A single capitalized word counts only when it is not the first word of a
+/// sentence; stop words never count. Recall searches each phrase so a page about a named subject is
+/// found even when the rest of the message shares nothing with it.
+pub fn name_phrases(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: &str| {
+        let s = s.trim().trim_end_matches("'s");
+        if !s.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(s)) && out.len() < 4 {
+            out.push(s.to_owned());
+        }
+    };
+    for m in EN_NAME_RUN.find_iter(text) {
+        let words: Vec<&str> = m
+            .as_str()
+            .split_whitespace()
+            .filter(|w| !NAME_STOPWORDS.contains(&nfc_lower(w).as_str()))
+            .collect();
+        let sentence_start = text[..m.start()]
+            .trim_end()
+            .chars()
+            .last()
+            .is_none_or(|c| matches!(c, '.' | '!' | '?' | '\n'));
+        let words: Vec<&str> = if sentence_start {
+            words.into_iter().skip(1).collect()
+        } else {
+            words
+        };
+        let joined = words.join(" ");
+        let letters = joined.chars().filter(|c| c.is_alphabetic()).count();
+        if (words.len() >= 2 || (words.len() == 1 && letters >= 3))
+            && !(joined.len() <= 4 && joined.chars().all(|c| c.is_ascii_uppercase()))
+        {
+            push(&joined);
+        }
+    }
+    for re in [&*KO_PERSON, &*KO_ORG] {
+        for c in re.captures_iter(text) {
+            if let Some(name) = c.get(1).map(|m| m.as_str())
+                && !KO_STOPNAMES.iter().any(|s| name.starts_with(s))
+            {
+                push(name);
+            }
+        }
+    }
+    out
+}
+
 /// Scope-relative page path for a subject in a category.
 pub fn page_path(category: TaxonomyCategory, subject: &str) -> String {
     format!(
@@ -1195,5 +1248,23 @@ mod tests {
             Some((TaskState::Open, Some("2026-12-20".to_owned())))
         );
         assert_eq!(parse_task_bullet("Plain fact"), None);
+    }
+
+    #[test]
+    fn name_phrases_find_people_and_organizations() {
+        assert_eq!(
+            name_phrases("Can you set up a meeting with Dana Kim about the grant report?"),
+            vec!["Dana Kim".to_owned()]
+        );
+        assert_eq!(
+            name_phrases("Ask Hanbit University and Acme about the invoice. Thanks"),
+            vec!["Hanbit University".to_owned(), "Acme".to_owned()]
+        );
+        assert_eq!(
+            name_phrases("김민수 교수님께 메일 보내줘"),
+            vec!["김민수".to_owned()]
+        );
+        assert!(name_phrases("Please run the tests. Then push it.").is_empty());
+        assert!(name_phrases("I think CI is red").is_empty());
     }
 }

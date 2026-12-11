@@ -24,6 +24,7 @@ import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
 import { MemorySettingsDialogs } from "./memory/MemorySettingsDialogs.tsx";
 import type { MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
 import { MemoryHistoryTab, type MemoryHistoryFilter } from "./memory/MemoryHistoryTab.tsx";
+import { MemoryExternalSources } from "./memory/MemoryExternalSources.tsx";
 import { MemoryOverviewTab } from "./memory/MemoryOverviewTab.tsx";
 import { MemorySettingsHeader, type MemorySettingsTab } from "./memory/MemorySettingsHeader.tsx";
 import {
@@ -895,6 +896,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 }}
                 onDismissShrinkPrompt={() => setRequireShrinkConfirm(false)}
               />
+            ) : null}
+            {activeTab === "overview" ? (
+              <MemoryExternalSources client={client} transport={memoryTransport} nowMs={nowMs} />
             ) : null}
 
             {activeTab === "history" ? (

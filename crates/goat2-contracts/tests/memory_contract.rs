@@ -438,6 +438,7 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
     assert_roundtrip_and_schema(&remember);
 
     let forget = MemoryForgetResult {
+        external_untouched: Vec::new(),
         tombstone_id: "tomb-1".into(),
         removed_files: vec!["episodic/2026-12-01.md".into()],
         updated_files: vec!["l1/preferences.md".into()],
@@ -703,6 +704,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
             "r5",
             CommandValue {
                 memory_forget: Some(MemoryForgetResult {
+                    external_untouched: Vec::new(),
                     tombstone_id: "tomb-1".into(),
                     removed_files: vec![],
                     updated_files: vec![],

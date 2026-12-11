@@ -214,6 +214,10 @@ pub async fn handle_search_with_scope(
     let effective_thread = Some(caller.thread_id.as_str().to_owned());
     let query_for_receipt = args.query.clone();
     let scope_for_receipt = args.scope.map(scope_label);
+    let external_applies = !bot_scope.exclude_shared_memory
+        && matches!(args.scope, None | Some(MemoryScope::User))
+        && args.project_key.is_none()
+        && args.thread_id.is_none();
     let req = HybridSearchV2Request {
         query: args.query,
         scope: args.scope,
@@ -238,6 +242,29 @@ pub async fn handle_search_with_scope(
             // another bot's private `bots/<otherBotId>/*`, or shared memory to an isolated bot.
             res.hits
                 .retain(|hit| authorize_bot_path(&caller.thread_id, bot_scope, &hit.path).is_ok());
+            // Memory v3: registered external read-only folders join an unscoped or user-scope
+            // search with `externalSource` provenance; never for an isolated bot or a project or
+            // thread filter.
+            if external_applies {
+                let limit = args
+                    .limit
+                    .map_or(goat2_contracts::limits::MEMORY_SEARCH_DEFAULT_LIMIT, |l| {
+                        l as usize
+                    })
+                    .max(1);
+                match service.external_search(&query_for_receipt, limit).await {
+                    Ok(ext) if !ext.is_empty() => {
+                        let reserved = ext.len().min((limit / 3).max(2)).min(limit);
+                        res.hits.truncate(limit.saturating_sub(reserved));
+                        res.hits.extend(ext.into_iter().take(reserved));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(code = e.code, "external memory search failed");
+                        res.incomplete = true;
+                    }
+                }
+            }
             service
                 .receipts()
                 .configure_persistence_root(service.memory_root());
@@ -285,6 +312,21 @@ pub async fn handle_read_with_scope(
             "Tombstone ledger forgotten.jsonl is not directly readable via MCP tools.",
             false,
         );
+    }
+    if args
+        .path
+        .starts_with(goat2_memory::external::EXTERNAL_PATH_PREFIX)
+    {
+        return match service.external_read(&args.path).await {
+            Ok(Some(doc)) => to_ok_value(&doc),
+            Ok(None) => SurfaceResult::err(
+                ErrorCode::NotFound,
+                "memory_not_found",
+                "No indexed external file at that path (it may be forgotten, removed, or its folder unregistered).",
+                false,
+            ),
+            Err(e) => SurfaceResult::err(ErrorCode::Internal, e.code, e.message, false),
+        };
     }
     match service
         .read_file(args.path, args.include_history.unwrap_or(false))
@@ -393,9 +435,29 @@ pub async fn handle_remember_with_scope(
     ) {
         return SurfaceResult::Error { error: err.into() };
     }
-    if let Err(err) = authorize_bot_remember_scope(bot_scope, args.scope) {
+    // Memory v3: an isolated bot files an explicit taxonomy category into its own
+    // `bots/<botId>/<folder>/`; every other user-scope write from it stays refused.
+    let explicit_taxonomy = args
+        .category
+        .is_some_and(|c| c != goat2_contracts::MemoryCategory::Rules);
+    let bot_private = bot_scope.exclude_shared_memory
+        && args.scope == MemoryScope::User
+        && explicit_taxonomy
+        && bot_scope
+            .bot_id
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty());
+    if !bot_private && let Err(err) = authorize_bot_remember_scope(bot_scope, args.scope) {
         return SurfaceResult::Error { error: err.into() };
     }
+    let taxonomy = (args.scope == MemoryScope::User).then(|| goat2_memory::RememberTaxonomy {
+        category: args.category.unwrap_or_default(),
+        subject: args.subject.clone(),
+        entity_kind: args.entity_kind.clone(),
+        due: args.due.clone(),
+        status: args.status,
+        bot_id: bot_private.then(|| bot_scope.bot_id.clone()).flatten(),
+    });
     let project_key = args.project_key.or(default_project_key);
     let thread_id = if args.scope == MemoryScope::Thread {
         Some(caller.thread_id.as_str().to_owned())
@@ -404,7 +466,7 @@ pub async fn handle_remember_with_scope(
     };
     let text_for_receipt = args.text.clone();
     let req = RememberRequest {
-        taxonomy: None,
+        taxonomy,
         scope: args.scope,
         text: args.text,
         memory_id: args.memory_id,
@@ -468,6 +530,27 @@ pub async fn handle_forget_with_scope(
     ) {
         return SurfaceResult::Error { error: err.into() };
     }
+    if let Some(path) = args
+        .path
+        .as_deref()
+        .filter(|p| p.starts_with(goat2_memory::external::EXTERNAL_PATH_PREFIX))
+    {
+        // An external file is read-only: forgetting it drops it from the cache and keeps it out
+        // of later passes; nothing is written to the folder or to the synced tombstone ledger.
+        return match service.external_forget_path(path).await {
+            Ok(existed) => to_ok_value(&goat2_contracts::MemoryForgetResult {
+                tombstone_id: String::new(),
+                removed_files: Vec::new(),
+                updated_files: Vec::new(),
+                scrubbed_history_entries: 0,
+                purged_ops: 0,
+                removed_conflicts: 0,
+                noop: !existed,
+                external_untouched: vec![path.to_owned()],
+            }),
+            Err(e) => SurfaceResult::err(ErrorCode::InvalidRequest, e.code, e.message, false),
+        };
+    }
     let forgotten_memory_id = args.memory_id.clone();
     let forgotten_sentence = args.sentence.clone();
     let req = ForgetRequest {
@@ -497,6 +580,14 @@ pub async fn handle_forget_with_scope(
                     &res.removed_files,
                     &res.updated_files,
                 );
+            }
+            // The new tombstone also scrubs the external cache; search, read and recall filter
+            // external text against tombstones at query time, so a failed scrub here never
+            // exposes forgotten text.
+            if !res.noop
+                && let Err(e) = service.external_apply_tombstones().await
+            {
+                tracing::warn!(code = e.code, "external cache scrub after forget failed");
             }
             service
                 .receipts()

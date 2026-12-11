@@ -1846,3 +1846,52 @@ mod lazy_server_list_tests {
         assert!(parse_mcp_lazy_servers("mcpLazyStartServers", &json!(vec!["a"; 257])).is_err());
     }
 }
+
+#[cfg(test)]
+mod memory_v3_external_sources_tests {
+    //! Memory v3 (docs/design/memory-v3-personal-assistant.md §6): external read-only folders are
+    //! registered only through the memory_external_source_* commands, never through a settings
+    //! patch, so no agent, phone, peer or generic settings write can add or widen one.
+    use super::*;
+    use serde_json::json;
+
+    fn patch() -> Map<String, Value> {
+        let mut p = Map::new();
+        p.insert(
+            "memoryExternalSources".to_owned(),
+            json!([{ "path": "/Users/sample/Documents/Notes" }]),
+        );
+        p
+    }
+
+    #[test]
+    fn agent_settings_update_refuses_external_memory_folders() {
+        let err = validate_patch(&patch()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest, "{err:?}");
+        assert!(!is_known_key("memoryExternalSources"));
+        assert!(!is_agent_writable("memoryExternalSources"));
+    }
+
+    #[test]
+    fn generic_settings_writes_cannot_carry_external_memory_folders() {
+        assert!(
+            build_human_update_frame("r".to_owned(), "c".to_owned(), &patch()).is_err(),
+            "the human settings path refuses the key too"
+        );
+        let settings = serde_json::to_value(HostSettings::default()).unwrap();
+        assert!(
+            settings.get("memoryExternalSources").is_none(),
+            "not a HostSettings field"
+        );
+        let frame: Result<ClientFrame, _> = serde_json::from_value(json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": "c",
+            "memoryExternalSources": [{ "path": "/Users/sample/Documents/Notes" }]
+        }));
+        if let Ok(frame) = frame {
+            let back = serde_json::to_value(&frame).unwrap();
+            assert!(back.get("memoryExternalSources").is_none(), "{back}");
+        }
+    }
+}

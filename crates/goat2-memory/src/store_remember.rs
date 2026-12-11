@@ -915,6 +915,7 @@ impl MemoryStore {
             && file_outcome.removed_conflicts == 0;
 
         Ok(MemoryForgetResult {
+            external_untouched: Vec::new(),
             tombstone_id: tombstone.tombstone_id.clone(),
             removed_files: file_outcome.removed_files,
             updated_files: file_outcome.updated_files,
