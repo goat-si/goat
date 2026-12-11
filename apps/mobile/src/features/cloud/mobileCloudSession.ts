@@ -429,14 +429,25 @@ export function createMobileCloudSessionController(deps?: {
       return true;
     });
 
+  /** A Keychain/Keystore read failed: the stored metadata may be intact and must not be treated as damaged. */
+  class MetaReadError extends Error {}
+  const readMetaItem = async (key: string): Promise<string | null> => {
+    try {
+      return await store.getItemAsync(key);
+    } catch {
+      throw new MetaReadError("Could not read account data on this phone. Try again.");
+    }
+  };
+
   /** Joins the parts of a chunked value; re-reads the header under the lock so a concurrent write cannot swap slots. */
   const readChunkedAccountMeta = (): Promise<string | null> =>
     withMetaLock(async () => {
-      const header = parseMetaHeader(await store.getItemAsync(MOBILE_CLOUD_META_KEY));
-      if (!header) return store.getItemAsync(MOBILE_CLOUD_META_KEY);
+      const raw = await readMetaItem(MOBILE_CLOUD_META_KEY);
+      const header = parseMetaHeader(raw);
+      if (!header) return raw;
       let joined = "";
       for (let index = 0; index < header.parts; index++) {
-        const part = await store.getItemAsync(metaPartKey(header.slot, index));
+        const part = await readMetaItem(metaPartKey(header.slot, index));
         if (part === null) throw new Error("Account metadata is incomplete.");
         joined += part;
       }
@@ -586,7 +597,12 @@ export function createMobileCloudSessionController(deps?: {
       });
       void startAccountRoomIfProvisioned().catch(() => undefined);
       return snapshot;
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof MetaReadError) {
+        // Storage was unavailable: keep everything and let the next restore try again.
+        if (myGen === sessionGen) emit({ ...snapshot, error: err.message });
+        return snapshot;
+      }
       // Damaged metadata is removed only while this session is current and before anyone else wrote it.
       await withMetaLock(async () => {
         if (myGen === sessionGen && metaOwnerGen === null) await wipeAccountMetaUnlocked();
@@ -821,7 +837,8 @@ export function createMobileCloudSessionController(deps?: {
       account: null,
       roomState: "disconnected",
       pendingApproval: null,
-      error: stopErr ?? wipeErr ?? pruneErr,
+      // Every failure is shown: a room that did not stop must not hide account data left on the phone.
+      error: [stopErr, wipeErr, pruneErr].filter((message): message is string => message !== null).join(" ") || null,
     });
   };
 
