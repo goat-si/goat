@@ -24,6 +24,7 @@ import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -78,6 +79,11 @@ import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { uuidv4 } from "../../lib/uuid";
+import {
+  clearMobileSession,
+  confirmResetMobileBotMemory,
+  resetMobileBotMemory,
+} from "../../lib/goat2SessionActions";
 import { GoatBotChipFace, GoatBotHeaderFace } from "./GoatBotFace";
 import { GoatBotHeroFace } from "./GoatBotHeroFace";
 import { GoatBotActivityLine } from "./GoatBotMessageParts";
@@ -950,7 +956,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onUpdateRuntimeMode={
             session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined
           }
-          canSend={session.canSend}
+          canSend={session.canSend} canType={session.canType} chatThreadId={chatTabs?.chatThreadId ?? null}
           holdsDraft={modelPolicy.holdsDraft}
           attachmentSupport={support}
           modelMenu={modelMenu}
@@ -963,6 +969,47 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onAnswer={onAnswer}
           onSent={showSent}
           onClearUnread={clearUnread}
+          onClearSession={
+            taskId === undefined && session.sendEnvironmentId !== null && session.sendThreadId !== null
+              ? () => {
+                  const envId = session.sendEnvironmentId;
+                  const targetThreadId = session.sendThreadId;
+                  if (envId === null || targetThreadId === null) return;
+                  void clearMobileSession({
+                    environmentId: envId,
+                    threadId: String(targetThreadId),
+                    reason: "bot_session_reset",
+                  }).then((res) => {
+                    if (!res.ok) {
+                      Alert.alert(gt("Could not reset the bot session"), res.message);
+                    }
+                  });
+                }
+              : undefined
+          }
+          onResetBotMemory={
+            taskId === undefined && session.sendEnvironmentId !== null
+              ? () => {
+                  const envId = session.sendEnvironmentId;
+                  if (envId === null) return;
+                  const botId = String(member?.botId ?? "goat");
+                  const botName = member?.name ?? title;
+                  confirmResetMobileBotMemory(gt, {
+                    botName,
+                    onConfirm: () => {
+                      void resetMobileBotMemory({ environmentId: envId, botId }).then((res) => {
+                        Alert.alert(
+                          gt("Reset bot memory"),
+                          res.ok
+                            ? gt("Bot memory reset. Active sessions will start fresh without prior memory.")
+                            : res.message,
+                        );
+                      });
+                    },
+                  });
+                }
+              : undefined
+          }
           onFocusRequested={onFocusRequested}
         >
           {!taskId && session.liveStatus ? (

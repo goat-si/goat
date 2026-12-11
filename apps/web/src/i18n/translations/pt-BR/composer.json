@@ -144,6 +144,7 @@
   "composer.searchMentions": "Digite para buscar arquivos, abas, threads ou modelos",
   "composer.sessionStatus": "Status da sessão",
   "composer.slashBuild": "Mudar para o modo de construção",
+  "composer.slashClear": "Limpar contexto e iniciar uma nova sessão",
   "composer.slashCommands": "Comandos com barra",
   "composer.slashFork": "Bifurcar esta thread em uma nova conversa",
   "composer.slashModel": "Trocar modelo, esforço ou velocidade",

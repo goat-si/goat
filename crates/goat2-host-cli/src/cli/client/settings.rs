@@ -243,6 +243,7 @@ pub(super) fn update_settings_frame(
         agent_tool_listing: None,
         enable_agent_theme_writes: None,
         mcp_lazy_start_servers: None,
+        mcp_eager_servers: None,
         disabled_built_in_skills: None,
         memory_enabled: None,
         memory_sync_enabled: None,

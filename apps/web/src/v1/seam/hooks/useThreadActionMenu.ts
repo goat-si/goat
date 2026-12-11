@@ -319,6 +319,20 @@ export function useThreadActionMenu(input: {
               })(),
             );
           },
+          clearSession: () => {
+            track(
+              runHostCommand(
+                client,
+                {
+                  type: "clear_session",
+                  threadId: card.id,
+                  reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
+                  ...(card.machine ? { machine: card.machine } : {}),
+                },
+                webT("thread.clearSessionFailed"),
+              ),
+            );
+          },
           delete: () => {
             track(
               (async () => {

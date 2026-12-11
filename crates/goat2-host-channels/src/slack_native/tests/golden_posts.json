@@ -1,0 +1,466 @@
+[
+  [
+    {
+      "answer": {
+        "ok": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        }
+      },
+      "call": "slack/start"
+    },
+    {
+      "event": {
+        "status": {
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connecting"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "event": {
+        "status": {
+          "approximateConnectionTime": 3600,
+          "connectionId": "slack-main",
+          "leaseKey": "slack.socket/slack-main",
+          "leaseSeq": 1,
+          "reconnectAttempt": 0,
+          "state": "connected"
+        },
+        "type": "status"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "format": "markdown_block",
+          "outcome": "delivered",
+          "ts": "1700000000.000100"
+        }
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "format": "mrkdwn",
+          "markdownFallback": "invalid_blocks",
+          "outcome": "delivered",
+          "ts": "1700000000.000100"
+        }
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "outcome": "delivered",
+          "ts": "1700000000.000100"
+        }
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "code": "channel_not_found",
+          "message": "chat.postMessage failed: channel_not_found",
+          "outcome": "permanent"
+        }
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "message": "Stale Slack lease sequence 9 (active=1)",
+          "outcome": "retryable"
+        }
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"iconEmoji must look like :name:\" }"
+      },
+      "call": "slack/post"
+    },
+    {
+      "answer": {
+        "ok": {
+          "changed": true,
+          "nativeError": "missing_scope",
+          "via": "reactions.add"
+        }
+      },
+      "call": "slack/set_status"
+    },
+    {
+      "answer": {
+        "ok": {
+          "via": "assistant.threads.setStatus"
+        }
+      },
+      "call": "slack/set_status"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"assistant status needs threadTs (without one Slack would open a new thread)\" }"
+      },
+      "call": "slack/set_status"
+    },
+    {
+      "answer": {
+        "ok": {
+          "ok": true
+        }
+      },
+      "call": "slack/set_suggested_prompts"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"prompts must hold 1-4 entries\" }"
+      },
+      "call": "slack/set_suggested_prompts"
+    },
+    {
+      "answer": {
+        "ok": {
+          "via": "assistant.threads.setTitle"
+        }
+      },
+      "call": "slack/rename_session"
+    },
+    {
+      "answer": {
+        "ok": {
+          "changed": true
+        }
+      },
+      "call": "slack/react"
+    },
+    {
+      "answer": {
+        "ok": {
+          "changed": false
+        }
+      },
+      "call": "slack/react"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"action must be add or remove\" }"
+      },
+      "call": "slack/react"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "ts": "1700000000.000200"
+        }
+      },
+      "call": "slack/stream_start"
+    },
+    {
+      "answer": {
+        "ok": {
+          "ok": true
+        }
+      },
+      "call": "slack/stream_append"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"this stream carries chunks only\" }"
+      },
+      "call": "slack/stream_append"
+    },
+    {
+      "answer": {
+        "ok": {
+          "expired": false,
+          "ok": true
+        }
+      },
+      "call": "slack/stream_stop"
+    },
+    {
+      "answer": {
+        "err": "Failed { code: \"bad_request\", message: \"metadata must be an object\" }"
+      },
+      "call": "slack/stream_stop"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "ts": "1.000001"
+        }
+      },
+      "call": "slack/update_message"
+    },
+    {
+      "answer": {
+        "ok": {
+          "channelId": "C0OPEN",
+          "ts": "1.000001"
+        }
+      },
+      "call": "slack/update_message"
+    }
+  ],
+  [
+    {
+      "auth": "app",
+      "body": {},
+      "method": "apps.connections.open"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "blocks": [
+          {
+            "text": "# Title\n**bold** ~~gone~~ `code **x**` [a](https://a.io)",
+            "type": "markdown"
+          }
+        ],
+        "channel": "C0OPEN",
+        "text": "*Title*\n*bold* ~gone~ `code **x**` <https://a.io|a>",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "blocks": [
+          {
+            "text": "**fallback** & <tags>",
+            "type": "markdown"
+          }
+        ],
+        "channel": "C0OPEN",
+        "text": "*fallback* &amp; &lt;tags&gt;",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false,
+        "username": "Bot"
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "*fallback* &amp; &lt;tags&gt;",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false,
+        "username": "Bot"
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "```\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\n```",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "```\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\nlet x = 1;\n```\ntail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail ",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "x",
+        "thread_ts": "1.000001",
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "method": "chat.postMessage"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "D0DM",
+        "status": "processing",
+        "thread_ts": "1.000001"
+      },
+      "method": "agents.sessions.setStatus"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "D0DM",
+        "name": "hourglass",
+        "timestamp": "1.000001"
+      },
+      "method": "reactions.add"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "D0DM",
+        "loading_messages": [
+          "a",
+          "b"
+        ],
+        "status": "is reading",
+        "thread_ts": "1.000001"
+      },
+      "method": "assistant.threads.setStatus"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "D0DM",
+        "prompts": [
+          {
+            "message": "What runs?",
+            "title": "Status"
+          }
+        ],
+        "title": "Try"
+      },
+      "method": "assistant.threads.setSuggestedPrompts"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "D0DM",
+        "thread_ts": "1.000001",
+        "title": "Fix"
+      },
+      "method": "agents.sessions.rename"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel_id": "D0DM",
+        "thread_ts": "1.000001",
+        "title": "Fix"
+      },
+      "method": "assistant.threads.setTitle"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "name": "white_check_mark",
+        "timestamp": "1.000001"
+      },
+      "method": "reactions.add"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "name": "eyes",
+        "timestamp": "1.000001"
+      },
+      "method": "reactions.remove"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "recipient_team_id": "T0123",
+        "recipient_user_id": "U0ALICE",
+        "task_display_mode": "plan",
+        "thread_ts": "1.000001"
+      },
+      "method": "chat.startStream"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "chunks": [
+          {
+            "id": "1",
+            "type": "task_update"
+          }
+        ],
+        "ts": "1700000000.000200"
+      },
+      "method": "chat.appendStream"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "blocks": [
+          {
+            "type": "divider"
+          }
+        ],
+        "channel": "C0OPEN",
+        "markdown_text": "done",
+        "metadata": {
+          "event_type": "x"
+        },
+        "ts": "1700000000.000200"
+      },
+      "method": "chat.stopStream"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "blocks": [
+          {
+            "text": {
+              "text": "ok",
+              "type": "mrkdwn"
+            },
+            "type": "section"
+          }
+        ],
+        "channel": "C0OPEN",
+        "text": "Approved",
+        "ts": "1.000001"
+      },
+      "method": "chat.update"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "Again",
+        "ts": "1.000001"
+      },
+      "method": "chat.update"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "channel": "C0OPEN",
+        "text": "Again",
+        "ts": "1.000001"
+      },
+      "method": "chat.update"
+    }
+  ]
+]

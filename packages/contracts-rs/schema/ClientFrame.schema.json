@@ -5221,6 +5221,21 @@
       ],
       "type": "string"
     },
+    "SessionClearReason": {
+      "description": "Why a thread or bot conversation cleared its active provider context window.",
+      "oneOf": [
+        {
+          "const": "user_clear",
+          "description": "User invoked `/clear` or the thread clear-session action.",
+          "type": "string"
+        },
+        {
+          "const": "bot_session_reset",
+          "description": "User explicitly reset a bot's active session.",
+          "type": "string"
+        }
+      ]
+    },
     "SlackAuthMode": {
       "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
       "oneOf": [
@@ -7903,6 +7918,13 @@
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
+        "mcpEagerServers": {
+          "description": "Sets [crate::HostSettings::mcp_eager_servers]. Absent leaves it as it is; null is invalid.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "mcpLazyStartServers": {
           "description": "Sets [crate::HostSettings::mcp_lazy_start_servers]. Absent leaves it as it is; null is invalid.",
           "items": {
@@ -8734,6 +8756,40 @@
         "clientRequestId",
         "botId",
         "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Atomically wipe a single bot's durable memory (`bots/<botId>/MEMORY.md` and\nbot-scoped episodic/routine memory files + FTS/vector index entries) and invalidate\nlive injected memory on active sessions for that bot. Leaves bot configuration,\nglobal rules, other bots' memory, and chat transcripts intact.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Bots & Channels for another Pen-linked machine."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "reset_bot_memory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "botId"
       ],
       "type": "object"
     },
@@ -10613,6 +10669,10 @@
         },
         "compactWindow": {
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
+          "type": "boolean"
+        },
+        "foldSettledTurns": {
+          "description": "`true`: a fresh or reset replay folds settled turns other than the latest: each such\nturn's reasoning, tool calls, tool output and commentary lines stay out of the replay\nand `thread_caught_up.foldedTurns` says which range each turn omitted\n([crate::FoldedTurnDigest]; `read_page` expands it). Absent or `false`: every line, as\nbefore. A host older than this ignores it and sends every line with no digests, so a\nclient treats a missing `foldedTurns` as \"nothing folded\". Absent-only (null is invalid).\nA cursor resume never folds and never resends folded lines: a client that keeps replayed\nlines across restarts keeps the digests with them, or drops those lines and subscribes\nagain without a cursor.",
           "type": "boolean"
         },
         "includeInherited": {
@@ -13823,6 +13883,43 @@
         "threadId",
         "expectedRunId",
         "expectedDigest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Reset the thread or bot conversation's active provider context window (`/clear` or\nBot Session Reset). Stops any live run/session, clears the persisted `engineRef` and\npending handoff, and appends a durable `session.cleared` divider without erasing prior\ntranscript history.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one: this host forwards the command there."
+        },
+        "reason": {
+          "$ref": "#/$defs/SessionClearReason"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "clear_session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },

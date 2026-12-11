@@ -144,6 +144,7 @@
   "composer.searchMentions": "Type to search files, tabs, threads, or models",
   "composer.sessionStatus": "Session status",
   "composer.slashBuild": "Switch to build mode",
+  "composer.slashClear": "Clear context and start a fresh session",
   "composer.slashCommands": "Slash commands",
   "composer.slashFork": "Fork this thread into a new conversation",
   "composer.slashModel": "Switch model, effort, or speed",

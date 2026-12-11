@@ -40,6 +40,48 @@ func newID(t *testing.T) *ident.Identity {
 
 var alice = login.Account{Sub: "1001", Email: "alice@example.com"}
 
+func TestVouchAfterForgetRespectsRevocation(t *testing.T) {
+	s := fake(t)
+	ctx := context.Background()
+	a, b := newID(t), newID(t)
+	now := time.Now().Truncate(time.Millisecond)
+	s.SetNow(func() time.Time { return now })
+	s.RegisterNode(alice.Sub, "mesh-one", a, "a")
+	c := client(s)
+	if _, err := c.Vouch(ctx, a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Forget(ctx, a, b.NodeID(), now); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Vouch(ctx, a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now)
+	var denial *login.VouchError
+	if !errors.As(err, &denial) || denial.Code != "member_forgotten" || denial.Status != 409 {
+		t.Fatalf("forgotten vouch error = %v", err)
+	}
+	now = now.Add(40 * time.Minute)
+	if _, err := c.Vouch(ctx, a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now); err != nil {
+		t.Fatalf("vouch after revocation expires: %v", err)
+	}
+}
+
+func TestForgetBeforeFirstVouchRespectsRevocation(t *testing.T) {
+	s := fake(t)
+	a, b := newID(t), newID(t)
+	now := time.Now().Truncate(time.Millisecond)
+	s.SetNow(func() time.Time { return now })
+	s.RegisterNode(alice.Sub, "mesh-one", a, "a")
+	c := client(s)
+	if err := c.Forget(context.Background(), a, b.NodeID(), now); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Vouch(context.Background(), a, alice.Sub, "mesh-one", b.SignPub, b.NoisePub, "b", now)
+	var denial *login.VouchError
+	if !errors.As(err, &denial) || denial.Code != "member_forgotten" {
+		t.Fatalf("forgotten vouch error = %v", err)
+	}
+}
+
 func signIn(t *testing.T, s *logintest.Server, id *ident.Identity, name string) *login.Token {
 	t.Helper()
 	ctx := context.Background()

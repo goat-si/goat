@@ -13,7 +13,7 @@ use goat2_engine_api::{
     SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SteerResult, TurnSettings,
     TurnStartResult,
 };
-use goat2_engine_sdk::helper::AttachmentResolver;
+use goat2_engine_sdk::attachments::AttachmentResolver;
 
 use crate::seam::{Backend, Input, Settings, Sink};
 use crate::sink::EventSink;

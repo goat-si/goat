@@ -740,6 +740,17 @@ export function projectGoat2Lines(
         if (isNew) place(entry);
         break;
       }
+      case "session.cleared": {
+        const reason = line.reason === "bot_session_reset" ? "bot_session_reset" : "user_clear";
+        const id = `session_cleared:${reason}:${line.seq}`;
+        place({
+          ...base(threadId, id, null, line.at, "completed", ordinal++),
+          type: "system_notice",
+          message: reason === "bot_session_reset" ? "Bot session reset" : "Context cleared",
+          severity: "info",
+        } as Encoded);
+        break;
+      }
       case "request.opened":
         cuaHistory.noteOpened(line);
         ask(line, line.at);

@@ -25,6 +25,10 @@ const SIGNING_IN = new Set(["starting", "waiting", "verifying"]);
 /** Placeholder rows the seam adds for drivers this host build lacks (seam/goat2/providerPort.ts unservedPlaceholders). */
 export const isUnserved = (e: ServerProviderEntry) => !e.enabled && e.probe.status === "disabled" && /does not include|later GOAT 2 release/.test(e.probe.message ?? "");
 
+/** The host keeps a turned-on provider listed while its probe runs ("Checking status…"), and after a finished sign-in
+ * until the re-probe lands. */
+export const isProbeChecking = (p: ServerProviderEntry["probe"]) => p.status === "warning" && /^Checking/.test(p.message ?? "");
+
 export function providerState(e: ServerProviderEntry): ProviderState {
   if (e.install && INSTALLING.has(e.install.phase)) {
     const pct = e.install.totalBytes ? Math.round((e.install.downloadedBytes / e.install.totalBytes) * 100) : null;
@@ -48,7 +52,7 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };
   if (p.status === "disabled") return { dot: "grey", word: webT("providers.state.unavailable"), need: "unknown", busy: null };
   // The host keeps a turned-on provider listed while its probe runs (lane E: "Checking status…").
-  if (p.status === "warning" && /^Checking/.test(p.message ?? "")) return { dot: "grey", word: webT("providers.state.checking"), need: "unknown", busy: null };
+  if (isProbeChecking(p)) return { dot: "grey", word: webT("providers.state.checking"), need: "unknown", busy: null };
   return { dot: "grey", word: webT("providers.state.unknown"), need: "unknown", busy: null };
 }
 

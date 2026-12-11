@@ -355,6 +355,9 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     if goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()) {
         caps.as_array_mut().unwrap().push(json!("push/1"));
     }
+    // Slack always runs natively (Node Exit EH-2): a retired GOAT2_SLACK_NATIVE only makes its transport answer with
+    // the migration message, so every host serves slack_channel.
+    caps.as_array_mut().unwrap().push(json!("slack_channel"));
     // This host enforces its remote live access on the phone (owner 2026-12-09 opt-out).
     caps.as_array_mut()
         .unwrap()
@@ -540,8 +543,8 @@ async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
 }
 
 /// A paired phone reaches the token-free `slack_channel` ops (the Slack runtime answers them: with
-/// no engine helper or no connection that is an error of its own, never the phone policy's), while
-/// `configure` (write-only Slack tokens) and `disconnect` answer `not_authorized` and never run.
+/// no connection that is an error of its own, never the phone policy's), while `configure`
+/// (write-only Slack tokens) and `disconnect` answer `not_authorized` and never run.
 #[tokio::test]
 async fn phone_slack_channel_reaches_safe_ops_and_refuses_configure_and_disconnect() {
     let h = setup_harness().await;
@@ -552,8 +555,8 @@ async fn phone_slack_channel_reaches_safe_ops_and_refuses_configure_and_disconne
     assert_eq!(hello["type"], "phone_hello");
     let caps = hello["hello"]["capabilities"].as_array().unwrap();
     assert!(
-        !caps.iter().any(|c| c == "slack_channel"),
-        "a host without Slack does not advertise it: {hello}"
+        caps.iter().any(|c| c == "slack_channel"),
+        "the phone hello advertises Slack, which every host serves natively: {hello}"
     );
     assert_eq!(
         next_json(&mut ws).await.unwrap()["type"],

@@ -26,7 +26,7 @@
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "mobile-file-lines-over-1000": {
-      "max": 27,
+      "max": 26,
       "description": "Production TS/JS files in apps/mobile/src exceeding 1000 lines (tests, .d.ts and generated files excluded): the count only goes down"
     },
     "non-null-assertions": {

@@ -1324,6 +1324,8 @@ Per-slice detail and known gaps: crates/goat2-engine-acp/provenance/*.md, crates
 | crates/goat2-host/src/server.rs (`grok`, `fx`, `antigravity` in `built_in_factories`), tests/acp_host_token.rs | v1 ProviderDriverKind slugs (apps/web/src/components/settings/providerDriverMeta.ts) | written new (GOAT 2 factory registry; host token rule as lane B / P2-A) |
 ## P2-S engine-sdk core (lane goat2_engine_sdk, v1 goat origin/dev 916b5ccc1b2)
 
+Node Exit EH-2 (2026-12-11) deleted `apps/engine-helper` and the Rust helper supervisor (`crates/goat2-engine-sdk/src/helper.rs`, `src/helper/`, `tests/helper_*.rs`). The rows in this file that name those paths record where each v1 lift first landed and stay as history; the native drivers that replaced them (`crates/goat2-engine-cursor`, `crates/goat2-engine-opencode`, `crates/goat2-engine-sdk/src/muse`, `crates/goat2-host-channels/src/slack_native`) port those TS files and cite them in their own module docs.
+
 | GOAT 2 path | Source | How |
 |---|---|---|
 | crates/goat2-engine-sdk/src/process.rs | GOAT 2 crates/goat2-engine-codex/src/process.rs at goat2 a67e8c83b4 (re-synced: host UI token strip, cut-stderr first-line scrub, stderr drain on stop, group_exists) | verbatim copy (drivers may not depend on each other, docs/structure/40_deps.md); candidate for a shared crate |

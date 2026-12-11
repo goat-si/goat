@@ -14,7 +14,7 @@ import { FakeHostFeeds } from "./feeds.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
-  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "get_turn_item"
+  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
@@ -215,6 +215,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         for (const sub of this.cardSubs) this.emit({ type: "bot_removed", subId: sub, botId: prev.botId });
         return this.ok({ botId: prev.botId, threadId: prev.sessionThreadId });
       }
+      case "reset_bot_memory": {
+        const bot = this.world.bots.find((b) => b.botId === frame.botId);
+        if (!bot) return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        const removedFiles = this.memory?.resetBotMemory(bot.botId) ?? [];
+        return this.ok({
+          botId: bot.botId,
+          botMemoryReset: {
+            botId: bot.botId,
+            removedFiles,
+            removedCount: removedFiles.length,
+            scrubbedHistoryEntries: 0,
+            sessionsInvalidated: 1,
+          },
+        });
+      }
       case "get_turn_item": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -317,6 +332,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.disabledGlobalSkills !== undefined) this.settings = { ...this.settings, disabledGlobalSkills: [...frame.disabledGlobalSkills] };
         if (frame.agentToolListing !== undefined) this.settings = { ...this.settings, agentToolListing: frame.agentToolListing };
         if (frame.mcpLazyStartServers !== undefined) this.settings = { ...this.settings, mcpLazyStartServers: frame.mcpLazyStartServers };
+        if (frame.mcpEagerServers !== undefined) this.settings = { ...this.settings, mcpEagerServers: frame.mcpEagerServers };
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
         if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };

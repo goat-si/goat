@@ -1,5 +1,6 @@
+import { LegendList } from "@legendapp/list/react-native";
 import { useCallback, useEffect, useState } from "react";
-import { Animated, AppState, FlatList, Pressable, View } from "react-native";
+import { Animated, AppState, Pressable, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -57,7 +58,8 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
       <View className="flex-row items-center gap-2 px-3"><Pressable accessibilityRole="button" accessibilityLabel={gt("Back")} onPress={() => navigation.goBack()} className="items-center justify-center p-3"><SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" /></Pressable><Text className="font-goat-semibold text-base text-foreground">{picking ? gt("Choose image") : gt("Media")}</Text>{picking ? <Pressable onPress={() => setPicking(false)} className="ml-auto p-3"><Text className="text-foreground">{gt("Cancel")}</Text></Pressable> : null}</View>
       <View className="flex-row gap-2 px-4 py-2">{MEDIA_LIBRARY_FILTERS.map((filter) => <Pressable key={filter} accessibilityRole="button" accessibilityState={{ selected: state.filter === filter }} onPress={() => store.setFilter(filter)} className={state.filter === filter ? "rounded-full bg-card-alt px-3 py-2" : "rounded-full px-3 py-2"}><Text className="text-sm text-foreground">{labels[filter]}</Text></Pressable>)}</View>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
-      <FlatList style={{ flex: 1 }} data={["gallery"]} keyExtractor={(item) => item} onEndReached={() => { void store.loadMore(); }} onEndReachedThreshold={0.5} refreshing={state.status === "loading"} onRefresh={() => { void store.refresh(); }} contentContainerStyle={{ paddingBottom: 16 }} renderItem={() => <View className="px-4">
+      {/* One gallery entry holds the masonry columns; extraData re-renders it as the library, the clock and picking change. */}
+      <LegendList recycleItems estimatedItemSize={192} extraData={{ state, now, picking }} style={{ flex: 1 }} data={["gallery"]} keyExtractor={(item) => item} onEndReached={() => { void store.loadMore(); }} onEndReachedThreshold={0.5} refreshing={state.status === "loading"} onRefresh={() => { void store.refresh(); }} contentContainerStyle={{ paddingBottom: 16 }} renderItem={() => <View className="px-4">
         {state.pending.length > 0 ? <View className="flex-row flex-wrap gap-2">{state.pending.map((job) => <PendingTile key={job.id} job={job} now={now} store={store} pulse={pulse} />)}</View> : null}
         {state.status === "error" || state.error ? <View className="items-center gap-2 py-4"><Text className="text-foreground">{gt("Load failed")}</Text><Pressable accessibilityRole="button" onPress={() => { void store.refresh(); }}><Text className="text-foreground">{gt("Retry")}</Text></Pressable></View> : null}
         {(state.status === "loading" || state.status === "idle") && state.items.length === 0 ? <View className="flex-row gap-2"><View className="h-48 flex-1 rounded-xl bg-card-alt" /><View className="h-40 flex-1 rounded-xl bg-card-alt" /></View> : null}

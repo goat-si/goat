@@ -352,6 +352,52 @@ describe("mobile /fork command", () => {
   });
 });
 
+describe("mobile /clear command", () => {
+  const clearItems = (input: { readonly offersClear: boolean; readonly atMessageStart?: boolean }) =>
+    buildComposerSlashCommandItems({
+      query: "cle",
+      atMessageStart: input.atMessageStart ?? true,
+      hasThread: true,
+      offersClear: input.offersClear,
+      allowInteractionMode: true,
+      selectedProviderStatus: {
+        driver: ProviderDriverKind.make("codex"),
+        showInteractionModeToggle: true,
+        slashCommands: [{ name: "clear", description: "Provider clear" }],
+      },
+    });
+
+  it("offers built-in /clear at prompt start and dedupes provider /clear", () => {
+    expect(clearItems({ offersClear: true })).toEqual([
+      expect.objectContaining({ id: "cmd:clear", type: "slash-command", command: "clear", label: "/clear" }),
+    ]);
+    expect(clearItems({ offersClear: true, atMessageStart: false })).toEqual([]);
+  });
+
+  it("removes only its own token and requests a session clear", () => {
+    const [item] = clearItems({ offersClear: true });
+    if (!item) throw new Error("expected /clear");
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "/cle",
+        trigger: { rangeStart: 0, rangeEnd: 4 },
+        item,
+        allowInteractionMode: true,
+      }),
+    ).toEqual({ text: "", cursor: 0, interactionMode: null, clear: true });
+  });
+
+  it("intercepts standalone /clear only in an existing thread with no attachments", () => {
+    const intercept = (text: string, attachmentCount = 0, inThread = true) =>
+      resolveComposerSendIntercept({ text, attachmentCount, usageLimitsOffered: true, inThread });
+    expect(intercept(" /clear ")).toBe("clear");
+    expect(intercept("/CLEAR", 0, true)).toBe("clear");
+    expect(intercept("/clear", 1, true)).toBeNull();
+    expect(intercept("/clear", 0, false)).toBeNull();
+    expect(intercept("/clear now", 0, true)).toBeNull();
+  });
+});
+
 it("opens thread settings and removes only the selected /model token", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const openModelPicker = vi.fn();

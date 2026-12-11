@@ -14,7 +14,8 @@ impl LiveFramesHub {
         }
     }
 
-    #[cfg(test)]
+    /// Only the unix idle-reclaim tests wait for the capture-idle handshake.
+    #[cfg(all(test, unix))]
     pub(crate) async fn capture_idle_wait_started(&self) {
         self.capture_idle_waiting.notified().await;
     }

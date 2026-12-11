@@ -262,7 +262,14 @@ export function hasVisibleBotChatActivity(
   if (runningItems && Object.keys(runningItems).length > 0) return true;
   if (!lines || lines.length === 0) return false;
   for (const line of lines) {
-    if (line.type === "input.accepted" || line.type === "run.started" || line.type === "request.opened") return true;
+    if (
+      line.type === "input.accepted" ||
+      line.type === "run.started" ||
+      line.type === "request.opened" ||
+      line.type === "session.cleared"
+    ) {
+      return true;
+    }
     if (line.type === "user.notified" && line.text.trim().length > 0) return true;
     if (line.type === "item.completed" && isKnownTurnItem(line.item)) {
       if (line.item.type === "user_message" || line.item.type === "assistant_message") return true;

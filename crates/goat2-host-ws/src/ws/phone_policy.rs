@@ -151,6 +151,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeleteBot {
             machine: Some(_), ..
         }
+        | ClientFrame::ResetBotMemory {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ClearSession {
+            machine: Some(_), ..
+        }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
         } => PhoneFramePolicy::LocalUiOnly,
@@ -235,6 +241,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
         | ClientFrame::RetryThread { .. }
+        | ClientFrame::ClearSession { machine: None, .. }
         | ClientFrame::ForkThread { .. }
         | ClientFrame::MergeBack { .. }
         | ClientFrame::ArchiveThread { .. }
@@ -383,6 +390,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::MemoryWriteFile { .. }
         | ClientFrame::MemoryForget { .. }
         | ClientFrame::MemoryRemoveFile { .. }
+        | ClientFrame::ResetBotMemory { machine: None, .. }
         | ClientFrame::WriteBotNotes { .. } => PhoneFramePolicy::Scope("memory:write"),
 
         // settings:write (matches GOAT 1 GLOBAL_SKILLS_WS_METHODS.globalRescan -> settings:write
@@ -489,6 +497,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             agent_tool_listing,
             enable_agent_theme_writes,
             mcp_lazy_start_servers,
+            mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
             remote_live_access,
@@ -535,6 +544,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && agent_tool_listing.is_none()
                 && enable_agent_theme_writes.is_none()
                 && mcp_lazy_start_servers.is_none()
+                && mcp_eager_servers.is_none()
                 && disabled_built_in_skills.is_none()
                 && provider_order.is_none()
                 && remote_live_access.is_none()

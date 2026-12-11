@@ -70,6 +70,17 @@ vi.mock("../i18n/I18nProvider", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
+// Lists render through this harness's list stand-in (FlatList below) and scroll views register
+// with no header. This mock replaces a test's own: suites that load the harness and mock the list
+// package for the thread feed's media hook get that hook here as a no-op.
+vi.mock("@legendapp/list/react-native", async () => ({
+  LegendList: (await import("react-native")).FlatList,
+  useViewabilityAmount: () => {},
+}));
+vi.mock("../native/NativeScrollViewMarker", () => ({
+  NativeScrollView: "div",
+  NativeScrollViewMarker: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const View = ({ children }: { children?: ReactNode }) => createElement("div", null, children);

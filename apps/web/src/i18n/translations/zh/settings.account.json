@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "每月 {capGib} GiB 托管端到端加密中继",
   "settings.account.earlyAccessRelayUnlimited": "不限量托管端到端加密中继",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "最多 {hosts} 台主机 · 手机不限",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "主机：{hostsUsed}/{maxHosts} · 最多 {maxPhones} 部手机",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "主机：{hostsUsed}/{maxHosts} · 手机不限",
   "settings.account.earlyAccessSlotsSummary": "最多 {hosts} 台主机 · {phones} 台手机",
   "settings.account.earlyAccessSlotsUnlimited": "不限主机与手机数量",

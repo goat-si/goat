@@ -44,6 +44,7 @@ import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.t
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
+import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
@@ -56,6 +57,8 @@ import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
+import { useDeferredMount } from "../bot-home/deferredMount.tsx";
+import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -132,6 +135,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(chatKey);
   const view = useThreadView(chatKey);
+  // Bot entry: the composer below renders on this chat's first commit (the person can type at once); the timeline, whose
+  // rows scale with the loaded history, renders in the deferred render right after, so a bot click paints immediately.
+  const timelineMounted = useDeferredMount();
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
   const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
@@ -281,6 +287,17 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
     : null;
   const compaction = useManualCompaction({ threadId: bot.threadId, provider: engineProvider, disabledReason: compactDisabledReason });
+  const handleClearBotSession = async () => {
+    if (!bot.threadId || fenced) return;
+    const res = await client.command({
+      type: "clear_session",
+      threadId: bot.threadId,
+      reason: "bot_session_reset",
+      ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
+    });
+    if (res.ok) setError(null);
+    else setError(res.error?.message ?? webTForLocale("thread.clearSessionFailed", undefined, locale));
+  };
   const triggers = useV1ComposerTriggers({
     cwd: providerCwd,
     ...pullRequestSearchContext(bot.card, null),
@@ -292,9 +309,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
+    canClear: Boolean(bot.threadId && !fenced),
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+    onClearSession: () => { void handleClearBotSession(); },
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
   useEffect(() => {
@@ -448,6 +467,11 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
+    if (bot.threadId && !fenced && uploads.items.length === 0 && composer.largePastes.length === 0 && isStandaloneClearCommand(snapshot.text)) {
+      composer.clearAfterSend(snapshot.text);
+      void handleClearBotSession();
+      return;
+    }
     if (uploads.pending || uploads.hasFailed) return;
     const sentAttachments = uploads.attachments;
     const uploadedPasteChipIds = uploads.readyPasteChipIdsFor?.(sentAttachments);
@@ -590,7 +614,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     />
   ) : null;
   const transcript =
-    botThreadId && view ? (
+    botThreadId && !timelineMounted ? (
+      <BotTranscriptSkeleton />
+    ) : botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
       <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary

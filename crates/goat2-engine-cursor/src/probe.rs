@@ -102,6 +102,12 @@ pub fn parse_models(output: &str) -> Vec<ServerProviderModel> {
 
 /// The longest stdout a probe command may print.
 const MAX_OUTPUT: u64 = 1024 * 1024;
+/// The probe's answer when there is no `cursor-agent`: where to get it ([crate::INSTALL_DOCS_URL]). The
+/// in-app install (Settings > Providers) runs Cursor's POSIX installer, so it is named on macOS and Linux only.
+#[cfg(unix)]
+const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install it from Settings > Providers or with Cursor's installer: https://cursor.com/cli";
+#[cfg(not(unix))]
+const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install it with Cursor's installer: https://cursor.com/cli";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -275,7 +281,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
             ) =>
         {
-            return Outcome::failed(false, None, "Cursor CLI (cursor-agent) is not installed.");
+            return Outcome::failed(false, None, NOT_INSTALLED);
         }
         Err(_) => {
             return Outcome::failed(

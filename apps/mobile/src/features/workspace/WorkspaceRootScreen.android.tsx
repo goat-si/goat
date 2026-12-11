@@ -1,9 +1,13 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
-import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
+import {
+  DeferredNewChatOrTerminalSheet,
+  DeferredNewTerminalSheet,
+  DeferredWorkspaceExtraTab,
+} from "./deferred-workspace-parts.android";
 import { useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
@@ -16,8 +20,6 @@ import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { BotsTabScreen } from "./BotsTabScreen";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
-import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
-import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-clearance-context";
@@ -58,23 +60,11 @@ export function WorkspaceRootScreen(props: {
   const { themeAppearance, themeId, systemColorsActive } = useAppearancePreferences();
   const themeResetKey = `${themeAppearance}:${themeId}:${systemColorsActive ? "1" : "0"}`;
   const insets = useSafeAreaInsets();
-  const keyboardVisible = useKeyboardState((keyboard) => keyboard.isVisible);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const openAccountMenu = useCallback(() => setAccountMenuOpen(true), []);
   const closeAccountMenu = useCallback(() => setAccountMenuOpen(false), []);
   const tab = workspace.state.selectedTab;
   const showsComposer = !workspace.settingsOpen && (tab === "bots" || tab === "threads");
-  const bottomClearance = keyboardVisible
-    ? 16
-    : museDockBottomClearance({ bottomInset: insets.bottom, showsComposer });
-  const context = useMemo(
-    () => ({
-      ...workspace,
-      bottomClearance,
-      bottomSafeArea: insets.bottom,
-    }),
-    [workspace, bottomClearance, insets.bottom],
-  );
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
   const selectTab = useSelectWorkspaceTab();
   const fallbackBackTab = androidFallbackBackTab(enabled, tab);
@@ -103,7 +93,7 @@ export function WorkspaceRootScreen(props: {
             ) : currentTab === "threads" ? (
               <HomeRouteScreen />
             ) : (
-              <WorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
+              <DeferredWorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
             )
           }
         />
@@ -113,54 +103,88 @@ export function WorkspaceRootScreen(props: {
   }
 
   return (
+    <WorkspaceKeyboardClearance
+      workspace={workspace}
+      bottomInset={insets.bottom}
+      showsComposer={showsComposer}
+    >
+      <View className="flex-1 bg-screen">
+        <NativeStackScreenOptions options={{ headerShown: false }} />
+        {enabled.length === 0 ? (
+          <WorkspaceNoTabs />
+        ) : (
+          <WorkspaceTabPanes
+            tabs={TABS}
+            selected={tab}
+            resetKey={themeResetKey}
+            renderTab={(currentTab) =>
+              currentTab === "bots" ? (
+                <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+              ) : currentTab === "threads" ? (
+                <View className="flex-1">
+                  <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
+                  {/* The header above already takes the top safe area. */}
+                  <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
+                    <WorkspaceTabHeaderAboveContext value>
+                      {threadsFilter === "terminals" ? (
+                        <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                      ) : (
+                        <HomeRouteScreen />
+                      )}
+                    </WorkspaceTabHeaderAboveContext>
+                  </SafeAreaInsetsContext>
+                </View>
+              ) : (
+                <DeferredWorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
+              )
+            }
+          />
+        )}
+        <WorkspaceMuseDock
+          onNewTask={() => setNewSheetOpen(true)}
+          onNewTerminal={openTerminalLauncher}
+          composer={threadsFilter === "terminals" ? "terminal" : "thread"}
+        />
+        {newSheetOpen ? (
+          <DeferredNewChatOrTerminalSheet
+            onNewChat={startNewTask}
+            onClose={() => setNewSheetOpen(false)}
+          />
+        ) : null}
+        {terminalLauncherOpen ? <DeferredNewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
+        <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
+      </View>
+    </WorkspaceKeyboardClearance>
+  );
+}
+
+/**
+ * The only part of the workspace root that follows the keyboard: a show or hide re-renders this provider and the
+ * clearance consumers (the dock, tab content padding), never the root and its tab panes.
+ */
+function WorkspaceKeyboardClearance(props: {
+  readonly workspace: NonNullable<ReturnType<typeof useWorkspaceTabs>>;
+  readonly bottomInset: number;
+  readonly showsComposer: boolean;
+  readonly children: ReactNode;
+}) {
+  const { workspace, bottomInset, showsComposer } = props;
+  const keyboardVisible = useKeyboardState((keyboard) => keyboard.isVisible);
+  const bottomClearance = keyboardVisible
+    ? 16
+    : museDockBottomClearance({ bottomInset, showsComposer });
+  const context = useMemo(
+    () => ({
+      ...workspace,
+      bottomClearance,
+      bottomSafeArea: bottomInset,
+    }),
+    [workspace, bottomClearance, bottomInset],
+  );
+  return (
     <WorkspaceTabsContext value={context}>
       <WorkspaceFloatingDockClearanceContext value={bottomClearance}>
-        <View className="flex-1 bg-screen">
-          <NativeStackScreenOptions options={{ headerShown: false }} />
-          {enabled.length === 0 ? (
-            <WorkspaceNoTabs />
-          ) : (
-            <WorkspaceTabPanes
-              tabs={TABS}
-              selected={tab}
-              resetKey={themeResetKey}
-              renderTab={(currentTab) =>
-                currentTab === "bots" ? (
-                  <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
-                ) : currentTab === "threads" ? (
-                  <View className="flex-1">
-                    <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
-                    {/* The header above already takes the top safe area. */}
-                    <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
-                      <WorkspaceTabHeaderAboveContext value>
-                        {threadsFilter === "terminals" ? (
-                          <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                        ) : (
-                          <HomeRouteScreen />
-                        )}
-                      </WorkspaceTabHeaderAboveContext>
-                    </SafeAreaInsetsContext>
-                  </View>
-                ) : (
-                  <WorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
-                )
-              }
-            />
-          )}
-          <WorkspaceMuseDock
-            onNewTask={() => setNewSheetOpen(true)}
-            onNewTerminal={openTerminalLauncher}
-            composer={threadsFilter === "terminals" ? "terminal" : "thread"}
-          />
-          {newSheetOpen ? (
-            <NewChatOrTerminalSheet
-              onNewChat={startNewTask}
-              onClose={() => setNewSheetOpen(false)}
-            />
-          ) : null}
-          {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
-          <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
-        </View>
+        {props.children}
       </WorkspaceFloatingDockClearanceContext>
     </WorkspaceTabsContext>
   );

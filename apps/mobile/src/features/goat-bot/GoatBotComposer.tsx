@@ -4,7 +4,7 @@ import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Platform, View } from "react-native";
-import Animated, { FadeOut } from "react-native-reanimated";
+import Animated, { FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -62,6 +62,7 @@ export function GoatBotComposer(props: {
   readonly plus: ReactNode;
   readonly modelMenu: GoatBotModelPillMenu | null;
   readonly onOpenModelSettings?: (() => void) | undefined;
+  readonly onClearSession?: (() => void) | undefined;
   /** Whose dictation the mic starts; null while the chat has nowhere to send. */
   readonly voice: GoatBotVoiceTarget | null;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -145,6 +146,7 @@ export function GoatBotComposer(props: {
     trigger && props.triggerSources && triggerKey !== dismissedTriggerKey
       ? goatBotSuggestions(trigger, props.triggerSources, {
           canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
+          canClear: props.onClearSession !== undefined,
         })
       : [];
   const changeText = (next: string) => {
@@ -182,6 +184,10 @@ export function GoatBotComposer(props: {
     dictation.onSelectionChange(placed);
     if (item.action === "model") {
       props.onOpenModelSettings?.();
+      return;
+    }
+    if (item.action === "clear") {
+      props.onClearSession?.();
       return;
     }
     if (promoteToTopTag && item.botId !== undefined) {
@@ -230,7 +236,7 @@ export function GoatBotComposer(props: {
           <Animated.View
             className="px-[14px] pb-1 pt-2"
             entering={COMPOSER_ATTACHMENT_ENTERING}
-            exiting={FadeOut.duration(120)}
+            exiting={FadeOut.duration(120).reduceMotion(ReduceMotion.System)}
           >
             <GoatBotAttachmentStrip
               environmentId={props.environmentId}

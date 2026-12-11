@@ -471,14 +471,17 @@ describe("SkillsMcpSettingsScreen", () => {
         "ACP agents",
       ]);
 
+      // Stdio servers start on demand by default (Perf-R5); turning it off lists the server as eager.
       const lazySwitch = container.querySelector<HTMLElement>('[aria-label="Start on demand — filesystem"]');
       expect(lazySwitch).not.toBeNull();
+      expect(lazySwitch!.getAttribute("aria-checked")).toBe("true");
       await act(async () => {
         lazySwitch!.click();
         await flushMicrotasks();
       });
       expect(fake.received.some((f) => f.type === "update_settings" &&
-        JSON.stringify(f.mcpLazyStartServers) === JSON.stringify(["filesystem"]))).toBe(true);
+        JSON.stringify(f.mcpEagerServers) === JSON.stringify(["filesystem"]) &&
+        JSON.stringify(f.mcpLazyStartServers) === JSON.stringify([]))).toBe(true);
 
       // 6. Edit server -> key input is disabled with sentinel "••••••", saving preserves existing secret.
       const editBtn = Array.from(container.querySelectorAll("button")).find(

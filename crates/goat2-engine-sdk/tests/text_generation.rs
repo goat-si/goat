@@ -1,5 +1,4 @@
-//! `EngineFactory::generate_text` integration tests for `HelperFactory` (Cursor/OpenCode/Muse
-//! helper RPC) and `PiFactory` (Pi & OmO direct RPC).
+//! `EngineFactory::generate_text` integration tests for Pi and OmO.
 #![cfg(unix)]
 
 #[cfg(unix)]
@@ -10,11 +9,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{EngineDriver, ProviderInstanceId, ThreadId};
+use goat2_contracts::{ProviderInstanceId, ThreadId};
 use goat2_engine_api::{
     EngineError, EngineFactory, LaunchSpec, ProviderTarget, TextGenerationRequest,
 };
-use goat2_engine_sdk::{HelperFactory, HelperLaunch, PiFactory, PiProfile};
+use goat2_engine_sdk::{PiFactory, PiProfile};
 
 static NEXT_DIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -44,131 +43,6 @@ fn request(cwd: &Path, model: &str, timeout: Duration) -> TextGenerationRequest 
         cwd: cwd.to_path_buf(),
         timeout,
     }
-}
-
-fn helper_entry() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/engine-helper/src/main.ts")
-        .canonicalize()
-        .expect("apps/engine-helper/src/main.ts")
-}
-
-#[tokio::test]
-async fn helper_factory_generate_text_succeeds_classifies_errors_and_kills_process_on_drop() {
-    let dir = scratch_dir("helper");
-    let record_file = dir.join("record.json");
-    let factory = HelperFactory::fake(
-        EngineDriver::Cursor,
-        HelperLaunch::new("node", helper_entry()),
-    );
-    let mut env = BTreeMap::new();
-    env.insert(
-        "GOAT2_FAKE_TEXT_RECORD_FILE".into(),
-        record_file.to_string_lossy().into_owned(),
-    );
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("cursor"),
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env,
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
-
-    let answer = factory
-        .generate_text(
-            &target,
-            request(&dir, "claude-4-sonnet", Duration::from_secs(20)),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        answer,
-        serde_json::json!({"title": "Fake Generated Title", "needsRefinement": false})
-    );
-    let recorded: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&record_file).unwrap()).unwrap();
-    assert_eq!(recorded["model"], "claude-4-sonnet");
-    assert_eq!(recorded["reasoningEffort"], "low");
-
-    // Refused maps to EngineError::Refused
-    let refused_target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("cursor"),
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: BTreeMap::from([("GOAT2_FAKE_TEXT_MODE".into(), "refused".into())]),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
-    let err = factory
-        .generate_text(
-            &refused_target,
-            request(&dir, "claude-4-sonnet", Duration::from_secs(20)),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, EngineError::Refused { .. }), "{err:?}");
-
-    // Drop kills live helper process group cleanly (wait for pid file first per AGENTS.md)
-    let pid_file = dir.join("helper.pid");
-    let hang_target = ProviderTarget {
-        instance_id: ProviderInstanceId::new("cursor"),
-        launch: Some(LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: BTreeMap::from([
-                ("GOAT2_FAKE_TEXT_MODE".into(), "hang".into()),
-                (
-                    "GOAT2_FAKE_TEXT_PID_FILE".into(),
-                    pid_file.to_string_lossy().into_owned(),
-                ),
-            ]),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
-    let factory_hang = HelperFactory::fake(
-        EngineDriver::Cursor,
-        HelperLaunch::new("node", helper_entry()),
-    );
-    let dir_clone = dir.clone();
-    let call = tokio::spawn(async move {
-        factory_hang
-            .generate_text(
-                &hang_target,
-                request(&dir_clone, "claude-4-sonnet", Duration::from_secs(60)),
-            )
-            .await
-    });
-    let ready = Instant::now() + Duration::from_secs(10);
-    let pid: i32 = loop {
-        if let Some(pid) = std::fs::read_to_string(&pid_file)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            break pid;
-        }
-        assert!(Instant::now() < ready, "helper never started");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    call.abort();
-    let _ = call.await;
-    let gone = |pid: i32| unsafe { libc_kill(pid, 0) } != 0;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !gone(pid) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(gone(pid), "helper still running after drop");
 }
 
 const FAKE_PI_SCRIPT: &str = r#"#!/bin/sh

@@ -283,12 +283,13 @@ interface NativeSocketOptions extends NodeOptions { path: string }
 export interface NetworkPathEvent { summary: string; satisfied: boolean }
 /** A socket's winning path: a direct session, one a relay carries, or "" while unknown. */
 export type SocketPathKind = "direct" | "relay" | "";
-/** A direct address LAN discovery resolved for a node (iOS; debounced natively). */
+/** A direct address LAN discovery resolved for a node (debounced natively). */
 export interface LanCandidateEvent { nodeId: string }
+export interface BackgroundQuiesceEvent { elapsedMs: number }
 /**
- * What iOS LAN discovery (mDNS _pen._tcp) knows of one node, for the Direct connection diagnosis.
+ * What LAN discovery (mDNS _pen._tcp) knows of one node, for the Direct connection diagnosis.
  * permission: "denied" when iOS Local Network access is off for GOAT (the browse waits with PolicyDenied), "granted"
- * once a browse ran, "unknown" before. lastResult: how the node's latest resolution ended ("" none yet).
+ * once a browse ran (Android needs no permission), "unknown" before. lastResult: how the node's latest resolution ended ("" none yet).
  */
 export interface LanDiscoveryStatus {
   permission: "unknown" | "granted" | "denied";
@@ -357,13 +358,14 @@ interface NativePen {
   addListener(event: "onAccountRoomError", listener: (value: AccountRoomErrorEvent) => void): Subscription;
   addListener(event: "onNetworkPathChanged", listener: (value: NetworkPathEvent) => void): Subscription;
   addListener(event: "onLanCandidateResolved", listener: (value: LanCandidateEvent) => void): Subscription;
+  addListener(event: "onBackgroundQuiesce", listener: (value: BackgroundQuiesceEvent) => void): Subscription;
   // Part 8 TS-4; absent on a native build older than this JS (the callers treat that as unknown).
   socketPath?(id: string): Promise<string>;
   localTailnet?(): Promise<boolean>;
   forgetRelayWinners?(): Promise<void>;
   forgetNodeRelayWinner?(nodeId: string): Promise<void>;
   networkPathSummary?(): Promise<string | null>;
-  // iOS LAN discovery diagnostics; absent on Android and on native builds older than this JS.
+  // LAN discovery diagnostics; absent on native builds older than this JS.
   lanDiscoveryStatus?(nodeId: string): Promise<Partial<LanDiscoveryStatus>>;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
@@ -569,7 +571,7 @@ export function addNetworkPathListener(listener: (event: NetworkPathEvent) => vo
 }
 const LAN_PERMISSIONS = new Set(["unknown", "granted", "denied"]);
 const LAN_RESULTS = new Set(["", "resolved", "timeout", "unusable", "denied"]);
-/** LAN discovery's view of one node; null on a native build without discovery diagnostics (Android, older iOS). */
+/** LAN discovery's view of one node; null on a native build without discovery diagnostics (older builds). */
 export async function lanDiscoveryStatus(nodeId: string): Promise<LanDiscoveryStatus | null> {
   if (typeof nodeId !== "string" || !nodeId) throw new TypeError("nodeId is required");
   if (typeof native.lanDiscoveryStatus !== "function") return null;
@@ -587,6 +589,16 @@ export function addLanCandidateListener(listener: (event: LanCandidateEvent) => 
   if (typeof native.lanDiscoveryStatus !== "function") return { remove() {} };
   return native.addListener("onLanCandidateResolved", (event) => {
     if (typeof event?.nodeId === "string" && event.nodeId) listener({ nodeId: event.nodeId });
+  });
+}
+/**
+ * The app has been in the background for elapsedMs (Android, at the background release deadlines). Android pauses
+ * JS timers with the host, so the background socket releases also run on these marks; nothing arrives on iOS.
+ */
+export function addBackgroundQuiesceListener(listener: (event: BackgroundQuiesceEvent) => void): Subscription {
+  return native.addListener("onBackgroundQuiesce", (event) => {
+    const elapsedMs = event?.elapsedMs;
+    if (typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0) listener({ elapsedMs });
   });
 }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }

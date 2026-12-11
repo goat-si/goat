@@ -368,6 +368,11 @@ macro_rules! host_frame_vcs_runtime {
             /// window), so every open window recompiles its shortcuts. Not sent at connect: read with
             /// `keybindings_get`.
             KeybindingsUpdated { rules: Vec<crate::KeybindingEntry> },
+            /// A sign-in this machine runs changed state (started, finished, failed, cancelled or
+            /// signed out), pushed at once to this machine's own UI sockets so an open Settings page
+            /// shows the result without a reload. Never sent to phones or peers. It carries no
+            /// account, server or token data: a client reads the status again (`kind` says which).
+            SignInChanged { kind: crate::SignInChangeKind },
             /// Live desktop computer-use or browser preview frame or unavailability reason for a
             /// `subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).
             PreviewFrame {

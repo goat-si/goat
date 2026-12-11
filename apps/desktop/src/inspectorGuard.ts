@@ -6,7 +6,7 @@
 // ignores GOAT2_DEV_INSPECT at run time: the fuse would refuse the inspector anyway, and without the guard
 // SIGUSR1 could end the app. An unpackaged run (stock Electron, fuse on) follows GOAT2_DEV_INSPECT=1.
 // Main publishes the decision as GOAT2_DEV_INSPECT in its own environment, so the host and the engine
-// helpers it starts (apps/engine-helper/src/inspectorGuard.ts) decide the same way.
+// the host applies its own guard to child processes.
 
 export interface InspectorBuild {
   readonly inspect?: boolean;
@@ -24,7 +24,7 @@ export function publishInspectorDecision(env: NodeJS.ProcessEnv, allowed: boolea
 
 // Node options such as --inspect-brk / --inspect-wait open (and pause on) an inspector at startup, before any
 // code of the process runs, so a guard inside the process cannot stop them. The packaged helper is the app's
-// fuse-off Electron binary, which refuses them anyway; a stock Node (an unpackaged run, GOAT2_ENGINE_HELPER_NODE)
+// fuse-off Electron binary, which refuses them anyway; a stock Node
 // does not. Node unquotes and unescapes NODE_OPTIONS ("--in\spect" is --inspect) and accepts underscores for
 // dashes, so rewriting it safely would mean re-implementing its parser. Instead this fails closed: the check
 // first deletes every quote and backslash (all Node's quoting can do is join or unescape characters), then any
@@ -49,7 +49,7 @@ export function stripInspectOptions(env: NodeJS.ProcessEnv, allowed: boolean): b
 }
 
 // A packaged build turns Electron's EnableNodeOptionsEnvironmentVariable fuse off, so its own processes ignore
-// NODE_OPTIONS. The host and engine helpers it starts may run a stock Node that does read it, and there
+// NODE_OPTIONS. The host and helpers it starts may run a stock Node that does read it, and there
 // --require, --import or --experimental-loader run code before GOAT does. So a packaged build that is not a
 // debugging build drops NODE_OPTIONS whatever it holds. An unpackaged run and a debugging build keep the
 // inspector-only rule above, so local hooks such as --enable-source-maps keep working while developing.

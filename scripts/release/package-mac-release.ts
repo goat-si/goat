@@ -8,7 +8,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
+import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
@@ -382,6 +382,7 @@ export async function buildCliArchive(
     // Hosts from before the speech worker accept this archive only with the retired helper's three entries.
     await writeLegacySpeechHelperStandIns(stageDir);
     await writeLegacyBrowserHelperStandIns(stageDir);
+    await writeLegacyEngineHelperStandIns(stageDir);
     await writeLegacyForgeHelperStandIns(stageDir);
 
     if (options.serverRuntimeDir === undefined) {

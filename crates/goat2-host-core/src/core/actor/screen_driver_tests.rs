@@ -36,17 +36,7 @@ fn only_engines_with_trustworthy_approval_identity_get_screen() {
     // Every built-in engine factory across all 11 drivers reports screen_approval_identity() == true.
     let dir = tempfile::tempdir().unwrap();
     let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
-    // Both registrations of Cursor, OpenCode and Muse: native (the default) and the engine helper
-    // (each switch `0`), whatever this process's environment says.
-    let helper = || {
-        Some(goat2_engine_sdk::HelperLaunch::new(
-            "node",
-            "/opt/engine-helper/dist/main.js",
-        ))
-    };
-    use crate::engine::sdk::{NativeEngines, sdk_factories_native};
-    let sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::ALL);
-    let helper_sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::NONE);
+    let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
     // Native Cursor checks its approvals against cursor-agent's recorded MCP call shapes
     // (goat2-engine-cursor mcp_identity, docs/gaps/acp-screen-identity.md).
     assert!(sdk["cursor"].screen_approval_identity());
@@ -77,9 +67,6 @@ fn only_engines_with_trustworthy_approval_identity_get_screen() {
         ("opencode", sdk["opencode"].clone()),
         ("muse", sdk["muse"].clone()),
         ("cursor", sdk["cursor"].clone()),
-        ("cursor (helper)", helper_sdk["cursor"].clone()),
-        ("opencode (helper)", helper_sdk["opencode"].clone()),
-        ("muse (helper)", helper_sdk["muse"].clone()),
     ];
     for (driver, factory) in built_ins {
         assert!(
@@ -97,17 +84,7 @@ fn only_engines_with_trustworthy_approval_identity_get_screen() {
 fn production_engines_declare_their_send_gate_support() {
     let dir = tempfile::tempdir().unwrap();
     let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
-    // Both registrations of Cursor, OpenCode and Muse: native (the default) and the engine helper
-    // (each switch `0`), whatever this process's environment says.
-    let helper = || {
-        Some(goat2_engine_sdk::HelperLaunch::new(
-            "node",
-            "/opt/engine-helper/dist/main.js",
-        ))
-    };
-    use crate::engine::sdk::{NativeEngines, sdk_factories_native};
-    let sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::ALL);
-    let helper_sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::NONE);
+    let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
     let built_ins: Vec<(&str, Arc<dyn EngineFactory>, bool)> = vec![
         (
             "codex",
@@ -142,9 +119,6 @@ fn production_engines_declare_their_send_gate_support() {
         // OpenCode 2 server's 'goat' instructions entry (EngineSession::withdraw_memory).
         ("opencode", sdk["opencode"].clone(), true),
         ("muse", sdk["muse"].clone(), true),
-        ("cursor (helper)", helper_sdk["cursor"].clone(), true),
-        ("opencode (helper)", helper_sdk["opencode"].clone(), true),
-        ("muse (helper)", helper_sdk["muse"].clone(), true),
     ];
     for (driver, factory, gated) in built_ins {
         assert_eq!(factory.send_gate_support(), gated, "{driver}");

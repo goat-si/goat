@@ -1,7 +1,11 @@
 import { parseMarkdownFileLink } from "./markdownLinks.ts";
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default";
+export type ComposerSlashCommand = "model" | "plan" | "default" | "clear";
+
+export function isStandaloneClearCommand(text: string): boolean {
+  return text.trim().toLowerCase() === "/clear";
+}
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;

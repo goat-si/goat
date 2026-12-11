@@ -8,5 +8,5 @@
 //   Effect-returning calls, so the screens keep the typed wire errors (Goat2CommandError and its reason).
 // - searchGoat2Memory: the session's memory_search command, which the Memory screen test drives end to end.
 export { Goat2MachineIdentity } from "@goat/client-runtime/goat2/machine-identity";
-export { searchGoat2Memory, type Goat2MemoryClient } from "@goat/client-runtime/goat2/memory";
+export { searchGoat2Memory, type Goat2MemoryClient, type Goat2SessionClient } from "@goat/client-runtime/goat2/memory";
 export type { Goat2HistorySearchClient } from "@goat/client-runtime/goat2/history-search";

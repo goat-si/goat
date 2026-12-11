@@ -575,6 +575,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::DeleteBot {
         client_request_id, ..
     }
+    | ClientFrame::ResetBotMemory {
+        client_request_id, ..
+    }
     | ClientFrame::SlackChannel {
         client_request_id, ..
     }
@@ -842,6 +845,7 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
+            | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = boxed_command(host, own).await?;

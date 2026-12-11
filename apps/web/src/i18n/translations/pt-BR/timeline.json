@@ -1,5 +1,7 @@
 {
+  "timeline.botSessionReset": "Sessão do bot redefinida",
   "timeline.compactingFor": "Compactando há {duration}",
+  "timeline.contextCleared": "Contexto limpo",
   "timeline.copyToComposer": "Copiar para o campo de mensagem",
   "timeline.fork.here": "Bifurcar a partir daqui",
   "timeline.fork.menuAria": "Bifurcar a partir desta resposta",

@@ -465,15 +465,13 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
 }
 
 #[tokio::test]
-async fn perf_p0_09_opted_in_stdio_server_reaches_the_engine_through_the_lazy_proxy() {
+async fn perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default() {
     let (dir, host, fake, bot) = revocation_host().await;
-    *crate::core::mcp_lazy::TEST_BRIDGE.lock().unwrap() = Some(std::path::PathBuf::from(
-        "/opt/goat/bin/goat2-acp-mcp-bridge",
-    ));
-    host.inner
-        .settings
-        .update(|s| s.mcp_lazy_start_servers = vec!["private-server".into()])
-        .unwrap();
+    // Default settings: no opt-in list, no eager list (Perf-R5 lazy-by-default).
+    crate::core::mcp_lazy::TEST_BRIDGE.lock().unwrap().insert(
+        dir.path().to_path_buf(),
+        std::path::PathBuf::from("/opt/goat/bin/goat2-acp-mcp-bridge"),
+    );
     let thread = bot.session_thread_id.clone();
     send_test_input(&host, &thread, "lazy-input").await;
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -498,7 +496,7 @@ async fn perf_p0_09_opted_in_stdio_server_reaches_the_engine_through_the_lazy_pr
         panic!("stdio expected");
     };
     if cfg!(windows) {
-        // The lazy proxy needs Unix process groups (core/mcp_lazy.rs): on Windows the opted-in server starts with
+        // The lazy proxy needs Unix process groups (core/mcp_lazy.rs): on Windows the server starts with
         // the session as configured, and its secret still goes by env only.
         assert_eq!(command, "private-server");
         assert_eq!(env["API_KEY"], "VAULT_REVOCATION_SENTINEL");

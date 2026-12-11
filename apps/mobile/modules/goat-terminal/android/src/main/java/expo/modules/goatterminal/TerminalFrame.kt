@@ -2,6 +2,8 @@ package expo.modules.goatterminal
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 
 internal data class TerminalFrame(
   val cols: Int,
@@ -17,8 +19,14 @@ internal data class TerminalFrame(
   val cellForegrounds: IntArray,
   val cellBackgrounds: IntArray,
   val cellFlags: IntArray,
-  val cellText: Array<String>
+  /** Every cell's text in one buffer (cellTextStart, cellTextLength): drawing needs no String per cell. */
+  val cellChars: CharArray,
+  val cellTextStart: IntArray,
+  val cellTextLength: IntArray,
 ) {
+  /** One cell's text, for the rare paths that need a String (capture). */
+  fun cellText(index: Int): String = String(cellChars, cellTextStart[index], cellTextLength[index])
+
   companion object {
     private const val MAGIC = 0x54563354
     private const val VERSION = 1
@@ -46,7 +54,14 @@ internal data class TerminalFrame(
       val foregrounds = IntArray(cellCount)
       val backgrounds = IntArray(cellCount)
       val flags = IntArray(cellCount)
-      val text = Array(cellCount) { "" }
+      val starts = IntArray(cellCount)
+      val lengths = IntArray(cellCount)
+      // UTF-8 never decodes to more chars than it has bytes.
+      val chars = CharBuffer.allocate(maxOf(bytes.size - HEADER_BYTES, 0))
+      // Malformed bytes become U+FFFD, as String(bytes, UTF_8) did.
+      val decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
 
       for (index in 0 until cellCount) {
         if (buffer.remaining() < CELL_HEADER_BYTES) return null
@@ -55,10 +70,15 @@ internal data class TerminalFrame(
         flags[index] = buffer.short.toInt() and 0xFFFF
         val textLength = buffer.short.toInt() and 0xFFFF
         if (buffer.remaining() < textLength) return null
+        starts[index] = chars.position()
         if (textLength > 0) {
-          text[index] = String(bytes, buffer.position(), textLength, Charsets.UTF_8)
+          val cell = ByteBuffer.wrap(bytes, buffer.position(), textLength)
+          decoder.reset()
+          decoder.decode(cell, chars, true)
+          decoder.flush(chars)
           buffer.position(buffer.position() + textLength)
         }
+        lengths[index] = chars.position() - starts[index]
       }
 
       return TerminalFrame(
@@ -75,7 +95,9 @@ internal data class TerminalFrame(
         cellForegrounds = foregrounds,
         cellBackgrounds = backgrounds,
         cellFlags = flags,
-        cellText = text,
+        cellChars = chars.array(),
+        cellTextStart = starts,
+        cellTextLength = lengths,
       )
     }
   }

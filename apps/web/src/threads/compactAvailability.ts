@@ -30,6 +30,13 @@ export function isPlainCompactCommand(text: string, attachments: readonly unknow
 export function hasCompactableConversation(view: ThreadView | null | undefined, card: ThreadCard | null): boolean {
   if (!view || !card) return false;
   if (card.hasDeliveredConversation !== undefined) return card.hasDeliveredConversation === true;
-  return view.lines.some((line) => line.type === "item.completed" && isKnownTurnItem(line.item)
+  let start = 0;
+  for (let i = view.lines.length - 1; i >= 0; i -= 1) {
+    if (view.lines[i]?.type === "session.cleared") {
+      start = i + 1;
+      break;
+    }
+  }
+  return view.lines.slice(start).some((line) => line.type === "item.completed" && isKnownTurnItem(line.item)
     && line.item.type === "user_message" && (!isCompactCommand(line.item.text) || line.item.attachments.length > 0));
 }

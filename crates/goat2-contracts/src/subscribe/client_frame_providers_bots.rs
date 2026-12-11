@@ -423,6 +423,30 @@ macro_rules! client_frame_providers_bots {
                 bot_id: BotId,
                 action: crate::BotChatTabAction,
             },
+            /// Atomically wipe a single bot's durable memory (`bots/<botId>/MEMORY.md` and
+            /// bot-scoped episodic/routine memory files + FTS/vector index entries) and invalidate
+            /// live injected memory on active sessions for that bot. Leaves bot configuration,
+            /// global rules, other bots' memory, and chat transcripts intact.
+            #[serde(deserialize_with = "closed_reset_bot_memory")]
+            #[schemars(extend("additionalProperties" = false))]
+            ResetBotMemory {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                bot_id: BotId,
+                /// Settings > Bots & Channels for another Pen-linked machine.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Permanently delete an archived member bot, its notes, its bound scheduled tasks, and its
             /// session thread. Requires the bot to be archived first; the main bot cannot be deleted.
             #[serde(deserialize_with = "closed_delete_bot")]

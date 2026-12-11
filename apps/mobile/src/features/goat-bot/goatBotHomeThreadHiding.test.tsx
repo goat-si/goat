@@ -203,22 +203,6 @@ vi.mock("react-native", () => ({
     <div aria-label={props.accessibilityLabel as string}>{props.children}</div>
   ),
   ScrollView: (props: Props) => <div>{props.children}</div>,
-  FlatList: function FlatList(
-    props: {
-      data: ReadonlyArray<{ key: string }>;
-      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-      ref?: Ref<unknown>;
-    } & Record<string, unknown>,
-  ) {
-    useImperativeHandle(props.ref, () => ({ scrollToIndex: () => {}, scrollToOffset: () => {} }));
-    return (
-      <div data-testid={props.testID as string}>
-        {props.data.map((item, index) => (
-          <div key={item.key}>{props.renderItem({ item, index })}</div>
-        ))}
-      </div>
-    );
-  },
   Modal: (props: Props & { visible: boolean }) =>
     props.visible ? <div>{props.children}</div> : null,
   Alert: { alert: nativeAlert },
@@ -233,6 +217,9 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", async () =>
+  (await import("./mobileBotHomeListTestHarness")).mockMobileBotHomeList(),
+);
 vi.mock("./MobileBotRowMenu", () => ({
   MobileBotRowMenu: (props: {
     label: string;

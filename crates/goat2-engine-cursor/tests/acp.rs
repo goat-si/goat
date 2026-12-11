@@ -534,9 +534,23 @@ async fn probe_reports_a_missing_cli() {
     };
     let probe = factory().probe_instance(&target).await.unwrap();
     assert!(!probe.installed);
+    let message = probe.message.as_deref().unwrap();
+    assert!(
+        message.starts_with("Cursor CLI (cursor-agent) is not installed. Install it "),
+        "{message}"
+    );
+    // An upgraded host lost the engine helper's bundled Cursor SDK: the probe says where to get the CLI.
+    assert!(
+        message.ends_with(&format!(
+            "Cursor's installer: {}",
+            goat2_engine_cursor::INSTALL_DOCS_URL
+        )),
+        "{message}"
+    );
     assert_eq!(
-        probe.message.as_deref(),
-        Some("Cursor CLI (cursor-agent) is not installed.")
+        message.contains("Settings > Providers"),
+        cfg!(unix),
+        "the in-app install exists on macOS and Linux only: {message}"
     );
 }
 

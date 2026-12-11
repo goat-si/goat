@@ -217,14 +217,15 @@ type serveConfig struct {
 	meterSaveEvery time.Duration
 	// entitlementKeys, entitlementIssuer, entitlementAudience and requireEntitlement configure
 	// Ed25519 JWT entitlement verification on uplinks, clients, tunnels and account rooms.
-	entitlementKeys     map[string]ed25519.PublicKey
-	entitlementKeyFlags []string
-	entitlementKeysFile string
-	entitlementIssuer   string
-	entitlementAudience string
-	entitlementRoom     string
-	requireEntitlement  bool
-	keyReloadEvery      time.Duration
+	entitlementKeys      map[string]ed25519.PublicKey
+	entitlementKeyFlags  []string
+	entitlementKeysFile  string
+	entitlementIssuer    string
+	entitlementAudience  string
+	entitlementRoom      string
+	requireEntitlement   bool
+	allowAnonymousUplink bool
+	keyReloadEvery       time.Duration
 	// quota enforces post-auth per-account byte, frame and session rate limits.
 	quota relayserver.Quota
 	// adminListen, adminToken and adminStreamToken configure the isolated admin HTTP listener.
@@ -280,6 +281,7 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.StringVar(&c.entitlementAudience, "entitlement-audience", "", "required aud claim for entitlement tokens")
 	fs.StringVar(&c.entitlementRoom, "entitlement-room", "", "optional required signed mesh ID (restricts this relay process to one mesh)")
 	fs.BoolVar(&c.requireEntitlement, "require-entitlement", false, "refuse uplinks, clients and tunnels without a verified relay-allowed entitlement")
+	fs.BoolVar(&c.allowAnonymousUplink, "allow-anonymous-uplink", false, "observe token-less uplinks, clients and tunnels while verifying presented tokens")
 	fs.Float64Var(&quotaRateMiB, "quota-rate-mib", 0, "post-auth sustained payload rate limit per account in MiB/s (0: off)")
 	fs.Float64Var(&quotaFPS, "quota-fps", 0, "post-auth sustained frame rate limit per account in frames/s (0: off)")
 	fs.Float64Var(&quotaSessionsPerSec, "quota-sessions-per-sec", 0, "post-auth sustained session admission rate limit per account in sessions/s (0: off)")
@@ -320,8 +322,11 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 		return c, err
 	}
 	c.wsTicketAllowedOrigins = origins
-	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
-		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
+	if len(c.entitlementKeys) == 0 && (c.requireEntitlement || c.allowAnonymousUplink) {
+		return c, errors.New("--require-entitlement and --allow-anonymous-uplink need at least one --entitlement-key or --entitlement-keys-file")
+	}
+	if len(c.entitlementKeys) > 0 && c.requireEntitlement == c.allowAnonymousUplink {
+		return c, errors.New("choose exactly one of --require-entitlement or --allow-anonymous-uplink")
 	}
 	if (c.entitlementIssuer != "" || c.entitlementAudience != "") && len(c.entitlementKeys) == 0 {
 		return c, errors.New("--entitlement-issuer and --entitlement-audience need at least one --entitlement-key or --entitlement-keys-file")
@@ -479,6 +484,13 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 		}
 	}
 	rs.RequireEntitlement = c.requireEntitlement
+	if rs.Entitlements != nil && c.trafficLog != nil {
+		mode := "observe (--allow-anonymous-uplink)"
+		if c.requireEntitlement {
+			mode = "enforce (--require-entitlement)"
+		}
+		fmt.Fprintf(c.trafficLog, "goat2-pen relay: entitlement mode %s\n", mode)
+	}
 	rs.Hooks = hooks
 	getenv := c.getenv
 	if getenv == nil {

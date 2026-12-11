@@ -1,5 +1,5 @@
 //! Host tests for the Slack runtime: the capability switch, the settings command over a fake
-//! helper, inbound Slack messages into conversation bot threads (commit before ACK, one thread per
+//! transport, inbound Slack messages into conversation bot threads (commit before ACK, one thread per
 //! conversation, redelivery deduped) and bot notifications back out (ambiguous never resent).
 
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::super::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use super::super::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use super::{
     DEFAULT_CONNECTION_ID, TransportFactory, flush_once, handle_command, install, runtime,
     scan_thread,
@@ -30,7 +30,7 @@ const BOT_TOKEN: &str = concat!("xox", "b-1234567890-1234567890123-SecretBotToke
 
 type Answer = Box<dyn Fn(&str, &Value) -> Result<Value, SlackTransportError> + Send + Sync>;
 
-/// Stands in for the engine-helper: records every request, answers from [Answer].
+/// Stands in for the Slack transport: records every request, answers from [Answer].
 struct FakeHelper {
     calls: Mutex<Vec<(String, Value)>>,
     answer: Mutex<Answer>,
@@ -213,7 +213,7 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> impl std::future::Future
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_an_engine_helper_the_host_does_not_serve_slack_and_says_so() {
+async fn without_a_transport_factory_the_host_does_not_serve_slack_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
     install(&host, None).expect("state opens");
@@ -225,7 +225,7 @@ async fn without_an_engine_helper_the_host_does_not_serve_slack_and_says_so() {
         .await
         .unwrap_err();
     assert_eq!(err.reason, Reason::NotAvailable.as_str());
-    assert!(err.message.contains("engine helper"), "{}", err.message);
+    assert!(err.message.contains("transport"), "{}", err.message);
     host.shutdown().await;
 }
 
@@ -298,7 +298,7 @@ async fn configure_verifies_stores_tokens_write_only_and_starts_the_bridge() {
     assert_eq!(started.len(), 1);
     assert_eq!(
         started[0]["botToken"], BOT_TOKEN,
-        "the helper gets the token on stdin params"
+        "the transport gets the token in request params"
     );
     assert_eq!(started[0]["teamId"], "T0123");
     assert!(started[0]["leaseSeq"].as_u64().unwrap() >= 1);

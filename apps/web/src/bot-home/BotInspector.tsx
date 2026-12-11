@@ -2,7 +2,7 @@
 // ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
 // quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useClient, useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
@@ -33,6 +33,7 @@ import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
+import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
 import "./botHome.css";
@@ -55,6 +56,10 @@ export interface BotInspectorProps {
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly focusWorkNonce?: number | undefined;
+  /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
+   * panel can mount frames after the click (Workspace renders it in a deferred render), so the request waits here. */
+  readonly focusWorkRequest?: number | null | undefined;
+  readonly onFocusWorkHandled?: (() => void) | undefined;
 }
 
 function SettingsGearIcon({ size = 14 }: { readonly size?: number }) {
@@ -127,17 +132,31 @@ export function BotInspector({
   onOpenRoutines,
   onOpenChannels,
   focusWorkNonce = 0,
+  focusWorkRequest = null,
+  onFocusWorkHandled,
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const webT = useWebT();
+  const client = useClient();
   const ids = useId();
   const [tab, setTab] = useState<InspectorTab>("activity");
   const [suggestedOpen, setSuggestedOpen] = useState(false);
+  const [resetSessionBusy, setResetSessionBusy] = useState(false);
+  const [confirmResetMemory, setConfirmResetMemory] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
   const [lastFocusWorkNonce, setLastFocusWorkNonce] = useState(focusWorkNonce);
   if (focusWorkNonce !== lastFocusWorkNonce) {
     setLastFocusWorkNonce(focusWorkNonce);
     if (tab !== "activity") setTab("activity");
   }
+  const tasksRef = useRef<HTMLDivElement | null>(null);
+  if (focusWorkRequest !== null && tab !== "activity") setTab("activity");
+  // oxlint-disable-next-line goat/react-effect-budget -- Scrolls the Tasks section into view once the panel that Open Work asked for has committed (it can mount frames after the click, in a deferred render).
+  useEffect(() => {
+    if (focusWorkRequest === null || tab !== "activity") return;
+    tasksRef.current?.scrollIntoView({ block: "nearest" });
+    onFocusWorkHandled?.();
+  }, [focusWorkRequest, tab, onFocusWorkHandled]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     activity: null,
     library: null,
@@ -273,7 +292,7 @@ export function BotInspector({
               <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
                 <BotActivityBuckets counts={counts} />
               </div>
-              <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
+              <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
                 <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
               </div>
               {activity.channels.length > 0 ? (
@@ -406,7 +425,89 @@ export function BotInspector({
                   </button>
                 </div>
               </section>
+              <section aria-labelledby={ids + "settings-reset"} data-inspector-section="reset" className="bh-inspector-section">
+                <div className="bh-section-header">
+                  <h3 id={ids + "settings-reset"} className="bh-section-label">{webT("settings.bot.reset.sectionTitle")}</h3>
+                </div>
+                <div className="bh-group-card">
+                  <button
+                    type="button"
+                    className="bh-group-row"
+                    data-settings-row="reset-session"
+                    disabled={!bot.threadId || resetSessionBusy}
+                    onClick={() => {
+                      if (!bot.threadId || resetSessionBusy) return;
+                      setResetSessionBusy(true);
+                      setResetFeedback(null);
+                      void client
+                        .command({
+                          type: "clear_session",
+                          threadId: bot.threadId,
+                          reason: "bot_session_reset",
+                          ...(remoteMachine ? { machine: remoteMachine } : {}),
+                        })
+                        .then(
+                          (res) => {
+                            if (res.ok) {
+                              setResetFeedback({ kind: "ok", text: webT("settings.bot.session.resetDone") });
+                            } else {
+                              setResetFeedback({ kind: "error", text: res.error?.message ?? webT("settings.bot.session.resetFailed") });
+                            }
+                            setResetSessionBusy(false);
+                          },
+                          () => {
+                            setResetFeedback({ kind: "error", text: webT("settings.bot.session.resetFailed") });
+                            setResetSessionBusy(false);
+                          },
+                        );
+                    }}
+                  >
+                    <span className="bh-settings-row-label">
+                      {resetSessionBusy ? webT("settings.bot.session.resetting") : webT("settings.bot.session.reset")}
+                    </span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="bh-group-row"
+                    data-divider="true"
+                    data-settings-row="reset-memory"
+                    onClick={() => {
+                      setResetFeedback(null);
+                      setConfirmResetMemory(true);
+                    }}
+                  >
+                    <span className="bh-settings-row-label" style={{ color: "var(--signal-danger-text)" }}>
+                      {webT("settings.bot.memory.reset")}
+                    </span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                </div>
+                {resetFeedback ? (
+                  <div
+                    role={resetFeedback.kind === "error" ? "alert" : "status"}
+                    data-bot-inspector-reset-feedback={resetFeedback.kind}
+                    style={{
+                      color: resetFeedback.kind === "error" ? "var(--signal-danger-text)" : "var(--fg-muted)",
+                      fontSize: 12,
+                      paddingInline: 4,
+                      paddingTop: 6,
+                    }}
+                  >
+                    {resetFeedback.text}
+                  </div>
+                ) : null}
+              </section>
             </BotOverviewBody>
+            {confirmResetMemory ? (
+              <ResetBotMemoryDialog
+                botId={bot.botId}
+                botName={bot.name}
+                machine={remoteMachine ?? null}
+                onClose={() => setConfirmResetMemory(false)}
+                onReset={() => setResetFeedback({ kind: "ok", text: webT("settings.bot.memory.resetDone") })}
+              />
+            ) : null}
           </div>
         )}
       </div>

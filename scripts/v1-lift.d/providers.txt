@@ -126,7 +126,7 @@ pkg:@goat/client-runtime/model-traits
 pkg:@goat/client-runtime/provider-instance-ids
 pkg:@goat/client-runtime/storage-migration
 apps/web/src/state/query.ts
-apps/web/src/components/ui/toast.tsx
+adapted:apps/web/src/components/ui/toast.tsx c91d7743d194bd88c6d5f2491b5b30c567acdce22d0632488096572d431d7c35  # GOAT 2: compositor-only toast motion (transform, opacity, 150-180 ms, no height transition, reduced-motion off)
 apps/web/src/components/ui/toast.logic.ts
 apps/web/src/components/ui/toastHelpers.ts
 apps/web/src/components/chat/composerProviderState.tsx

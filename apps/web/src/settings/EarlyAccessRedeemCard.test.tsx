@@ -49,6 +49,21 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe("EarlyAccessRedeemCard", () => {
+  it("shows an ultra limit when host usage is unknown and the count when known", () => {
+    for (const [hostsUsed, expected] of [[undefined, "Up to 100 hosts"], [2, "Hosts: 2/100"]] as const) {
+      const container = mount(<EarlyAccessRedeemCard earlyAccess={{ status: "active", relayAllowed: true, tier: "ultra", maxHosts: 100, hostsUsed }} />);
+      const slots = container.querySelector("[data-early-access-slots]")?.textContent;
+      expect(slots).toContain(expected);
+      expect(slots).not.toContain("Hosts: 0/100");
+    }
+  });
+
+  it("shows known host usage when phone usage is unknown", () => {
+    const container = mount(<EarlyAccessRedeemCard earlyAccess={{ status: "active", relayAllowed: true, tier: "pro", maxHosts: 15, maxPhones: 5, hostsUsed: 2 }} />);
+    const slots = container.querySelector("[data-early-access-slots]")?.textContent;
+    expect(slots).toContain("Hosts: 2/15");
+    expect(slots).toContain("Up to 5 phones");
+  });
   it("normalizes and validates GOAT-XXXX-XXXX codes", () => {
     expect(normalizeEarlyAccessCode("  goat-ab12-cd34 ")).toBe("GOAT-AB12-CD34");
     expect(isValidEarlyAccessCode("goat-ab12-cd34")).toBe(true);

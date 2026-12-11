@@ -888,7 +888,7 @@ impl TerminalService {
     }
 
     /// Whether a terminal's buffer is suspended now, and the heap bytes it holds (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn history_suspended(&self, address: &str) -> Option<(bool, usize)> {
         let attached = self.registered(address)?;
         let state = attached
@@ -899,7 +899,7 @@ impl TerminalService {
     }
 
     /// When each compression of this service's terminals finished, in order (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn suspensions_finished(&self) -> Vec<std::time::Instant> {
         self.suspend_policy
             .finished
@@ -910,7 +910,7 @@ impl TerminalService {
 
     /// Holds the next compression after its copy was taken: the receiver fires then, and the
     /// compression goes on when the sender fires (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn hold_next_compression(
         &self,
     ) -> (

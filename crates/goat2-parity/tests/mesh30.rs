@@ -172,6 +172,7 @@ fn boot_churn_resume_after_drop_and_overflow_and_reset_only_after_epoch() {
             max_bytes: None,
             accept_batches: None,
             include_inherited: None,
+            fold_settled_turns: None,
         },
     );
     send(

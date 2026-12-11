@@ -22,21 +22,23 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  useWindowDimensions: () => ({ width: 400, fontScale: 1 }),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
   // Mounts the first window the way React Native's VirtualizedList does on its first pass.
-  FlatList: (props: {
+  LegendList: (props: {
     data: ReadonlyArray<{ id: string }>;
     initialNumToRender?: number;
     renderItem: (info: { item: { id: string }; index: number }) => ReactNode;
     keyExtractor: (item: { id: string }) => string;
   }) => (
     <div>
-      {props.data.slice(0, props.initialNumToRender ?? 10).map((item, index) => (
+      {props.data.slice(0, 10).map((item, index) => (
         <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
       ))}
     </div>
   ),
-  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
-  useWindowDimensions: () => ({ width: 400 }),
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }) }));
 vi.mock("expo-paste-input", () => ({
@@ -46,28 +48,41 @@ vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   KeyboardStickyView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
-vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}));
 vi.mock("../../components/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   AppTextInput: () => <input />,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ComposerAttachmentStrip", () => ({ ComposerAttachmentStrip: () => null }));
+vi.mock("../../components/ComposerAttachmentStrip", () => ({
+  ComposerAttachmentStrip: () => null,
+}));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
 vi.mock("../../lib/composerImages", () => ({
   pickComposerImages: vi.fn(),
   convertPastedImagesToAttachments: vi.fn(),
 }));
-vi.mock("../../state/use-composer-drafts", () => ({ releaseUnusedComposerAttachmentFiles: vi.fn() }));
-vi.mock("../../state/use-remote-environment-registry", () => ({ setPendingConnectionError: vi.fn() }));
+vi.mock("../../state/use-composer-drafts", () => ({
+  releaseUnusedComposerAttachmentFiles: vi.fn(),
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  setPendingConnectionError: vi.fn(),
+}));
 vi.mock("../../state/thread-draft-review", () => ({ appendReviewCommentToDraft: vi.fn() }));
 vi.mock("./reviewCommentSelection", () => ({
   clearReviewCommentTarget: vi.fn(),
   formatReviewCommentContext: vi.fn(),
   getReviewUnifiedLineNumber: () => null,
   getSelectedReviewCommentLines: () => rows,
-  useReviewCommentTarget: () => ({ filePath: "file.ts", lines: rows, startIndex: 0, endIndex: rows.length - 1 }),
+  useReviewCommentTarget: () => ({
+    filePath: "file.ts",
+    lines: rows,
+    startIndex: 0,
+    endIndex: rows.length - 1,
+  }),
 }));
 vi.mock("../settings/appearance/useAppearanceCodeSurface", () => ({
   useAppearanceCodeSurface: () => ({ codeSurface: { rowHeight: 20, fontSize: 12 } }),
@@ -77,7 +92,8 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("./reviewDiffRendering", () => ({
   changeTone: vi.fn(),
-  DiffTokenText: (props: { fallback: string }) => createElement("code", { "data-row": "" }, props.fallback),
+  DiffTokenText: (props: { fallback: string }) =>
+    createElement("code", { "data-row": "" }, props.fallback),
   ReviewChangeBar: () => null,
 }));
 vi.mock("./highlightReviewSelectedLines", () => ({ highlightReviewSelectedLines: () => ({}) }));
@@ -95,7 +111,9 @@ it("mounts a bounded window of a multi-thousand-line selection", async () => {
     await act(async () =>
       root.render(
         <ReviewCommentComposerSheet
-          route={{ params: { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") } }}
+          route={{
+            params: { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") },
+          }}
         />,
       ),
     );

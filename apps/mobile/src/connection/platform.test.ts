@@ -16,6 +16,8 @@ const native = vi.hoisted(() => ({
   forgetRelayWinners: vi.fn(async () => {}),
   lanCandidateListeners: new Set<(event: { nodeId: string }) => void>(),
   addLanCandidateListener: vi.fn(),
+  backgroundQuiesceListeners: new Set<() => void>(),
+  addBackgroundQuiesceListener: vi.fn(),
 }));
 
 const platformHooks = vi.hoisted(() => ({
@@ -114,6 +116,7 @@ import {
   penDirectCandidates,
   penSocketOpenOptions,
   resolvePenSocketGovernor,
+  subscribePenBackgroundQuiesce,
 } from "./platform";
 
 async function waitForOpen(socket: {
@@ -661,5 +664,38 @@ describe("mobile connection platform wakeups and network transitions", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("subscribePenBackgroundQuiesce", () => {
+  beforeEach(() => {
+    native.backgroundQuiesceListeners.clear();
+    native.addBackgroundQuiesceListener.mockImplementation((listener: () => void) => {
+      native.backgroundQuiesceListeners.add(listener);
+      return { remove: () => native.backgroundQuiesceListeners.delete(listener) };
+    });
+  });
+
+  it("forwards native background marks until removed", async () => {
+    const seen = vi.fn();
+    const remove = subscribePenBackgroundQuiesce(seen);
+    await vi.waitFor(() => expect(native.backgroundQuiesceListeners.size).toBe(1));
+    for (const listener of native.backgroundQuiesceListeners) listener();
+    expect(seen).toHaveBeenCalledTimes(1);
+    remove();
+    expect(native.backgroundQuiesceListeners.size).toBe(0);
+  });
+
+  it("never subscribes when removed before the native module loads", async () => {
+    const removed = vi.fn();
+    subscribePenBackgroundQuiesce(removed)();
+    // A second, kept subscription proves the module load (and the first one's callback) has run.
+    const kept = vi.fn();
+    const remove = subscribePenBackgroundQuiesce(kept);
+    await vi.waitFor(() => expect(native.backgroundQuiesceListeners.size).toBe(1));
+    for (const listener of native.backgroundQuiesceListeners) listener();
+    expect(kept).toHaveBeenCalledTimes(1);
+    expect(removed).not.toHaveBeenCalled();
+    remove();
   });
 });

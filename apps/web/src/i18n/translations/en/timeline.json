@@ -1,5 +1,7 @@
 {
+  "timeline.botSessionReset": "Bot session reset",
   "timeline.compactingFor": "Compacting for {duration}",
+  "timeline.contextCleared": "Context cleared",
   "timeline.copyToComposer": "Copy to composer",
   "timeline.fork.here": "Fork from here",
   "timeline.fork.menuAria": "Fork from this response",

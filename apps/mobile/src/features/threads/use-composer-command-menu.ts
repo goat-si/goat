@@ -141,6 +141,7 @@ export function buildComposerSlashCommandItems(input: {
   readonly offersFork?: boolean;
   /** Send runs /fork as GOAT's command here, so a provider's /fork would never reach it. */
   readonly reservesFork?: boolean;
+  readonly offersClear?: boolean;
   readonly allowInteractionMode: boolean;
   readonly selectedProviderStatus: Pick<
     ServerProvider,
@@ -239,9 +240,23 @@ export function buildComposerSlashCommandItems(input: {
         },
       });
     }
+    if (input.offersClear) {
+      builtInCandidates.push({
+        name: "clear",
+        description: "Clear context and start a fresh session",
+        item: {
+          id: "cmd:clear",
+          type: "slash-command",
+          command: "clear",
+          label: "/clear",
+          description: "Clear context and start a fresh session",
+        },
+      });
+    }
     for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
       if (command.name === "compact" && !input.hasCompactableConversation) continue;
       if (command.name === "fork" && input.reservesFork) continue;
+      if (command.name === "clear" && input.offersClear) continue;
       if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
         continue;
       }
@@ -291,6 +306,8 @@ export function resolveComposerCommandSelection(input: {
   readonly interactionMode: ProviderInteractionMode | null;
   /** The composer should start a fork; the token is already gone. */
   readonly fork?: true;
+  /** The composer should clear the session context; the token is already gone. */
+  readonly clear?: true;
 } {
   const { draftMessage, trigger, item } = input;
   if (item.type === "category") {
@@ -300,6 +317,16 @@ export function resolveComposerCommandSelection(input: {
         swallowTrailingSpace: false,
       }),
       interactionMode: null,
+    };
+  }
+  if (item.type === "slash-command" && item.command === "clear") {
+    return {
+      ...replaceTriggerRangeCleanly(draftMessage, trigger.rangeStart, trigger.rangeEnd, "", {
+        appendSpace: false,
+        swallowTrailingSpace: true,
+      }),
+      interactionMode: null,
+      clear: true,
     };
   }
   if (item.type === "slash-command" && item.command === "fork") {
@@ -369,6 +396,7 @@ export function useComposerCommandMenu({
   offersSideChat = false,
   offersFork = false,
   reservesFork = false,
+  offersClear = false,
   enabled = true,
   onChangeDraftMessage,
   onUpdateInteractionMode,
@@ -378,6 +406,7 @@ export function useComposerCommandMenu({
   modelOptions = [],
   modelProviders = [],
   onFork,
+  onClear,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -413,6 +442,7 @@ export function useComposerCommandMenu({
   /** The thread can be forked; the caller decides availability. */
   readonly offersFork?: boolean;
   readonly reservesFork?: boolean;
+  readonly offersClear?: boolean;
   readonly enabled?: boolean;
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onUpdateInteractionMode?: (mode: ProviderInteractionMode) => void;
@@ -422,6 +452,7 @@ export function useComposerCommandMenu({
   readonly modelOptions?: ReadonlyArray<ModelOption>;
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   readonly onFork?: () => void;
+  readonly onClear?: () => void;
 }) {
   const navigation = useNavigation();
   // Subscribe to persistent mention/skill usage picks so ranking updates immediately after selection.
@@ -623,6 +654,7 @@ export function useComposerCommandMenu({
         offersUsageLimits,
         offersFork: offersFork && hasThread && onFork !== undefined,
         reservesFork: reservesFork && hasThread,
+        offersClear: offersClear && hasThread && onClear !== undefined,
         allowInteractionMode: onUpdateInteractionMode !== undefined,
         selectedProviderStatus: selectedProviderStatus
           ? {
@@ -1087,6 +1119,7 @@ export function useComposerCommandMenu({
       onUpdateInteractionMode?.(result.interactionMode);
     }
     if (result.fork) onFork?.();
+    if (result.clear) onClear?.();
   };
 
   const fileSearchError = shouldSearchFiles ? pathSearch.error : null;

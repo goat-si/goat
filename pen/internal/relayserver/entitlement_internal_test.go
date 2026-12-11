@@ -556,7 +556,6 @@ func TestAnonymousReconnectRebindsRoomAwayFromPreviousEntitlementAccount(t *test
 	pub, priv := genEd25519(t)
 	lv, clk := meterLive(t, 100000)
 	lv.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}}
-	lv.s.AllowAnonymousUplink = true
 
 	id := newID(t)
 	tok, err := SignEntitlement(priv, "k1", Entitlement{

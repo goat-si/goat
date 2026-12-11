@@ -138,7 +138,7 @@ mod tests {
     use goat2_contracts::{ModelSelection, ProviderInstanceId};
     use goat2_engine_api::{EngineFactory, LaunchSpec};
 
-    use crate::{HelperFactory, HelperLaunch, PiFactory};
+    use crate::{MuseFactory, PiFactory};
 
     use super::*;
 
@@ -183,10 +183,6 @@ mod tests {
 
     fn strings(args: &[OsString]) -> Vec<&str> {
         args.iter().map(|a| a.to_str().unwrap()).collect()
-    }
-
-    fn helper(driver: EngineDriver) -> HelperFactory {
-        HelperFactory::new(driver, HelperLaunch::new("node", "/opt/helper/main.js")).unwrap()
     }
 
     const PI_SESSION: &str = "/home/u/.pi/agent/sessions/--work--/2026-11-30_s.jsonl";
@@ -294,7 +290,7 @@ mod tests {
 
     #[test]
     fn muse_resumes_with_the_serve_launch_and_the_thread_profile() {
-        let factory = helper(EngineDriver::Muse);
+        let factory = MuseFactory::new();
         let id = "0b0e8a9e-1111-4222-8333-444455556666";
         let env = [
             ("META_API_KEY", "secret"),
@@ -353,28 +349,5 @@ mod tests {
                 id
             ]
         );
-    }
-
-    #[test]
-    fn helper_engines_without_a_checked_resume_refuse() {
-        for driver in [EngineDriver::Cursor, EngineDriver::Opencode] {
-            let factory = helper(driver.clone());
-            assert!(matches!(
-                factory.terminal_resume(
-                    &target("/opt/x", &[], &[]),
-                    &reference(driver, "id"),
-                    &engine(RuntimeMode::Auto)
-                ),
-                Err(EngineError::Unsupported(_))
-            ));
-        }
-        assert!(matches!(
-            helper(EngineDriver::Muse).terminal_resume(
-                &target("/opt/muse", &[], &[]),
-                &reference(EngineDriver::Cursor, "id"),
-                &engine(RuntimeMode::Auto)
-            ),
-            Err(EngineError::Unsupported(_))
-        ));
     }
 }

@@ -55,7 +55,6 @@ RUST_DEPS_CHANGED_RE = re.compile(
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
-    ("apps/engine-helper/", ("goat2-engine-sdk",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/", ("goat2-host-mesh", "goat2-host", "goat2-mesh")),
     ("scripts/fetch-cua-driver.sh", ("goat2-host-cua",)),

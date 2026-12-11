@@ -354,7 +354,7 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid relay entitlement", http.StatusUnauthorized)
 		return
 	}
-	if !ent.CanRelay() {
+	if ent.Onboarding() || !ent.CanRelay() {
 		http.Error(w, "relay disabled for entitlement", http.StatusForbidden)
 		return
 	}

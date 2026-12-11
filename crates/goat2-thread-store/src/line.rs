@@ -78,6 +78,12 @@ pub fn decode(bytes: &[u8]) -> Result<Parsed, String> {
             goat2_contracts::limits::PROVIDER_SWITCHED_LINE_VERSION
         ));
     }
+    if kind == "session.cleared" {
+        return Err(format!(
+            "session.cleared line {seq} has v {v}; it is only written at v {}",
+            goat2_contracts::limits::SESSION_CLEARED_LINE_VERSION
+        ));
+    }
     if !LogEvent::TYPE_TAGS.contains(&kind.as_str()) {
         return Ok(Parsed::Skip { seq });
     }

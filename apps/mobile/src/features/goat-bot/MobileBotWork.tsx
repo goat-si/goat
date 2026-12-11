@@ -18,14 +18,13 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "rea
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
-  FlatList,
   Modal,
   Platform,
   Pressable,
-  StyleSheet,
   Text,
   View,
 } from "react-native";
+import type { LegendListRef } from "@legendapp/list/react-native";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -69,12 +68,11 @@ import { MobileBotRoutines } from "./MobileBotRoutines";
 import { MobileBotActionChip } from "./MobileBotSvgChips";
 import type { MobileBotHomeFocus } from "./useGoatBotEventTargets";
 import { NO_TASK_CHIPS, type MobileTaskChips } from "./mobileBotTaskStatus";
+import { MobileBotHomeList } from "./MobileBotHomeList";
+import { createMobileBotHomeScroll, type MobileBotHomeScrollTarget } from "./mobileBotHomeScroll";
 
 const STICKY_TABS_CLEARANCE = 56;
-/** How many times a scroll to an unmeasured entry is tried again as the list lays out more. */
-const SCROLL_RETRIES = 3;
 const NO_WORDINGS: MobileNoteWordings = new Map();
-type HomeScroll = Readonly<{ key: string; viewPosition: number; viewOffset: number }>;
 import {
   MOBILE_CHECK_IN_DRAFT,
   type MobileCheckInDraft,
@@ -292,33 +290,13 @@ export function MobileBotWork(props: {
   const leftFor = useRef(0);
   // The focus whose routine row has reported its place and refined the scroll.
   const routineLanded = useRef(0);
-  const listRef = useRef<FlatList<MobileBotHomeItem>>(null);
-  // A scroll to an entry the list has not measured lands near it and tries the entry again once
-  // the list has laid out more, a few times at most.
-  const lastScroll = useRef<HomeScroll | null>(null);
-  const scrollRetry = useRef<HomeScroll | null>(null);
-  const scrollAttempts = useRef(0);
+  const listRef = useRef<LegendListRef>(null);
+  // A scroll to an entry the list has not measured lands near it and is aimed again as it measures.
+  const [homeScroll] = useState(createMobileBotHomeScroll);
   const [returnKey, setReturnKey] = useState<string | null>(null);
   if (!open && returnKey !== null) setReturnKey(null);
-  const attemptScroll = (scroll: HomeScroll) => {
-    const index = homeItems.findIndex((item) => item.key === scroll.key);
-    if (index < 0) {
-      lastScroll.current = null;
-      scrollRetry.current = null;
-      return;
-    }
-    listRef.current?.scrollToIndex({
-      index,
-      viewPosition: scroll.viewPosition,
-      viewOffset: scroll.viewOffset,
-    });
-  };
-  const scrollHome = (scroll: HomeScroll) => {
-    lastScroll.current = scroll;
-    scrollRetry.current = null;
-    scrollAttempts.current = 0;
-    attemptScroll(scroll);
-  };
+  const scrollHome = (scroll: MobileBotHomeScrollTarget) =>
+    homeScroll.scrollTo(() => listRef.current, scroll);
   if (open && props.focus && props.focus.seq !== focusSeq) {
     setFocusSeq(props.focus.seq);
     setTab("Home");
@@ -811,12 +789,11 @@ export function MobileBotWork(props: {
     );
   }
   const routinesIndex = homeItems.findIndex((item) => item.key === "routines");
-  // oxlint-disable-next-line goat/react-effect-budget -- Discard retries when a parent closes the sheet.
+  // oxlint-disable-next-line goat/react-effect-budget -- Discard a scroll in flight when a parent closes the sheet or it unmounts.
   useEffect(() => {
-    if (open) return;
-    lastScroll.current = null;
-    scrollRetry.current = null;
-  }, [open, lastScroll, scrollRetry]);
+    if (!open) return;
+    return homeScroll.cancel;
+  }, [open, homeScroll]);
   // oxlint-disable-next-line goat/react-effect-budget -- Return to a newly revealed task after the list has mounted it.
   useEffect(() => {
     if (returnKey === null || !open) return;
@@ -831,15 +808,7 @@ export function MobileBotWork(props: {
     if (routineLanded.current === routineFocus.seq) return;
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The focus and target index drive the landing, not list rebuilds.
     scrollHome({ key: "routines", viewPosition: 0, viewOffset: STICKY_TABS_CLEARANCE });
-  }, [
-    routineFocus,
-    routinesIndex,
-    listRef,
-    routineLanded,
-    lastScroll,
-    scrollRetry,
-    scrollAttempts,
-  ]);
+  }, [routineFocus, routinesIndex, listRef, routineLanded, homeScroll]);
   return (
     <>
       {props.taskId ? (
@@ -933,59 +902,13 @@ export function MobileBotWork(props: {
           </View>
           {/* The status card scrolls away and the tab row sticks, so large text still leaves
               room for the list. */}
-          {/* The keyboard insets the list, so a note's wording field and its buttons can scroll
-              above it, and a tap on a button lands while the keyboard is up. */}
-          {/* A peek covers Home without unmounting it, so Back returns to the same place. */}
-          <FlatList
+          <MobileBotHomeList
             ref={listRef}
-            testID="goat-bot-home-scroll"
-            data={homeItems}
-            keyExtractor={(item) => item.key}
-            renderItem={({ item }) =>
-              item.card ? (
-                <View
-                  className={`min-h-[44px] justify-center border-border bg-grouped-card px-3 ${item.card === "first" || item.card === "only" ? "rounded-t-2xl" : ""} ${item.card === "last" || item.card === "only" ? "rounded-b-2xl" : ""}`}
-                  style={{
-                    borderLeftWidth: StyleSheet.hairlineWidth,
-                    borderRightWidth: StyleSheet.hairlineWidth,
-                    borderTopWidth: StyleSheet.hairlineWidth,
-                    borderBottomWidth:
-                      item.card === "last" || item.card === "only" ? StyleSheet.hairlineWidth : 0,
-                  }}
-                >
-                  {item.render()}
-                </View>
-              ) : (
-                <>{item.render()}</>
-              )
-            }
-            // A routine row far down Home may not be measured yet: land near it, then try again.
-            onScrollToIndexFailed={(info) => {
-              const scroll = lastScroll.current;
-              const current =
-                scroll !== null &&
-                homeItems.findIndex((item) => item.key === scroll.key) === info.index;
-              const retry = current && scrollAttempts.current < SCROLL_RETRIES;
-              if (retry) scrollAttempts.current += 1;
-              scrollRetry.current = retry ? scroll : null;
-              if (current)
-                listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index });
-            }}
-            onContentSizeChange={() => {
-              const retry = scrollRetry.current;
-              if (retry === null) return;
-              scrollRetry.current = null;
-              attemptScroll(retry);
-            }}
-            stickyHeaderIndices={[1]}
-            contentContainerStyle={{ paddingBottom: bottomInset }}
-            initialNumToRender={12}
-            windowSize={7}
-            automaticallyAdjustKeyboardInsets
-            keyboardShouldPersistTaps="handled"
-            pointerEvents={peekEntry ? "none" : "auto"}
-            accessibilityElementsHidden={peekEntry !== null}
-            importantForAccessibility={peekEntry ? "no-hide-descendants" : "auto"}
+            items={homeItems}
+            bottomInset={bottomInset}
+            covered={peekEntry !== null}
+            // A drag takes over from a scroll still being aimed.
+            onScrollBeginDrag={homeScroll.cancel}
           />
           {peekEntry ? (
             <View

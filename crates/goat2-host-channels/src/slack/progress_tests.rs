@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use super::progress::{PROGRESS_AFTER, ProgressPhase, follow_run, set_phase};
 use super::tools::SlackToolIo;
 use crate::slack_agent::{AgentState, Target};
-use crate::slack_helper::SlackTransportError;
+use crate::slack_transport::SlackTransportError;
 
 #[derive(Default)]
 struct FakeIo {

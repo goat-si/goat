@@ -145,6 +145,60 @@ describe("MobileSocketGovernor", () => {
     gov.dispose();
   });
 
+  it("runs an overdue background close on a native background mark while JS timers are frozen", () => {
+    let nowMs = 1_000_000;
+    const closed: Array<string> = [];
+    const evicted: Array<string> = [];
+    const gov = createMobileSocketGovernor({
+      now: () => nowMs,
+      onSocketEvicted: (info) => evicted.push(info.reason),
+    });
+    gov.focusMachine({ nodeId: "m-1", name: "M1" });
+    gov.acquireSocket({
+      socketId: "direct-m1",
+      nodeId: "m-1",
+      role: "direct",
+      routeKind: "lan",
+      close: () => closed.push("direct-m1"),
+    });
+    gov.onAppStateChange("background");
+
+    // Android pauses JS timers with the host: only the wall clock moves, and the native mark arrives.
+    nowMs += 10_000;
+    gov.onBackgroundQuiesce();
+    expect(closed).toEqual([]);
+    // The native mark and the JS arm come from the same pause a few milliseconds apart.
+    nowMs += DIRECT_SOCKET_BACKGROUND_CLOSE_MS - 10_000 - 5;
+    gov.onBackgroundQuiesce();
+    expect(closed).toEqual(["direct-m1"]);
+    expect(evicted).toEqual(["background"]);
+    // The frozen JS timer firing later finds nothing left to close.
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toEqual(["direct-m1"]);
+    gov.dispose();
+  });
+
+  it("ignores a native background mark after the app returned to the foreground", () => {
+    let nowMs = 1_000_000;
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor({ now: () => nowMs });
+    gov.focusMachine({ nodeId: "m-1", name: "M1" });
+    gov.acquireSocket({
+      socketId: "direct-m1",
+      nodeId: "m-1",
+      role: "direct",
+      routeKind: "lan",
+      close: () => closed.push("direct-m1"),
+    });
+    gov.onAppStateChange("background");
+    nowMs += 5_000;
+    gov.onAppStateChange("active");
+    nowMs += DIRECT_SOCKET_BACKGROUND_CLOSE_MS;
+    gov.onBackgroundQuiesce();
+    expect(closed).toEqual([]);
+    gov.dispose();
+  });
+
   it("clears matching focusedMachine on idle and background eviction so a later direct probe is not killed by switch-grace", () => {
     const closed: Array<string> = [];
     const evicted: Array<{ socketId: string; nodeId: string; reason: string }> = [];

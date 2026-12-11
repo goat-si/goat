@@ -24,6 +24,7 @@ import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
+import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
@@ -69,6 +70,7 @@ import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
 import type { ScreenTabRequest } from "./ScreenTabRequest.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
+import type { SignInChangeKind } from "./SignInChangeKind.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { StorageCleanupRun } from "./StorageCleanupRun.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
@@ -643,7 +645,12 @@ card?: ThreadCard,
  * before a checkpoint or `thread.created`, carrying active run state and open requests
  * opened before the compact tail window. Absent-only.
  */
-fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+fold?: Fold,
+/**
+ * Settled turns this replay folded, oldest first: only on a fresh or reset replay of a
+ * subscription with `foldSettledTurns: true`, and absent when nothing was folded.
+ */
+foldedTurns?: Array<FoldedTurnDigest>, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
 /**
  * Redacted navigation metadata, present only for an agent-owned tab.
  */
@@ -718,4 +725,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "sign_in_changed", kind: SignInChangeKind, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, };

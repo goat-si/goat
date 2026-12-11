@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -148,6 +149,23 @@ func (e *Entitlement) CanRelay() bool {
 		return false
 	}
 	return !strings.EqualFold(e.Tier, "anonymous")
+}
+
+// maxOnboardingLifetime bounds an onboarding token's iat..exp (goat-cloud mints 10 minutes).
+const maxOnboardingLifetime = 15 * time.Minute
+
+// Onboarding reports the sign-in's onboarding capability: goat-cloud grants the literal "onboarding" scope (never a
+// wildcard) only to a node not registered yet, of an account that may use the relay and has a free slot, for at most
+// 10 minutes. It lets that node open client and tunnel sockets to its own account's hosts to join their mesh; a
+// waitlist, relay-disabled or over-quota token ("account" alone) carries no such capability.
+func (e *Entitlement) Onboarding() bool {
+	if e == nil || e.RelayAllowed || e.AccountID == "" || e.NodeID == "" || strings.EqualFold(e.Tier, "anonymous") {
+		return false
+	}
+	if e.IssuedAt <= 0 || e.ExpiresAt <= e.IssuedAt || time.Duration(e.ExpiresAt-e.IssuedAt)*time.Second > maxOnboardingLifetime {
+		return false
+	}
+	return slices.Contains(e.Scopes, "onboarding")
 }
 
 // HasScope reports whether e explicitly grants scope (or wildcard "*").

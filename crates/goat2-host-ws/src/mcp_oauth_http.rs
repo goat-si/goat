@@ -198,17 +198,166 @@ fn escape_html(s: &str) -> String {
         .collect()
 }
 
-fn callback_page(ok: bool, server: Option<&str>, message: &str) -> Response {
-    let title = if ok { "Signed in" } else { "Sign-in failed" };
+/// The callback page's only style. The page runs no script; this block is allowed by its hash.
+const CALLBACK_STYLE: &str = ":root{color-scheme:light dark;--bg:#F5F5F5;--card:#FFFFFF;--fg:#0B0B0C;--muted:#5F5F66;--line:#E4E4E7}@media (prefers-color-scheme:dark){:root{--bg:#070708;--card:#0B0B0C;--fg:#F4F4F5;--muted:#A1A1AA;--line:#27272A}}*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,\"Apple SD Gothic Neo\",\"Noto Sans KR\",\"Hiragino Sans\",\"Noto Sans SC\",sans-serif;word-break:keep-all;overflow-wrap:anywhere}main{width:100%;max-width:400px;padding:32px 28px;border:1px solid var(--line);border-radius:16px;background:var(--card);text-align:center}.brand{margin:0 0 20px;color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}svg{display:block;margin:0 auto 16px;width:40px;height:40px;color:var(--fg)}h1{margin:0 0 8px;font-size:20px;font-weight:600;letter-spacing:-.01em}p{margin:0}.detail{color:var(--fg)}.next{margin-top:16px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}";
+
+/// `'sha256-<base64>'` of [CALLBACK_STYLE] for the page's Content-Security-Policy.
+fn callback_style_hash() -> &'static str {
+    static HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(CALLBACK_STYLE.as_bytes());
+        format!(
+            "'sha256-{}'",
+            base64::engine::general_purpose::STANDARD.encode(digest)
+        )
+    });
+    &HASH
+}
+
+/// The page's words in one language: title and next step for success and failure, and the
+/// "connected to" line (`{server}` is replaced by the escaped server name).
+struct CallbackCopy {
+    lang: &'static str,
+    ok_title: &'static str,
+    ok_detail: &'static str,
+    ok_next: &'static str,
+    fail_title: &'static str,
+    fail_next: &'static str,
+}
+
+const CALLBACK_COPY: [CallbackCopy; 9] = [
+    CallbackCopy {
+        lang: "en",
+        ok_title: "Signed in",
+        ok_detail: "GOAT is connected to {server}.",
+        ok_next: "You can close this tab and return to GOAT.",
+        fail_title: "Sign-in didn\u{2019}t finish",
+        fail_next: "Return to GOAT and choose Sign in to try again.",
+    },
+    CallbackCopy {
+        lang: "ko",
+        ok_title: "로그인했습니다",
+        ok_detail: "GOAT가 {server}에 연결됐어요.",
+        ok_next: "이 탭을 닫고 GOAT로 돌아가세요.",
+        fail_title: "로그인을 완료하지 못했어요",
+        fail_next: "GOAT로 돌아가 로그인을 다시 시도하세요.",
+    },
+    CallbackCopy {
+        lang: "ja",
+        ok_title: "サインインしました",
+        ok_detail: "GOAT は {server} に接続されました。",
+        ok_next: "このタブを閉じて GOAT に戻ってください。",
+        fail_title: "サインインが完了しませんでした",
+        fail_next: "GOAT に戻って、もう一度サインインしてください。",
+    },
+    CallbackCopy {
+        lang: "zh",
+        ok_title: "已登录",
+        ok_detail: "GOAT 已连接到 {server}。",
+        ok_next: "你可以关闭此标签页并返回 GOAT。",
+        fail_title: "登录未完成",
+        fail_next: "请返回 GOAT 并重新登录。",
+    },
+    CallbackCopy {
+        lang: "de",
+        ok_title: "Angemeldet",
+        ok_detail: "GOAT ist mit {server} verbunden.",
+        ok_next: "Du kannst diesen Tab schließen und zu GOAT zurückkehren.",
+        fail_title: "Anmeldung nicht abgeschlossen",
+        fail_next: "Kehre zu GOAT zurück und melde dich erneut an.",
+    },
+    CallbackCopy {
+        lang: "es",
+        ok_title: "Sesión iniciada",
+        ok_detail: "GOAT está conectado a {server}.",
+        ok_next: "Puedes cerrar esta pestaña y volver a GOAT.",
+        fail_title: "No se completó el inicio de sesión",
+        fail_next: "Vuelve a GOAT e inicia sesión de nuevo.",
+    },
+    CallbackCopy {
+        lang: "fr",
+        ok_title: "Connecté",
+        ok_detail: "GOAT est connecté à {server}.",
+        ok_next: "Vous pouvez fermer cet onglet et revenir à GOAT.",
+        fail_title: "La connexion n\u{2019}a pas abouti",
+        fail_next: "Revenez dans GOAT et reconnectez-vous.",
+    },
+    CallbackCopy {
+        lang: "pt-BR",
+        ok_title: "Conectado",
+        ok_detail: "O GOAT está conectado a {server}.",
+        ok_next: "Você pode fechar esta aba e voltar ao GOAT.",
+        fail_title: "O login não foi concluído",
+        fail_next: "Volte ao GOAT e faça login novamente.",
+    },
+    CallbackCopy {
+        lang: "ru",
+        ok_title: "Вход выполнен",
+        ok_detail: "GOAT подключён к {server}.",
+        ok_next: "Можно закрыть эту вкладку и вернуться в GOAT.",
+        fail_title: "Вход не завершён",
+        fail_next: "Вернитесь в GOAT и войдите снова.",
+    },
+];
+
+/// The highest-weighted `Accept-Language` entry GOAT has words for (by its primary subtag, ties in
+/// header order, `q=0` never), else English.
+fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
+    let accept = headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut best: Option<(f32, &'static CallbackCopy)> = None;
+    for entry in accept.split(',') {
+        let mut parts = entry.split(';');
+        let primary = parts
+            .next()
+            .unwrap_or("")
+            .trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let weight = parts
+            .find_map(|p| p.trim().strip_prefix("q="))
+            .map_or(Some(1.0), |q| q.trim().parse::<f32>().ok())
+            .filter(|q| q.is_finite() && *q > 0.0);
+        let (Some(weight), Some(copy)) = (
+            weight,
+            CALLBACK_COPY
+                .iter()
+                .find(|c| c.lang.split('-').next() == Some(primary.as_str())),
+        ) else {
+            continue;
+        };
+        if best.is_none_or(|(w, _)| weight > w) {
+            best = Some((weight, copy));
+        }
+    }
+    best.map_or(&CALLBACK_COPY[0], |(_, copy)| copy)
+}
+
+/// A check in a circle (signed in) or a bar in a circle (did not finish); ink only, no color.
+const MARK_OK: &str = "<svg viewBox=\"0 0 40 40\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"18\"/><path d=\"M13 20.5l4.5 4.5L27 15.5\"/></svg>";
+const MARK_FAILED: &str = "<svg viewBox=\"0 0 40 40\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"18\"/><path d=\"M14 20h12\"/></svg>";
+
+fn callback_page(copy: &CallbackCopy, ok: bool, server: Option<&str>, message: &str) -> Response {
+    let (title, mark, next) = if ok {
+        (copy.ok_title, MARK_OK, copy.ok_next)
+    } else {
+        (copy.fail_title, MARK_FAILED, copy.fail_next)
+    };
     let detail = match (ok, server) {
-        (true, Some(server)) => format!(
-            "GOAT is connected to {}. You can close this tab and return to GOAT.",
-            escape_html(server)
+        (true, Some(server)) => copy.ok_detail.replace(
+            "{server}",
+            &format!("<strong>{}</strong>", escape_html(server)),
         ),
         _ => escape_html(message),
     };
+    let lang = copy.lang;
     let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>GOAT · {title}</title></head><body><main><p><strong>GOAT 2</strong></p><h1>{title}</h1><p>{detail}</p></main></body></html>"
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\"><title>GOAT \u{b7} {title}</title><style>{CALLBACK_STYLE}</style></head><body><main><p class=\"brand\">GOAT 2</p>{mark}<h1>{title}</h1><p class=\"detail\">{detail}</p><p class=\"next\">{next}</p></main></body></html>"
     );
     let status = if ok {
         StatusCode::OK
@@ -227,22 +376,30 @@ fn callback_page(ok: bool, server: Option<&str>, message: &str) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
+    let csp = format!(
+        "default-src 'none'; style-src {}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        callback_style_hash()
+    );
+    // The hash is base64 (ASCII), so this never fails; if it ever did, the page stays unstyled
+    // under the strictest policy rather than going out without one.
+    let csp = HeaderValue::from_str(&csp).unwrap_or_else(|_| {
         HeaderValue::from_static(
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        ),
-    );
+        )
+    });
+    h.insert(header::CONTENT_SECURITY_POLICY, csp);
     resp
 }
 
 async fn get_callback(
     State(s): State<McpOAuthHttpState>,
+    headers: HeaderMap,
     Query(cb): Query<McpOAuthCallback>,
 ) -> Response {
+    let copy = callback_copy(&headers);
     match s.api.complete_login(cb).await {
-        Ok(server) => callback_page(true, Some(&server), ""),
-        Err(code) => callback_page(false, None, code.message()),
+        Ok(server) => callback_page(copy, true, Some(&server), ""),
+        Err(code) => callback_page(copy, false, None, code.message()),
     }
 }
 
@@ -411,6 +568,15 @@ mod tests {
         let html = resp.text().await.unwrap();
         assert!(html.contains("linear&lt;b&gt;"));
         assert!(!html.contains("c0de-canary") && !html.contains("<script"));
+        // The one inline style is the one the policy allows by hash; the page themes for dark too.
+        let style = html
+            .split("<style>")
+            .nth(1)
+            .and_then(|rest| rest.split("</style>").next())
+            .unwrap();
+        assert_eq!(style, CALLBACK_STYLE);
+        assert!(style.contains("prefers-color-scheme:dark"));
+        assert!(html.contains("<h1>Signed in</h1>") && html.contains("lang=\"en\""));
         assert_eq!(
             api.callbacks.lock().unwrap()[0].code.as_deref(),
             Some("c0de-canary")
@@ -427,5 +593,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 400);
+        let html = resp.text().await.unwrap();
+        assert!(html.contains("Sign-in didn\u{2019}t finish") && !html.contains("<script"));
+    }
+
+    #[tokio::test]
+    async fn callback_page_allows_only_its_own_style_by_hash_and_speaks_the_browser_language() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let api = Arc::new(FakeApi::default());
+        let app = app(api).await;
+        let resp = reqwest::Client::new()
+            .get(format!(
+                "{}/api/mcp/oauth/callback?state=good&code=c",
+                app.0
+            ))
+            .header("accept-language", "ko-KR,ko;q=0.9,en;q=0.8")
+            .send()
+            .await
+            .unwrap();
+        let csp = resp.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let hash = base64::engine::general_purpose::STANDARD
+            .encode(sha2::Sha256::digest(CALLBACK_STYLE.as_bytes()));
+        assert!(csp.starts_with("default-src 'none'"), "{csp}");
+        assert!(csp.contains(&format!("style-src 'sha256-{hash}'")), "{csp}");
+        assert!(
+            !csp.contains("unsafe-inline") && !csp.contains("script-src"),
+            "{csp}"
+        );
+        let html = resp.text().await.unwrap();
+        assert!(html.contains("lang=\"ko\"") && html.contains("<h1>로그인했습니다</h1>"));
+        if let Some(dir) = std::env::var_os("CALLBACK_DUMP") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join("callback-ok-ko.html"), &html).unwrap();
+            let en = callback_copy(&HeaderMap::new());
+            for (name, ok, msg) in [
+                ("callback-ok-en.html", true, ""),
+                (
+                    "callback-failed-en.html",
+                    false,
+                    McpOAuthErrorCode::AccessDenied.message(),
+                ),
+            ] {
+                let page = callback_page(en, ok, ok.then_some("linear"), msg);
+                let body = axum::body::to_bytes(page.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                std::fs::write(dir.join(name), body).unwrap();
+            }
+        }
+        // An unknown language falls back to English.
+        assert_eq!(
+            callback_copy(&HeaderMap::from_iter([(
+                header::ACCEPT_LANGUAGE,
+                HeaderValue::from_static("xx-YY"),
+            )]))
+            .lang,
+            "en"
+        );
+        let pt = HeaderMap::from_iter([(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("pt-BR,pt;q=0.9"),
+        )]);
+        assert_eq!(callback_copy(&pt).lang, "pt-BR");
+        // Weights win over order, and q=0 means "not this one".
+        let weighted = HeaderMap::from_iter([(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("de;q=0.2, ja;q=0.9, ko;q=0"),
+        )]);
+        assert_eq!(callback_copy(&weighted).lang, "ja");
+        let refused =
+            HeaderMap::from_iter([(header::ACCEPT_LANGUAGE, HeaderValue::from_static("ko;q=0"))]);
+        assert_eq!(callback_copy(&refused).lang, "en");
     }
 }

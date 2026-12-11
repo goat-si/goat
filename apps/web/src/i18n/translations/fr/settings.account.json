@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} Gio/mois de relais E2EE géré",
   "settings.account.earlyAccessRelayUnlimited": "Relais E2EE géré illimité",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "Jusqu’à {hosts} hôtes · Téléphones illimités",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "Hôtes : {hostsUsed}/{maxHosts} · Jusqu'à {maxPhones} téléphones",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hôtes : {hostsUsed}/{maxHosts} · Téléphones illimités",
   "settings.account.earlyAccessSlotsSummary": "Jusqu’à {hosts} hôtes · {phones} téléphones",
   "settings.account.earlyAccessSlotsUnlimited": "Hôtes et téléphones illimités",

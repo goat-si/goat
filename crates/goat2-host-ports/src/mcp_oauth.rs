@@ -47,4 +47,9 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     -> Result<String, McpOAuthErrorCode>;
     /// Signs out of a server.
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
+    /// Bumped whenever a server's sign-in state changes (a sign-in started, its callback ended it,
+    /// or a sign-out); the UI sockets of this machine hear `sign_in_changed`. None = no feed.
+    fn watch_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }

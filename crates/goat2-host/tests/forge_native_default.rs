@@ -15,6 +15,7 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -53,9 +54,26 @@ fn forge_is_native_and_no_retired_helper_variable_starts_a_child() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&fake_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A stand-in for the GitHub CLI, first on PATH: the host resolves a forge login before it
+    // routes any read, so without one the forge router is never asked and "nothing starts" proves nothing.
+    // It signs in to every host with a placeholder token and account and touches no network.
+    let fake_bin = scratch.path().join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_gh = fake_bin.join("gh");
+    std::fs::write(
+        &fake_gh,
+        "#!/bin/sh\ncase \"$1\" in\n  auth) echo placeholder-forge-token ;;\n  api) echo octocat ;;\n  *) exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(fake_bin.clone()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
 
     // SAFETY: this binary holds this one test and no runtime or other thread exists yet.
     unsafe {
+        std::env::set_var("PATH", &path);
         // What a desktop app from before Step 6B passes to the host it starts.
         std::env::set_var("GOAT2_FORGE_HELPER_NODE", &fake_node);
         std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", scratch.path().join("main.js"));
@@ -78,7 +96,7 @@ fn forge_is_native_and_no_retired_helper_variable_starts_a_child() {
             host.forge().serves_forge(),
             "native forge serves by default"
         );
-        exercise_forge(&mut ws, data.path()).await;
+        exercise_forge(&mut ws).await;
         host.shutdown().await;
         server.abort();
     });
@@ -96,7 +114,7 @@ fn forge_is_native_and_no_retired_helper_variable_starts_a_child() {
         let data = tempfile::tempdir().unwrap();
         let (host, mut ws, server) = start_host(data.path()).await;
         assert!(host.forge().serves_forge());
-        exercise_forge(&mut ws, data.path()).await;
+        exercise_forge(&mut ws).await;
         host.shutdown().await;
         server.abort();
     });
@@ -116,8 +134,23 @@ fn run(fut: impl std::future::Future<Output = ()>) {
     runtime.shutdown_timeout(Duration::from_secs(10));
 }
 
-/// forge.providers and a pull request read on github.com, each answered (with whatever result).
-async fn exercise_forge(ws: &mut Ws, cwd: &Path) {
+/// forge.providers and a pull request read, each answered (with whatever result). The read goes out
+/// from a thread's workspace: from any other folder the host refuses it before the forge router
+/// (cwd outside known workspaces), and neither half of the test would prove anything. Its GitHub
+/// Enterprise host is reserved (.invalid) and never resolves, so the native provider sends nothing.
+async fn exercise_forge(ws: &mut Ws) {
+    let workspace = tempfile::tempdir().unwrap();
+    send_json(
+        ws,
+        json!({
+            "type": "start_thread", "reqId": "st", "clientRequestId": "st", "kind": "user",
+            "modelSelection": {"instanceId": "codex", "model": "m"},
+            "cwd": workspace.path().to_string_lossy(),
+        }),
+    )
+    .await;
+    let started = recv_until(ws, |v| v["reqId"] == "st").await;
+    assert_eq!(started["ok"], true, "{started}");
     send_json(
         ws,
         json!({"type": "forge_providers", "reqId": "fp", "clientRequestId": "fp"}),
@@ -130,13 +163,17 @@ async fn exercise_forge(ws: &mut Ws, cwd: &Path) {
             "type": "pull_request_get",
             "reqId": "pg",
             "clientRequestId": "pg",
-            "cwd": cwd.to_string_lossy(),
-            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 1},
+            "cwd": workspace.path().to_string_lossy(),
+            "pullRequest": {"host": "ghe.invalid", "repository": "owner/repo", "number": 1},
             "includeDetail": false,
         }),
     )
     .await;
-    recv_until(ws, |v| v["reqId"] == "pg").await;
+    let read = recv_until(ws, |v| v["reqId"] == "pg").await;
+    assert_ne!(
+        read["error"]["reason"], "not_allowed",
+        "the read must reach the forge router: {read}"
+    );
 }
 
 async fn start_host(data_dir: &Path) -> (Host, Ws, tokio::task::JoinHandle<()>) {

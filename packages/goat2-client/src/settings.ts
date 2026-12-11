@@ -40,6 +40,7 @@ const defaults = {
   agentToolListing: "core",
   enableAgentThemeWrites: false,
   mcpLazyStartServers: [],
+  mcpEagerServers: [],
   disabledBuiltInSkills: [],
   mcpServers: {},
   storageCleanup: {

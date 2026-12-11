@@ -45,7 +45,7 @@ import {
   packagePlatformRelease,
   parsePackagePlatformArgs,
 } from "./package-platform-release.ts";
-import { LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES } from "./server-archive-layout.ts";
+import { LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_ENGINE_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES } from "./server-archive-layout.ts";
 import {
   buildMinimalElfBuffer,
   buildMinimalNsisPeBuffer,
@@ -603,7 +603,7 @@ describe("packagePlatformRelease", () => {
       await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
       // An isolated pnpm layout (package symlinks) cannot be installed by install-goat2-server.sh, which refuses links.
-      const nm = join(repoRoot, "build", "engine-helper-deploy", "node_modules");
+      const nm = join(serverRuntimeDir, "node", "node_modules");
       await mkdir(join(nm, "real-dep"), { recursive: true });
       await symlink("real-dep", join(nm, "linked-dep"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /helper deploy must be link-free/u);
@@ -716,8 +716,9 @@ describe("packagePlatformRelease", () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-win-"));
     try {
       const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "windows", "arm64");
-      // R5-P1-1: Seed a hoisted link-free helper tree with transitive deps + .bin shim.
-      const helperNm = join(repoRoot, "build", "engine-helper-deploy", "node_modules");
+      // R5-P1-1: Seed a hoisted link-free tree with transitive deps + .bin shim in the bundled Node runtime (no Node helper
+      // ships after forge Step 6B and EH-2; the runtime goes through the same link-free copy).
+      const helperNm = join(serverRuntimeDir, "node", "node_modules");
       await mkdir(join(helperNm, "@bufbuild", "protobuf"), { recursive: true });
       await writeFile(join(helperNm, "@bufbuild", "protobuf", "package.json"), JSON.stringify({ name: "@bufbuild/protobuf", type: "module", main: "index.js" }));
       await writeFile(join(helperNm, "@bufbuild", "protobuf", "index.js"), "export const protoOk = true;\n");
@@ -741,7 +742,7 @@ describe("packagePlatformRelease", () => {
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
           await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
-          for (const entry of [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES]) {
+          for (const entry of [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES]) {
             assert.ok(await lstat(join(src, entry)), `Windows ARM64 archive lacks ${entry}`);
           }
           await writeFile(dst, "PK-zip");
@@ -802,8 +803,8 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver-uia\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\conpty\\conpty\.dll"/u);
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.
-      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\engine-helper\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
-      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\engine-helper\\node_modules\\@cursor\\sdk\\index\.js"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\node\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\node\\node_modules\\@cursor\\sdk\\index\.js"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources\\bin"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR"/u);

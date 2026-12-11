@@ -14,7 +14,9 @@ constexpr uint32_t kSnapshotMagic = 0x54563354;  // "T3VT" in little endian.
 constexpr uint16_t kSnapshotVersion = 1;
 // The pinned ABI measures max_scrollback in bytes despite its header saying lines.
 // Match Ghostty's default scrollback-limit.
-constexpr size_t kMaxScrollbackBytes = 10'000'000;
+// Bytes of Ghostty pages (the header says lines, the library counts bytes, about 8 per cell). 2 MiB keeps a few
+// thousand lines at phone widths and saves up to 8 MiB of native heap per open terminal against the old 10 MB.
+constexpr size_t kMaxScrollbackBytes = 2 * 1024 * 1024;
 
 enum CellFlag : uint16_t {
   kBold = 1 << 0,

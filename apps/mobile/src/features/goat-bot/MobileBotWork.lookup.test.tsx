@@ -68,18 +68,6 @@ vi.mock("react-native", () => ({
   TextInput: (props: { accessibilityLabel?: string }) => (
     <input aria-label={props.accessibilityLabel} />
   ),
-  FlatList: (
-    props: {
-      data: ReadonlyArray<{ key: string }>;
-      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-    } & Record<string, unknown>,
-  ) => (
-    <div>
-      {props.data.map((item, index) => (
-        <div key={item.key}>{props.renderItem({ item, index })}</div>
-      ))}
-    </div>
-  ),
   Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
     visible ? <div>{children}</div> : null,
   Alert: { alert: vi.fn() },
@@ -114,6 +102,9 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", async () =>
+  (await import("./mobileBotHomeListTestHarness")).mockMobileBotHomeList(),
+);
 // The row menu is native; these tests do not open it.
 vi.mock("./MobileBotRowMenu", () => ({
   MobileBotRowMenu: (props: { label: string; row?: ReactNode }) => (

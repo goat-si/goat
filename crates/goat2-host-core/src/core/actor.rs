@@ -925,6 +925,16 @@ pub enum Msg {
     /// committed: withdraw the live session's memory if its policy no longer holds
     /// ([crate::core::memory_withdraw]).
     WithdrawMemory,
+    /// Unconditionally withdraw any injected memory from the live session, fence any in-flight
+    /// start, and reply once withdrawal has completed (used by `reset_bot_memory`).
+    ForceWithdrawMemory {
+        reply: oneshot::Sender<Result<bool, String>>,
+    },
+    /// Reset the thread or bot conversation's active provider context window (`/clear` / Bot Session Reset).
+    ClearSession {
+        reason: goat2_contracts::SessionClearReason,
+        reply: oneshot::Sender<Result<goat2_contracts::SessionClearedResult, Refusal>>,
+    },
     /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.
     MemoryWithdrawalFailed {
         pgen: u64,
@@ -990,6 +1000,8 @@ impl std::fmt::Debug for Msg {
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
             Msg::WithdrawMemory => "withdraw_memory",
+            Msg::ForceWithdrawMemory { .. } => "force_withdraw_memory",
+            Msg::ClearSession { .. } => "clear_session",
             Msg::MemoryWithdrawalFailed { .. } => "memory_withdrawal_failed",
         })
     }
@@ -1129,9 +1141,12 @@ fn portable_fork_input(
         })
         .ok_or_else(|| "cannot read fork target creation".to_string())?;
     if created.engine_ref.is_some()
-        || target_lines
-            .iter()
-            .any(|line| matches!(line.event, LogEvent::RunAccepted(_)))
+        || target_lines.iter().any(|line| {
+            matches!(
+                line.event,
+                LogEvent::RunAccepted(_) | LogEvent::SessionCleared(_)
+            )
+        })
     {
         return Ok(None);
     }
@@ -1344,6 +1359,9 @@ pub struct StartedSessionCapabilities {
     /// The servers this session was given, for MCP telemetry; published once it registers.
     mcp_config: Option<crate::diagnostics::McpSessionConfig>,
     policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
+    /// Owning bot id + durable `bot_reset_fence::current_epoch` captured under the memory read
+    /// fence before building session instructions, checked again on admission in `started.rs`.
+    bot_reset_epoch: Option<(String, u64)>,
 }
 
 /// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
@@ -1412,6 +1430,8 @@ struct Session {
     /// P0-01.8: the [EngineSession::withdraw_memory] call of this session (at most one per
     /// session), once asked.
     memory_withdrawal: Option<SessionWithdrawal>,
+    /// True once a bot-memory reset explicitly revoked injected memory for this live session.
+    memory_forced_withdrawn: bool,
     /// True once this session's `Provided` L1 memory receipt has been recorded.
     provided_receipt_recorded: bool,
     /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
@@ -1687,6 +1707,9 @@ struct Actor {
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
+    /// Set when `reset_bot_memory` ran for this thread's owning bot; fences any in-flight
+    /// `Phase::Starting` session and forces a fresh non-resumed session on the next start.
+    memory_reset_pending: bool,
     fenced: std::sync::atomic::AtomicBool,
     /// Turns accepted in the current engine session and their runs (newest last, at most
     /// [TURN_RUNS_KEPT] settled ones): items a driver delivers after their turn ended
@@ -1769,6 +1792,8 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::RestartIfStale(..)
         | Msg::MemoryLimit { .. }
         | Msg::WithdrawMemory
+        | Msg::ForceWithdrawMemory { .. }
+        | Msg::ClearSession { .. }
         | Msg::MemoryWithdrawalFailed { .. } => 0,
         Msg::Input(..)
         | Msg::TracedInput(..)
@@ -1889,6 +1914,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         signin_keys: Vec::new(),
         undeclined_signin_keys: Vec::new(),
         settled_signin_keys: std::collections::HashSet::new(),
+        memory_reset_pending: false,
         fenced: std::sync::atomic::AtomicBool::new(false),
         turn_runs: std::collections::VecDeque::new(),
         cut_items: std::collections::HashMap::new(),
@@ -2733,6 +2759,7 @@ impl Actor {
 // The rest of the actor's methods, by topic: one more impl Actor block in each module.
 mod accept;
 mod begin_run;
+mod clear_session;
 mod engine_events;
 mod finish;
 mod handle;

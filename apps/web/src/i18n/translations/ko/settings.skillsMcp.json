@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "호스트 설정을 불러오는 중…",
   "settings.skillsMcp.hostUnavailable": "스킬 및 MCP 설정을 관리하려면 GOAT 호스트에 연결해주세요.",
   "settings.skillsMcp.injectionBadge": "호스트에 저장됨 · 엔진 주입 비활성",
-  "settings.skillsMcp.lazyStartDescription": "스레드가 처음 사용할 때 이 서버를 시작하고 2분 동안 사용하지 않으면 중지합니다. 열린 페이지나 세션처럼 상태를 유지하는 서버에서는 꺼 두세요.",
+  "settings.skillsMcp.lazyStartDescription": "스레드가 처음 사용할 때 이 서버를 시작하고 2분 동안 사용하지 않으면 중지합니다. 열린 페이지나 세션처럼 상태를 유지하는 서버에서는 끄세요.",
   "settings.skillsMcp.lazyStartTitle": "필요할 때 시작",
   "settings.skillsMcp.listing.core": "핵심",
   "settings.skillsMcp.listing.core_eval": "핵심 + goat_eval",

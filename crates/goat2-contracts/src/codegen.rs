@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 286] = [
+pub const ROOTS: [&str; 290] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -263,6 +263,10 @@ pub const ROOTS: [&str; 286] = [
     "MemoryEditResult",
     "MemoryRememberResult",
     "MemoryForgetResult",
+    "BotMemoryResetResult",
+    "SessionClearReason",
+    "SessionCleared",
+    "SessionClearedResult",
     "MemorySourceResult",
     "MemoryBudgetSnapshot",
     "MemoryStatusSnapshot",
@@ -452,6 +456,7 @@ pub fn render_limits() -> String {
         WORKSPACE_FILE_VERSION_MAX_BYTES,
         PROVIDER_SWITCHED_LINE_VERSION,
         GOAL_LINE_VERSION,
+        SESSION_CLEARED_LINE_VERSION,
         BROWSE_PATH_MAX_UTF16,
         BROWSE_ENTRIES_MAX,
         WORKSPACE_GIT_STATUS_MAX_ENTRIES,

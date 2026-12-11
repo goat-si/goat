@@ -728,6 +728,7 @@ type LocalAccountState struct {
 	Identities     []login.AccountIdentity `json:"account_identities,omitempty"`
 	PushDeviceIDs  []string                `json:"pushDeviceIds,omitempty"`
 	EntitlementRaw []byte                  `json:"-"`
+	MeshVouched    bool                    `json:"meshVouched,omitempty"`
 }
 
 func zeroSecretBytes(b []byte) {
@@ -833,6 +834,9 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 		resolvedID = acct.Sub
 	}
 	accountSwitched := prevAccountID != "" && resolvedID != "" && prevAccountID != resolvedID
+	if accountSwitched {
+		d.clearEntitlementCountsLocked()
+	}
 	if accountSwitched && hadEnt {
 		zeroSecretBytes(d.localAcct.EntitlementRaw)
 		next.EntitlementRaw = nil
@@ -852,6 +856,9 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 	snapshot := next
 	snapshot.EntitlementRaw = nil
 	d.mu.Unlock()
+	if accountSwitched {
+		d.clearVouchesLocked()
+	}
 	if err := d.persistLocalAccountState(&snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
@@ -933,8 +940,15 @@ func (d *Daemon) isSignedOutMarker() bool {
 // deletion's hold (deletionHolds) is checked separately under relaysMu by startUplinks, which halts
 // with "account-deleted", and redialUplinks never touches halted slots.
 func (d *Daemon) allowRelayUplinks() bool {
+	token := d.entitlementToken()
+	if d.opt.StrictRelayEntitlement {
+		return entitlementAllowsRelay(token)
+	}
 	if !d.opt.ZeroRelayAnonymous {
 		return true
+	}
+	if EntitlementRefusesRelay(token) {
+		return false
 	}
 	return d.signedIn() || d.meantToBeReached()
 }
@@ -1088,6 +1102,10 @@ func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccou
 		}
 	}
 	d.mu.Lock()
+	clearVouches := st == nil || (d.localAcct != nil && d.localAcct.AccountID != "" && d.localAcct.AccountID != st.AccountID)
+	if st == nil || (d.countAccountID != "" && d.countAccountID != st.AccountID) {
+		d.clearEntitlementCountsLocked()
+	}
 	var prevTok string
 	var preservedEnt []byte
 	var preservedPush []string
@@ -1134,6 +1152,9 @@ func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccou
 		snapshot = &cp
 	}
 	d.mu.Unlock()
+	if clearVouches {
+		d.clearVouchesLocked()
+	}
 	if err := d.persistLocalAccountState(snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
@@ -1148,6 +1169,7 @@ func (d *Daemon) setLocalAccountStateGuarded(ctx context.Context, st *LocalAccou
 	d.liftDeletionHold() // a sign-in; a nil or empty state is not signed in and lifts nothing
 	d.reconcileAccountUplinks(prevTok != nextTok)
 	d.pokeEntitlementRefresh()
+	d.pokeVouch()
 	return nil
 }
 
@@ -1157,9 +1179,9 @@ type AccountEarlyAccess struct {
 	Status          string `json:"status"`
 	RelayAllowed    bool   `json:"relayAllowed"`
 	Tier            string `json:"tier"`
-	HostsUsed       int    `json:"hostsUsed,omitempty"`
+	HostsUsed       *int   `json:"hostsUsed,omitempty"`
 	MaxHosts        int    `json:"maxHosts,omitempty"`
-	PhonesUsed      int    `json:"phonesUsed,omitempty"`
+	PhonesUsed      *int   `json:"phonesUsed,omitempty"`
 	MaxPhones       int    `json:"maxPhones,omitempty"`
 	AllowProxy      bool   `json:"allowProxy"`
 	MonthlyCapBytes uint64 `json:"monthlyCapBytes,omitempty"`
@@ -1181,6 +1203,7 @@ type AccountStatus struct {
 	Uplink      string                  `json:"uplink"`
 	EarlyAccess *AccountEarlyAccess     `json:"earlyAccess,omitempty"`
 	MeshJoin    *AccountMeshJoinStatus  `json:"meshJoin,omitempty"`
+	MeshVouch   *MeshVouchStatus        `json:"meshVouch,omitempty"`
 }
 
 func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
@@ -1200,9 +1223,9 @@ func decodeEntitlementEarlyAccess(rawJWT string) *AccountEarlyAccess {
 		Tier            string `json:"tier"`
 		RelayAllowed    *bool  `json:"relayAllowed"`
 		Status          string `json:"status"`
-		HostsUsed       int    `json:"hostsUsed"`
+		HostsUsed       *int   `json:"hostsUsed"`
 		MaxHosts        int    `json:"maxHosts"`
-		PhonesUsed      int    `json:"phonesUsed"`
+		PhonesUsed      *int   `json:"phonesUsed"`
 		MaxPhones       int    `json:"maxPhones"`
 		CapBytes        uint64 `json:"capBytes"`
 		MonthlyCapBytes uint64 `json:"monthlyCapBytes"`
@@ -1340,11 +1363,26 @@ func (d *Daemon) AccountStatus() AccountStatus {
 	}
 	if out.Bound || out.AccountID != "" {
 		out.EarlyAccess = decodeEntitlementEarlyAccess(d.entitlementToken())
+		if out.EarlyAccess != nil {
+			d.mu.Lock()
+			if d.countAccountID == out.AccountID && !signedOutMarker && !deleting {
+				if d.activeHosts != nil {
+					n := *d.activeHosts
+					out.EarlyAccess.HostsUsed = &n
+				}
+				if d.activePhones != nil {
+					n := *d.activePhones
+					out.EarlyAccess.PhonesUsed = &n
+				}
+			}
+			d.mu.Unlock()
+		}
 	}
 	out.SignedIn = signedIn && !out.Deleting && !signedOutMarker
 	d.acctSave.Unlock()
 	out.Uplink = d.uplinkState()
 	out.MeshJoin = d.accountJoinStatus()
+	out.MeshVouch = d.meshVouchStatus(out.AccountID, v)
 	return out
 }
 
@@ -1431,10 +1469,12 @@ func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginUR
 	if err != nil {
 		return login.EarlyAccessStatus{}, err
 	}
+	d.cacheEntitlementCounts(acctID, res.ActiveHosts, res.ActivePhones)
 	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
 		d.SetEntitlementToken(ent)
 	} else if res.RelayAllowed || res.Redeemed {
 		if ref, rerr := login.New(validatedURL).RefreshEntitlement(ctx, d.id, acctID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
+			d.cacheEntitlementCounts(acctID, ref.ActiveHosts, ref.ActivePhones)
 			d.SetEntitlementToken(ref.Entitlement)
 		} else {
 			d.pokeEntitlementRefresh()
@@ -1757,6 +1797,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	}
 	gen := d.acctGen
 	d.mu.Lock()
+	d.clearEntitlementCountsLocked()
 	if prev := d.localAcct; prev != nil {
 		accountID = prev.AccountID
 		pushDevices = slices.Clone(prev.PushDeviceIDs)
@@ -1768,6 +1809,7 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		d.localAcct = nil
 	}
 	d.mu.Unlock()
+	d.clearVouchesLocked()
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
@@ -2186,6 +2228,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	_, pendErr2 := d.pending.clearAll()
 	d.acctSave.Lock()
 	d.mu.Lock()
+	d.clearEntitlementCountsLocked()
 	if st := d.localAcct; st != nil {
 		zeroSecretBytes(st.EntitlementRaw)
 		st.Identities = nil
@@ -2193,6 +2236,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		d.localAcct = nil
 	}
 	d.mu.Unlock()
+	d.clearVouchesLocked()
 	acctFileErr := d.persistLocalAccountState(nil)
 	d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)

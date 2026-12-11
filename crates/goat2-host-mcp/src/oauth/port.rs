@@ -33,4 +33,8 @@ impl McpOAuthApi for McpOAuthBroker {
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         McpOAuthBroker::revoke(self, server).await
     }
+
+    fn watch_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(McpOAuthBroker::watch_changes(self))
+    }
 }

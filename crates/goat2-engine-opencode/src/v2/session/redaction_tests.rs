@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use goat2_contracts::ThreadId;
 use goat2_engine_api::EngineEvent;
-use goat2_engine_sdk::helper_redaction::HelperRedaction;
+use goat2_engine_sdk::event_redaction::EngineRedaction;
 use serde_json::json;
 
 use super::fake::{Fake, input, params, settings, tick};
@@ -21,7 +21,7 @@ async fn generated_runtime_credentials_are_redacted_across_streamed_chunks() {
     let fake = Fake::new().await;
     let (sink, mut events) = EventSink::with_clock(
         ThreadId::new("thread-v2"),
-        HelperRedaction::from_server_password(None, None),
+        EngineRedaction::from_server_password(None, None),
         || "2026-01-01T00:00:00Z".to_owned(),
     );
     let start = StartParams {

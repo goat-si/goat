@@ -53,6 +53,11 @@ vi.mock("./LibraryTabScreen", () => ({
   },
 }));
 
+// Vitest's require() does not resolve .tsx; Metro does. Render the real extra tab through ESM here.
+vi.mock("./deferred-workspace-parts.android", async () => ({
+  DeferredWorkspaceExtraTab: (await import("./WorkspaceExtraTab")).WorkspaceExtraTab,
+}));
+
 import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
 
 function selectTab(tab: WorkspaceTab) {

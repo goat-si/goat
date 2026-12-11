@@ -3,8 +3,10 @@ import type { StaticScreenProps } from "@react-navigation/native";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { PullRequestLabelCandidate } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState } from "react";
-import { FlatList, Platform, View } from "react-native";
+import { memo, useRef, useState } from "react";
+import { Platform, View } from "react-native";
+import { LegendList } from "@legendapp/list/react-native";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -18,6 +20,37 @@ import { pullRequestLabelColor } from "./pullRequestList";
 import { PullRequestSearchSheet } from "./PullRequestSearchSheet";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";
+
+const LabelChoiceRow = memo(function LabelChoiceRow({
+  item,
+  pending,
+  allowed,
+  isFirst,
+  isLast,
+  onChoose,
+}: {
+  item: PullRequestLabelCandidate;
+  pending: { readonly name: string; readonly applied: boolean } | undefined;
+  allowed: boolean;
+  isFirst: boolean;
+  isLast: boolean;
+  onChoose: (item: PullRequestLabelCandidate) => void;
+}) {
+  return (
+    <SelectionRow
+      title={item.name}
+      {...(item.description ? { subtitle: item.description } : {})}
+      role="checkbox"
+      // The change shows as soon as it is tapped; a failure puts the host's answer back.
+      selected={pending?.name === item.name ? pending.applied : item.isApplied}
+      disabled={!allowed}
+      isFirst={isFirst}
+      isLast={isLast}
+      leading={<PullRequestLabelDot color={pullRequestLabelColor(item.color)} />}
+      onPress={() => onChoose(item)}
+    />
+  );
+});
 
 export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequestParams>) {
   const target = pullRequestTarget(route.params);
@@ -80,8 +113,13 @@ export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequest
       onQueryChange={setQuery}
     >
       {({ paddingBottom }) => (
-        <FlatList
+        <LegendList
           data={candidates}
+          recycleItems
+          // SelectionRow has a 56-point minimum height.
+          estimatedItemSize={56}
+          extraData={{ pending, allowed, count: candidates.length }}
+          renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
           keyExtractor={(candidate) => candidate.name}
           className="flex-1"
           contentInsetAdjustmentBehavior="automatic"
@@ -105,17 +143,13 @@ export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequest
             ) : undefined
           }
           renderItem={({ item, index }) => (
-            <SelectionRow
-              title={item.name}
-              {...(item.description ? { subtitle: item.description } : {})}
-              role="checkbox"
-              // The change shows as soon as it is tapped; a failure puts the host's answer back.
-              selected={pending?.name === item.name ? pending.applied : item.isApplied}
-              disabled={!allowed}
+            <LabelChoiceRow
+              item={item}
+              pending={pending}
+              allowed={!!allowed}
               isFirst={index === 0}
               isLast={index === candidates.length - 1}
-              leading={<PullRequestLabelDot color={pullRequestLabelColor(item.color)} />}
-              onPress={() => void toggle(item)}
+              onChoose={toggle}
             />
           )}
           ListEmptyComponent={

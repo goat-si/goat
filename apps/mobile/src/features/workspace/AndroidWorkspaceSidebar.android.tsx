@@ -3,7 +3,7 @@ import { AccountMenuPopover } from "./AccountMenuPopover";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
-import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
+import { DeferredWorkspaceExtraTab } from "./deferred-workspace-parts.android";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -34,7 +34,7 @@ export function AndroidWorkspaceSidebar(props: {
           ) : tab === "threads" ? (
             props.children
           ) : (
-            <WorkspaceExtraTab tab={tab} onOpenAccountMenu={openAccountMenu} />
+            <DeferredWorkspaceExtraTab tab={tab} onOpenAccountMenu={openAccountMenu} />
           )
         }
       />

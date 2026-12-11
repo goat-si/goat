@@ -126,6 +126,7 @@ import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
+import type { SessionClearReason } from "./SessionClearReason.ts";
 import type { SlackChannelOp } from "./SlackChannelOp.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
@@ -410,6 +411,10 @@ enableAgentThemeWrites?: boolean,
  */
 mcpLazyStartServers?: Array<string>,
 /**
+ * Sets [crate::HostSettings::mcp_eager_servers]. Absent leaves it as it is; null is invalid.
+ */
+mcpEagerServers?: Array<string>,
+/**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
 disabledBuiltInSkills?: Array<string>,
@@ -597,7 +602,11 @@ machine?: MachineRef, } | { "type": "restore_bot", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "reset_bot_memory", reqId: string, clientRequestId: string, botId: BotId,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine.
+ */
+machine?: MachineRef, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
@@ -794,7 +803,19 @@ maxBytes?: number,
  * instead of individual `thread_event` frames. Absent or `false` keeps individual
  * `thread_event` frames. Absent-only (null is invalid).
  */
-acceptBatches?: boolean, includeInherited?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+acceptBatches?: boolean, includeInherited?: boolean,
+/**
+ * `true`: a fresh or reset replay folds settled turns other than the latest: each such
+ * turn's reasoning, tool calls, tool output and commentary lines stay out of the replay
+ * and `thread_caught_up.foldedTurns` says which range each turn omitted
+ * ([crate::FoldedTurnDigest]; `read_page` expands it). Absent or `false`: every line, as
+ * before. A host older than this ignores it and sends every line with no digests, so a
+ * client treats a missing `foldedTurns` as "nothing folded". Absent-only (null is invalid).
+ * A cursor resume never folds and never resends folded lines: a client that keeps replayed
+ * lines across restarts keeps the digests with them, or drops those lines and subscribes
+ * again without a cursor.
+ */
+foldSettledTurns?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */
@@ -1095,7 +1116,11 @@ expectedRunId: RunId,
 /**
  * Lowercase SHA-256 hex the refusal showed.
  */
-expectedDigest: string, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+expectedDigest: string, } | { "type": "clear_session", reqId: string, clientRequestId: string, threadId: ThreadId, reason?: SessionClearReason,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there.
+ */
+machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

@@ -128,6 +128,7 @@ export const REMOTE_THREAD_OPS = {
   // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
   fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: { remote: "owner", since: "remoteMergeAndReceipts", what: "Merging back" }, rename_thread: cmd("Renaming"),
   regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
+  clear_session: cmd("Clearing the session of"),
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
   reorder_pinned_thread: { remote: "owner", since: "remoteMoreThreadCommands", what: "Reordering pinned" },

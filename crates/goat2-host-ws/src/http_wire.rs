@@ -1,7 +1,11 @@
 //! Wire efficiency for read-heavy snapshot routes: a weak `ETag` over the uncompressed body with
 //! `If-None-Match` -> `304 Not Modified`, and zstd (level 5) when the client accepts it. Only
-//! exact-sized `200` bodies are buffered; streams, media, already-encoded and tiny bodies pass
-//! through untouched.
+//! exact-sized `200` bodies are buffered. These pass through untouched (no buffering, no `ETag`,
+//! no encoding): any other status, `Cache-Control: no-store` (secrets and one-shot reads never get a
+//! compression side channel or a validator), a body that already has `Content-Encoding` or a
+//! `Content-Range`, streams (`text/event-stream`, `multipart/x-mixed-replace`), already-compressed
+//! media ([PASS_THROUGH_TYPES]) and bodies of unknown size. Bodies under [MIN_COMPRESS_BYTES], and
+//! bodies zstd does not shrink, keep their `ETag` and go out as they are.
 
 use axum::{
     body::{Body, HttpBody, to_bytes},
@@ -13,12 +17,27 @@ use axum::{
 use sha2::{Digest, Sha256};
 
 /// Bodies smaller than this are sent as they are: the frame overhead outweighs the saving.
-const MIN_COMPRESS_BYTES: usize = 1024;
+pub const MIN_COMPRESS_BYTES: usize = 512;
 const ZSTD_LEVEL: i32 = 5;
 /// A snapshot larger than this is passed through unbuffered rather than held twice in memory.
 const MAX_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
+/// Media types that pass through untouched: streams, and bodies that are already compressed.
+/// A trailing `/` matches the whole family.
+const PASS_THROUGH_TYPES: [&str; 9] = [
+    "text/event-stream",
+    "multipart/x-mixed-replace",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "video/",
+    "audio/",
+    "application/zstd",
+    "application/wasm",
+];
 
-pub(crate) async fn snapshot(request: Request, next: Next) -> Response {
+/// The snapshot middleware (`axum::middleware::from_fn(snapshot)`). Methods other than `GET` and
+/// `HEAD` go straight through, so it may sit on a router that also has write routes.
+pub async fn snapshot(request: Request, next: Next) -> Response {
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return next.run(request).await;
     }
@@ -30,19 +49,7 @@ pub(crate) async fn snapshot(request: Request, next: Next) -> Response {
         .cloned()
         .collect();
     let response = next.run(request).await;
-    if response.status() != StatusCode::OK
-        || response.headers().contains_key(header::CONTENT_ENCODING)
-        || response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("text/event-stream")
-            })
+    if passes_through(&response)
         || response
             .body()
             .size_hint()
@@ -99,6 +106,38 @@ pub(crate) async fn snapshot(request: Request, next: Next) -> Response {
     Response::from_parts(parts, Body::from(bytes))
 }
 
+/// Whether a response must leave exactly as the handler built it (see the module docs).
+fn passes_through(response: &Response) -> bool {
+    let headers = response.headers();
+    response.status() != StatusCode::OK
+        || headers.contains_key(header::CONTENT_ENCODING)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || headers
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
+        || headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let mime = v
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                PASS_THROUGH_TYPES.iter().any(|kind| {
+                    if kind.ends_with('/') {
+                        mime.starts_with(kind)
+                    } else {
+                        mime == *kind
+                    }
+                })
+            })
+}
+
 fn accepts_zstd(headers: &HeaderMap) -> bool {
     let mut explicit = None;
     let mut wildcard = None;
@@ -139,18 +178,17 @@ fn compressible_type(content_type: &str) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    !["image/", "video/", "audio/"]
-        .iter()
-        .any(|prefix| mime.starts_with(prefix))
-        && ![
-            "font/woff2",
-            "application/zip",
-            "application/gzip",
-            "application/zstd",
-            "application/octet-stream",
-            "application/pdf",
-        ]
-        .contains(&mime.as_str())
+    // Text images (SVG) compress well; every other image format is already compressed.
+    let compressed_image = mime.starts_with("image/") && mime != "image/svg+xml";
+    let binary = [
+        "font/woff2",
+        "application/zip",
+        "application/gzip",
+        "application/octet-stream",
+        "application/pdf",
+    ]
+    .contains(&mime.as_str());
+    !compressed_image && !binary
 }
 
 fn matches_etag(value: &str, etag: &str) -> bool {
@@ -226,6 +264,69 @@ mod tests {
                 }),
             )
             .route("/unauthorized", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/mid",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        "y".repeat(600),
+                    )
+                }),
+            )
+            .route(
+                "/secret",
+                get(|| async {
+                    (
+                        [
+                            (header::CONTENT_TYPE, "application/json"),
+                            (header::CACHE_CONTROL, "private, No-Store"),
+                        ],
+                        "s".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/range",
+                get(|| async {
+                    (
+                        [
+                            (header::CONTENT_TYPE, "text/plain"),
+                            (header::CONTENT_RANGE, "bytes 0-4095/8192"),
+                        ],
+                        "r".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/mjpeg",
+                get(|| async {
+                    (
+                        [(
+                            header::CONTENT_TYPE,
+                            "multipart/x-mixed-replace; boundary=f",
+                        )],
+                        "m".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/wasm",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/wasm")],
+                        "w".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/svg",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "image/svg+xml")],
+                        "<g/>".repeat(1024),
+                    )
+                }),
+            )
             .layer(axum::middleware::from_fn(snapshot));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -286,6 +387,61 @@ mod tests {
             let res = req.send().await.unwrap();
             assert!(!res.headers().contains_key("content-encoding"));
             assert_eq!(res.bytes().await.unwrap(), "x".repeat(4096));
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn no_store_range_streams_and_compressed_media_pass_through_untouched() {
+        let (url, task) = server().await;
+        let client = reqwest::Client::new();
+        for path in ["secret", "range", "mjpeg", "wasm", "image"] {
+            let res = client
+                .get(format!("{url}/{path}"))
+                .header("accept-encoding", "zstd")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert!(!res.headers().contains_key("content-encoding"), "{path}");
+            assert!(!res.headers().contains_key("etag"), "{path}");
+            assert!(!res.headers().contains_key("vary"), "{path}");
+            assert_eq!(res.bytes().await.unwrap().len(), 4096, "{path}");
+        }
+        // A no-store body never answers 304 either, whatever validator the client sends.
+        let res = client
+            .get(format!("{url}/secret"))
+            .header("if-none-match", "*")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn compresses_from_512_bytes_and_text_images() {
+        assert_eq!(MIN_COMPRESS_BYTES, 512);
+        let (url, task) = server().await;
+        let client = reqwest::Client::new();
+        for (path, expected) in [("mid", "y".repeat(600)), ("svg", "<g/>".repeat(1024))] {
+            let res = client
+                .get(format!("{url}/{path}"))
+                .header("accept-encoding", "zstd")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                res.headers().get("content-encoding").unwrap(),
+                "zstd",
+                "{path}"
+            );
+            let bytes = res.bytes().await.unwrap();
+            assert!(bytes.len() < expected.len(), "{path}");
+            assert_eq!(
+                zstd::decode_all(bytes.as_ref()).unwrap(),
+                expected.as_bytes()
+            );
         }
         task.abort();
     }

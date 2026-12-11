@@ -162,6 +162,9 @@ export interface AboutUpdateStatusProps {
   readonly actionLabel: string | null;
   readonly busy: boolean;
   readonly onAction?: () => void;
+  readonly versionDelta?: string;
+  readonly downloadPercent?: number;
+  readonly onLater?: () => void;
   readonly installPolicy?: AboutUpdateInstallPolicy;
   readonly installPolicyDisabled?: boolean;
   readonly onInstallPolicyChange?: (policy: AboutUpdateInstallPolicy) => void;

@@ -1,0 +1,258 @@
+use super::*;
+use goat2_contracts::{
+    ItemCompleted, LogEvent, LogLine, RunFinished, RunOutcome, RunStarted, TurnItem,
+};
+use serde_json::{Value, json};
+
+const T0: &str = "2026-12-11T10:00:00Z";
+
+fn line(seq: u64, at: &str, event: LogEvent) -> (LogLine, usize) {
+    let line = LogLine::new(seq, at, event);
+    let bytes = serde_json::to_vec(&line).unwrap().len() + 1;
+    (line, bytes)
+}
+
+fn item(run: &str, id: &str, body: Value) -> LogEvent {
+    let mut value = json!({
+        "id": id, "threadId": "t", "runId": run, "providerThreadId": null,
+        "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 0,
+        "status": "completed", "title": null, "startedAt": null, "completedAt": null,
+        "updatedAt": T0,
+    });
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(body.as_object().unwrap().clone());
+    let item: TurnItem = serde_json::from_value(value).unwrap();
+    LogEvent::ItemCompleted(Box::new(ItemCompleted {
+        run_id: run.into(),
+        item,
+        engine_locator: None,
+        blob: None,
+    }))
+}
+
+fn answer(text: &str) -> Value {
+    json!({"type": "assistant_message", "messageId": "m", "text": text, "streaming": false})
+}
+
+fn started(run: &str) -> LogEvent {
+    LogEvent::RunStarted(RunStarted {
+        run_id: run.into(),
+        input_ids: vec![],
+        generation: 1,
+        engine_ref: None,
+    })
+}
+
+fn finished(run: &str) -> LogEvent {
+    LogEvent::RunFinished(RunFinished {
+        stopped_by: None,
+        run_id: run.into(),
+        outcome: RunOutcome::Completed,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    })
+}
+
+fn checkpoint() -> LogEvent {
+    let fixture: LogLine = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/log_line/checkpoint.json"
+    ))
+    .unwrap();
+    fixture.event
+}
+
+/// Lines of one settled turn from `seq`: start, reasoning, a command, commentary, a file
+/// change, an approval, the answer, finish and checkpoint.
+fn settled_turn(seq: &mut u64, run: &str, answer_text: &str) -> Vec<(LogLine, usize)> {
+    let events = vec![
+        started(run),
+        item(
+            run,
+            "r",
+            json!({"type": "reasoning", "text": "thinking ".repeat(40), "streaming": false}),
+        ),
+        item(
+            run,
+            "c",
+            json!({"type": "command_execution", "input": "cargo test -p x", "exitCode": 0}),
+        ),
+        item(run, "m1", answer("Now I will run the suite.")),
+        item(
+            run,
+            "d",
+            json!({"type": "dynamic_tool", "toolName": "goat_call", "input": {"q": 1}}),
+        ),
+        item(
+            run,
+            "f",
+            json!({"type": "file_change", "fileName": "src/lib.rs", "additions": 3}),
+        ),
+        item(
+            run,
+            "a",
+            json!({"type": "approval_request", "requestId": "req", "requestKind": "command"}),
+        ),
+        item(run, "m2", answer(answer_text)),
+    ];
+    let mut out: Vec<_> = events
+        .into_iter()
+        .map(|event| {
+            *seq += 1;
+            line(*seq, "2026-12-11T10:00:01Z", event)
+        })
+        .collect();
+    out[0].0.at = T0.into();
+    *seq += 1;
+    out.push(line(*seq, "2026-12-11T10:00:42.500Z", finished(run)));
+    *seq += 1;
+    out.push(line(*seq, "2026-12-11T10:00:42.500Z", checkpoint()));
+    out
+}
+
+fn types(lines: &[(LogLine, usize)]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|(line, _)| match &line.event {
+            LogEvent::ItemCompleted(c) => format!("item:{}", c.item.id),
+            other => other.type_tag().to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_latest_turn_and_a_single_turn_are_never_folded() {
+    let mut seq = 0;
+    let one = settled_turn(&mut seq, "run_1", &"Long answer. ".repeat(40));
+    let (kept, digests) = fold_settled_turns(one.clone());
+    assert_eq!(kept, one);
+    assert!(digests.is_empty());
+
+    let mut two = one.clone();
+    let latest = settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40));
+    two.extend(latest.clone());
+    let (kept, digests) = fold_settled_turns(two);
+    assert_eq!(digests.len(), 1);
+    assert_eq!(digests[0].run_id.as_str(), "run_1");
+    assert!(kept.ends_with(&latest), "the latest turn goes out whole");
+}
+
+#[test]
+fn a_settled_turn_keeps_its_frame_pauses_changes_and_answer() {
+    let mut seq = 0;
+    let mut lines = settled_turn(&mut seq, "run_1", &"Here is what changed. ".repeat(20));
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let original = lines.clone();
+    let (kept, digests) = fold_settled_turns(lines);
+    assert_eq!(
+        types(&kept[..6]),
+        [
+            "run.started",
+            "item:f",
+            "item:a",
+            "item:m2",
+            "run.finished",
+            "checkpoint"
+        ]
+    );
+    let digest = &digests[0];
+    assert_eq!(
+        (digest.turn_index, digest.from_seq, digest.to_seq),
+        (0, 2, 5)
+    );
+    assert_eq!(digest.omitted_items, 4);
+    let omitted: u64 = original[1..5].iter().map(|(_, b)| *b as u64).sum();
+    assert_eq!(digest.omitted_bytes, omitted);
+    assert_eq!(digest.duration_ms, Some(42_500));
+}
+
+#[test]
+fn a_thin_answer_keeps_the_substantive_message_before_it() {
+    let mut seq = 0;
+    let mut lines = settled_turn(&mut seq, "run_1", "Done.");
+    // The commentary before "Done." is itself thin, so nothing earlier is kept: make it long.
+    let LogEvent::ItemCompleted(c) = &mut lines[3].0.event else {
+        unreachable!()
+    };
+    c.item = serde_json::from_value({
+        let mut v = serde_json::to_value(&c.item).unwrap();
+        v["text"] = json!("A full report. ".repeat(30));
+        v
+    })
+    .unwrap();
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let (kept, digests) = fold_settled_turns(lines);
+    let kept_types = types(&kept);
+    assert!(kept_types.contains(&"item:m1".to_owned()), "{kept_types:?}");
+    assert!(kept_types.contains(&"item:m2".to_owned()));
+    assert_eq!(digests[0].omitted_items, 3);
+
+    assert!(is_thin("Done."));
+    assert!(!is_thin("Done:\n- fixed a\n- fixed b"));
+    assert!(!is_thin("1. first"));
+    assert!(!is_thin("| a | b |"));
+    assert!(!is_thin("```\ncode\n```"));
+    assert!(!is_thin(&"x".repeat(THIN_ANSWER_CHARS)));
+}
+
+#[test]
+fn unsettled_turns_and_other_runs_items_stay() {
+    let mut seq = 0;
+    // run_1 finished but its checkpoint never came; run_2 never finished: neither folds.
+    let mut lines = settled_turn(&mut seq, "run_1", "ok");
+    lines.pop();
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    lines.retain(|(line, _)| !matches!(&line.event, LogEvent::RunFinished(f) if f.run_id.as_str() == "run_2"));
+    lines.extend(settled_turn(&mut seq, "run_3", "ok"));
+    let (kept, digests) = fold_settled_turns(lines.clone());
+    assert_eq!(kept, lines);
+    assert!(digests.is_empty());
+
+    // A late item of run_0 inside run_1's turn, and an async delivery of run_1, are kept.
+    let mut seq = 0;
+    let mut lines = settled_turn(&mut seq, "run_1", "ok");
+    lines.insert(
+        2,
+        line(
+            100,
+            T0,
+            item(
+                "run_0",
+                "late",
+                json!({"type": "reasoning", "text": "x", "streaming": false}),
+            ),
+        ),
+    );
+    lines.insert(3, line(101, T0, item("run_1", "async", json!({"type": "assistant_message", "messageId": "m", "text": "fyi", "streaming": false, "delivery": "async"}))));
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let (kept, _) = fold_settled_turns(lines);
+    let kept_types = types(&kept);
+    assert!(kept_types.contains(&"item:late".to_owned()));
+    assert!(kept_types.contains(&"item:async".to_owned()));
+}
+
+#[test]
+fn kept_lines_plus_each_digest_range_rebuild_the_replay() {
+    let mut seq = 0;
+    let mut lines = Vec::new();
+    for n in 1..=5 {
+        lines.extend(settled_turn(&mut seq, &format!("run_{n}"), "ok"));
+    }
+    let original = lines.clone();
+    let (kept, digests) = fold_settled_turns(lines);
+    assert_eq!(digests.len(), 4);
+    let mut rebuilt: std::collections::BTreeMap<u64, LogLine> =
+        kept.into_iter().map(|(l, _)| (l.seq, l)).collect();
+    for digest in &digests {
+        for (line, _) in &original {
+            if (digest.from_seq..=digest.to_seq).contains(&line.seq) {
+                rebuilt.insert(line.seq, line.clone());
+            }
+        }
+    }
+    let rebuilt: Vec<LogLine> = rebuilt.into_values().collect();
+    let original: Vec<LogLine> = original.into_iter().map(|(l, _)| l).collect();
+    assert_eq!(rebuilt, original);
+}

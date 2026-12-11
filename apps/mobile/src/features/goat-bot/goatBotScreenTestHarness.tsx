@@ -326,6 +326,7 @@ const picker = vi.hoisted(() => ({
 // What the chat's composer can do now; each composer test resets it with setupComposer().
 const composer = vi.hoisted(() => ({
   canSend: true,
+  canType: null as boolean | null,
   support: { maxUploadBytes: null } as null | { maxUploadBytes: number | null },
   alert: vi.fn(),
 }));
@@ -809,6 +810,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       historyFailed: screenSession.historyFailed,
       rows: screenSession.rows,
       canSend: composer.canSend,
+      canType: composer.canType ?? composer.canSend,
       attachmentSupport: composer.support,
       onSend: screenSession.send,
       onAnswer: screenSession.answer,
@@ -864,6 +866,7 @@ export const bot: Extract<GoatBotRow, { kind: "bot" }> = {
 
 export function setupComposer() {
   composer.canSend = true;
+  composer.canType = null;
   composer.support = { maxUploadBytes: null };
   composer.alert.mockClear();
   picker.onPicked = null;

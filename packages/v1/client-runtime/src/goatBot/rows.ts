@@ -766,6 +766,17 @@ export function buildGoatBotTimeline(input: {
       }
       continue;
     }
+    if (item.type === "system_notice" && item.id.startsWith("session_cleared:")) {
+      if (input.taskId == null) {
+        committed.push({
+          kind: "event",
+          id: item.id,
+          text: item.message,
+          createdAt: itemCreatedAt(item),
+        });
+      }
+      continue;
+    }
     // Everything else belongs to the worker's coding view.
   }
 

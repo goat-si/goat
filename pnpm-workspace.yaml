@@ -104,8 +104,6 @@ overrides:
   "@expo/metro-config": "58.0.14"
   "remark-math>micromark-extension-math": "npm:micromark-extension-llm-math@3.1.0"
   "micromark-extension-gfm-table": "2.1.1"
-  "@opencode/protocol>effect": "catalog:"
-  "@opencode/schema>effect": "catalog:"
   # v1 overrides that act on the mobile tree (pen-cc-01 r1 finding 2), copied from v1 pnpm-workspace.yaml:
   "expo-constants": "58.0.12"
   "expo-router": "58.0.20"

@@ -232,13 +232,21 @@ func (d *Daemon) accountJoinRelays() []string {
 	return out
 }
 
-// accountJoinRelayContext mirrors pen/internal/cli/login.go:320-333 and CONTRACT.md:676:
-// never attach a relayAllowed:false pre-register entitlement JWT on outbound join dials.
+// accountJoinRelayContext prefers an allowed token, retaining the onboarding token as a fallback.
 func (d *Daemon) accountJoinRelayContext(ctx context.Context, freshEntitlement string) context.Context {
+	fallback := ""
 	for _, tok := range []string{freshEntitlement, d.entitlementToken()} {
-		if tok = strings.TrimSpace(tok); tok != "" && !EntitlementRefusesRelay(tok) {
-			return relay.WithEntitlement(ctx, tok)
+		if tok = strings.TrimSpace(tok); tok != "" {
+			if !EntitlementRefusesRelay(tok) {
+				return relay.WithEntitlement(ctx, tok)
+			}
+			if fallback == "" {
+				fallback = tok
+			}
 		}
+	}
+	if fallback != "" {
+		return relay.WithEntitlement(ctx, fallback)
 	}
 	return ctx
 }
@@ -787,11 +795,7 @@ func (d *Daemon) finalizeJoinedAccount(
 	joinedMeshID := s.MeshID
 	memberCount := len(s.View().Members)
 	localState := d.buildLocalAccountState(tok, prov, loginURL)
-	// Strip any pre-register relayAllowed:false JWT before persisting so uplinks never send a 403 token.
-	if len(localState.EntitlementRaw) > 0 && EntitlementRefusesRelay(string(localState.EntitlementRaw)) {
-		zeroSecretBytes(localState.EntitlementRaw)
-		localState.EntitlementRaw = nil
-	}
+	// Keep the onboarding token until registration or refresh supplies an allowed token.
 
 	// OwnerGuard tombstone re-sign-up uses joinedMeshID (NEVER the discarded solo meshID).
 	if tok.Account.Sub != "" {
