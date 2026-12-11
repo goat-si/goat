@@ -3,6 +3,7 @@ import {
   MAX_PENDING_PREDICTIONS,
   PREDICTION_MIN_DEADLINE_MS,
   TerminalPredictiveEcho,
+  TRUST_IDLE_MS,
 } from "./terminalPredictiveEcho.ts";
 
 /** Types `text` one key at a time at `now`, then echoes each key back `rtt` ms later. */
@@ -47,15 +48,16 @@ describe("TerminalPredictiveEcho (Perf-R6c)", () => {
     const echo = new TerminalPredictiveEcho();
     let now = typeAndEcho(echo, "abc", 0, 150);
     echo.noteInput("\r", now);
-    // A fresh epoch: nothing drawn until the host echoes.
-    echo.noteInput("g", now + 1);
-    echo.noteInput("i", now + 2);
+    // A fresh epoch: the shell prints its prompt, then nothing is drawn until the host echoes a key typed after it.
+    echo.noteOutput("\r\n$ ", now + 100);
+    echo.noteInput("g", now + 101);
+    echo.noteInput("i", now + 102);
     expect(echo.predicted).toBe("");
-    echo.noteOutput("g", now + 150);
+    echo.noteOutput("g", now + 250);
     expect(echo.predicted).toBe("i");
-    echo.noteInput("t", now + 160);
+    echo.noteInput("t", now + 260);
     expect(echo.predicted).toBe("it");
-    echo.noteOutput("\x1b[32mi\x1b[0mt", now + 300);
+    echo.noteOutput("\x1b[32mi\x1b[0mt", now + 400);
     expect(echo.predicted).toBe("");
     now += 400;
     expect(echo.deadline).toBeNull();
@@ -153,5 +155,41 @@ describe("TerminalPredictiveEcho trust (Perf-R6c review)", () => {
     // A line editor that redraws the whole line prints more than the next key: predictions stop.
     echo.noteOutput("\rabcxy", now + 160);
     expect(echo.predicted).toBe("");
+  });
+});
+
+describe("TerminalPredictiveEcho trust after review round 2 (Perf-R6c)", () => {
+  it("never trusts a key typed ahead of the prompt, even when the prompt arrives split so its first chunk matches", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "xyz", 0, 150);
+    echo.noteInput("\r", now);
+    echo.noteInput("P", now + 10);
+    echo.noteOutput("\r\nP", now + 150);
+    echo.noteOutput("assword: ", now + 160);
+    for (const char of "ass") {
+      echo.noteInput(char, now + 200);
+      expect(echo.predicted).toBe("");
+    }
+  });
+
+  it("drops trust on printed text that echoes nothing, even with nothing pending", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("x", now);
+    expect(echo.predicted).toBe("x");
+    echo.noteOutput("x", now + 150);
+    echo.noteOutput("Password: ", now + 160);
+    echo.noteInput("s", now + 170);
+    expect(echo.predicted).toBe("");
+  });
+
+  it("lets trust lapse a second after the last confirmed echo", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("x", now + TRUST_IDLE_MS + 1);
+    expect(echo.predicted).toBe("");
+    echo.noteOutput("x", now + TRUST_IDLE_MS + 150);
+    echo.noteInput("y", now + TRUST_IDLE_MS + 160);
+    expect(echo.predicted).toBe("y");
   });
 });

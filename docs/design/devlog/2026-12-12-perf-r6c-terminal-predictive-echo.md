@@ -18,8 +18,12 @@ feel sticky, while the same keys in a local terminal echo in a few milliseconds.
   not echo (a password prompt) never confirms, so nothing typed there is ever drawn.
 - Only plain printable ASCII typed one key at a time is predicted. Enter, Backspace, arrows, other control and escape
   sequences, pastes, non-ASCII text and IME commits all end the epoch and drop what is drawn.
-- Output that does not echo the oldest pending key, or an echo overdue by max(1 s, 4 x round trip), drops every
-  prediction and the epoch's trust.
+- Output confirms keys only when its printable text is exactly the next pending keys, the first of them typed after
+  printed output arrived in the epoch (a key typed ahead of the prompt can never confirm it, even if the prompt's
+  first chunk is that same character). Any other printed text, even with nothing pending, drops every prediction and
+  the epoch's trust, as does an echo overdue by max(1 s, 4 x round trip). Output with no printable text (cursor moves,
+  colors) confirms nothing and drops nothing.
+- Trust lapses 1 s after the last confirmed echo: after a pause, the next key waits for its own echo.
 
 `apps/web/src/terminal/ghostty/surface.ts` (option `predictiveEcho`):
 
@@ -28,7 +32,10 @@ feel sticky, while the same keys in a local terminal echo in a few milliseconds.
 - Confirmed predictions are drawn dimmed (60 % foreground) in a `goat-ghostty-prediction` layer over the cursor cell,
   in the terminal's font, and follow the cursor like the IME preedit. They are never written into the terminal state.
 - IME safety: `compositionstart` resets the predictor and hides the layer, nothing is drawn while composing, and the
-  commit itself resets it, so no echo is ever predicted during or right after a composition.
+  commit goes out through the reset path (never as a typed key, even an ASCII commit), so no echo is ever predicted
+  during or because of a composition.
+- Every write that is not a typed key resets the predictor: pastes, encoded writes (chat code blocks), focus, mouse
+  and wheel reports.
 - The alternate screen, blocked input (MUX-3) and `resetAndWrite` reset it. A timer runs only while a prediction waits
   for its echo (0 Hz otherwise), and `dispose` clears it.
 
@@ -48,3 +55,20 @@ machine-scoped). Local terminals never predict. Their echo is fast anyway, so th
   drawn dimmed after the echoed "g" and disappears once echoed. The screenshots are in the PR.
 
 NOT RUN: a live remote terminal over the mesh; the drawer's remote detection is covered by type and code reading only.
+
+## Review
+
+Codex `gpt-6.1-terra` (high), two rounds, both REQUEST_CHANGES; every finding is fixed red-first.
+
+- Round 1, three P1s: output that merely contained a typed key confirmed it; pastes did not reset trust; an ASCII IME
+  commit went through the predictor.
+- Round 2, one P1: an exact match still could not prove an echo. With a key typed ahead of a prompt split into
+  chunks, the prompt's first chunk passed for that key's echo, and the reviewer reproduced the next password key being
+  drawn. That case and the "prompt printed, nothing pending" case are now closed by the three trust rules above. The
+  reviewer's exact reproduction is a test.
+
+Residual risk, stated plainly: only the host can know that echo is off. A program that turns echo off without
+printing anything, less than a second after an echoed key, would have the keys typed next drawn, dimmed, until their
+1 s deadline. The full fix is for the host to report the PTY's echo flag with terminal output, so the client never
+predicts while echo is off. That needs host and contract work and is left as the follow-up. The review rounds allow no
+third pass, so these last fixes are proven by their tests rather than a review.

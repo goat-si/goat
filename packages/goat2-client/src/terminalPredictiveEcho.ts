@@ -8,6 +8,12 @@
 //   flicker them on and off).
 // - Trust: a keystroke is shown only once an earlier one since the last control key was echoed back (an "epoch"). A
 //   prompt that does not echo (a password) never confirms its epoch, so nothing typed there is ever drawn.
+//   Three rules keep a prompt from passing for an echo: only a key typed after printed output arrived in its epoch
+//   can confirm it (a key typed ahead of the prompt cannot, even when the prompt's first chunk is that character);
+//   any printed text that is not an echo ends the trust, even with nothing pending (a program that prints a prompt
+//   and stops echoing); and trust lapses TRUST_IDLE_MS after the last confirmed echo. Only the host can know for sure
+//   that echo is off: a program that turns echo off without printing anything, within a second of an echoed key,
+//   would still have its next keys drawn until their deadline.
 // - Only plain printable ASCII typed one character at a time is predicted. Anything else (Enter, Backspace, arrows,
 //   control and escape sequences, pastes, non-ASCII text and IME commits) ends the epoch and drops what is drawn; the
 //   caller also resets the predictor while an IME composes and while the alternate screen is up.
@@ -27,10 +33,14 @@ export const RTT_EWMA_ALPHA = 0.125;
 export const MAX_PENDING_PREDICTIONS = 64;
 /** A pending character not echoed after max(this, 4 x round trip) ends the epoch (ms). */
 export const PREDICTION_MIN_DEADLINE_MS = 1_000;
+/** Trust lapses this long after the last confirmed echo (ms). */
+export const TRUST_IDLE_MS = 1_000;
 
 interface Pending {
   readonly char: string;
   readonly sentAt: number;
+  /** Typed after printed output arrived in this epoch: only such a key can confirm it. */
+  readonly afterOutput: boolean;
 }
 
 export class TerminalPredictiveEcho {
@@ -38,6 +48,9 @@ export class TerminalPredictiveEcho {
   private srtt: number | null = null;
   private on = false;
   private trusted = false;
+  /** Printed output arrived since the last reset (the line's prompt is up). */
+  private sawOutput = false;
+  private lastConfirmedAt = Number.NEGATIVE_INFINITY;
   private pending: Pending[] = [];
 
   /** Smoothed round trip (ms), or null before the first echo. */
@@ -68,22 +81,28 @@ export class TerminalPredictiveEcho {
       this.reset();
       return;
     }
-    this.pending.push({ char: data, sentAt: now });
+    if (this.trusted && now - this.lastConfirmedAt > TRUST_IDLE_MS) this.trusted = false;
+    this.pending.push({ char: data, sentAt: now, afterOutput: this.sawOutput });
   }
 
   /** Output the terminal received. */
   noteOutput(data: string, now: number): void {
-    if (this.pending.length === 0) return;
     const text = printableText(data);
     if (text.length === 0) return;
     const echoed = this.pending.slice(0, text.length);
-    if (echoed.length !== text.length || echoed.some((entry, index) => entry.char !== text[index])) {
+    const isEcho =
+      echoed.length === text.length &&
+      echoed[0]?.afterOutput === true &&
+      echoed.every((entry, index) => entry.char === text[index]);
+    this.sawOutput = true;
+    if (!isEcho) {
       this.dropPredictions();
       return;
     }
     this.pending = this.pending.slice(text.length);
     for (const entry of echoed) this.sample(now - entry.sentAt);
     this.trusted = true;
+    this.lastConfirmedAt = now;
   }
 
   /** Ends predictions whose echo is overdue; true when it dropped something. */
@@ -97,6 +116,7 @@ export class TerminalPredictiveEcho {
   /** Drops everything pending and the epoch's trust (a control key, an IME composition, the alternate screen). */
   reset(): void {
     this.dropPredictions();
+    this.sawOutput = false;
   }
 
   private dropPredictions(): void {
