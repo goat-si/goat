@@ -9,11 +9,30 @@ export interface MediaCapabilitiesState {
 }
 
 const listeners = new Set<() => void>();
+const beforeUpdateListeners = new Set<(prev: MediaCapabilitiesResponse) => void>();
 let state: MediaCapabilitiesState = { status: "idle", data: null, error: null };
 let inFlight: Promise<void> | null = null;
 
 function emit(): void {
   for (const listener of listeners) listener();
+}
+
+function commitReadyCapabilities(data: MediaCapabilitiesResponse): void {
+  if (state.data) {
+    for (const hook of beforeUpdateListeners) hook(state.data);
+  }
+  state = { status: "ready", data, error: null };
+  emit();
+}
+
+/** Register a synchronous hook invoked right before an existing ready capabilities snapshot is replaced. */
+export function onBeforeMediaCapabilitiesUpdate(
+  listener: (prev: MediaCapabilitiesResponse) => void,
+): () => void {
+  beforeUpdateListeners.add(listener);
+  return () => {
+    beforeUpdateListeners.delete(listener);
+  };
 }
 
 export function ensureMediaCapabilitiesLoaded(force = false): void {
@@ -27,8 +46,7 @@ export function ensureMediaCapabilitiesLoaded(force = false): void {
   emit();
   inFlight = fetchMediaCapabilities()
     .then((data) => {
-      state = { status: "ready", data, error: null };
-      emit();
+      commitReadyCapabilities(data);
     })
     .catch((err: unknown) => {
       const msg =
@@ -55,8 +73,7 @@ function getSnapshot(): MediaCapabilitiesState {
 }
 
 export function applyMediaCapabilities(data: MediaCapabilitiesResponse): void {
-  state = { status: "ready", data, error: null };
-  emit();
+  commitReadyCapabilities(data);
 }
 
 export function useMediaCapabilities(): MediaCapabilitiesState {

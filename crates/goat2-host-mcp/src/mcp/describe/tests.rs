@@ -604,24 +604,59 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
     assert_eq!(entry["availableModels"][0]["modelId"], "codex-cli-image");
     assert_eq!(entry["availableModels"][0]["routeKind"], "byos_cli");
 
-    // Verify `tools/list` schema narrowing (`filter_listed_schema`) restricts both provider and model enums.
+    // Verify `tools/list` schema narrowing (`filter_listed_schema`) restricts provider/model enums
+    // AND preserves exact `(provider, modelId)` pairing via `x-availableModels` on colliding IDs.
+    let colliding_gate = MediaToolGate {
+        generate_image: MediaOpGate {
+            providers: vec!["openai".into(), "opencodex".into()],
+            models: vec![
+                MediaGateModel {
+                    provider: "openai".into(),
+                    model_id: "gpt-image-2.6-sunburst".into(),
+                    display_name: "GPT Image 2.6".into(),
+                    route_kind: Some("byok".into()),
+                    route_detail: Some("OPENAI_API_KEY".into()),
+                    supports_transparent_background: true,
+                    supports_mask: true,
+                },
+                MediaGateModel {
+                    provider: "opencodex".into(),
+                    model_id: "gpt-image-2.6-sunburst".into(),
+                    display_name: "gpt-image-2.6-sunburst".into(),
+                    route_kind: Some("opencodex".into()),
+                    route_detail: Some("127.0.0.1:10100".into()),
+                    supports_transparent_background: true,
+                    supports_mask: false,
+                },
+            ],
+        },
+        edit_image: MediaOpGate::default(),
+        generate_video: MediaOpGate::default(),
+    };
     let mut listed = json!({
         "type": "object",
         "properties": {
             "provider": { "type": "string", "enum": ["auto", "openai", "google", "codex_cli"] },
-            "model": { "type": "string" }
+            "model": { "type": "string", "description": "Model id." }
         }
     });
-    image_only
-        .media
-        .filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
+    colliding_gate.filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
     assert_eq!(
         listed["properties"]["provider"]["enum"],
-        json!(["auto", "codex_cli"])
+        json!(["auto", "openai", "opencodex"])
     );
     assert_eq!(
         listed["properties"]["model"]["enum"],
-        json!(["codex-cli-image"])
+        json!(["gpt-image-2.6-sunburst"])
+    );
+    assert_eq!(listed["x-availableModels"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["x-availableModels"][0]["provider"], "openai");
+    assert_eq!(listed["x-availableModels"][1]["provider"], "opencodex");
+    assert!(
+        listed["properties"]["model"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("openai:gpt-image-2.6-sunburst, opencodex:gpt-image-2.6-sunburst")
     );
 
     // Video stays hidden when only image models are configured.

@@ -221,12 +221,14 @@ describe("Media Studio page", () => {
     let codexEnabled = true;
     let openaiHasKey = false;
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    // Note: BYOK models precede CLI models (matching host byos/probe.rs order) so saving an OpenAI
+    // key while implicitly on Codex CLI would silently switch to paid BYOK if draft wasn't pinned.
     const buildCaps = () => ({
       models: [
+        model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", routeKind: "byok", configured: openaiHasKey }),
         model({ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: codexEnabled }),
         model({ provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Antigravity CLI Image", routeKind: "byos_cli", configured: false }),
         model({ provider: "opencodex", modelId: "cursor/gemini-3-pro-image-preview", displayName: "gemini-3-pro-image-preview", routeKind: "opencodex", configured: true }),
-        model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6 Sunburst", routeKind: "byok", configured: openaiHasKey }),
       ],
       providers: [
         { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: codexEnabled, ready: codexEnabled, hasStoredKey: false, routeDetail: "codex CLI" },
@@ -272,16 +274,15 @@ describe("Media Studio page", () => {
     expect(view.container.querySelector('[data-media-route-group="opencodex"]')).not.toBeNull();
     expect(view.container.querySelector("[data-media-connect-key]")).toBeNull();
 
-    // Explicitly select Codex CLI and enter a prompt, then toggle Codex CLI OFF in Providers panel.
-    await act(async () => {
-      (view.container.querySelector('[data-media-model="codex-cli-image"]') as HTMLElement).click();
-    });
+    // Open right-side Providers panel BEFORE clicking any model (implicit default = Codex CLI).
+    // Saving a paid OpenAI key MUST pin Codex CLI and NOT silently jump to paid GPT Image 2.6!
     const promptInput = view.container.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       setter?.call(promptInput, "minimal clock");
       promptInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
     expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
 
     await act(async () => {
@@ -294,23 +295,8 @@ describe("Media Studio page", () => {
     expect(googleRow?.textContent).not.toContain("Key saved");
     expect(view.container.querySelector('[data-media-key-remove="google"]')).toBeNull();
 
-    await act(async () => {
-      (view.container.querySelector('[data-media-provider-toggle="codex_cli"]') as HTMLElement).click();
-    });
-    await settle();
-    expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).toBeNull();
-    // Must NOT silently switch to another provider: demands explicit Choose model and disables Generate.
-    expect(view.container.querySelector("[data-media-choose-model]")).not.toBeNull();
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
-
-    // Explicitly selecting a remaining model restores Generate.
-    await act(async () => {
-      (view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]') as HTMLElement).click();
-    });
-    expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
-
-    // Save OpenAI key inline -> input clears, model appears under API key group, Remove button appears.
+    // Save OpenAI key inline while implicitly on Codex CLI -> input clears, OpenAI appears under API key group,
+    // Remove button appears, AND active prompt bar model STAYS on Codex CLI (zero silent paid switch!).
     const keyInput = view.container.querySelector('[data-media-key-input="openai"]') as HTMLInputElement;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -326,6 +312,24 @@ describe("Media Studio page", () => {
     expect(view.container.querySelector('[data-media-model="gpt-image-2.6-sunburst"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-route-group="byok"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-key-remove="openai"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).not.toContain("GPT Image 2.6");
+
+    // Now toggle Codex CLI OFF -> must NOT silently switch to paid OpenAI or OpenCodex: demands explicit Choose model.
+    await act(async () => {
+      (view.container.querySelector('[data-media-provider-toggle="codex_cli"]') as HTMLElement).click();
+    });
+    await settle();
+    expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).toBeNull();
+    expect(view.container.querySelector("[data-media-choose-model]")).not.toBeNull();
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
+
+    // Explicitly selecting a remaining model restores Generate.
+    await act(async () => {
+      (view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]') as HTMLElement).click();
+    });
+    expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
     expect(onConnectKey).not.toHaveBeenCalled();
 
     await view.unmount();

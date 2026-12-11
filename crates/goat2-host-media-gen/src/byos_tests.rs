@@ -1032,14 +1032,8 @@ async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family
 
 #[tokio::test]
 async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_toggles() {
-    // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses overwrite.
+    // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses vault mutation.
     let (_tmp1, assets1, data_dir1) = make_assets_and_dir();
-    std::fs::create_dir_all(data_dir1.join("media-gen")).unwrap();
-    std::fs::write(
-        data_dir1.join("media-gen").join("provider-prefs.json"),
-        b"{corrupt json",
-    )
-    .unwrap();
     let svc1 = MediaGenService::with_byos_runtime(
         assets1,
         data_dir1.clone(),
@@ -1047,9 +1041,34 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         false,
         ByosRuntime::disabled_for_tests(),
     );
-    svc1.set_provider_api_key("openai", "sk-corrupt-test")
+    // Seed an existing vault credential BEFORE corrupting provider-prefs.json.
+    svc1.set_provider_api_key("openai", "sk-original-unchanged")
         .await
-        .expect_err("saving key must not silently overwrite corrupt prefs");
+        .expect("initial key save succeeds");
+    std::fs::write(
+        data_dir1.join("media-gen").join("provider-prefs.json"),
+        b"{corrupt json",
+    )
+    .unwrap();
+    svc1.set_provider_api_key("openai", "sk-must-not-overwrite")
+        .await
+        .expect_err("saving key must fail before mutating vault when prefs are corrupt");
+    // Verify the prior vault secret was NOT mutated by the failed key save.
+    let vault = goat2_host_secrets::ManagedSecretsVault::open(
+        data_dir1.join("secrets"),
+        goat2_host_secrets::system_clock(),
+    )
+    .unwrap();
+    let revealed = vault
+        .read_secret_value_by_name("OPENAI_API_KEY")
+        .unwrap()
+        .expect("original OPENAI_API_KEY still exists in vault");
+    assert_eq!(
+        revealed.as_str(),
+        "sk-original-unchanged",
+        "failed key save must leave prior vault secret untouched"
+    );
+
     let caps_corrupt = svc1.capabilities_live().await;
     assert!(
         caps_corrupt

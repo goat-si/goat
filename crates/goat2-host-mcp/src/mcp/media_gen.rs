@@ -208,7 +208,8 @@ impl MediaToolGate {
     }
 
     /// Narrow `inputSchema.properties.provider.enum` and `inputSchema.properties.model.enum` on a
-    /// `tools/list` (`full`) `media.*` schema so only configured routes & models are advertised.
+    /// `tools/list` (`full`) `media.*` schema and attach structured `x-availableModels` so
+    /// provider-to-model pairing is preserved even when model IDs collide across routes.
     pub fn filter_listed_schema(&self, path: &str, schema: &mut serde_json::Map<String, Value>) {
         let Some(op) = self.op_for(path) else {
             return;
@@ -222,15 +223,30 @@ impl MediaToolGate {
             }
             if let Some(model_prop) = props.get_mut("model").and_then(Value::as_object_mut) {
                 let mut model_ids: Vec<Value> = Vec::with_capacity(op.models.len());
+                let mut route_pairs: Vec<String> = Vec::with_capacity(op.models.len());
                 for m in &op.models {
                     let v = json!(m.model_id);
                     if !model_ids.contains(&v) {
                         model_ids.push(v);
                     }
+                    route_pairs.push(format!("{}:{}", m.provider, m.model_id));
                 }
                 model_prop.insert("enum".to_owned(), Value::Array(model_ids));
+                let base_desc = model_prop
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Model identifier.");
+                let routes_suffix =
+                    format!(" Active provider:model routes: {}.", route_pairs.join(", "));
+                if !base_desc.contains("Active provider:model routes:") {
+                    model_prop.insert(
+                        "description".to_owned(),
+                        Value::String(format!("{base_desc}{routes_suffix}")),
+                    );
+                }
             }
         }
+        schema.insert("x-availableModels".to_owned(), op.available_models_json());
     }
 }
 

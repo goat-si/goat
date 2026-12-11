@@ -125,11 +125,31 @@ pub fn update_prefs(
     data_dir: &Path,
     mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,
 ) -> Result<MediaProviderPrefs, MediaGenError> {
+    update_prefs_transactional(data_dir, mutate, || Ok(()), |_| {})
+}
+
+/// Atomically serialize a read-modify-write preference update together with an external side effect
+/// (such as mutating `ManagedSecretsVault`):
+/// 1. Acquires the per-`data_dir` mutex.
+/// 2. Strictly reads and validates existing `provider-prefs.json` BEFORE invoking `apply_side_effect`
+///    (so corrupt or unreadable prefs fail closed with zero vault mutation).
+/// 3. Applies `mutate` in memory, runs `apply_side_effect`, and persists `provider-prefs.json`.
+/// 4. If persisting `provider-prefs.json` fails, runs `rollback_side_effect` to restore prior state.
+pub fn update_prefs_transactional<T>(
+    data_dir: &Path,
+    mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,
+    apply_side_effect: impl FnOnce() -> Result<T, MediaGenError>,
+    rollback_side_effect: impl FnOnce(T),
+) -> Result<MediaProviderPrefs, MediaGenError> {
     let lock = prefs_dir_lock(data_dir);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut prefs = read_prefs_strict(data_dir)?;
     mutate(&mut prefs)?;
-    save_prefs_unlocked(data_dir, &prefs)?;
+    let token = apply_side_effect()?;
+    if let Err(err) = save_prefs_unlocked(data_dir, &prefs) {
+        rollback_side_effect(token);
+        return Err(err);
+    }
     Ok(prefs)
 }
 

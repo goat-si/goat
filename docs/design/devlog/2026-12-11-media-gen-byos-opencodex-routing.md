@@ -72,7 +72,11 @@ Add 100% ToS-safe media generation routes alongside existing BYOK Vault APIs:
   - P2 #1 (`aspect_ratio` forwarding on OpenCodex): Added `apply_dimensions` forwarding `aspect_ratio` and mapped `size` on both generate and edit, with test assertions.
   - P2 #2 (`tools/list` schema model narrowing): `filter_listed_schema` now narrows both `properties.provider.enum` and `properties.model.enum` to configured routes/models; added test assertions.
   - P2 #3 (Env-provided BYOK key label): Distinguished `"From environment"` (`detected && !hasStoredKey`) from `"Key saved"` (`hasStoredKey`) across Web, Mobile, and all 9+9 locale catalogs; added Web test assertion.
-- **C-Gate Round 2**: Pending commit & re-review on `thr_8dbfc7996fb0025bfb431c63854442d6`.
+- **C-Gate Round 2 (`thr_8dbfc7996fb0025bfb431c63854442d6`, `gpt-6.1-terra` high, head `683a4d497f3`)**: `CHANGES_REQUESTED` — 2 P1s + 1 P2 (connected-socket peer binding, prefs RMW, env-key labels, and aspect_ratio all verified fixed):
+  - P1 #1 (Pin implicit default across ALL capabilities updates including key save & remote refresh): Added `onBeforeMediaCapabilitiesUpdate` hook in Web `capabilitiesStore.ts` + `studio.ts` and pre-swap pinning in Mobile `capabilitiesStore.ts` so saving a BYOK key or refreshing capabilities while implicitly on `codex_cli` pins `codex_cli` instead of jumping to higher-precedence paid BYOK; covered in Web `MediaStudio.test.tsx` and Mobile `capabilitiesStore.test.ts`.
+  - P1 #2 (Transactional vault key save with preflight & rollback): Added `update_prefs_transactional` in `provider_prefs.rs` and wired `service.rs::set_provider_api_key` to acquire the per-dir lock and validate `provider-prefs.json` strictly BEFORE touching `ManagedSecretsVault`, rolling back on save failure; asserted prior secret unchanged on failure in `byos_tests.rs`.
+  - P2 (Structured provider-to-model pairing in `tools/list`): Added `x-availableModels` and active `provider:model` route listing to `filter_listed_schema` in `mcp/media_gen.rs`; covered colliding model IDs in `describe/tests.rs`.
+- **C-Gate Final Confirmation**: Verifying Round 2 fixes (`683a4d497f3..HEAD`).
 
 ## Verification Proofs (Targeted — Local Mac)
 

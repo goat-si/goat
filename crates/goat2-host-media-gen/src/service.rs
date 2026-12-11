@@ -27,7 +27,7 @@ use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
-use crate::provider_prefs::{load_prefs, update_prefs};
+use crate::provider_prefs::{load_prefs, update_prefs, update_prefs_transactional};
 use crate::providers::opencodex::{self, OPENCODEX_PROVIDER};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
@@ -210,35 +210,77 @@ impl MediaGenService {
                 "API key cannot be empty.".into(),
             ));
         }
-        let vault = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
-            .map_err(|_| MediaGenError::Storage("Could not open host secrets vault.".into()))?;
-        let entries = vault
-            .list()
-            .map_err(|_| MediaGenError::Storage("Could not list host secrets vault.".into()))?;
-        let value = SecretPlaintext::new(trimmed.to_owned());
-        if let Some(existing) = entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(secret_name))
-        {
-            vault.rotate(&existing.id, value).map_err(|_| {
-                MediaGenError::Storage("Could not update API key in host secrets vault.".into())
-            })?;
-        } else {
-            vault
-                .create(CreateManagedSecretInput {
-                    name: secret_name.to_owned(),
-                    scope: SecretScope::Global,
-                    domain: Some(domain.to_owned()),
-                    description: Some("Media Studio API key".to_owned()),
-                    value,
-                })
-                .map_err(|_| {
-                    MediaGenError::Storage("Could not save API key in host secrets vault.".into())
-                })?;
+        enum VaultRollback {
+            Restore {
+                id: String,
+                prior: Option<SecretPlaintext>,
+            },
+            RevokeCreated {
+                id: String,
+            },
         }
-        update_prefs(&self.data_dir, |prefs| {
-            prefs.set_enabled(canonical_provider, true)
-        })?;
+
+        let secrets_dir = self.data_dir.join("secrets");
+        update_prefs_transactional(
+            &self.data_dir,
+            |prefs| prefs.set_enabled(canonical_provider, true),
+            || {
+                let vault =
+                    ManagedSecretsVault::open(&secrets_dir, system_clock()).map_err(|_| {
+                        MediaGenError::Storage("Could not open host secrets vault.".into())
+                    })?;
+                let entries = vault.list().map_err(|_| {
+                    MediaGenError::Storage("Could not list host secrets vault.".into())
+                })?;
+                let value = SecretPlaintext::new(trimmed.to_owned());
+                if let Some(existing) = entries
+                    .iter()
+                    .find(|e| e.name.eq_ignore_ascii_case(secret_name))
+                {
+                    let prior = vault.read_secret_value_by_name(secret_name).ok().flatten();
+                    vault.rotate(&existing.id, value).map_err(|_| {
+                        MediaGenError::Storage(
+                            "Could not update API key in host secrets vault.".into(),
+                        )
+                    })?;
+                    Ok(VaultRollback::Restore {
+                        id: existing.id.clone(),
+                        prior,
+                    })
+                } else {
+                    let created = vault
+                        .create(CreateManagedSecretInput {
+                            name: secret_name.to_owned(),
+                            scope: SecretScope::Global,
+                            domain: Some(domain.to_owned()),
+                            description: Some("Media Studio API key".to_owned()),
+                            value,
+                        })
+                        .map_err(|_| {
+                            MediaGenError::Storage(
+                                "Could not save API key in host secrets vault.".into(),
+                            )
+                        })?;
+                    Ok(VaultRollback::RevokeCreated { id: created.id })
+                }
+            },
+            |rollback| {
+                if let Ok(vault) = ManagedSecretsVault::open(&secrets_dir, system_clock()) {
+                    match rollback {
+                        VaultRollback::Restore {
+                            id,
+                            prior: Some(prior),
+                        } => {
+                            let _ = vault.rotate(&id, prior);
+                        }
+                        VaultRollback::Restore { id: _, prior: None } => {}
+                        VaultRollback::RevokeCreated { id } => {
+                            let _ = vault.revoke(&id);
+                        }
+                    }
+                }
+            },
+        )?;
         Ok(self.capabilities_live().await)
     }
 

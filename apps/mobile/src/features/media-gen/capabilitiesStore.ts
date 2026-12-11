@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
+import type { EnvironmentId } from "@goat2/contracts";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
-import type { MediaCapabilitiesResponse } from "@goat2/client";
+import { resolveMediaStudioModel, type MediaCapabilitiesResponse } from "@goat2/client";
 import { fetchMobileMediaCapabilities } from "./api";
+import { getMobileMediaStudioDraft, updateMobileMediaStudioDraft } from "./events";
 
 export interface MobileMediaCapabilitiesState {
   readonly status: "idle" | "loading" | "ready" | "error";
@@ -25,6 +27,21 @@ function emit(): void {
 }
 
 function setStateForKey(key: string, next: MobileMediaCapabilitiesState): void {
+  const prev = snapshotMap.get(key)?.data ?? null;
+  if (prev && next.status === "ready" && next.data) {
+    // Pin an implicit default `(provider, modelId)` before swapping capabilities so saving a key,
+    // toggling a provider, or refreshing from the host never silently switches to another route.
+    const envId = key as EnvironmentId;
+    const currentDraft = getMobileMediaStudioDraft(envId);
+    if (currentDraft.modelId === null) {
+      const active = resolveMediaStudioModel(prev, currentDraft);
+      if (active) {
+        updateMobileMediaStudioDraft(envId, (d) =>
+          d.modelId === null ? { ...d, provider: active.provider, modelId: active.modelId } : d,
+        );
+      }
+    }
+  }
   const updated = new Map(snapshotMap);
   updated.set(key, next);
   snapshotMap = updated;
