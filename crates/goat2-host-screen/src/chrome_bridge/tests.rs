@@ -28,7 +28,7 @@ use super::ipc::{
     IpcError, build_windows_pipe_sddl, compute_windows_pipe_name, connect_ipc,
     ensure_secure_run_dir, unix_socket_path,
 };
-use super::shim::{parse_shim_args, run_shim_loop};
+use super::shim::{is_wrapper_binary_name, parse_shim_args, read_sidecar_data_dir, run_shim_loop};
 use super::{
     CHALLENGE_TTL_MS, CHUNK_THRESHOLD_BYTES, MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES,
     MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION,
@@ -948,4 +948,301 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     let written = write_fresh_bridge_secret(&secret_dir).expect("write secret");
     let loaded = read_bridge_secret(&secret_dir).expect("read secret");
     assert_eq!(written, loaded);
+}
+
+#[test]
+fn review_r1_regressions_debug_redaction_windows_wrapper_and_sidecar() {
+    // P1-3: AuthChallengeFrame Debug must redact bootstrap_pair_key.
+    let secret = BridgeSecret::generate();
+    let plain_b64 = secret.to_base64url();
+    let hello = HelloFrame {
+        v: PROTOCOL_VERSION,
+        t: "hello".to_owned(),
+        extension_id: VALID_EXT_ID.to_owned(),
+        extension_version: "0.1.0".to_owned(),
+        protocol_version: PROTOCOL_VERSION,
+        browser_family: "chrome".to_owned(),
+        chrome_version: "125.0.0.0".to_owned(),
+        instance_id: VALID_INSTANCE_A.to_owned(),
+        profile_label: "Personal".to_owned(),
+        client_nonce: generate_nonce(),
+        capabilities: vec![],
+    };
+    let (_, challenge) = begin_handshake(
+        hello,
+        Some(VALID_EXT_ID),
+        "0.1.0",
+        &generate_epoch(),
+        secret,
+        Some(plain_b64.clone()),
+        50_000,
+    )
+    .expect("begin handshake");
+    let dbg = format!("{challenge:?}");
+    assert!(!dbg.contains(&plain_b64));
+    assert!(dbg.contains("[REDACTED]"));
+
+    // P0-2: Windows standalone wrapper argv0 detection + sidecar data_dir resolution.
+    assert!(is_wrapper_binary_name(std::path::Path::new(
+        "goat2-chrome-native-host.exe"
+    )));
+    assert!(is_wrapper_binary_name(std::path::Path::new(
+        "/local/bin/GOAT2-CHROME-NATIVE-HOST.EXE"
+    )));
+    assert!(!is_wrapper_binary_name(std::path::Path::new("goat2-host")));
+
+    let tmp = short_temp_dir();
+    let fake_exe = tmp.path().join("goat2-chrome-native-host.exe");
+    let expected_data = tmp.path().join("custom-data");
+    std::fs::write(&fake_exe, b"bin").expect("fake exe");
+    std::fs::write(
+        tmp.path().join(super::shim::WRAPPER_DATA_DIR_SIDECAR),
+        expected_data.to_string_lossy().as_bytes(),
+    )
+    .expect("sidecar");
+    assert_eq!(read_sidecar_data_dir(&fake_exe), Some(expected_data));
+}
+
+#[tokio::test]
+async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_removed_on_shutdown() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
+    let bridge_secret = read_bridge_secret(tmp.path()).expect("read bridge secret");
+
+    // Attempt 1: send mismatched extension_id != shim_ext_id -> rejected without polluting pairs.json.
+    {
+        let mut s = connect_ipc(tmp.path()).await.expect("connect");
+        let preamble = ShimAuthPreamble::build(&bridge_secret, VALID_EXT_ORIGIN).expect("preamble");
+        write_frame_async(
+            &mut s,
+            &serde_json::to_vec(&preamble).expect("ser"),
+            MAX_PRE_AUTH_FRAME_BYTES,
+        )
+        .await
+        .expect("write preamble");
+        let bad_hello = HelloFrame {
+            v: PROTOCOL_VERSION,
+            t: "hello".to_owned(),
+            extension_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+            extension_version: "0.1.0".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            browser_family: "chrome".to_owned(),
+            chrome_version: "125.0.0.0".to_owned(),
+            instance_id: VALID_INSTANCE_A.to_owned(),
+            profile_label: "Personal".to_owned(),
+            client_nonce: generate_nonce(),
+            capabilities: vec![],
+        };
+        write_frame_async(
+            &mut s,
+            &serde_json::to_vec(&bad_hello).expect("ser"),
+            MAX_PRE_AUTH_FRAME_BYTES,
+        )
+        .await
+        .expect("write bad hello");
+        let err_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
+            .await
+            .expect("read auth.error");
+        let err_val: Value = serde_json::from_slice(&err_raw).expect("parse auth.error");
+        assert_eq!(err_val["code"], "invalid_extension_id");
+    }
+
+    // Attempt 2: valid hello, receive bootstrap_pair_key, then disconnect BEFORE auth.response.
+    {
+        let mut s = connect_ipc(tmp.path()).await.expect("connect");
+        let preamble = ShimAuthPreamble::build(&bridge_secret, VALID_EXT_ORIGIN).expect("preamble");
+        write_frame_async(
+            &mut s,
+            &serde_json::to_vec(&preamble).expect("ser"),
+            MAX_PRE_AUTH_FRAME_BYTES,
+        )
+        .await
+        .expect("write preamble");
+        let hello = HelloFrame {
+            v: PROTOCOL_VERSION,
+            t: "hello".to_owned(),
+            extension_id: VALID_EXT_ID.to_owned(),
+            extension_version: "0.1.0".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            browser_family: "chrome".to_owned(),
+            chrome_version: "125.0.0.0".to_owned(),
+            instance_id: VALID_INSTANCE_A.to_owned(),
+            profile_label: "Personal".to_owned(),
+            client_nonce: generate_nonce(),
+            capabilities: vec![],
+        };
+        write_frame_async(
+            &mut s,
+            &serde_json::to_vec(&hello).expect("ser"),
+            MAX_PRE_AUTH_FRAME_BYTES,
+        )
+        .await
+        .expect("write hello");
+        let challenge_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
+            .await
+            .expect("read challenge");
+        let challenge: super::auth::AuthChallengeFrame =
+            serde_json::from_slice(&challenge_raw).expect("parse challenge");
+        assert!(challenge.bootstrap_pair_key.is_some());
+        // Drop connection without replying; key must NOT be persisted.
+    }
+
+    // Attempt 3: retry must STILL receive a fresh bootstrap_pair_key and complete cleanly.
+    let (_stream, _pair_key, profile_key) =
+        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+    assert!(profile_key.starts_with("chrome:"));
+
+    // P1-4: broker shutdown must remove live chrome-bridge.token.
+    let token_file = super::auth::bridge_token_path(tmp.path());
+    assert!(token_file.exists());
+    broker.shutdown().await;
+    assert!(!token_file.exists());
+}
+
+#[tokio::test]
+async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
+    let handle = broker.handle();
+    let (stream, _, profile_key) =
+        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+    let (mut ext_read, mut ext_write) = tokio::io::split(stream);
+
+    // Concurrently push 3 large chunked RPC calls from host while extension streams pings and
+    // chunked responses simultaneously — would corrupt framing if read_frame_async weren't cancel-safe.
+    let mut rpc_tasks = Vec::new();
+    for i in 0..3 {
+        let h = handle.clone();
+        let pk = profile_key.clone();
+        rpc_tasks.push(tokio::spawn(async move {
+            let arg = "X".repeat(900_000);
+            h.send_cdp_call(
+                &pk,
+                100 + i,
+                None,
+                "Runtime.evaluate",
+                json!({ "expression": arg }),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await
+        }));
+    }
+
+    // Extension task: reassemble chunked inbound requests while interleaved with outbound pings & chunked replies.
+    let ext_task = tokio::spawn(async move {
+        let mut reassembler = ChunkReassembler::new();
+        let mut handled = 0usize;
+        while handled < 3 {
+            let raw = read_frame_async(&mut ext_read, MAX_HOST_FRAME_BYTES)
+                .await
+                .expect("ext read frame");
+            let val: Value = serde_json::from_slice(&raw).expect("ext parse json");
+            let msg = if val["t"] == "chunk" {
+                let chunk: ChunkFrame = serde_json::from_value(val).expect("chunk");
+                match reassembler.feed(chunk, 1_000).expect("feed") {
+                    Some(full) => serde_json::from_str::<Value>(&full).expect("full json"),
+                    None => {
+                        // Interleave a ping mid-chunk to exercise select! cancellation on the broker!
+                        let ping = serde_json::to_vec(&json!({
+                            "v": PROTOCOL_VERSION,
+                            "t": "ping",
+                            "ts": 1_000,
+                            "attachedTabs": [100, 101, 102]
+                        }))
+                        .expect("ser ping");
+                        write_frame_async(&mut ext_write, &ping, MAX_CLIENT_FRAME_BYTES)
+                            .await
+                            .expect("write ping");
+                        continue;
+                    }
+                }
+            } else if val["t"] == "pong" || val["t"] == "ping" {
+                continue;
+            } else {
+                val
+            };
+            let req_id = msg["reqId"].as_str().expect("reqId").to_owned();
+            let reply_json = serde_json::to_string(&json!({
+                "v": PROTOCOL_VERSION,
+                "t": "cdp.res",
+                "reqId": req_id,
+                "ok": true,
+                "result": { "echoLen": msg["params"]["expression"].as_str().map(str::len).unwrap_or(0) }
+            }))
+            .expect("ser reply");
+            for frame in encode_host_outbound_frames(&reply_json).expect("encode reply") {
+                write_frame_async(&mut ext_write, &frame, MAX_CLIENT_FRAME_BYTES)
+                    .await
+                    .expect("write reply");
+            }
+            handled += 1;
+        }
+    });
+
+    for task in rpc_tasks {
+        let res = task.await.expect("join rpc").expect("rpc ok");
+        assert_eq!(res["echoLen"], 900_000);
+    }
+    ext_task.await.expect("ext task");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn review_r1_regression_shim_does_not_spin_or_replay_non_hello() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
+    let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>(8);
+    let (eof_tx, eof_rx) = tokio::sync::watch::channel(false);
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+
+    let task = tokio::spawn({
+        let data_dir = tmp.path().to_path_buf();
+        async move {
+            run_shim_loop(
+                &data_dir,
+                VALID_EXT_ORIGIN,
+                stdin_rx,
+                eof_rx,
+                move |frame| {
+                    let _ = out_tx.send(frame.to_vec());
+                    Ok(())
+                },
+            )
+            .await;
+        }
+    });
+
+    // Wait for connected host_status: true.
+    let first = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+        .await
+        .expect("status timeout")
+        .expect("status");
+    let first_val: Value = serde_json::from_slice(&first).expect("parse status");
+    assert_eq!(first_val["running"], true);
+
+    // Send a non-hello frame (`pong`) which broker rejects with auth.error and closes connection.
+    stdin_tx
+        .send(br#"{"v":1,"t":"pong","ts":1}"#.to_vec())
+        .await
+        .expect("send pong");
+    let err_frame = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+        .await
+        .expect("auth.error timeout")
+        .expect("auth.error");
+    let err_val: Value = serde_json::from_slice(&err_frame).expect("parse auth.error");
+    assert_eq!(err_val["t"], "auth.error");
+
+    // Verify shim backs off instead of immediately spinning out dozens of host_status frames.
+    let maybe_immediate = tokio::time::timeout(Duration::from_millis(150), out_rx.recv()).await;
+    assert!(
+        maybe_immediate.is_err(),
+        "shim must back off after error disconnect rather than busy-spinning"
+    );
+
+    let _ = eof_tx.send(true);
+    tokio::time::timeout(Duration::from_millis(500), task)
+        .await
+        .expect("shim exit")
+        .expect("join");
+    broker.shutdown().await;
 }

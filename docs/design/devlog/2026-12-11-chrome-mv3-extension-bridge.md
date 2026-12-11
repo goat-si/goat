@@ -19,8 +19,12 @@ Connect an external, already-logged-in Chrome/Chromium browser to `goat2-host` v
 | `feat/chrome-mv3-extension-e2-e3` | PR 1 (`E2`): Native Messaging shim, OS IPC, framing/chunking, mutual HMAC, multi-profile broker, 3-OS installer | In progress (2026-12-11) |
 
 ## Verification Proofs
-- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen chrome_bridge` -> 12 passed, 0 failed (observed now).
-- Pending: `cargo test -p goat2-host --test chrome_bridge_shim`, `pnpm check:ratchets`, `python3 scripts/check-layers.py --manifests`, `cargo fmt --check`, Neon review, Fast CI.
+- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen chrome_bridge` -> 16 passed, 0 failed (observed now, including R1 regressions).
+- `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host --test chrome_bridge_shim` -> 3 passed, 0 failed (observed now).
+- `CARGO_BUILD_JOBS=3 cargo clippy -p goat2-host-screen --tests -- -D warnings` -> 0 warnings (observed now).
+- `cargo fmt --check` -> clean (observed now).
+- `python3 scripts/check-layers.py --manifests` -> 54 crates, 0 violations (observed now).
+- `pnpm check:ratchets` -> all 37 ratchets & unwired seams pass (observed now).
 - `NOT RUN:` Windows Named Pipe live runtime test (macOS host; Windows compilation/API paths audited statically and covered by CI).
 
 ## Open Gaps

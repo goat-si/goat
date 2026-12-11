@@ -423,6 +423,7 @@ impl ChunkReassembler {
 pub fn has_duplicate_json_object_keys(input: &[u8]) -> Result<bool, FramingError> {
     let text = std::str::from_utf8(input).map_err(|_| FramingError::InvalidUtf8)?;
     let mut scanner = JsonScanner {
+        text,
         bytes: text.as_bytes(),
         pos: 0,
         has_dup: false,
@@ -445,6 +446,7 @@ pub fn reject_duplicate_json_object_keys(input: &[u8]) -> Result<(), FramingErro
 }
 
 struct JsonScanner<'a> {
+    text: &'a str,
     bytes: &'a [u8],
     pos: usize,
     has_dup: bool,
@@ -654,10 +656,8 @@ impl<'a> JsonScanner<'a> {
                     return Err(FramingError::InvalidJson("unescaped control character"));
                 }
                 _ => {
-                    // Valid UTF-8 slice verified up front; copy full UTF-8 character.
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| FramingError::InvalidUtf8)?;
-                    let ch = rest
+                    // `self.text` is already validated UTF-8; slice directly in O(1).
+                    let ch = self.text[self.pos..]
                         .chars()
                         .next()
                         .ok_or(FramingError::InvalidJson("unterminated string"))?;

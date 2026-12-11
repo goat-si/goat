@@ -443,13 +443,31 @@ pub fn uninstall(env: &InstallEnv, channel: BridgeChannel) -> Result<BridgeCliRe
         });
     }
 
-    if wrapper_path.exists()
-        && let Err(err) = std::fs::remove_file(&wrapper_path)
-    {
-        warnings.push(format!(
-            "could not remove wrapper {}: {err}",
-            wrapper_path.display()
-        ));
+    let other_channel = match channel {
+        BridgeChannel::Stable => BridgeChannel::Dev,
+        BridgeChannel::Dev => BridgeChannel::Stable,
+    };
+    let other_file = other_channel.manifest_filename();
+    let other_channel_installed = env
+        .browser_targets(other_channel)
+        .iter()
+        .any(|t| t.manifest_dir.join(&other_file).exists());
+
+    if !other_channel_installed {
+        if wrapper_path.exists()
+            && let Err(err) = std::fs::remove_file(&wrapper_path)
+        {
+            warnings.push(format!(
+                "could not remove wrapper {}: {err}",
+                wrapper_path.display()
+            ));
+        }
+        if let Some(parent) = wrapper_path.parent() {
+            let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
+            if sidecar.exists() {
+                let _ = std::fs::remove_file(sidecar);
+            }
+        }
     }
 
     Ok(BridgeCliReport {
@@ -702,6 +720,12 @@ fn install_wrapper(
                         ));
                     }
                 }
+            }
+            // Record the target data_dir next to the Windows wrapper so Chrome's flagless launch
+            // resolves custom/dev data directories reliably.
+            if let Some(parent) = wrapper_path.parent() {
+                let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
+                write_file_atomic(&sidecar, env.data_dir.to_string_lossy().as_bytes(), 0o600)?;
             }
         }
     }

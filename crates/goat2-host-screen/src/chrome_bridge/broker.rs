@@ -7,7 +7,7 @@
 //! `30s`/`90s` heartbeats with `60s` sleep-wake `15s` grace.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use super::auth::{
     AuthError, AuthResponseFrame, BridgeSecret, HelloFrame, PairKeyStore, ShimAuthPreamble,
-    VerifiedSession, begin_handshake, complete_handshake, generate_epoch, parse_pre_auth_frame,
-    write_fresh_bridge_secret,
+    VerifiedSession, begin_handshake, bridge_token_path, complete_handshake, generate_epoch,
+    parse_pre_auth_frame, validate_hello, write_fresh_bridge_secret,
 };
 use super::framing::{
     ChunkFrame, ChunkReassembler, FramingError, encode_host_outbound_frames, read_frame_async,
@@ -406,11 +406,20 @@ impl ChromeBridgeBrokerHandle {
         }
 
         for chunk in wire_frames {
-            if out_tx.send(chunk).await.is_err() {
-                if let Ok(mut guard) = pending_map.lock() {
-                    guard.remove(&req_id);
+            match tokio::time::timeout_at(deadline, out_tx.send(chunk)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    if let Ok(mut guard) = pending_map.lock() {
+                        guard.remove(&req_id);
+                    }
+                    return Err(ChromeBridgeError::Disconnected);
                 }
-                return Err(ChromeBridgeError::Disconnected);
+                Err(_) => {
+                    if let Ok(mut guard) = pending_map.lock() {
+                        guard.remove(&req_id);
+                    }
+                    return Err(ChromeBridgeError::Timeout);
+                }
             }
         }
 
@@ -430,6 +439,7 @@ impl ChromeBridgeBrokerHandle {
 /// Owned broker instance running the IPC accept loop in a background task.
 pub struct ChromeBridgeBroker {
     handle: ChromeBridgeBrokerHandle,
+    token_path: PathBuf,
     shutdown_tx: watch::Sender<bool>,
     accept_task: JoinHandle<()>,
 }
@@ -443,6 +453,7 @@ impl ChromeBridgeBroker {
     ) -> Result<Self, ChromeBridgeError> {
         let bridge_secret = write_fresh_bridge_secret(data_dir)
             .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
+        let token_path = bridge_token_path(data_dir);
         let pair_store =
             PairKeyStore::load(data_dir).map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
         let mut listener = IpcListener::bind(data_dir)
@@ -494,6 +505,7 @@ impl ChromeBridgeBroker {
                 inner,
                 endpoint_display,
             },
+            token_path,
             shutdown_tx,
             accept_task,
         })
@@ -504,7 +516,7 @@ impl ChromeBridgeBroker {
         self.handle.clone()
     }
 
-    /// Gracefully stop accepting new connections and close active sessions.
+    /// Gracefully stop accepting new connections, close active sessions, and remove the live token.
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
         if let Ok(mut guard) = self.handle.inner.sessions.lock() {
@@ -514,6 +526,15 @@ impl ChromeBridgeBroker {
             }
         }
         let _ = self.accept_task.await;
+        let _ = std::fs::remove_file(&self.token_path);
+    }
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -558,27 +579,30 @@ async fn handle_connection(
         _ => return,
     };
 
-    // Retrieve or bootstrap per-profile persistent pair key (trusted because OS peer_cred/SID +
-    // bridgeSecret + Chrome allowed_origins already verified the local shim).
-    let (pair_secret, is_new_bootstrap) = {
-        let mut store = inner.pair_store.lock().await;
-        match store.get_or_bootstrap(&hello.extension_id, &hello.instance_id, true) {
-            Ok(pair) => pair,
-            Err(err) => {
-                send_auth_error(&mut stream, &err).await;
-                return;
-            }
-        }
-    };
-    let bootstrap_key = is_new_bootstrap.then(|| pair_secret.to_base64url());
+    // Phase 2: Validate `hello` strictly BEFORE looking up or generating any pair secret.
+    if let Err(err) = validate_hello(&hello, Some(&shim_ext_id)) {
+        send_auth_error(&mut stream, &err).await;
+        return;
+    }
 
-    // Phase 2: Validate `hello` and send `auth.challenge`.
+    // Look up existing pair key or generate an ephemeral bootstrap secret (NOT persisted until
+    // Step 4 verifies the extension's HMAC `client_proof`).
+    let existing_secret = {
+        let store = inner.pair_store.lock().await;
+        store.get(&hello.extension_id, &hello.instance_id)
+    };
+    let (pair_secret, is_ephemeral_bootstrap) = match existing_secret {
+        Some(secret) => (secret, false),
+        None => (BridgeSecret::generate(), true),
+    };
+    let bootstrap_key = is_ephemeral_bootstrap.then(|| pair_secret.to_base64url());
+
     let (pending_challenge, challenge_frame) = match begin_handshake(
         hello,
         Some(&shim_ext_id),
         &inner.host_version,
         &inner.epoch,
-        pair_secret,
+        pair_secret.clone(),
         bootstrap_key,
         now_unix_ms(),
     ) {
@@ -615,7 +639,7 @@ async fn handle_connection(
         _ => return,
     };
 
-    // Phase 4: Complete mutual HMAC verification and send `auth.ok`.
+    // Phase 4: Complete mutual HMAC verification, persist verified bootstrap key, and send `auth.ok`.
     let (verified, ok_frame) = match complete_handshake(pending_challenge, response, now_unix_ms())
     {
         Ok(res) => res,
@@ -624,6 +648,15 @@ async fn handle_connection(
             return;
         }
     };
+    if is_ephemeral_bootstrap {
+        let mut store = inner.pair_store.lock().await;
+        if let Err(err) =
+            store.insert_verified(&verified.extension_id, &verified.instance_id, pair_secret)
+        {
+            send_auth_error(&mut stream, &err).await;
+            return;
+        }
+    }
     let Ok(ok_bytes) = serde_json::to_vec(&ok_frame) else {
         return;
     };
@@ -695,6 +728,18 @@ async fn run_authenticated_session(
     let _ = inner.events.send(ChromeBridgeEvent::ProfileConnected(info));
 
     let (mut ipc_read, mut ipc_write) = tokio::io::split(stream);
+    // Dedicated reader task ensures `read_frame_async` is never cancelled mid-frame by `select!`.
+    let (ipc_tx, mut ipc_rx) = mpsc::channel::<Result<Vec<u8>, FramingError>>(32);
+    let _reader_guard = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            let res = read_frame_async(&mut ipc_read, MAX_CLIENT_FRAME_BYTES).await;
+            let is_err = res.is_err();
+            if ipc_tx.send(res).await.is_err() || is_err {
+                break;
+            }
+        }
+    }));
+
     let mut reassembler = ChunkReassembler::new();
     let mut heartbeat = HeartbeatTracker::new(now_unix_ms());
     let mut ping_interval = tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS));
@@ -753,9 +798,9 @@ async fn run_authenticated_session(
                     break "ping_write_failed".to_owned();
                 }
             }
-            inbound = read_frame_async(&mut ipc_read, MAX_CLIENT_FRAME_BYTES) => {
-                match inbound {
-                    Ok(raw) => {
+            maybe_in = ipc_rx.recv() => {
+                match maybe_in {
+                    Some(Ok(raw)) => {
                         let now = now_unix_ms();
                         heartbeat.record_activity(now);
                         match decode_inbound_json(&raw, &mut reassembler, now) {
@@ -776,14 +821,14 @@ async fn run_authenticated_session(
                             }
                         }
                     }
-                    Err(_) => break "eof".to_owned(),
+                    Some(Err(_)) | None => break "eof".to_owned(),
                 }
             }
         }
     };
 
-    // Only remove from broker maps if this session is still the registered one (not superseded).
-    if let Ok(mut sessions) = inner.sessions.lock() {
+    // Only remove from broker maps and emit ProfileDisconnected if this session was NOT superseded.
+    let was_current = if let Ok(mut sessions) = inner.sessions.lock() {
         let is_current = sessions
             .get(&profile_key)
             .is_some_and(|s| Arc::ptr_eq(&s.pending, &pending));
@@ -795,12 +840,17 @@ async fn run_authenticated_session(
                 by_inst.remove(&instance_id);
             }
         }
-    }
+        is_current
+    } else {
+        false
+    };
     fail_all_pending(&pending);
-    let _ = inner.events.send(ChromeBridgeEvent::ProfileDisconnected {
-        profile_key,
-        reason: disconnect_reason,
-    });
+    if was_current {
+        let _ = inner.events.send(ChromeBridgeEvent::ProfileDisconnected {
+            profile_key,
+            reason: disconnect_reason,
+        });
+    }
 }
 
 fn decode_inbound_json(

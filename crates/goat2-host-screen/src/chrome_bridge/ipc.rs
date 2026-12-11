@@ -353,7 +353,9 @@ mod windows_ipc {
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
     };
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, LocalFree};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, LocalFree,
+    };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         SDDL_REVISION_1,
@@ -361,7 +363,9 @@ mod windows_ipc {
     use windows_sys::Win32::Security::{
         EqualSid, GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
-    use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use windows_sys::Win32::System::Pipes::{
+        GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -433,7 +437,7 @@ mod windows_ipc {
         }
     }
 
-    fn process_user_sid_bytes(process: HANDLE) -> Result<(Vec<u8>, String), IpcError> {
+    fn process_user_sid_words(process: HANDLE) -> Result<(Vec<usize>, String), IpcError> {
         let mut raw_token: HANDLE = ptr::null_mut();
         // SAFETY: `process` is a valid process handle and `raw_token` receives a real handle.
         if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) } == 0
@@ -447,24 +451,28 @@ mod windows_ipc {
         unsafe {
             GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut needed);
         }
-        if needed == 0 {
+        let min_len = std::mem::size_of::<TOKEN_USER>();
+        if (needed as usize) < min_len {
             return Err(IpcError::Io(io::Error::last_os_error()));
         }
-        let mut buf = vec![0u8; needed as usize];
-        // SAFETY: `buf` has length `needed` as queried above.
+        let word_count = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; word_count];
+        let byte_cap = (word_count * std::mem::size_of::<usize>()) as u32;
+        // SAFETY: `buf` is pointer-aligned (`usize`) and holds at least `needed >= size_of::<TOKEN_USER>()` bytes.
         if unsafe {
             GetTokenInformation(
                 token.0,
                 TokenUser,
                 buf.as_mut_ptr().cast::<c_void>(),
-                needed,
+                byte_cap,
                 &mut needed,
             )
         } == 0
+            || (needed as usize) < min_len
         {
             return Err(IpcError::Io(io::Error::last_os_error()));
         }
-        // SAFETY: `buf` begins with `TOKEN_USER` whose `User.Sid` points into `buf`.
+        // SAFETY: `buf` is `usize`-aligned and begins with `TOKEN_USER` whose `User.Sid` points into `buf`.
         let user_sid = unsafe { (*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
         let mut wide_ptr: *mut u16 = ptr::null_mut();
         // SAFETY: `user_sid` is valid for the lifetime of `buf`.
@@ -483,9 +491,34 @@ mod windows_ipc {
         Ok((buf, sid_string))
     }
 
-    fn verify_peer_sid(
+    fn verify_process_sid_equals(pid: u32, expected_token_words: &[usize]) -> Result<(), IpcError> {
+        // SAFETY: opening the peer process with limited query rights only.
+        let proc_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_raw.is_null() {
+            return Err(IpcError::PeerMismatch("OpenProcess failed for pipe peer"));
+        }
+        let proc_handle = OwnedHandle(proc_raw);
+        let (peer_words, _) = process_user_sid_words(proc_handle.0)?;
+        // SAFETY: both buffers are `usize`-aligned and contain valid `TOKEN_USER` structs.
+        let expected_sid = unsafe {
+            (*(expected_token_words.as_ptr().cast::<TOKEN_USER>()))
+                .User
+                .Sid
+        };
+        // SAFETY: same as above.
+        let peer_sid = unsafe { (*(peer_words.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        // SAFETY: both SID pointers are valid.
+        if unsafe { EqualSid(expected_sid, peer_sid) } == 0 {
+            return Err(IpcError::PeerMismatch(
+                "Windows Named Pipe peer SID does not match current user SID",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_client_sid(
         server: &NamedPipeServer,
-        expected_token_buf: &[u8],
+        expected_token_words: &[usize],
     ) -> Result<(), IpcError> {
         let mut client_pid: u32 = 0;
         let handle = server.as_raw_handle() as HANDLE;
@@ -493,28 +526,20 @@ mod windows_ipc {
         if unsafe { GetNamedPipeClientProcessId(handle, &mut client_pid) } == 0 {
             return Err(IpcError::PeerMismatch("GetNamedPipeClientProcessId failed"));
         }
-        // SAFETY: opening the peer process with limited query rights only.
-        let proc_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, client_pid) };
-        if proc_raw.is_null() {
-            return Err(IpcError::PeerMismatch("OpenProcess failed for pipe client"));
+        verify_process_sid_equals(client_pid, expected_token_words)
+    }
+
+    fn verify_server_sid(
+        client: &NamedPipeClient,
+        expected_token_words: &[usize],
+    ) -> Result<(), IpcError> {
+        let mut server_pid: u32 = 0;
+        let handle = client.as_raw_handle() as HANDLE;
+        // SAFETY: `handle` is an active NamedPipeClient handle.
+        if unsafe { GetNamedPipeServerProcessId(handle, &mut server_pid) } == 0 {
+            return Err(IpcError::PeerMismatch("GetNamedPipeServerProcessId failed"));
         }
-        let proc_handle = OwnedHandle(proc_raw);
-        let (peer_buf, _) = process_user_sid_bytes(proc_handle.0)?;
-        // SAFETY: both buffers contain valid `TOKEN_USER` structs filled by `GetTokenInformation`.
-        let expected_sid = unsafe {
-            (*(expected_token_buf.as_ptr().cast::<TOKEN_USER>()))
-                .User
-                .Sid
-        };
-        // SAFETY: same as above.
-        let peer_sid = unsafe { (*(peer_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
-        // SAFETY: both SID pointers are valid.
-        if unsafe { EqualSid(expected_sid, peer_sid) } == 0 {
-            return Err(IpcError::PeerMismatch(
-                "Windows Named Pipe client SID does not match host user SID",
-            ));
-        }
-        Ok(())
+        verify_process_sid_equals(server_pid, expected_token_words)
     }
 
     fn create_pipe_instance(
@@ -558,22 +583,22 @@ mod windows_ipc {
     pub struct WindowsPipeListener {
         pipe_name: String,
         sddl: String,
-        owner_token_buf: Vec<u8>,
+        owner_token_words: Vec<usize>,
         current: Option<NamedPipeServer>,
     }
 
     impl WindowsPipeListener {
         pub fn bind(data_dir: &Path) -> Result<Self, IpcError> {
             // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
-            let (owner_token_buf, sid_string) =
-                process_user_sid_bytes(unsafe { GetCurrentProcess() })?;
+            let (owner_token_words, sid_string) =
+                process_user_sid_words(unsafe { GetCurrentProcess() })?;
             let pipe_name = compute_windows_pipe_name(&sid_string, Some(data_dir));
             let sddl = build_windows_pipe_sddl(&sid_string);
             let server = create_pipe_instance(&pipe_name, &sddl, true)?;
             Ok(Self {
                 pipe_name,
                 sddl,
-                owner_token_buf,
+                owner_token_words,
                 current: Some(server),
             })
         }
@@ -590,22 +615,30 @@ mod windows_ipc {
             server.connect().await?;
             // Immediately prepare the next pipe instance before returning this connected client.
             self.current = Some(create_pipe_instance(&self.pipe_name, &self.sddl, false)?);
-            verify_peer_sid(&server, &self.owner_token_buf)?;
+            verify_client_sid(&server, &self.owner_token_words)?;
             Ok(WindowsPipeStream::Server(server))
         }
     }
 
     pub async fn connect(data_dir: &Path) -> Result<WindowsPipeStream, IpcError> {
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle requiring no close.
-        let (_, sid_string) = process_user_sid_bytes(unsafe { GetCurrentProcess() })?;
+        let (own_token_words, sid_string) = process_user_sid_words(unsafe { GetCurrentProcess() })?;
         let pipe_name = compute_windows_pipe_name(&sid_string, Some(data_dir));
-        let client = ClientOptions::new().open(&pipe_name).map_err(|err| {
-            if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
-                IpcError::NotRunning
-            } else {
-                IpcError::Io(err)
+        let mut attempts = 0u8;
+        let client = loop {
+            match ClientOptions::new().open(&pipe_name) {
+                Ok(c) => break c,
+                Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && attempts < 4 => {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+                    return Err(IpcError::NotRunning);
+                }
+                Err(err) => return Err(IpcError::Io(err)),
             }
-        })?;
+        };
+        verify_server_sid(&client, &own_token_words)?;
         Ok(WindowsPipeStream::Client(client))
     }
 }

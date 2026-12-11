@@ -337,7 +337,7 @@ pub struct HelloFrame {
 }
 
 /// Step 2: Host -> Extension `auth.challenge` frame.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthChallengeFrame {
     pub v: u32,
@@ -351,6 +351,25 @@ pub struct AuthChallengeFrame {
     /// Present only on first-time trusted local Native Messaging pairing for an unseen `instanceId`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bootstrap_pair_key: Option<String>,
+}
+
+impl fmt::Debug for AuthChallengeFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthChallengeFrame")
+            .field("v", &self.v)
+            .field("t", &self.t)
+            .field("host_version", &self.host_version)
+            .field("epoch", &self.epoch)
+            .field("server_nonce", &self.server_nonce)
+            .field("issued_at_ms", &self.issued_at_ms)
+            .field("expires_in_ms", &self.expires_in_ms)
+            .field("negotiated_capabilities", &self.negotiated_capabilities)
+            .field(
+                "bootstrap_pair_key",
+                &self.bootstrap_pair_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Step 3: Extension -> Host `auth.response` frame.
@@ -433,16 +452,11 @@ pub struct VerifiedSession {
     pub negotiated_capabilities: Vec<String>,
 }
 
-/// Validate `hello` and issue `auth.challenge` (Step 1 -> Step 2).
-pub fn begin_handshake(
-    hello: HelloFrame,
+/// Validate `hello` before any secret lookup or persistence.
+pub fn validate_hello(
+    hello: &HelloFrame,
     expected_extension_id: Option<&str>,
-    host_version: &str,
-    epoch: &str,
-    pair_secret: BridgeSecret,
-    bootstrap_pair_key: Option<String>,
-    now_ms: u64,
-) -> Result<(PendingChallenge, AuthChallengeFrame), AuthError> {
+) -> Result<(), AuthError> {
     if hello.v != PROTOCOL_VERSION || hello.t != "hello" {
         return Err(AuthError::Framing(FramingError::InvalidJson(
             "expected v=1 hello frame",
@@ -471,6 +485,20 @@ pub fn begin_handshake(
     if !validate_instance_id(&hello.instance_id) || !validate_nonce(&hello.client_nonce) {
         return Err(AuthError::InvalidIdentity);
     }
+    Ok(())
+}
+
+/// Validate `hello` and issue `auth.challenge` (Step 1 -> Step 2).
+pub fn begin_handshake(
+    hello: HelloFrame,
+    expected_extension_id: Option<&str>,
+    host_version: &str,
+    epoch: &str,
+    pair_secret: BridgeSecret,
+    bootstrap_pair_key: Option<String>,
+    now_ms: u64,
+) -> Result<(PendingChallenge, AuthChallengeFrame), AuthError> {
+    validate_hello(&hello, expected_extension_id)?;
     let negotiated_capabilities: Vec<String> = hello
         .capabilities
         .into_iter()
@@ -534,8 +562,12 @@ pub fn complete_handshake(
         server_nonce: &pending.server_nonce,
         epoch: &pending.epoch,
     };
-    let expected_session_id = derive_session_id(&pending.pair_secret, &hmac_ctx)?;
-    if response.session_id != expected_session_id {
+    if !verify_hmac_tag(
+        &pending.pair_secret,
+        &hmac_ctx,
+        "session",
+        &response.session_id,
+    ) {
         return Err(AuthError::InvalidProof);
     }
     if !verify_hmac_tag(
@@ -546,6 +578,7 @@ pub fn complete_handshake(
     ) {
         return Err(AuthError::InvalidProof);
     }
+    let expected_session_id = response.session_id;
     let server_proof = derive_hmac_tag(&pending.pair_secret, &hmac_ctx, "server")?;
     let profile_key = format!("chrome:{}", &pending.instance_id[..8]);
     let ok = AuthOkFrame {
@@ -670,38 +703,39 @@ impl PairKeyStore {
         })?;
         let path = dir.join(PAIR_STORE_FILENAME);
         let mut entries = HashMap::new();
-        if path.exists() {
-            let raw = read_secret_file_checked(&path)?;
-            if let Ok(disk) = serde_json::from_str::<PairStoreDisk>(&raw) {
-                for (k, v) in disk.pairs {
-                    if let Ok(secret) = BridgeSecret::from_base64url(&v) {
-                        entries.insert(k, secret);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let raw = read_secret_file_checked(&path)?;
+                if let Ok(disk) = serde_json::from_str::<PairStoreDisk>(&raw) {
+                    for (k, v) in disk.pairs {
+                        if let Ok(secret) = BridgeSecret::from_base64url(&v) {
+                            entries.insert(k, secret);
+                        }
                     }
                 }
             }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(AuthError::Io(err)),
         }
         Ok(Self { path, entries })
     }
 
-    /// Return the existing pair secret for `(extension_id, instance_id)` or create and persist a
-    /// fresh one when trusted local bootstrap is permitted. Returns `(secret, is_new_bootstrap)`.
-    pub fn get_or_bootstrap(
+    /// Look up an already-persisted pair secret without modifying disk.
+    pub fn get(&self, extension_id: &str, instance_id: &str) -> Option<BridgeSecret> {
+        let key = format!("{extension_id}:{instance_id}");
+        self.entries.get(&key).cloned()
+    }
+
+    /// Persist a verified newly bootstrapped pair secret (only called after `complete_handshake`).
+    pub fn insert_verified(
         &mut self,
         extension_id: &str,
         instance_id: &str,
-        allow_bootstrap: bool,
-    ) -> Result<(BridgeSecret, bool), AuthError> {
+        secret: BridgeSecret,
+    ) -> Result<(), AuthError> {
         let key = format!("{extension_id}:{instance_id}");
-        if let Some(existing) = self.entries.get(&key) {
-            return Ok((existing.clone(), false));
-        }
-        if !allow_bootstrap {
-            return Err(AuthError::InvalidProof);
-        }
-        let secret = BridgeSecret::generate();
-        self.entries.insert(key, secret.clone());
-        self.save()?;
-        Ok((secret, true))
+        self.entries.insert(key, secret);
+        self.save()
     }
 
     fn save(&self) -> Result<(), AuthError> {
@@ -762,10 +796,24 @@ fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result
 fn read_secret_file_checked(path: &Path) -> Result<String, AuthError> {
     use std::io::Read as _;
 
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    let lmeta = std::fs::symlink_metadata(path)?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
         return Err(AuthError::InsecurePermissions(
             "secret file must be a regular non-symlink file",
+        ));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(AuthError::InsecurePermissions(
+            "secret file must be a regular file",
         ));
     }
     #[cfg(unix)]
@@ -785,14 +833,6 @@ fn read_secret_file_checked(path: &Path) -> Result<String, AuthError> {
             ));
         }
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = opts.open(path)?;
     let mut buf = String::new();
     file.read_to_string(&mut buf)?;
     Ok(buf)

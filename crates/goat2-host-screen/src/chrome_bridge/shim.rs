@@ -30,6 +30,38 @@ use super::{MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
 /// Exponential reconnect backoff schedule (milliseconds) when the local host daemon is down.
 pub const RECONNECT_BACKOFF_MS: &[u64] = &[500, 1_000, 2_000, 5_000, 15_000];
 
+/// Executable file stem used by the Windows stable Native Messaging wrapper copy.
+pub const WRAPPER_BINARY_STEM: &str = "goat2-chrome-native-host";
+
+/// Sidecar filename next to the Windows wrapper recording a non-default `--data-dir`.
+pub const WRAPPER_DATA_DIR_SIDECAR: &str = "goat2-chrome-native-host.data-dir";
+
+/// Returns `true` when `argv0` names the standalone Windows Native Messaging wrapper binary.
+pub fn is_wrapper_binary_name(argv0: &Path) -> bool {
+    argv0
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(WRAPPER_BINARY_STEM))
+}
+
+/// Early-exit dispatcher for `goat2-host/src/main.rs`.
+///
+/// Enters shim mode either when `argv[1] == "--chrome-native-host"` (POSIX wrapper or direct
+/// invocation) OR when `argv[0]` is `goat2-chrome-native-host` / `goat2-chrome-native-host.exe`
+/// (Windows Native Messaging manifest execution where Chrome cannot pass CLI flags).
+pub fn maybe_run_from_args() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let argv0 = args.next()?;
+    if is_wrapper_binary_name(Path::new(&argv0)) {
+        return Some(run_from_args(args));
+    }
+    let first = args.next()?;
+    if first == std::ffi::OsStr::new(super::NATIVE_HOST_FLAG) {
+        return Some(run_from_args(args));
+    }
+    None
+}
+
 /// Parsed CLI options for `--chrome-native-host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShimArgs {
@@ -97,12 +129,25 @@ fn default_data_dir() -> Result<PathBuf, &'static str> {
     {
         return Ok(PathBuf::from(dir));
     }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = read_sidecar_data_dir(&exe)
+    {
+        return Ok(dir);
+    }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
         && !home.is_empty()
     {
         return Ok(PathBuf::from(home).join(".goat2"));
     }
     Err("could not determine GOAT2 data directory")
+}
+
+/// Read an optional sidecar `goat2-chrome-native-host.data-dir` placed beside the wrapper binary.
+pub fn read_sidecar_data_dir(exe_path: &Path) -> Option<PathBuf> {
+    let sidecar = exe_path.parent()?.join(WRAPPER_DATA_DIR_SIDECAR);
+    let raw = std::fs::read_to_string(sidecar).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
 /// Entry point called directly from `goat2-host/src/main.rs` when `argv[1] == "--chrome-native-host"`.
@@ -182,6 +227,32 @@ async fn run_shim_stdio(args: &ShimArgs) -> i32 {
     0
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn is_hello_frame(frame: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(frame)
+        .ok()
+        .and_then(|v| v.get("t").and_then(|t| t.as_str()).map(|s| s == "hello"))
+        .unwrap_or(false)
+}
+
+fn is_host_error_frame(frame: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(frame)
+        .ok()
+        .and_then(|v| {
+            v.get("t")
+                .and_then(|t| t.as_str())
+                .map(|s| s == "auth.error" || s == "error")
+        })
+        .unwrap_or(false)
+}
+
 /// Core testable shim reconnect and bidirectional frame pump loop.
 pub async fn run_shim_loop<F>(
     data_dir: &Path,
@@ -193,16 +264,15 @@ pub async fn run_shim_loop<F>(
     F: Fn(&[u8]) -> io::Result<()> + Send + Sync + 'static,
 {
     let mut backoff_idx = 0usize;
-    let mut pending_first_frame: Option<Vec<u8>> = None;
+    let mut pending_hello_frame: Option<Vec<u8>> = None;
 
     loop {
         if *eof_rx.borrow() {
             return;
         }
 
-        match connect_and_auth_ipc(data_dir, extension_origin).await {
+        let need_backoff = match connect_and_auth_ipc(data_dir, extension_origin).await {
             Ok(stream) => {
-                backoff_idx = 0;
                 let status_frame = json!({
                     "v": PROTOCOL_VERSION,
                     "t": "host_status",
@@ -215,55 +285,74 @@ pub async fn run_shim_loop<F>(
                 }
 
                 let (mut ipc_read, mut ipc_write) = tokio::io::split(stream);
+                // Dedicated reader task ensures `read_frame_async` is never cancelled mid-frame by `select!`.
+                let (ipc_tx, mut ipc_rx) = mpsc::channel::<Result<Vec<u8>, FramingError>>(32);
+                let _reader_guard = AbortOnDrop(tokio::spawn(async move {
+                    loop {
+                        let res = read_frame_async(&mut ipc_read, MAX_HOST_FRAME_BYTES).await;
+                        let is_err = res.is_err();
+                        if ipc_tx.send(res).await.is_err() || is_err {
+                            break;
+                        }
+                    }
+                }));
 
-                if let Some(first) = pending_first_frame.take()
+                if let Some(first) = pending_hello_frame.take()
                     && write_frame_async(&mut ipc_write, &first, MAX_CLIENT_FRAME_BYTES)
                         .await
                         .is_err()
                 {
-                    pending_first_frame = Some(first);
-                    continue;
-                }
-
-                let broken = loop {
-                    tokio::select! {
-                        biased;
-                        changed = eof_rx.changed() => {
-                            if changed.is_err() || *eof_rx.borrow() {
-                                return;
-                            }
-                        }
-                        maybe_in = stdin_rx.recv() => {
-                            match maybe_in {
-                                Some(frame) => {
-                                    if write_frame_async(&mut ipc_write, &frame, MAX_CLIENT_FRAME_BYTES).await.is_err() {
-                                        pending_first_frame = Some(frame);
-                                        break true;
-                                    }
+                    pending_hello_frame = Some(first);
+                    true
+                } else {
+                    let mut received_healthy_frame = false;
+                    let broken = loop {
+                        tokio::select! {
+                            biased;
+                            changed = eof_rx.changed() => {
+                                if changed.is_err() || *eof_rx.borrow() {
+                                    return;
                                 }
-                                None => return,
                             }
-                        }
-                        from_host = read_frame_async(&mut ipc_read, MAX_HOST_FRAME_BYTES) => {
-                            match from_host {
-                                Ok(frame) => {
-                                    if emit_stdout(&frame).is_err() {
-                                        return;
+                            maybe_in = stdin_rx.recv() => {
+                                match maybe_in {
+                                    Some(frame) => {
+                                        if write_frame_async(&mut ipc_write, &frame, MAX_CLIENT_FRAME_BYTES).await.is_err() {
+                                            if is_hello_frame(&frame) {
+                                                pending_hello_frame = Some(frame);
+                                            }
+                                            break true;
+                                        }
                                     }
+                                    None => return,
                                 }
-                                Err(_) => break true,
+                            }
+                            maybe_host = ipc_rx.recv() => {
+                                match maybe_host {
+                                    Some(Ok(frame)) => {
+                                        if !is_host_error_frame(&frame) {
+                                            received_healthy_frame = true;
+                                            backoff_idx = 0;
+                                        }
+                                        if emit_stdout(&frame).is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Some(Err(_)) | None => break true,
+                                }
                             }
                         }
+                    };
+                    if !broken {
+                        return;
                     }
-                };
-
-                if !broken {
-                    return;
+                    // Always back off after an immediate or error-driven disconnect to prevent spin loops.
+                    let _ = received_healthy_frame;
+                    true
                 }
             }
             Err(_) => {
                 let retry_ms = RECONNECT_BACKOFF_MS[backoff_idx];
-                backoff_idx = (backoff_idx + 1).min(RECONNECT_BACKOFF_MS.len() - 1);
                 let status_frame = json!({
                     "v": PROTOCOL_VERSION,
                     "t": "host_status",
@@ -275,29 +364,35 @@ pub async fn run_shim_loop<F>(
                 {
                     return;
                 }
+                true
+            }
+        };
 
-                // Wait for backoff duration while still reacting immediately to stdin EOF or frames.
-                let sleep = tokio::time::sleep(Duration::from_millis(retry_ms));
-                tokio::pin!(sleep);
-                loop {
-                    tokio::select! {
-                        biased;
-                        changed = eof_rx.changed() => {
-                            if changed.is_err() || *eof_rx.borrow() {
-                                return;
-                            }
+        if need_backoff {
+            let retry_ms = RECONNECT_BACKOFF_MS[backoff_idx];
+            backoff_idx = (backoff_idx + 1).min(RECONNECT_BACKOFF_MS.len() - 1);
+            let sleep = tokio::time::sleep(Duration::from_millis(retry_ms));
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = eof_rx.changed() => {
+                        if changed.is_err() || *eof_rx.borrow() {
+                            return;
                         }
-                        maybe_in = stdin_rx.recv() => {
-                            match maybe_in {
-                                Some(frame) => {
-                                    // Retain latest inbound hello/message until host reconnects.
-                                    pending_first_frame = Some(frame);
-                                }
-                                None => return,
-                            }
-                        }
-                        _ = &mut sleep => break,
                     }
+                    maybe_in = stdin_rx.recv() => {
+                        match maybe_in {
+                            Some(frame) => {
+                                // Only retain `hello` frames for replay on reconnect; never replay stale RPC/pong frames.
+                                if is_hello_frame(&frame) {
+                                    pending_hello_frame = Some(frame);
+                                }
+                            }
+                            None => return,
+                        }
+                    }
+                    _ = &mut sleep => break,
                 }
             }
         }
