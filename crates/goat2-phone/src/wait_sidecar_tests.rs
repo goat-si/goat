@@ -85,6 +85,21 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
                     seen_t.lock().unwrap().push("act:release_hid".to_owned());
                     continue;
                 }
+                // The pinned agent-iphone v0.1.0-alpha.13 answers a waitStable act with this detail
+                // and no security flags (`agent-iphone act --mock`), so it proves nothing about the
+                // screen it waited on.
+                "act" if params["command"]["type"] == "wait_stable" => {
+                    seen_t.lock().unwrap().push("act:wait_stable".to_owned());
+                    json!({ "id": id, "ok": true, "result": {
+                        "verdict": "confirmed", "effect": "done", "snapshotId": null,
+                        "errorCode": null, "nothingSent": false,
+                        "detail": {
+                            "method": "phone.waitStable",
+                            "stableMs": params["command"]["stableMs"],
+                            "timeoutMs": params["command"]["timeoutMs"],
+                        },
+                    }})
+                }
                 "act" => {
                     let button = params["command"]["button"]
                         .as_str()
@@ -150,6 +165,39 @@ async fn sidecar_wait_for_polls_observe_until_the_text_shows() {
     assert_eq!(out.detail["refId"], json!("@e1"));
     assert_eq!(daemon.observes.load(Ordering::SeqCst), 3);
     assert!(!daemon.seen.lock().unwrap().iter().any(|m| m == "act"));
+}
+
+/// waitStable on a sidecar device settles from the adapter's own observations, each with explicit
+/// clear flags, as the text waits do. Handing it to the daemon got back a reply without security
+/// flags (the pinned agent-iphone's), which the fail-closed check refused as a privacy curtain on
+/// every unlocked screen.
+#[tokio::test]
+async fn sidecar_wait_stable_settles_from_clear_observations_not_the_daemon_reply() {
+    let (daemon, sock) = spawn_daemon_with(|_| {
+        json!([{ "elementRef": { "snapshotId": "snap_s", "refId": "@e1" },
+                 "role": "text", "label": "Inbox", "isSecure": false }])
+    });
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let out = adapter
+        .act(
+            target(),
+            PhoneCommand::WaitStable {
+                stable_ms: 100,
+                timeout_ms: 2_000,
+            },
+        )
+        .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["settled"], json!(true));
+    assert_eq!(out.detail["locked"], json!(false));
+    assert_eq!(out.detail["secureScreenDetected"], json!(false));
+    assert_eq!(out.detail["privacyCurtainActive"], json!(false));
+    assert!(daemon.observes.load(Ordering::SeqCst) >= 2);
+    let seen = daemon.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|m| m == "observe"),
+        "only observations reach the daemon: {seen:?}"
+    );
 }
 
 #[tokio::test]
