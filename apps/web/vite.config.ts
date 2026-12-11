@@ -18,7 +18,7 @@ const repoRoot = path.resolve(webRoot, "../..");
 // vite.config.ts:396-406) serves /third-party-licenses.json in dev and emits it into the build. GOAT 2 ships the web
 // bundle only (the host is Rust; apps/desktop has no npm runtime dependencies). The generator is loaded by URL, as
 // apps/mobile/metro.config.js does, so this config's typecheck does not follow it into its vite-plus types. Notice files
-// the config names at v1 paths (apps/web/src/...) are lifted under apps/web/src/v1/ (scripts/v1-lift.d/about.txt).
+// the config names at v1 paths (apps/web/src/...) were lifted under apps/web/src/v1/ (docs/PROVENANCE.md).
 function goat2NoticeFilePath(configured: string): string {
   if (existsSync(path.join(repoRoot, configured)) || !configured.startsWith("apps/web/src/")) return configured;
   return `apps/web/src/v1/${configured.slice("apps/web/src/".length)}`;

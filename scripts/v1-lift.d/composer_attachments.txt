@@ -1,3 +1,0 @@
-# lane P5-U2 composer attachments (S24, C5-36)
-adapted:apps/web/src/lib/attachmentUploadQueue.ts aeb2d6f953232ab6d144e19c4f150fa185494e2afdb3d550e89bf3846849ebf6
-pkg:@goat/client-runtime/state/attachmentUploadRegistry

@@ -44,7 +44,7 @@ function walkSourceFiles(dir: string): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      // Skip lifted v1 tree (checked by v1-lift.py) and build/test fixtures.
+      // Skip the lifted v1 tree (GOAT 1's catalog translates it) and build/test fixtures.
       if (entry.name === "v1" || entry.name === "node_modules") continue;
       out.push(...walkSourceFiles(full));
     } else if (/\.tsx?$/.test(entry.name) && !/\.(test\.tsx?|d\.ts)$/.test(entry.name)) {

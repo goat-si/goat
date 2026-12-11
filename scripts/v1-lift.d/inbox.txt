@@ -1,9 +1,0 @@
-# lane F (goat2_ui): needs-you inbox (gap G6, docs/structure/71) — v1 decision inbox
-bridge:packages/client-runtime/src/state/decisionInbox.ts c555530946177709fccd1cd8377145f674e4db5fa45d1f97e4434ec844b76c97  # seam keeps GOAT 1 bytes; the web inbox does not draw packages/v1 secret items (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3)
-apps/web/src/threadRoutes.ts
-apps/web/src/components/sideChat/sideChat.logic.ts
-packages/client-runtime/src/state/unsentQuestionAnswers.ts
-packages/client-runtime/src/state/entities.ts
-apps/web/src/workspaceTitlebar.ts
-apps/web/src/components/sideChat/sideChatStore.ts
-apps/web/src/state/use-orchestration-command.ts

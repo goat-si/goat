@@ -15,7 +15,8 @@
 
 | Change | Run |
 |---|---|
-| docs or skills only | `pnpm check:ratchets`; `python3 scripts/v1-lift.py --check` if a lifted file changed |
+| docs or skills only | `pnpm check:ratchets` |
+| v1 graph | `node apps/web/scripts/check-v1-graph.mjs`, `node --test apps/web/scripts/check-v1-graph.test.mjs` |
 | TypeScript | `pnpm -r typecheck`, `pnpm check:ratchets`, the touched package's tests (`pnpm --filter <pkg> test`) |
 | UI | the TypeScript row, `pnpm check:i18n`, and a render checked against the [design system](design-system.md) |
 | one Rust crate | `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>` |

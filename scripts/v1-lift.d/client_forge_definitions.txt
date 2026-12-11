@@ -1,5 +1,0 @@
-# Pure forge definitions moved into @goat2/client; v1 retains compatibility wrappers.
-adapted:packages/client-runtime/src/changeRequestLinks.ts f36441a6d793a2e1d814ae3e6ded93062670b7dfe50dcd2f26d77d12820190d6
-adapted:packages/client-runtime/src/pullRequestLinkInput.ts 4ea1e9a4dc3f3792166511c934155b6eb9d00f6d7fabbb5d7d2a675389d39212
-adapted:packages/client-runtime/src/sourceControlClients.ts 8252160dbd8df8ea7ce3a2b163f428e4612441f70d23091559e68086fa6f3650
-adapted:packages/client-runtime/src/threadPullRequests.ts ff4b184a607602d0887b44b33d55381919da5f3dd4cebce63ebbb5a2185717e7

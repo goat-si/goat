@@ -7,7 +7,7 @@ Authority: `docs/RELEASE.md`. A Nightly is cut from one fixed SHA; other work ke
    with `gh run rerun --failed`; any other red stops the release.
 3. Check the Linux glibc floor: `rg -n 'libc::(gettid|tgkill|close_range|pidfd_open)\b' crates` must find nothing
    (use `libc::syscall`).
-4. `python3 scripts/v1-lift.py --check` passes.
+4. The `v1-graph-check` gate (`node apps/web/scripts/check-v1-graph.mjs`) passes.
 5. On a clean worktree at the SHA: `node scripts/goat2-release.ts --sha <sha> --channel nightly --check-only`.
 6. Tag: `node scripts/goat2-release.ts --sha <sha> --channel nightly --push` (release owners only).
 7. Watch `goat2-release.yml` through the verify, bundle and publish jobs; then check the release, both update feeds

@@ -42,7 +42,7 @@ export const LOCAL_RELEASE_GATES: readonly LocalGateSpec[] = [
   { id: "parity-tests", command: "cargo", args: ["test", "--locked", "-p", "goat2-parity"] },
   { id: "workspace-typecheck", command: "pnpm", args: ["-r", "typecheck"] },
   { id: "static-ratchets", command: "pnpm", args: ["check:ratchets"] },
-  { id: "v1-lift-check", command: "python3", args: ["scripts/v1-lift.py", "--check"] },
+  { id: "v1-graph-check", command: "node", args: ["apps/web/scripts/check-v1-graph.mjs"] },
 ];
 
 export interface ParsedTagSpec {
