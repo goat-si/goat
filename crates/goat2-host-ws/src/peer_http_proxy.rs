@@ -68,7 +68,7 @@ impl PeerProxyError {
     }
 }
 
-fn valid_machine_id(raw: &str) -> bool {
+pub(crate) fn valid_machine_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 128
         && !raw.contains("..")

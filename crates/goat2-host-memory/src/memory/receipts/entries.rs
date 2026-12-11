@@ -95,6 +95,11 @@ pub(super) fn file_kind_label(kind: MemoryFileKind) -> &'static str {
         MemoryFileKind::Episodic => "episodic",
         MemoryFileKind::Conflict => "conflict",
         MemoryFileKind::Tombstone => "tombstone",
+        MemoryFileKind::Entity => "entity",
+        MemoryFileKind::Work => "work",
+        MemoryFileKind::Playbook => "playbook",
+        MemoryFileKind::Task => "task",
+        MemoryFileKind::External => "external",
     }
 }
 

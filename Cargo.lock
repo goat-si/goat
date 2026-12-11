@@ -2484,6 +2484,7 @@ dependencies = [
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-mesh",
+ "goat2-mobile-transport",
  "goat2-thread-store",
  "libc",
  "reqwest",
@@ -2543,6 +2544,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-mobile-transport"
+version = "0.0.0"
+dependencies = [
+ "quinn",
+ "rustls",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "goat2-parity"
 version = "0.0.0"
 dependencies = [
@@ -2559,6 +2572,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tungstenite 0.28.0",
+]
+
+[[package]]
+name = "goat2-pen-rs"
+version = "0.0.0"
+dependencies = [
+ "goat2-mobile-transport",
+ "thiserror",
 ]
 
 [[package]]

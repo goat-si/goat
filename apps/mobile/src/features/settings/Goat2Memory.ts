@@ -34,15 +34,17 @@ export function undoGoat2MemoryRemove(client: Goat2MemoryClient, path: string, c
 
 function groupForFile(entry: MemoryFileEntry): MemoryV2FileGroup {
   if (entry.hasConflict || entry.kind === "conflict") return "conflicts";
+  if (entry.path.startsWith("bots/")) return "bots";
   switch (entry.kind) {
     case "l1": return "core";
-    case "project": return "projects";
+    case "project": case "work": return "projects";
     case "machine": return "machines";
-    case "company": return "companies";
-    case "people": return "people";
+    case "company": case "people": case "entity": return "people";
     case "concept": return "concepts";
     case "site": return "sites";
-    case "agent": return "agent";
+    case "agent": case "playbook": return "agent";
+    case "task": return "tasks";
+    case "external": return "external";
     case "bot": return "bots";
     case "episodic": return "episodic";
     case "thread": return "threads";
@@ -60,13 +62,14 @@ export function toGoat2MemoryFileItem(
   includeHistory = false,
 ): MemoryV2FileItem {
   const pathParts = entry.path.split("/");
-  const botId = entry.kind === "bot" && pathParts[0] === "bots" ? pathParts[1] : null;
+  const botId = pathParts[0] === "bots" ? pathParts[1] : null;
   return {
     id: entry.path,
     path: entry.path,
     title: pathParts.at(-1) ?? entry.path,
     group: groupForFile(entry),
     ...(botId ? { botId } : {}),
+    ...(entry.entityKind ? { entityKind: entry.entityKind } : entry.kind === "people" ? { entityKind: "person" } : entry.kind === "company" ? { entityKind: "org" } : {}),
     bytes: document?.bytes ?? entry.bytes,
     updatedAt: document?.updatedAt ?? entry.updatedAt,
     synced: document?.synced ?? entry.synced,
@@ -129,6 +132,10 @@ export function loadGoat2MemorySnapshot(
       historyRuns: client[GOAT2_MEMORY_METHODS.listHistoryRuns]({ limit: 100 }),
       prompt: client[GOAT2_MEMORY_METHODS.effectivePrompt](),
     }, { concurrency: 3 });
+    const externalSources = yield* client["goat2.memory.externalSources"]().pipe(
+      Effect.map((result) => ({ state: "ready" as const, sources: result.sources })),
+      Effect.catch(() => Effect.succeed({ state: "error" as const, sources: [] })),
+    );
     const semantic = status.semantic;
     const peers = status.sync.peers.map((peer) => ({
       deviceId: peer.deviceId,
@@ -177,6 +184,7 @@ export function loadGoat2MemorySnapshot(
           16 * 1024 * 1024,
         ),
       },
+      externalSources,
       files: files.map((entry) => toGoat2MemoryFileItem(entry)),
       historyRuns: historyRuns.map(toHistoryRun),
       bots: [],

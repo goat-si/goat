@@ -117,6 +117,7 @@ mod tests {
 
     fn entry(path: &str, title: Option<&str>, subtitle: Option<&str>) -> MemoryFileEntry {
         MemoryFileEntry {
+            entity_kind: None,
             path: path.to_owned(),
             kind: MemoryFileKind::Concept,
             bytes: 1,

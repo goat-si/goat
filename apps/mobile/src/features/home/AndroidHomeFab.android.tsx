@@ -35,17 +35,29 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
     scrollState.current = next;
   }, []);
 
-  // Remount only the FAB when its font or pane changes to clear the cached expanded width.
+  // Keep the FAB mounted across pane width changes; clear the cached expanded width only when font/scale or layout bucket shifts.
   // The split-view sidebar has no FAB: the navigation rail carries New thread. On phones it
   // keeps Material's 16dp corner margin; the bottom bar already consumes the gesture inset.
+  const fabEnabled = !props.disabled && !props.sidebar && state.hasConnections;
+  const resetKey = `${appearance.baseFontSize}:${fontScale}:${layoutWidth === null ? "init" : Math.round(layoutWidth / 32)}`;
   return (
-    <View className="flex-1" onLayout={(event) => setLayoutWidth(event.nativeEvent.layout.width)}>
+    <View
+      className="flex-1"
+      onLayout={
+        fabEnabled
+          ? (event) => {
+              const nextWidth = Math.round(event.nativeEvent.layout.width);
+              setLayoutWidth((previous) => (previous === nextWidth ? previous : nextWidth));
+            }
+          : undefined
+      }
+    >
       <FabScrollContext value={onScroll}>{props.children}</FabScrollContext>
-      {!props.disabled && !props.sidebar && state.hasConnections && layoutWidth !== null ? (
+      {fabEnabled && layoutWidth !== null ? (
         <NewThreadButton
-          key={`${appearance.baseFontSize}:${fontScale}:${layoutWidth}`}
           extended
           expanded={expanded}
+          widthResetKey={resetKey}
           onPress={props.onStartNewTask}
           className="absolute"
           style={androidHomeFabPosition(insets.bottom, props.sidebar)}

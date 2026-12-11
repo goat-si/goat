@@ -378,7 +378,7 @@ export function createPenPairing(options: PenPairingOptions) {
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
     if (knownIdentity) {
-      await machines.completeMachineIdentity(nodeId, knownIdentity);
+      await machines.completeMachineIdentity(nodeId, knownIdentity, phoneKeyRef);
       if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey);
       options.show(view);
       return view;
@@ -404,12 +404,13 @@ export function createPenPairing(options: PenPairingOptions) {
     if (options.readIdentity) {
       try {
         const hello = await options.readIdentity(target);
-        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label });
+        // The answer counts only for the key it came through: a re-pairing may have replaced it meanwhile.
+        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label }, target.phoneKeyRef);
         phoneId = hello.phoneId;
         outcome = "completed";
       } catch (error) {
         if (unlistedByNode(error)) {
-          try { await machines.markRefused(target.nodeId, options.clock.now()); outcome = "refused"; } catch { /* stays pending */ }
+          try { if (await machines.markRefused(target.nodeId, options.clock.now(), target.phoneKeyRef)) outcome = "refused"; } catch { /* stays pending */ }
         }
       }
     }

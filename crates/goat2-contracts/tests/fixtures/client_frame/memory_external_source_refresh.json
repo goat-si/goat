@@ -1,0 +1,6 @@
+{
+  "type": "memory_external_source_refresh",
+  "reqId": "req-mem-ext-3",
+  "clientRequestId": "creq-mem-ext-3",
+  "sourceId": "src-0123456789ab"
+}

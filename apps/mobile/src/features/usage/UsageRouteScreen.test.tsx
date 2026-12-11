@@ -13,7 +13,15 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { Goat2ScopedUsageLedgerResult } from "@goat2/client-runtime/goat2/usage-ledger";
 import type { EnvironmentUsageStatus, UsageView } from "../../state/usage";
+import {
+  notReporting,
+  reporting,
+  scopedLedger,
+  shiftDay,
+  snapshotOf,
+} from "./ledger/ledgerFixtures.test-support";
 import { GOAT2_SNAPSHOT_PRICING_SOURCE } from "./snapshotUsage";
 
 const ENV_ID = EnvironmentId.make("env-machine-1");
@@ -38,6 +46,8 @@ const mockState = vi.hoisted(() => ({
   limitsNow: Date.parse("2026-12-01T16:00:00.000Z"),
   presentationsAtom: { key: "presentationsAtom" },
   presentationsWithProvidersAtom: { key: "presentationsWithProvidersAtom" },
+  scopedReads: [] as Array<{ readonly environmentId: string; readonly input: unknown }>,
+  scopedAnswer: (_input: unknown): Goat2ScopedUsageLedgerResult => ({ status: "unsupported" }),
 }));
 
 vi.mock("react-native", () => ({
@@ -117,6 +127,13 @@ vi.mock("../../state/usage", () => ({
   },
 }));
 
+vi.mock("../../state/scopedUsageLedger", () => ({
+  useScopedUsageLedgerReader: () => async (environmentId: string, input: unknown) => {
+    mockState.scopedReads.push({ environmentId, input });
+    return mockState.scopedAnswer(input);
+  },
+}));
+
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     updateSettings: {},
@@ -168,7 +185,28 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  // Each action is a button named "menu:<id>" with no text, so the screen's own text stays as rendered.
+  Menu: ({
+    children,
+    actions,
+    onPressAction,
+  }: {
+    children?: ReactNode;
+    actions?: ReadonlyArray<{ readonly id: string }>;
+    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {children}
+      {actions?.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          aria-label={`menu:${action.id}`}
+          onClick={() => onPressAction?.({ nativeEvent: { event: action.id } })}
+        />
+      ))}
+    </div>
+  ),
 }));
 
 vi.mock("../../components/ProviderIcon", () => ({
@@ -234,7 +272,24 @@ vi.mock("./ChatGptUsageSummary", () => ({
 }));
 
 vi.mock("./UsageDailyChart", () => ({
-  UsageDailyChart: () => <div data-testid="usage-daily-chart" />,
+  UsageDailyChart: (props: { readonly days: readonly string[]; readonly kind?: string }) => (
+    <div
+      data-testid="usage-daily-chart"
+      data-kind={props.kind ?? "bar"}
+      data-columns={props.days.length}
+      data-first={props.days[0]}
+    />
+  ),
+}));
+
+vi.mock("./UsageTokenHeatmap", () => ({
+  UsageTokenHeatmap: (props: { readonly heatmap: { readonly activeDays: number; readonly weeks: number } }) => (
+    <div
+      data-testid="usage-token-heatmap"
+      data-active-days={props.heatmap.activeDays}
+      data-weeks={props.heatmap.weeks}
+    />
+  ),
 }));
 
 vi.mock("./UsageRouteSections", async (importOriginal) => ({
@@ -472,6 +527,8 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement | 
 
 describe("UsageRouteScreen", () => {
   beforeEach(() => {
+    mockState.scopedReads = [];
+    mockState.scopedAnswer = () => ({ status: "unsupported" });
     mockState.tabParam = undefined;
     mockState.fleetVisible = false;
     mockState.presentations = new Map([
@@ -523,10 +580,10 @@ describe("UsageRouteScreen", () => {
       });
 
       expect(view.container.textContent).toContain("Live thread snapshots");
-      expect(findButton(view.container, "24h")).toBeUndefined();
-      expect(findButton(view.container, "7d")).toBeUndefined();
-      expect(findButton(view.container, "30d")).toBeUndefined();
-      expect(findButton(view.container, "90d")).toBeUndefined();
+      expect(findButton(view.container, "1D")).toBeUndefined();
+      expect(findButton(view.container, "7D")).toBeUndefined();
+      expect(findButton(view.container, "30D")).toBeUndefined();
+      expect(findButton(view.container, "All")).toBeUndefined();
 
       expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).toBeNull();
       expect(view.container.textContent).not.toContain("Raw token cost");
@@ -563,7 +620,7 @@ describe("UsageRouteScreen", () => {
       expect(view.container.textContent).toContain("Reading threads…");
       expect(view.container.textContent).not.toContain("Scanning provider transcripts…");
       expect(view.container.textContent).toContain("Live thread snapshots");
-      expect(findButton(view.container, "30d")).toBeUndefined();
+      expect(findButton(view.container, "30D")).toBeUndefined();
     } finally {
       view.cleanup();
     }
@@ -589,10 +646,10 @@ describe("UsageRouteScreen", () => {
 
     const view = renderScreen();
     try {
-      expect(findButton(view.container, "24h")).toBeDefined();
-      expect(findButton(view.container, "7d")).toBeDefined();
-      expect(findButton(view.container, "30d")).toBeDefined();
-      expect(findButton(view.container, "90d")).toBeDefined();
+      expect(findButton(view.container, "1D")).toBeDefined();
+      expect(findButton(view.container, "7D")).toBeDefined();
+      expect(findButton(view.container, "30D")).toBeDefined();
+      expect(findButton(view.container, "All")).toBeDefined();
       expect(view.container.textContent).not.toContain("Live thread snapshots");
 
       expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).not.toBeNull();
@@ -609,33 +666,58 @@ describe("UsageRouteScreen", () => {
     }
   });
 
-  it("renders 24h, 7d, 30d, and 90d window selectors and ChartCard for usage-ledger summaries", () => {
+  it("renders 1D, 7D, 30D and All ranges, opens on 7D bars and switches 30D and All to the heatmap", () => {
     mockState.tabParam = "usage";
     mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
 
     const view = renderScreen();
     try {
-      const btn24h = findButton(view.container, "24h");
-      const btn7d = findButton(view.container, "7d");
-      const btn30d = findButton(view.container, "30d");
-      const btn90d = findButton(view.container, "90d");
-      expect(btn24h).toBeDefined();
-      expect(btn7d).toBeDefined();
+      const btn1d = findButton(view.container, "1D");
+      const btn7d = findButton(view.container, "7D");
+      const btn30d = findButton(view.container, "30D");
+      const btnAll = findButton(view.container, "All");
+      expect(btn1d).toBeDefined();
       expect(btn30d).toBeDefined();
-      expect(btn90d).toBeDefined();
-      expect(btn30d?.getAttribute("aria-selected")).toBe("true");
-      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).not.toBeNull();
+      expect(btnAll).toBeDefined();
+      expect(btn7d?.getAttribute("aria-selected")).toBe("true");
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(chart?.getAttribute("data-kind")).toBe("bar");
+      expect(chart?.getAttribute("data-columns")).toBe("7");
       expect(view.container.textContent).not.toContain("Live thread snapshots");
 
       act(() => {
-        btn24h?.click();
+        findButton(view.container, "Line")?.click();
       });
-      expect(findButton(view.container, "24h")?.getAttribute("aria-selected")).toBe("true");
+      expect(
+        view.container.querySelector('[data-testid="usage-daily-chart"]')?.getAttribute("data-kind"),
+      ).toBe("line");
 
       act(() => {
-        btn90d?.click();
+        btn30d?.click();
       });
-      expect(findButton(view.container, "90d")?.getAttribute("aria-selected")).toBe("true");
+      expect(findButton(view.container, "30D")?.getAttribute("aria-selected")).toBe("true");
+      const heatmap = view.container.querySelector('[data-testid="usage-token-heatmap"]');
+      expect(heatmap?.getAttribute("data-active-days")).toBe("1");
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).toBeNull();
+
+      act(() => {
+        findButton(view.container, "All")?.click();
+      });
+      expect(
+        Number(view.container.querySelector('[data-testid="usage-token-heatmap"]')?.getAttribute("data-weeks")),
+      ).toBeGreaterThanOrEqual(53);
+
+      // Line on a long range leaves the calendar for the chart, as on the web page.
+      act(() => {
+        findButton(view.container, "Bar")?.click();
+      });
+      expect(view.container.querySelector('[data-testid="usage-token-heatmap"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).not.toBeNull();
+
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      expect(findButton(view.container, "1D")?.getAttribute("aria-selected")).toBe("true");
     } finally {
       view.cleanup();
     }
@@ -650,7 +732,7 @@ describe("UsageRouteScreen", () => {
       expect(view.container.textContent).toContain(
         "Daily usage by model isn't available yet. This shows the total for the period.",
       );
-      expect(view.container.textContent).toContain("gpt-5.4, 30d");
+      expect(view.container.textContent).toContain("gpt-5.4, 7d");
       expect(view.container.textContent).toContain("120K tokens");
       expect(view.container.textContent).toContain("$1.25");
       expect(view.container.textContent).not.toContain("No activity in this window.");
@@ -671,7 +753,7 @@ describe("UsageRouteScreen", () => {
     });
     const view = renderScreen();
     try {
-      expect(view.container.textContent).toContain("gpt-5.4, 30d");
+      expect(view.container.textContent).toContain("gpt-5.4, 7d");
       expect(view.container.textContent).toContain("120K tokens");
       expect(view.container.textContent).not.toContain("No activity in this window.");
     } finally {
@@ -726,3 +808,221 @@ describe("UsageRouteScreen", () => {
     }
   });
 });
+
+function clickLabel(container: HTMLElement, label: string) {
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (candidate) => candidate.getAttribute("aria-label") === label,
+  );
+  if (!button) throw new Error(`no button labelled ${label}`);
+  act(() => {
+    button.click();
+  });
+}
+
+async function settle() {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+describe("UsageRouteScreen 1D for connected machines", () => {
+  beforeEach(() => {
+    mockState.tabParam = "usage";
+    mockState.fleetVisible = false;
+    mockState.scopedReads = [];
+  });
+
+  function twoServers(withLedgerServer: boolean): UsageView {
+    const today = makeWindow(1).untilDay;
+    const hourly = makeUsageSummary("bundled-v1");
+    const hourlySummary: UsageSummary = {
+      ...hourly,
+      buckets: hourly.buckets.map((bucket) => ({ ...bucket, day: today, hourStart: `${today}T00:00:00.000Z` })),
+    };
+    const daily = makeUsageSummary("goat2:usage-ledger");
+    const ledgerId = EnvironmentId.make("env-ledger");
+    const ledgerSummary: UsageSummary = {
+      ...daily,
+      buckets: daily.buckets.map((bucket) => ({ ...bucket, day: today, provider: "claude" as const, sourcePath: undefined })),
+      sources: daily.sources.map((source) => ({ ...source, fingerprint: { ...source.fingerprint, hostId: "host-2", provider: "claude" as const, resolvedHomePath: "/home/user/.claude" } })),
+    };
+    const view = makeUsageView({ summary: hourlySummary });
+    const environments = withLedgerServer
+      ? [
+          ...view.environments,
+          { ...view.environments[0]!, environmentId: ledgerId, label: "Mini", summary: ledgerSummary },
+        ]
+      : view.environments;
+    const merged = mergeUsage(
+      environments.flatMap((environment) =>
+        environment.summary === null
+          ? []
+          : [{ environmentId: environment.environmentId, label: environment.label, summary: environment.summary }],
+      ),
+      USAGE_CONTRACT_VERSION,
+    );
+    return { ...view, merged, environments, selectedEnvironments: environments };
+  }
+
+  it("draws hours when every server reports them", () => {
+    mockState.usageView = twoServers(false);
+    const view = renderScreen();
+    try {
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      // 1D runs from local midnight, so the hour count depends on the time of day; the columns are hour starts.
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(Number(chart?.getAttribute("data-columns"))).toBeGreaterThanOrEqual(1);
+      expect(chart?.getAttribute("data-first")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/);
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("keeps the day as one column when another server reports days only", () => {
+    mockState.usageView = twoServers(true);
+    const view = renderScreen();
+    try {
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(chart?.getAttribute("data-columns")).toBe("1");
+      expect(chart?.getAttribute("data-first")).toBe(makeWindow(1).untilDay);
+    } finally {
+      view.cleanup();
+    }
+  });
+});
+
+describe("UsageRouteScreen machines (query_usage machine / fleet)", () => {
+  const today = makeWindow(1).untilDay;
+  const fleetSnapshot = snapshotOf({
+    today,
+    days: [
+      { day: today, provider: "codex", tokens: 3_000_000, cost: 3 },
+      { day: today, provider: "claude", tokens: 1_000_000, cost: 2 },
+      { day: shiftDay(today, -1), provider: "codex", tokens: 500_000, cost: 0.5 },
+    ],
+    hours: [
+      { hour: `${today}T09`, provider: "codex", tokens: 3_000_000, cost: 3 },
+      { hour: `${today}T10`, provider: "claude", tokens: 1_000_000, cost: 2 },
+    ],
+  });
+  const fleetAnswer = scopedLedger(
+    fleetSnapshot,
+    [
+      reporting("studio", "Studio", 4_500_000, 5.5),
+      notReporting("mini", "Mini", "unreachable"),
+      notReporting("laptop", "Old laptop", "unsupported"),
+    ],
+    2,
+  );
+
+  beforeEach(() => {
+    mockState.tabParam = "usage";
+    mockState.fleetVisible = false;
+    mockState.scopedReads = [];
+    mockState.presentations = new Map([
+      [ENV_ID, { entry: { target: { _tag: "Goat2PenConnectionTarget", label: "Mac Studio" } }, serverConfig: { providers: [] } }],
+    ]);
+    mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
+  });
+
+  it("reads All machines through the connected host and lists each machine with its numbers or why it has none", async () => {
+    mockState.scopedAnswer = (input) =>
+      (input as { target: { fleet?: true } }).target.fleet ? { status: "ready", ledger: fleetAnswer } : { status: "failed" };
+    const view = renderScreen();
+    try {
+      expect(view.container.textContent).toContain("Connected machines");
+      expect(mockState.scopedReads).toEqual([]);
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      expect(mockState.scopedReads).toEqual([{ environmentId: ENV_ID, input: { target: { fleet: true } } }]);
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("Read through Mac Studio");
+      expect(text).toContain("By machine");
+      expect(text).toContain("Studio");
+      expect(text).toContain("Didn't answer: it may be offline or asleep");
+      expect(text).toContain("Runs an older build that doesn't share its usage");
+      expect(text).toContain("Machines not asked: 2");
+      // The merged ledger's own totals, not the connected machine's summary.
+      expect(text).toContain("4.50M");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("draws 1D of a scoped ledger as 24 hour columns", async () => {
+    mockState.scopedAnswer = () => ({ status: "ready", ledger: fleetAnswer });
+    const view = renderScreen();
+    try {
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      act(() => {
+        findButton(view.container, "1D")?.click();
+      });
+      const chart = view.container.querySelector('[data-testid="usage-daily-chart"]');
+      expect(chart?.getAttribute("data-columns")).toBe("24");
+      expect(chart?.getAttribute("data-first")).toBe("00");
+      expect(view.container.textContent).toContain("00:00");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("opens a machine from By machine and says honestly when it did not answer", async () => {
+    mockState.scopedAnswer = () => ({ status: "ready", ledger: fleetAnswer });
+    const view = renderScreen();
+    try {
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      clickLabel(view.container, "Show usage of: Mini");
+      await settle();
+      expect(mockState.scopedReads.at(-1)?.input).toEqual({ target: { machine: { nodeId: "mini", name: "Mini" } } });
+      expect(view.container.textContent).toContain("Mini didn't answer. It may be offline or asleep.");
+      expect(findButton(view.container, "Try again")).toBeDefined();
+      act(() => {
+        findButton(view.container, "All machines")?.click();
+      });
+      await settle();
+      expect(view.container.textContent).toContain("By machine");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("names an older build instead of showing another machine's numbers", async () => {
+    mockState.scopedAnswer = () => ({ status: "ready", ledger: fleetAnswer });
+    const view = renderScreen();
+    try {
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      clickLabel(view.container, "Show usage of: Old laptop");
+      await settle();
+      expect(view.container.textContent).toContain(
+        "Old laptop runs an older build that doesn't share its usage. Update GOAT there to see it.",
+      );
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).toBeNull();
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("explains a connected host that cannot read other machines", async () => {
+    mockState.scopedAnswer = () => ({ status: "unsupported" });
+    const view = renderScreen();
+    try {
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      expect(view.container.textContent).toContain(
+        "Mac Studio runs an older build that can't read other machines' usage. Update GOAT there to see it.",
+      );
+      expect(view.container.textContent).not.toContain("By machine");
+    } finally {
+      view.cleanup();
+    }
+  });
+});
+

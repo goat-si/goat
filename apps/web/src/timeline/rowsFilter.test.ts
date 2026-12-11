@@ -245,6 +245,9 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "    setFindListReady(true);\n    setLoadedListIdentity(listIdentityKey);\n", "    setFindListReady(true);\n");
   s = cut(s, "      setLoadedListIdentity(null);\n", "");
   s = cut(s, " &&\n                loadedListIdentity !== listIdentityKey\n", "\n");
+  // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
+  // open does not push the rows under the reader down by the page's height.
+  s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");
   return undoPackageRename(s);
 }
 

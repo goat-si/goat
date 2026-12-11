@@ -59,7 +59,7 @@ export const REMOTE_THREAD_OPS = {
   // panels: files
   // Image/binary previews: the thread's machine mints the URL and this host serves its bytes over the direct peer link
   // (H3, ui_assets/1; goat2-host-assets assets/remote.rs).
-  workspace_list_entries: OWNER, workspace_read_file: OWNER, workspace_write_file: OWNER,
+  workspace_list_entries: OWNER, workspace_read_file: OWNER, workspace_write_file: OWNER, workspace_create_directory: OWNER,
   workspace_asset_url: { remote: "owner", since: "remoteAssets", what: "Previewing images and binary files of" },
   workspace_git_status: OWNER, workspace_search_entries: OWNER, workspace_search_contents: OWNER, subscribe_workspace: OWNER,
   // panels: terminal

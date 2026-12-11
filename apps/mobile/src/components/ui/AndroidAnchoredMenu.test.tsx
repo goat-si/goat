@@ -37,6 +37,7 @@ vi.mock("react-native", async () => {
   return { View, Pressable, ScrollView: View };
 });
 vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false },
   useKeyboardState: (pick: (state: { isVisible: boolean; height: number }) => unknown) =>
     pick({ isVisible: false, height: 0 }),
 }));

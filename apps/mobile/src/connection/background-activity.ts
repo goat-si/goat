@@ -21,6 +21,15 @@ import {
   observeMobileBackgroundActivitySubscription,
   retainedMobileBackgroundScopes,
 } from "./background-activity-scopes";
+import {
+  isLowPowerModeEnabled,
+  resolveBatteryErgonomicsPolicy,
+  sharedWidgetPresenceGate,
+  subscribeLowPowerMode,
+  subscribeNativeBackgroundQuiesce,
+  type BatteryErgonomicsPolicy,
+} from "./background-ergonomics";
+import { mobileSocketGovernor } from "./governor-instance";
 
 // Shorter than lease TTL so an unanswered presence report cannot stall subsequent transitions.
 const REPORT_TIMEOUT_MS = 15_000;
@@ -37,6 +46,19 @@ function normalizeAppState(
 // Control Center, alerts, and the app switcher leave the app on screen as `inactive`.
 function isForeground(state: string | null | undefined): boolean {
   return state === "active" || state === "inactive";
+}
+
+/**
+ * Resolves the active battery/ergonomics policy for the current app state and iOS Low Power Mode.
+ */
+export function currentMobileBackgroundErgonomicsPolicy(
+  state: string | null | undefined = AppState.currentState,
+  lowPowerMode: boolean = isLowPowerModeEnabled(),
+): BatteryErgonomicsPolicy {
+  return resolveBatteryErgonomicsPolicy({
+    lowPowerMode,
+    appState: normalizeAppState(state),
+  });
 }
 
 export interface PresenceCandidateEntry {
@@ -160,13 +182,25 @@ export const layerReporter = Layer.effectDiscard(
         const subscription = AppState.addEventListener("change", (nextState) => {
           const changed = isForeground(appState) !== isForeground(nextState);
           appState = nextState;
+          if (nextState === "active") {
+            // Re-check widget presence on foreground return in case widgets were added/removed.
+            sharedWidgetPresenceGate.invalidate();
+          }
           if (changed) requestTransitionReport(nextState);
         });
-        return { subscription };
+        const removeQuiesce = subscribeNativeBackgroundQuiesce(() => {
+          mobileSocketGovernor.onBackgroundQuiesce();
+        });
+        const removeLowPower = subscribeLowPowerMode(() => {
+          // Keeps the native Low Power Mode observer live for ergonomics consumers.
+        });
+        return { subscription, removeQuiesce, removeLowPower };
       }),
-      ({ subscription }) =>
+      ({ subscription, removeQuiesce, removeLowPower }) =>
         Effect.sync(() => {
           subscription.remove();
+          removeQuiesce();
+          removeLowPower();
         }),
     );
 

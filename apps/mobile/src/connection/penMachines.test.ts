@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
-import { createPenMachines, type PenMachine } from "./penMachines";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { StalePenMachineAnswerError, createPenMachines, type PenMachine } from "./penMachines";
 
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const machine: PenMachine = { nodeId, noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "goat.pen.key.old", pairedAt: 1 };
@@ -79,5 +79,77 @@ describe("Pen machines", () => {
     expect(back).toMatchObject({ phoneKeyRef: "goat.pen.key.old", environmentId: "env-1", label: "Mac" });
     expect(back).not.toHaveProperty("previousPhoneKeyRef");
     expect(targets.at(-1)).toMatchObject({ phoneKeyRef: "goat.pen.key.old" });
+  });
+
+  it("tells the offline data when a machine lists this phone again and when it refuses it", async () => {
+    const s = gatedStorage();
+    const offline = {
+      refused: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
+      admitted: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
+    };
+    const machines = createPenMachines(s.storage, async () => {}, async (relays) => [...relays], offline);
+    await machines.put(machine);
+    // No environment yet: nothing was ever saved for it.
+    await machines.markRefused(nodeId, 5);
+    expect(offline.refused).not.toHaveBeenCalled();
+
+    await machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
+    expect(offline.admitted.mock.calls).toEqual([["env-1", "goat.pen.key.old"]]);
+
+    await machines.markRefused(nodeId, 6);
+    expect(offline.refused.mock.calls).toEqual([["env-1", "goat.pen.key.old"]]);
+    // A refusal naming the key the record holds counts.
+    await expect(machines.markRefused(nodeId, 7, "goat.pen.key.old")).resolves.toBe(true);
+    expect(offline.refused).toHaveBeenCalledTimes(2);
+
+    // Editing routes registers the machine again but is no answer from it.
+    await machines.setManualDirect(nodeId, []);
+    expect(offline.admitted).toHaveBeenCalledTimes(1);
+
+    const other = "bbbbbbbbbbbbbbbbbbbbbbbbba";
+    await machines.putCompletedMachine(
+      { ...machine, nodeId: other, phoneKeyRef: "goat.pen.key.studio" },
+      { environmentId: "env-2", label: "Studio" },
+    );
+    expect(offline.admitted.mock.calls).toEqual([
+      ["env-1", "goat.pen.key.old"],
+      ["env-2", "goat.pen.key.studio"],
+    ]);
+  });
+
+  it("discards a late answer about a key a re-pairing replaced", async () => {
+    const s = gatedStorage();
+    const offline = {
+      refused: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
+      admitted: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
+    };
+    const machines = createPenMachines(s.storage, async () => {}, async (relays) => [...relays], offline);
+    // Re-paired: the record holds key B and B was already refused; identity reads dialled with A are still out.
+    await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.b" });
+    await machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" }, "goat.pen.key.b");
+    await expect(machines.markRefused(nodeId, 10, "goat.pen.key.b")).resolves.toBe(true);
+    offline.admitted.mockClear();
+    offline.refused.mockClear();
+    const before = await machines.load(nodeId);
+
+    // A's late success never lifts B's refusal, and changes nothing on the record.
+    await expect(
+      machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Old name" }, "goat.pen.key.a"),
+    ).rejects.toBeInstanceOf(StalePenMachineAnswerError);
+    // A's late refusal never marks B refused again or wipes anything.
+    await expect(machines.markRefused(nodeId, 11, "goat.pen.key.a")).resolves.toBe(false);
+
+    expect(offline.admitted).not.toHaveBeenCalled();
+    expect(offline.refused).not.toHaveBeenCalled();
+    expect(await machines.load(nodeId)).toEqual(before);
+  });
+
+  it("never marks a machine refused through a key it no longer holds", async () => {
+    const s = gatedStorage();
+    const offline = { refused: vi.fn(async () => {}), admitted: vi.fn(async () => {}) };
+    const machines = createPenMachines(s.storage, async () => {}, async (relays) => [...relays], offline);
+    await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.b" });
+    await expect(machines.markRefused(nodeId, 12, "goat.pen.key.a")).resolves.toBe(false);
+    expect((await machines.load(nodeId))?.refusedAt).toBeUndefined();
   });
 });

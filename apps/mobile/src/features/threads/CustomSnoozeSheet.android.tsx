@@ -127,7 +127,7 @@ export function CustomSnoozeSheet(props: Props) {
   return (
     // Recycled thread rows can detach a zero-sized native dialog host.
     <OverlayPortal>
-      <Host colorScheme={themeAppearance} style={{ height: 0, width: 0 }}>
+      <Host ignoreSafeAreaKeyboardInsets colorScheme={themeAppearance} style={{ height: 0, width: 0 }}>
         <BasicAlertDialog
           onDismissRequest={props.onClose}
           properties={{ usePlatformDefaultWidth: false }}

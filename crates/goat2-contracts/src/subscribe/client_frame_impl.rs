@@ -549,6 +549,12 @@ impl ClientFrame {
             | Self::WorkspaceWriteFile {
                 client_request_id, ..
             }
+            | Self::WorkspaceCreateDirectory {
+                client_request_id, ..
+            }
+            | Self::CreateDirectory {
+                client_request_id, ..
+            }
             | Self::WorkspaceAssetUrl {
                 client_request_id, ..
             }
@@ -640,6 +646,18 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::MemoryRebuildIndex {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSources {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceAdd {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceRefresh {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceRemove {
                 client_request_id, ..
             }
             | Self::MemoryDreamNow {

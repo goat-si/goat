@@ -211,6 +211,7 @@ impl HybridSearchV2Result {
                 .hits
                 .iter()
                 .map(|h| MemorySearchHit {
+                    external_source: None,
                     path: h.path.clone(),
                     kind: h.kind,
                     line: h.line,
@@ -315,6 +316,7 @@ pub fn run_hybrid_search(
             best_by_path.insert(
                 doc.path.clone(),
                 MemorySearchHit {
+                    external_source: None,
                     path: doc.path.clone(),
                     kind: doc.kind,
                     line,
@@ -364,6 +366,7 @@ pub fn run_hybrid_search(
                                 best_by_path.insert(
                                     cand.path.clone(),
                                     MemorySearchHit {
+                                        external_source: None,
                                         path: doc.path.clone(),
                                         kind: doc.kind,
                                         line,
@@ -478,6 +481,10 @@ fn scope_boost(doc: &SearchableDoc, req: &SearchRequest) -> i64 {
                     | MemoryFileKind::Agent
                     | MemoryFileKind::People
                     | MemoryFileKind::Site
+                    | MemoryFileKind::Entity
+                    | MemoryFileKind::Work
+                    | MemoryFileKind::Playbook
+                    | MemoryFileKind::Task
                     | MemoryFileKind::Bot
                     | MemoryFileKind::Routine
                     | MemoryFileKind::Episodic

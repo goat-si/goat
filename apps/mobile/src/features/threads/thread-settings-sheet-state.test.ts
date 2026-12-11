@@ -102,6 +102,7 @@ vi.mock("react-native", async () => {
     Platform: { OS: "android" },
     Keyboard: { dismiss: () => {} },
     I18nManager: { isRTL: false },
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
   };
 });
 vi.mock("expo", () => ({ requireNativeModule: vi.fn(), requireOptionalNativeModule: vi.fn() }));

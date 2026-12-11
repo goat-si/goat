@@ -2,9 +2,11 @@ import { useTimelineThreadId } from "~/state/queries";
 // GOAT 2 adaptation (P3-F git colours, scripts/v1-lift.d/files.txt): besides v1's ignored dimming, the tree gets
 // the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. GOAT 2
 // adaptation (lane FC): an optional headerTrailing slot renders after the keyboard help, so the Files surface can put
-// its tree toggle at the right end of this header. Otherwise verbatim.
+// its tree toggle at the right end of this header. GOAT 2 adaptation (New folder): an optional onCreateFolder adds a New
+// folder button to this header and to the row menu; both open one inline name field under the header, and the made
+// folder is revealed and selected once its parent lists it. Otherwise verbatim.
 import { useGT } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/components/solar";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, FolderPlusIcon } from "~/components/solar";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import type {
   ContextMenuItem as TreeContextMenuItem,
@@ -61,6 +63,9 @@ import {
 import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathReconciliation";
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
+import { NewFolderField } from "./NewFolderField";
+import { FILE_TREE_FOCUS_REQUEST } from "./fileTreeShortcuts";
+import { useWebT } from "../../i18n/index";
 import { useProjectPathSearch } from "~/state/queries";
 
 interface FileBrowserPanelProps {
@@ -78,6 +83,10 @@ interface FileBrowserPanelProps {
   workspaceMutationId: string | null;
   /** GOAT 2: a control rendered last in the header, after the keyboard help (the Files surface's tree toggle). */
   headerTrailing?: ReactNode;
+  /** GOAT 2 New folder: makes the folder (tree-relative, `a/b` nests) and answers its path or what to show. */
+  onCreateFolder?: (
+    relativePath: string,
+  ) => Promise<{ readonly relativePath: string } | { readonly error: string }>;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -212,8 +221,16 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   headerTrailing,
+  onCreateFolder,
 }: FileBrowserPanelProps) {
   const gt = useGT();
+  const t = useWebT();
+  const canCreateFolder = onCreateFolder !== undefined && !hostFolder;
+  // The folder a New folder goes in ("" is the workspace root), or null while no name field is open.
+  const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
+  // A made folder to select once the tree lists it.
+  const pendingCreatedRef = useRef<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const threadId = useTimelineThreadId();
   const panelPath = (relativePath: string) =>
     hostFolder
@@ -302,6 +319,10 @@ export default function FileBrowserPanel({
           ? selectedPaths.map((path) => path.replace(/\/$/, ""))
           : [relativePath];
       const plural = copyRows.length > 1 ? "s" : "";
+      const newFolderIn =
+        item.kind === "directory"
+          ? relativePath
+          : relativePath.slice(0, Math.max(0, relativePath.lastIndexOf("/")));
       // The tree's outside-click handler would dismiss the app menu before click.
       context.close({ restoreFocus: !pointerIsFresh });
       // Native menus have no tooltips, so the label names the root relative paths start at.
@@ -310,6 +331,7 @@ export default function FileBrowserPanel({
       void settlePromise(async () => {
         const clicked = await api.contextMenu.show(
           [
+            ...(canCreateFolder ? [{ id: "new-folder", label: t("files.newFolder.menu") }] : []),
             ...fileMenuItems,
             ...(hasRelativePath
               ? [
@@ -330,6 +352,10 @@ export default function FileBrowserPanel({
           position,
         );
         if (clicked === null) return;
+        if (clicked === "new-folder") {
+          setNewFolderParent(newFolderIn);
+          return;
+        }
         if (clicked === "copy-name") {
           await treeActions.copyNames(copyRows);
           return;
@@ -577,6 +603,46 @@ export default function FileBrowserPanel({
     if (query.trim()) pathSearch.refresh();
     onRefreshSelectedFile?.();
   };
+  // GOAT 2 New folder: once the tree lists the made folder, its parents open and it is selected and shown.
+  const revealCreatedFolder = useStableCallback(() => {
+    const path = pendingCreatedRef.current;
+    if (path === null) return;
+    const treeKey = `${path}/`;
+    const created = model.getItem(treeKey);
+    if (!created) return;
+    pendingCreatedRef.current = null;
+    for (const selected of model.getSelectedPaths()) model.getItem(selected)?.deselect();
+    let ancestor = "";
+    for (const segment of path.split("/").slice(0, -1)) {
+      ancestor = ancestor ? `${ancestor}/${segment}` : segment;
+      const item = model.getItem(`${ancestor}/`);
+      if (item && "expand" in item) item.expand();
+    }
+    created.select();
+    model.scrollToPath(treeKey, { focus: true, offset: "center" });
+    followedRevealRef.current = null;
+    // The row draws on the next frame; keyboard focus moves to it then (arrows and Enter go on from the new folder).
+    requestAnimationFrame(() => panelRef.current?.dispatchEvent(new CustomEvent(FILE_TREE_FOCUS_REQUEST)));
+  });
+  const createFolder = async (name: string): Promise<string | null> => {
+    if (!onCreateFolder || newFolderParent === null) return null;
+    const result = await onCreateFolder(newFolderParent ? `${newFolderParent}/${name}` : name);
+    if ("error" in result) return result.error;
+    setNewFolderParent(null);
+    pendingCreatedRef.current = result.relativePath;
+    refreshDirectories();
+    void loadFileAncestors(result.relativePath, load, { signal: new AbortController().signal });
+    revealCreatedFolder();
+    return null;
+  };
+  // The header's New folder goes in the selected folder, or beside the selected file, else at the root.
+  const newFolderFromSelection = () => {
+    const selected = selectedTreePathsRef.current.at(-1)?.replace(/\/$/, "");
+    if (!selected) return "";
+    return entryKindsRef.current.get(selected) === "directory"
+      ? selected
+      : selected.slice(0, Math.max(0, selected.lastIndexOf("/")));
+  };
   useWorkspaceMutationRefresh({
     mutationId: workspaceMutationId,
     refresh: () => {
@@ -611,7 +677,8 @@ export default function FileBrowserPanel({
     if (followedRevealRef.current !== null) {
       model.scrollToPath(followedRevealRef.current, { focus: false, offset: "center" });
     }
-  }, [ready, entryKinds, model, treePaths]);
+    revealCreatedFolder();
+  }, [ready, entryKinds, model, treePaths, revealCreatedFolder]);
 
   useEffect(() => {
     if (expandAll && !query.trim())
@@ -684,7 +751,6 @@ export default function FileBrowserPanel({
   }, [entryKinds, model, selectedPath, selectedPathRevealId]);
 
   // Capture dragstart before the tree selects the row so selection sees the drag flag.
-  const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const panel = panelRef.current;
     if (panel === null) {
@@ -738,6 +804,28 @@ export default function FileBrowserPanel({
           onRefresh={handleRefresh}
           shortcut={fileViewShortcutLabel(keybindings, "files.refresh")}
         />
+        {canCreateFolder ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("files.newFolder.button")}
+                  aria-expanded={newFolderParent !== null}
+                  data-files-new-folder
+                  onClick={() =>
+                    setNewFolderParent((open) => (open === null ? newFolderFromSelection() : null))
+                  }
+                />
+              }
+            >
+              <FolderPlusIcon className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup>{t("files.newFolder.button")}</TooltipPopup>
+          </Tooltip>
+        ) : null}
         <FileSearchField
           name="project-files-search"
           ariaLabel={gt("Search {projectName} files", { projectName })}
@@ -783,6 +871,17 @@ export default function FileBrowserPanel({
         <FileShortcutsHelp />
         {headerTrailing}
       </div>
+      {canCreateFolder && newFolderParent !== null ? (
+        <div className="shrink-0 border-b border-border/60">
+          <NewFolderField
+            key={newFolderParent}
+            nested
+            location={newFolderParent || projectName}
+            onSubmit={createFolder}
+            onCancel={() => setNewFolderParent(null)}
+          />
+        </div>
+      ) : null}
       {error || pathSearch.error ? (
         <button
           type="button"

@@ -125,7 +125,8 @@ pub(in crate::ws) fn handle_ui_frame(
     let req_id = match &frame {
         ClientFrame::BrowseDirectory { req_id, .. }
         | ClientFrame::OpenProjectFolder { req_id, .. }
-        | ClientFrame::CreateProject { req_id, .. } => req_id.clone(),
+        | ClientFrame::CreateProject { req_id, .. }
+        | ClientFrame::CreateDirectory { req_id, .. } => req_id.clone(),
         _ => return Some(frame),
     };
     let (host, tx) = (host.clone(), tx.clone());

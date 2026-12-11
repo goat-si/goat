@@ -425,6 +425,7 @@
   "desktop.updates.stagingAction": "Preparando…",
   "desktop.updates.stagingDescription": "Preparando actualización{version}…",
   "desktop.updates.stopAndForceRestart": "Detener y forzar reinicio",
+  "desktop.updates.swapTakingLong": "Está tardando más de lo esperado. El instalador volverá a abrir GOAT cuando termine; puedes revisar el registro de actualización.",
   "desktop.updates.unlinkedBundleDescription": "GOAT 2 se movió o reemplazó en disco mientras estaba en ejecución. Cierra y vuelve a abrir para usar la versión en disco.",
   "desktop.updates.unlinkedBundleTitle": "Se requiere reiniciar para terminar la actualización",
   "desktop.updates.upToDateDescription": "GOAT está actualizado (v{version}).",

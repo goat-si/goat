@@ -30,9 +30,11 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputer
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
-import { BotInspector, type InspectorTab } from "../bot-home/BotInspector.tsx";
+import type { InspectorTab } from "../bot-home/BotInspector.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
@@ -87,6 +89,12 @@ const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ 
 const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
 const MediaStudioMode = lazy(() => import("../media-gen/MediaStudioMode.tsx").then((m) => ({ default: m.MediaStudioMode })));
+// Perf-R6 entry split: the bot inspector (overview, work, computers, routines) is its own chunk. It holds the panel's
+// skeleton while the chunk loads, the same one DeferredMount shows on the first commit, so the panel never blanks.
+const BotInspector = deferredSurface(() => import("../bot-home/BotInspector.tsx").then((m) => m.BotInspector), {
+  pending: BotPanelSkeleton,
+  failed: DeferredLoadFailedNotice,
+});
 
 export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const dreamReview = useMemoryDreamReview();
@@ -654,6 +662,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       browse={async (partialPath, cwd, machine) => {
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
+      }}
+      createDirectory={async (parentPath, name, machine) => {
+        const r = await client.command({ type: "create_directory", parentPath, name, ...(machine ? { machine } : {}) });
+        return (r.ok ? r.value?.directoryCreated : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
       cloneProject={async (input) => {
         const result = await client.cloneProject(input);

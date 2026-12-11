@@ -617,7 +617,11 @@ pub(super) fn default_binary_health_check(
     let reported = body["version"]
         .as_str()
         .ok_or_else(|| "updated binary `version` JSON missing `version` string".to_owned())?;
-    if reported != expected_version {
+    if reported.strip_prefix("goat2-v").unwrap_or(reported)
+        != expected_version
+            .strip_prefix("goat2-v")
+            .unwrap_or(expected_version)
+    {
         return Err(format!(
             "updated binary reported version `{reported}`, expected `{expected_version}`"
         ));

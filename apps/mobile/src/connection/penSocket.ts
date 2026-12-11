@@ -12,6 +12,8 @@ import {
 } from "./mobile-socket-governor";
 import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
+import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
+import { localOffer, readGrant, schemaBinaryNative, type SchemaBinaryNative } from "./transportNegotiation";
 
 type EventType = "open" | "message" | "close" | "error";
 type Listener = (event: Socket.WebSocketEvent) => void;
@@ -40,6 +42,11 @@ export interface PenSocketOptions {
   preferDirect?: boolean;
   /** Whether the app is in the foreground; an upgrade dial (preferDirect) fails at once when it is not. */
   isForeground?: () => boolean;
+  /**
+   * Called when the machine answers that it no longer lists this phone (removed or replaced there): the definite
+   * refusal, never a plain 4401. Machine sockets only; a pairing socket's refusal is the machine store's.
+   */
+  onNotListed?: () => void;
 }
 
 let nextRequest = 0;
@@ -210,6 +217,10 @@ export class PenSocket implements Socket.WebSocketLike {
   private pathRecorded = false;
   /** The open session's path as native reports it; null while unknown. */
   private pathRead: Promise<"direct" | "relay" | null> | undefined;
+  /** The SchemaBinary offer waiting for the host's answer (Part 9 P9-1). */
+  private negotiation: { readonly offer: readonly string[]; readonly reqId: string } | undefined;
+  /** Set once the host granted the codec with the credit window; until then binary frames are refused. */
+  private binary: SchemaBinaryNative | undefined;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -324,12 +335,65 @@ export class PenSocket implements Socket.WebSocketLike {
     if (this.readyState !== 1 || this.socketId === undefined || this.native === undefined) {
       throw new Error("INVALID_STATE_ERR");
     }
+    if (typeof data !== "string" && looksLikeSchemaBinary(data)) {
+      this.sendSchemaBinary(this.socketId, data);
+      return;
+    }
     const text = typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data);
     this.touchGovernorLease();
     void this.native.sendText(this.socketId, text).catch((error: unknown) => {
       // Suppress send rejections caused by a concurrent app-initiated close().
       if (this.readyState < 2) this.fail(error);
     });
+  }
+
+  /** Whether the host granted SchemaBinary on this socket. */
+  schemaBinaryGranted(): boolean {
+    return this.binary !== undefined;
+  }
+
+  /**
+   * A SchemaBinary frame: refused with 1003 without a grant, as the host and the native bridge refuse
+   * one; with a grant its checked JSON text goes out as a binary frame.
+   */
+  private sendSchemaBinary(socketId: string, data: Uint8Array): void {
+    if (this.binary === undefined) {
+      this.close(CLOSE_UNSUPPORTED_DATA, "binary frames need transport negotiation");
+      return;
+    }
+    const decoded = decodeSchemaBinary(data);
+    if (!decoded.ok || decoded.frame.text === undefined) {
+      this.close(decoded.ok ? 1002 : decoded.closeCode, decoded.ok ? "acknowledgements are sent natively" : decoded.reason);
+      return;
+    }
+    this.touchGovernorLease();
+    void this.binary.sendSchemaBinary(socketId, decoded.frame.text).catch((error: unknown) => {
+      if (this.readyState < 2) this.fail(error);
+    });
+  }
+
+  /** Offers SchemaBinary when the native bridge can carry it; a bridge without the calls sends no offer. */
+  private startNegotiation(Pen: typeof PenModule, socketId: string): void {
+    const native = schemaBinaryNative(Pen);
+    const offer = localOffer(Pen);
+    if (native === undefined || offer.length === 0) return;
+    const reqId = `transport-${this.requestId}`;
+    this.negotiation = { offer, reqId };
+    void native.offerSchemaBinary(socketId, reqId).catch(() => {
+      // The offer never left: the socket stays on text.
+      this.negotiation = undefined;
+    });
+  }
+
+  /** True when the message was the answer to this socket's offer (it is not passed on). */
+  private takeGrant(text: string): boolean {
+    const negotiation = this.negotiation;
+    if (negotiation === undefined) return false;
+    const grant = readGrant(text, negotiation.offer, negotiation.reqId);
+    if (grant.kind === "not-a-grant") return false;
+    this.negotiation = undefined;
+    if (grant.kind === "granted" && grant.binary) this.binary = schemaBinaryNative(this.native);
+    return true;
   }
 
   close(code = 1000, reason = ""): void {
@@ -403,9 +467,11 @@ export class PenSocket implements Socket.WebSocketLike {
       const message = Pen.onSocketMessage(socketId, (event) => {
         if (this.readyState !== 1) return;
         this.touchGovernorLease();
+        if (this.takeGrant(event.text)) return;
         this.dispatch("message", { type: "message", data: event.text });
       });
       this.subscriptions.push(message);
+      if (this.readyState === 1) this.startNegotiation(Pen, socketId);
       const close = Pen.onSocketClose(socketId, (event) => this.finish(event.code, event.reason, event.clean, event.error));
       if (this.readyState === 3) close.remove(); else this.subscriptions.push(close);
     } catch (error) {
@@ -446,6 +512,13 @@ export class PenSocket implements Socket.WebSocketLike {
     const live = liveMachineSockets.get(this.options.nodeId);
     if (live?.delete(this) === true && live.size === 0) liveMachineSockets.delete(this.options.nodeId);
     const failure = penFailureOf(this.failure, code);
+    if (failure === "not-listed") {
+      try {
+        this.options.onNotListed?.();
+      } catch {
+        // the owner's hook never changes how this socket closes
+      }
+    }
     if (this.pathRecorded) {
       this.pathRecorded = false;
       penPaths.closed(this.options.nodeId, this.requestId, failure);

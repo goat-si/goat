@@ -26,7 +26,17 @@ import { toastManager } from "./ui/toast";
 import { ComposerHandleContext } from "../composerHandleContext";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
-import { OpenCommandPaletteDialog } from "../palette/command-palette/OpenCommandPaletteDialog";
+import { deferredSurface } from "../deferredSurface";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed";
+import type { OpenCommandPaletteDialogProps } from "../palette/command-palette/types";
+
+// GOAT 2 entry split: the open palette's body (its groups, browse, add-project and search rows) is its own chunk. The
+// popup mounts it only while the palette is open; preloadDeferredSurfaces (surfaces.ts) fetches it once the page is idle
+// after the first frame, so Cmd+K finds it loaded. A chunk that did not load shows in the popup with a retry.
+export const OpenCommandPaletteDialog = deferredSurface<OpenCommandPaletteDialogProps>(
+  () => import("../palette/command-palette/OpenCommandPaletteDialog").then((m) => m.OpenCommandPaletteDialog),
+  { failed: DeferredLoadFailedNotice },
+);
 
 export function CommandPalette({ children }: { children: ReactNode }) {
   const [templateHost, setTemplateHost] = useState<EnvironmentId | null>(null);

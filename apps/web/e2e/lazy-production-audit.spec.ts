@@ -141,6 +141,9 @@ test("Goat2BrowserHost and V1BrowserTab load in a thread", async ({ page }) => {
 
 // Gate only requests made after the initial shell has loaded, keeping the fake host local.
 async function gateChunks(page: Page, block: boolean) {
+  // Perf-R6: the open palette's body is part of the shell, fetched by the idle preload (surfaces.ts
+  // preloadDeferredSurfaces); these tests open Settings through the palette, so gate only after it is there.
+  await expect.poll(() => page.evaluate(() => performance.getEntriesByType("resource").some((entry) => /\/OpenCommandPaletteDialog-[^/]+\.js/.test(entry.name)))).toBe(true);
   let release!: () => void;
   const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
   const requested: string[] = [];
