@@ -87,9 +87,9 @@ pub(super) fn authenticated_non_waitlist_early_access() -> EarlyAccessPayload {
         status: "earlyAccess".to_owned(),
         relay_allowed: true,
         tier: "free".to_owned(),
-        hosts_used: 0,
+        hosts_used: None,
         max_hosts: Some(3),
-        phones_used: 0,
+        phones_used: None,
         max_phones: Some(2),
         allow_proxy: false,
         monthly_cap_bytes: Some(214_748_364_800),
@@ -182,7 +182,6 @@ pub(super) fn extract_early_access(val: &Value) -> Option<EarlyAccessPayload> {
     let to_u32 = |v: Option<&Value>| {
         v.and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(0)
     };
     let to_opt_u32 = |v: Option<&Value>| {
         v.and_then(Value::as_u64)
@@ -458,6 +457,39 @@ pub(super) fn pen_error_response(err: PenAccountError) -> Response {
                 (StatusCode::BAD_GATEWAY, "pen_request_refused")
             };
             json_response(status, json!({ "error": code, "message": msg }))
+        }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn missing_usage_remains_unknown() {
+        let payload = extract_early_access(&json!({"tier": "ultra"})).unwrap();
+        let encoded = serde_json::to_value(payload).unwrap();
+        assert!(encoded["hostsUsed"].is_null(), "{encoded}");
+        assert!(encoded["phonesUsed"].is_null(), "{encoded}");
+        let fallback = serde_json::to_value(authenticated_non_waitlist_early_access()).unwrap();
+        assert!(fallback["hostsUsed"].is_null(), "{fallback}");
+        let default = serde_json::to_value(EarlyAccessPayload::default()).unwrap();
+        assert!(default["hostsUsed"].is_null(), "{default}");
+    }
+
+    #[test]
+    fn reported_usage_preserves_aliases_and_zero() {
+        for (input, hosts, phones) in [
+            (
+                json!({"tier":"ultra", "activeHosts":2, "activePhones":3}),
+                2,
+                3,
+            ),
+            (json!({"tier":"ultra", "hostsUsed":0, "phonesUsed":0}), 0, 0),
+        ] {
+            let encoded = serde_json::to_value(extract_early_access(&input).unwrap()).unwrap();
+            assert_eq!(encoded["hostsUsed"], hosts);
+            assert_eq!(encoded["phonesUsed"], phones);
         }
     }
 }

@@ -166,6 +166,8 @@ type Options struct {
 	// ZeroRelayAnonymous gates relay uplinks so anonymous nodes (no active local account or
 	// entitlement) open zero relay uplinks at boot and after logout or account deletion.
 	ZeroRelayAnonymous bool
+	// StrictRelayEntitlement requires an entitlement permitting relay uplinks.
+	StrictRelayEntitlement bool
 	// ReachEvery is how often a signed-out node rechecks whether it is meant to be reached (reach.go); 0 is 30 s.
 	ReachEvery time.Duration
 	// ReplacedBackoff and ReplacedMaxBackoff pace an uplink's next dial after its relay replaced it (4409); zero uses
@@ -321,6 +323,16 @@ type Daemon struct {
 	// localAcct holds cached local account identities, push devices, and sensitive key copies
 	// cleared and zeroed by DeleteAccountCascade.
 	localAcct *LocalAccountState
+	// Counts are ephemeral and scoped to the account that supplied them (guarded by mu). countsTried is the account
+	// the refresh loop already refreshed once to learn them (entitlementCountsWanted).
+	countAccountID            string
+	activeHosts, activePhones *int
+	countsTried               string
+	vouchMu                   sync.Mutex
+	vouchState                meshVouchFile
+	vouchLoaded               bool
+	vouchPoke                 chan struct{}
+	vouchViewChanged          atomic.Bool
 	// inviteWait holds the callers waiting on an invite's join.
 	inviteWait map[string]chan joinOutcome
 	// boundCreated, when set, runs after a bound invite is made and before its waiter is registered (tests).
@@ -543,6 +555,7 @@ func New(opt Options) (*Daemon, error) {
 		seen:     map[string]seenInfo{},
 		versions: versions, inviteWait: map[string]chan joinOutcome{}, stopCh: make(chan struct{}), reach: make(chan struct{}, 1),
 		entRefreshCh: make(chan struct{}, 1), entAuthRejectedCh: make(chan struct{}, 1),
+		vouchPoke: make(chan struct{}, 1),
 	}
 	d.svc.onPhones = opt.PhoneSlots
 	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
@@ -671,6 +684,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.reachLoop(ctx) })
 	d.spawn(func() { d.signOutLoop(ctx) })
 	d.spawn(func() { d.entitlementRefreshLoop(ctx) })
+	d.spawn(func() { d.meshVouchLoop(ctx) })
 	d.writeKnownHosts()
 	if d.opt.Ready != nil {
 		d.opt.Ready()
@@ -855,11 +869,6 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 	sl.up.Entitlement = func() string {
 		tok := d.entitlementToken()
 		sl.setDialed(tokenDigest(tok))
-		if EntitlementRefusesRelay(tok) {
-			// A relay that checks entitlements refuses every socket carrying this one, and one that takes anonymous
-			// uplinks takes the node without it (issue #4252, as for client sockets).
-			return ""
-		}
 		return tok
 	}
 	sl.up.OnAuthRejected = d.onUplinkAuthRejected
@@ -1301,6 +1310,9 @@ func (d *Daemon) viewChanged() {
 	d.forgetRevoked(old, v)
 	d.writeKnownHosts()
 	d.pokeReach() // membership decides a signed-out node's relay uplinks (reach.go)
+	d.pokeEntitlementRefresh()
+	d.vouchViewChanged.Store(true)
+	d.pokeVouch()
 }
 
 // register records a live session unless its peer is no longer a member. The check runs under d.mu,

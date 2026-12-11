@@ -604,7 +604,6 @@ func TestDaemonAccountLoginPreRegisterWaitlistJWTNotSentOnJoinDial(t *testing.T)
 		Issuer: "https://auth.trygoat.ai",
 	}
 	// Standard relay: allows unauthenticated control dials, but refuses relayAllowed:false JWTs with 403/4401!
-	rs.Relay.AllowAnonymousUplink = true
 
 	waitlistJWT, err := relayserver.SignEntitlement(entPriv, "k1", relayserver.Entitlement{
 		AccountID:    "acct_preent_01",

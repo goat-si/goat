@@ -107,7 +107,8 @@ type Hooks struct {
 
 // Server is a relay. It is an http.Handler.
 type Server struct {
-	Limits Limits
+	entitlementObserve entitlementCounters
+	Limits             Limits
 	// PublicOrigin is the origin uplinks sign (wss://host); requests for any other Host get 421.
 	// Empty only for loopback and tests, where the origin follows each request.
 	PublicOrigin string
@@ -170,15 +171,11 @@ type Server struct {
 	// Entitlements verifies Ed25519 JWT entitlements on uplinks and account rooms (entitlement.go).
 	// Set it before the relay serves.
 	Entitlements *EntitlementVerifier
-	// RequireEntitlement refuses uplinks without a verified relay-allowed entitlement
-	// (anonymous zero-relay gate). Also active whenever Entitlements != nil && !AllowAnonymousUplink.
+	// RequireEntitlement refuses uplinks, clients and tunnels without a verified relay-allowed entitlement.
 	RequireEntitlement bool
 	// NoAuthRefresh turns the in-band entitlement renewal off (authrefresh.go): the relay then neither advertises
 	// AuthRefreshCap nor takes a renewal, as a relay from before contract v1.21 (tests of the node's fallback).
 	NoAuthRefresh bool
-	// AllowAnonymousUplink, when true with Entitlements != nil (and RequireEntitlement == false),
-	// permits uplinks without an entitlement to fall back to per-nodeID billing.
-	AllowAnonymousUplink bool
 	// Quota enforces post-auth per-account / per-node byte, frame and session rate limits (quota.go);
 	// the zero value disables quota enforcement. Set it before the relay serves.
 	Quota Quota
@@ -427,6 +424,8 @@ func (s *Server) AdminHandler() http.Handler {
 			w.Header().Set("content-type", "application/json")
 			w.Header().Set("cache-control", "no-store")
 			w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
+		case "/entitlement/observe":
+			s.handleEntitlementObserve(w, r)
 		case "/revocations/push":
 			s.handleRevocationPush(w, r)
 		case "/revocations/stream":
@@ -564,6 +563,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var msg string
 		ent, status, wsRejectCode, msg = s.verifyUplinkEntitlement(r, nodeID)
 		if status != 0 {
+			if msg == reasonEntitlementRequired && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				s.countEntitlement(role, false)
+			}
 			http.Error(w, msg, status)
 			return
 		}
@@ -595,6 +597,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.handlers.Done()
 		ws, err := websocket.Accept(w, r, acceptOpts)
 		if err == nil {
+			if wsRejectReason == reasonEntitlementRequired {
+				s.countEntitlement(role, false)
+			}
 			_ = ws.Close(websocket.StatusCode(wsRejectCode), wsRejectReason)
 		}
 		s.unreserve(k)
@@ -675,6 +680,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.unreserve(k)
 		return
+	}
+	if ent == nil && !s.RequireEntitlement && s.Entitlements != nil && extractEntitlementToken(r) == "" {
+		s.countEntitlement(role, true)
 	}
 	if f := s.Hooks.afterAccept; f != nil {
 		f(nodeID, role)
@@ -986,7 +994,7 @@ func (s *Server) verifyClientEntitlement(r *http.Request) (*Entitlement, uint16,
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, wire.CodeNotAdmitted, "relay entitlement required"
+			return nil, wire.CodeNotAdmitted, reasonEntitlementRequired
 		}
 		return nil, 0, ""
 	}
@@ -1017,7 +1025,7 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	token := extractEntitlementToken(r)
 	if token == "" {
 		if s.entitlementRequired() {
-			return nil, http.StatusForbidden, 0, "relay entitlement required"
+			return nil, http.StatusForbidden, 0, reasonEntitlementRequired
 		}
 		return nil, 0, 0, ""
 	}

@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} ГиБ/мес управляемого E2EE-ретранслятора",
   "settings.account.earlyAccessRelayUnlimited": "Безлимитный управляемый E2EE-ретранслятор",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "До {hosts} хостов · Безлимитные телефоны",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "Хосты: {hostsUsed}/{maxHosts} · До {maxPhones} телефонов",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Хосты: {hostsUsed}/{maxHosts} · Безлимитные телефоны",
   "settings.account.earlyAccessSlotsSummary": "До {hosts} хостов · {phones} телефонов",
   "settings.account.earlyAccessSlotsUnlimited": "Безлимитные хосты и телефоны",

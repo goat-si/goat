@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -891,5 +892,126 @@ func TestRelayServeWiresV2TunnelAndPerNodeCapFlags(t *testing.T) {
 	}
 	if _, err := c3.Recv(readCtx); relay.CodeOf(err) != wire.CodeCaps {
 		t.Fatalf("uplink sid 3 recv err=%v (code=%d), want 4429", err, relay.CodeOf(err))
+	}
+}
+
+func TestEntitlementModeExplicit(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--plain", "--listen", "127.0.0.1:0"}
+	key := "k=" + ident.B64.EncodeToString(pub)
+	id, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		args []string
+		ok   bool
+	}{
+		{"keys_neither", []string{"--entitlement-key", key}, false},
+		{"keys_both", []string{"--entitlement-key", key, "--require-entitlement", "--allow-anonymous-uplink"}, false},
+		{"room_allow", []string{"--entitlement-key", key, "--entitlement-room", id.NodeID(), "--allow-anonymous-uplink"}, false},
+		{"allow_without_keys", []string{"--allow-anonymous-uplink"}, false},
+		{"keys_require", []string{"--entitlement-key", key, "--require-entitlement"}, true},
+		{"keys_allow", []string{"--entitlement-key", key, "--allow-anonymous-uplink"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseServe(append(append([]string{}, base...), tc.args...), &bytes.Buffer{})
+			if (err == nil) != tc.ok {
+				t.Fatalf("parseServe error=%v, want success=%v", err, tc.ok)
+			}
+			if !tc.ok && err != nil && (!strings.Contains(err.Error(), "--require-entitlement") || !strings.Contains(err.Error(), "--allow-anonymous-uplink")) {
+				t.Fatalf("mode error must name both flags: %v", err)
+			}
+		})
+	}
+}
+
+func TestRelayServiceEntitlementMode(t *testing.T) {
+	b, err := os.ReadFile("../../install/goat2-pen-relay.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := string(b)
+	for _, want := range []string{"Environment=GOAT2_PEN_RELAY_ENTITLEMENT_MODE=--require-entitlement", "$GOAT2_PEN_RELAY_ENTITLEMENT_MODE", "--allow-anonymous-uplink", "--entitlement-keys-file"} {
+		if !strings.Contains(service, want) {
+			t.Errorf("service missing %q", want)
+		}
+	}
+}
+
+func TestRelayServeObserveMode(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := parseServe([]string{"--plain", "--listen", ln.Addr().String(), "--entitlement-key", "k=" + ident.B64.EncodeToString(pub), "--allow-anonymous-uplink", "--admin-listen", "127.0.0.1:0", "--admin-token", "test-secret"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	c.trafficLog = &log
+	ready := make(chan string, 1)
+	c.adminReady = func(addr string) { ready <- addr }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveOn(ctx, c, ln, nil, relayserver.Hooks{}) }()
+	defer func() { cancel(); <-done }()
+	var admin string
+	select {
+	case admin = <-ready:
+	case err := <-done:
+		done <- err
+		t.Fatalf("serve stopped: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("admin did not start")
+	}
+	id, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().String()+"/v1/node/"+id.NodeID(), nil)
+	if err != nil {
+		t.Fatalf("anonymous uplink: %v", err)
+	}
+	defer ws.CloseNow()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		req, _ := http.NewRequest("GET", "http://"+admin+"/entitlement/observe", nil)
+		req.Header.Set("Authorization", "Bearer test-secret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var counts map[string]uint64
+		err = json.NewDecoder(resp.Body).Decode(&counts)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("observe status=%d err=%v", resp.StatusCode, err)
+		}
+		if counts["admittedUplinks"] == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("observe counts=%v", counts)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	done <- nil
+	if !strings.Contains(log.String(), "entitlement mode observe") {
+		t.Fatalf("missing mode log: %s", log.String())
 	}
 }

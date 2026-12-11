@@ -161,6 +161,7 @@ func daemonOptions(st *state.Store) daemon.Options {
 	// on unless GOAT2_PEN_ZERO_RELAY_ANONYMOUS (or PEN_ZERO_RELAY_ANONYMOUS) turns it off: the same default as
 	// goat2-pen up's --zero-relay-anonymous and the host's Pen supervisor.
 	opt.ZeroRelayAnonymous = envBool(true, state.Env("ZERO_RELAY_ANONYMOUS"), "PEN_ZERO_RELAY_ANONYMOUS")
+	opt.StrictRelayEntitlement = envBool(false, state.Env("STRICT_RELAY_ENTITLEMENT"))
 	// GOAT2_PEN_PUSH_URL wires signed remote push device revocation on delete/logout/revoke.
 	if pushURL := strings.TrimSpace(os.Getenv(state.Env("PUSH_URL"))); pushURL != "" && st != nil {
 		if id, err := st.LoadIdentity(); err == nil {

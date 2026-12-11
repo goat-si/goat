@@ -38,8 +38,9 @@ type device struct {
 }
 
 type entry struct {
-	meshID string
-	nodes  map[string]login.OfferedMember
+	meshID    string
+	nodes     map[string]login.OfferedMember
+	vouchedBy map[string]string
 }
 
 // Server is a fake login service.
@@ -71,6 +72,7 @@ type Server struct {
 	devices             map[string]*device
 	byUser              map[string]*device
 	registry            map[string]*entry
+	maxHosts            map[string]int
 	used                map[string]bool
 	names               map[string]string // assertion hash -> device name
 	appleTokens         map[string]login.Account
@@ -90,13 +92,20 @@ type Server struct {
 func New() *Server {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	return &Server{MinPoll: 2 * time.Second, keys: []ed25519.PrivateKey{priv},
-		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{},
+		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{}, maxHosts: map[string]int{},
 		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
 		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
 		eaTokens: map[string]string{},
 		started:  make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
 		attempts: make(chan int, 64)}
+}
+
+// SetMaxHosts sets the account's vouch capacity for tests.
+func (s *Server) SetMaxHosts(accountID string, max int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxHosts[accountID] = max
 }
 
 // Start serves on 127.0.0.1 and sets URL.
@@ -316,6 +325,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.appleSignIn(w, body)
 	case "/v1/mesh/register":
 		s.register(w, body)
+	case "/v1/mesh/vouch":
+		s.vouch(w, body)
 	case "/v1/mesh/forget":
 		if code := int(s.ForgetStatus.Load()); code != 0 {
 			s.attempt(code)
@@ -624,11 +635,91 @@ func (s *Server) register(w http.ResponseWriter, r interface{ Read([]byte) (int,
 	sp, _ := ident.DecodeKey(a.A.SignPub)
 	nodeID := ident.NodeID(sp)
 	e.nodes[nodeID] = login.OfferedMember{NodeID: nodeID, SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Name: s.names[a.Hash()]}
+	delete(e.vouchedBy, nodeID)
 	resp := map[string]any{"ok": true, "nodeId": nodeID, "meshId": in.MeshID}
 	if s.registerEntitlement != "" {
 		resp["entitlement"] = s.registerEntitlement
 	}
 	reply(w, http.StatusOK, resp)
+}
+
+func (s *Server) vouch(w http.ResponseWriter, body interface{ Read([]byte) (int, error) }) {
+	var in struct {
+		AccountID      string `json:"accountId"`
+		MeshID         string `json:"meshId"`
+		MemberSignPub  string `json:"memberSignPub"`
+		MemberNoisePub string `json:"memberNoisePub"`
+		Name           string `json:"name"`
+		By             string `json:"by"`
+		TS             uint64 `json:"ts"`
+		Proof          string `json:"proof"`
+	}
+	if !decode(body, &in) || in.AccountID == "" || in.MeshID == "" {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	by, e1 := ident.DecodeKey(in.By)
+	sign, e2 := ident.DecodeKey(in.MemberSignPub)
+	noise, e3 := ident.DecodeKey(in.MemberNoisePub)
+	proof, e4 := ident.B64.DecodeString(in.Proof)
+	skew := s.now().Sub(time.UnixMilli(int64(in.TS)))
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow || !ed25519.Verify(by, login.VouchMessage(in.AccountID, in.MeshID, sign, noise, in.TS), proof) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	byID, nodeID := ident.NodeID(by), ident.NodeID(sign)
+	if byID == nodeID {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	if in.Name == "" {
+		in.Name = "host-" + nodeID[:6]
+	}
+	if !ident.ValidName(in.Name) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.registry[in.AccountID]
+	if e == nil || s.deletedAccts[in.AccountID] || s.deletingAccts[in.AccountID] {
+		reply(w, http.StatusForbidden, map[string]string{"error": "account_inactive"})
+		return
+	}
+	if entitlement, ok := s.eaAccounts[in.AccountID]; ok && !entitlement.RelayAllowed {
+		reply(w, http.StatusForbidden, map[string]string{"error": "voucher_not_eligible"})
+		return
+	}
+	if _, ok := e.nodes[byID]; !ok || e.vouchedBy[byID] != "" {
+		reply(w, http.StatusForbidden, map[string]string{"error": "voucher_not_eligible"})
+		return
+	}
+	if e.meshID != in.MeshID {
+		reply(w, http.StatusConflict, map[string]string{"error": "mesh_mismatch"})
+		return
+	}
+	for account, other := range s.registry {
+		if account != in.AccountID {
+			if _, exists := other.nodes[nodeID]; exists {
+				reply(w, http.StatusForbidden, map[string]string{"error": "node_owned_by_other_account"})
+				return
+			}
+		}
+	}
+	_, already := e.nodes[nodeID]
+	limit, limited := s.maxHosts[in.AccountID]
+	if !already && limited && len(e.nodes) >= limit {
+		reply(w, http.StatusConflict, map[string]any{"error": "DEVICE_LIMIT_REACHED", "deviceKind": "host", "limit": limit, "activeHosts": len(e.nodes)})
+		return
+	}
+	if !already {
+		if e.vouchedBy == nil {
+			e.vouchedBy = map[string]string{}
+		}
+		e.nodes[nodeID] = login.OfferedMember{NodeID: nodeID, SignPub: in.MemberSignPub, NoisePub: in.MemberNoisePub, Name: in.Name}
+		e.vouchedBy[nodeID] = byID
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "nodeId": nodeID, "meshId": e.meshID, "deviceKind": "host", "vouched": true, "alreadyRegistered": already, "activeHosts": len(e.nodes), "maxHosts": limit})
 }
 
 func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Request, body interface{ Read([]byte) (int, error) }) {
@@ -664,6 +755,10 @@ func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Reques
 		_, registered = e.nodes[byID]
 	}
 	fn := s.refreshEntitlement
+	activeHosts := 0
+	if e != nil {
+		activeHosts = len(e.nodes)
+	}
 	fallbackTok := s.registerEntitlement
 	if fallbackTok == "" {
 		fallbackTok = s.entitlement
@@ -689,6 +784,8 @@ func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Reques
 		"deviceKind":   "host",
 		"relayAllowed": true,
 		"allowProxy":   false,
+		"activeHosts":  activeHosts,
+		"activePhones": 0,
 	})
 }
 
@@ -724,6 +821,7 @@ func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, e
 			return
 		}
 		delete(e.nodes, in.NodeID)
+		delete(e.vouchedBy, in.NodeID)
 		select {
 		case s.forgot <- in.NodeID:
 		default:
@@ -987,7 +1085,7 @@ func (s *Server) earlyAccessStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Status = "active"
 		resp.Redeemed = false
 		resp.Entitlement = ""
-		resp.ActiveHosts = activeHosts
+		resp.ActiveHosts = &activeHosts
 		reply(w, http.StatusOK, resp)
 		return
 	}
@@ -1002,6 +1100,6 @@ func (s *Server) earlyAccessStatus(w http.ResponseWriter, r *http.Request) {
 		MaxHosts:     &zero,
 		MaxPhones:    &zero,
 		AllowProxy:   false,
-		ActiveHosts:  activeHosts,
+		ActiveHosts:  &activeHosts,
 	})
 }
