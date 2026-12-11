@@ -388,10 +388,6 @@ strip_toolchain_rpaths() {
   fi
 }
 
-
-# Comparable form of a requirement: codesign prints back what it stored with its own quoting and spacing.
-requirement_text() { tr -d '" \t\n' <<<"$1"; }
-
 # verify <app>: bundle id, arch slices, clean rpaths, a strict deep seal, the expected driver, and the
 # signature this run asked for: ad-hoc, or a team whose designated requirement (embedded and checked with -R=)
 # is the one macOS privacy settings and goat2-host key on.
@@ -417,7 +413,7 @@ verify() {
   [[ -z "$SIGN_TEAM_HINT" || "$team" == "$SIGN_TEAM_HINT" ]] || return 1
   want="$(requirement_for "$team")"
   embedded="$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
-  [[ "$(requirement_text "$embedded")" == "$(requirement_text "$want")" ]] || return 1
+  goat_mac_requirement_same "$embedded" "$want" || return 1
   codesign --verify --strict --deep "-R=$want" "$app" 2>/dev/null
 }
 

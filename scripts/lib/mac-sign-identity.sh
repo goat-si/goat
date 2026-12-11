@@ -127,6 +127,14 @@ goat_mac_release_requirement() {
   printf 'identifier "%s" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "%s"\n' "$1" "$2"
 }
 
+# goat_mac_requirement_text <requirement>: comparable form of a requirement.
+goat_mac_requirement_text() { tr -d '" \t\n' <<<"$1"; }
+
+# goat_mac_requirement_same <embedded> <wanted>: true when codesign -d -r- printed back the requirement we asked for.
+goat_mac_requirement_same() {
+  [[ "$(goat_mac_requirement_text "$1")" == "$(goat_mac_requirement_text "$2")" ]]
+}
+
 # goat_mac_adhoc_note <app name>: the one line every ad-hoc Dev build prints.
 goat_mac_adhoc_note() {
   echo "note: $1 is signed ad-hoc: macOS ties its Accessibility and Screen Recording grants to each build's code hash, so every rebuild asks again and adds another privacy entry; add an Apple Development or Developer ID Application certificate to the login keychain (or set GOAT2_CUA_SIGN_IDENTITY) to keep one entry (docs/operations/computer-use-dev.md)." >&2

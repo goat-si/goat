@@ -69,6 +69,28 @@ expect "Dev designated requirement: bundle id and team only" \
   "$(goat_mac_dev_requirement si.goat.goat2.dev.computer-use ALPHA00001)" \
   'identifier "si.goat.goat2.dev.computer-use" and anchor apple generic and certificate leaf[subject.OU] = "ALPHA00001"'
 
+echo "==> comparing an embedded designated requirement with the wanted one (goat_mac_requirement_same)"
+# What codesign -d -r- prints after signing with these requirements (captured on macOS with a Developer ID
+# Application certificate): quotes dropped around a plain team ID, and each "exists" written as "/* exists */".
+NIGHTLY_ID=si.goat.goat2.nightly.computer-use
+APPLE_RELEASE_DR="identifier \"$NIGHTLY_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = U9ATA49N28"
+APPLE_DEV_DR='identifier "si.goat.goat2.dev.computer-use" and anchor apple generic and certificate leaf[subject.OU] = U9ATA49N28'
+goat_mac_requirement_same "$APPLE_RELEASE_DR" "$(goat_mac_release_requirement "$NIGHTLY_ID" U9ATA49N28)" \
+  && ok "release requirement matches codesign's printout with /* exists */" \
+  || fail "release requirement does not match codesign's printout with /* exists */"
+goat_mac_requirement_same "$APPLE_DEV_DR" "$(goat_mac_dev_requirement si.goat.goat2.dev.computer-use U9ATA49N28)" \
+  && ok "Dev requirement matches codesign's printout" || fail "Dev requirement does not match codesign's printout"
+goat_mac_requirement_same "$APPLE_RELEASE_DR" "$(goat_mac_release_requirement "$NIGHTLY_ID" ALPHA00001)" \
+  && fail "another team's release requirement matched" || ok "another team's release requirement does not match"
+goat_mac_requirement_same "$APPLE_RELEASE_DR" "$(goat_mac_dev_requirement "$NIGHTLY_ID" U9ATA49N28)" \
+  && fail "a requirement without the Developer ID certificate checks matched" \
+  || ok "a requirement without the Developer ID certificate checks does not match"
+goat_mac_requirement_same "${APPLE_RELEASE_DR//\/\* exists \*\//}" "$(goat_mac_release_requirement "$NIGHTLY_ID" U9ATA49N28)" \
+  && fail "a printout without the exists checks matched" || ok "a printout without the exists checks does not match"
+goat_mac_requirement_same "${APPLE_RELEASE_DR/\/\* exists \*\//\/\* absent \*\/}" \
+  "$(goat_mac_release_requirement "$NIGHTLY_ID" U9ATA49N28)" \
+  && fail "another comment in place of exists matched" || ok "only /* exists */ stands for exists"
+
 echo "==> build-computer-use-helper.sh --dry-run with a fake keychain"
 FAKES="$WORK/fakes"
 mkdir -p "$FAKES"
