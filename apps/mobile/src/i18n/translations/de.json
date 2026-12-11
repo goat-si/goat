@@ -3308,5 +3308,8 @@
   "288fec09f90f552f": "Text konnte nicht kopiert werden.",
   "a5898433f9ec13ae": "Datei konnte nicht gespeichert werden.",
   "d8b0c1af2cbad0b4": "Artefakt gelöscht",
-  "33eef0a69af81792": "Artefakt"
+  "33eef0a69af81792": "Artefakt",
+  "445106b6185f093c": "Abschließende Bestätigung",
+  "0f799431cb914ff3": "Abschließende Bestätigung vor externen Aktionen",
+  "51b472230f25e48e": "Standardmäßig aus: führt Aufgaben durchgehend aus. Ein: pausiert einmal vor dem Senden, Veröffentlichen, Kaufen, Löschen oder endgültigen Absenden."
 }

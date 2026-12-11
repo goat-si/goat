@@ -428,7 +428,7 @@ pub(crate) fn apply_restricted_brief(
     }
     let parts = brief::Parts {
         identity: brief::identity_section(&bot),
-        standing: brief::SESSION_RULES.join("\n"),
+        standing: brief::session_rules_for(true, bot.final_confirm),
         message: first.text.clone(),
         ..Default::default()
     };

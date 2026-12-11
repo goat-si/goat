@@ -60,6 +60,11 @@ approvedFallbacks?: Array<ApprovedFallback>,
  */
 runtimeMode?: RuntimeMode,
 /**
+ * When true, this bot pauses once via `request.ask` before externally visible sends, posts,
+ * purchases, deletions, or final submits not yet confirmed. Default false (follow through).
+ */
+finalConfirm?: boolean,
+/**
  * More chats of this bot (#4246): `bot` threads of the same bot beside
  * [Self::session_thread_id], in tab order. Each shares the bot's identity, instructions,
  * memory, tools and capabilities and has its own provider and model (its card's engine).

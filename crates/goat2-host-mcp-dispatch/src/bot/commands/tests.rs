@@ -27,6 +27,7 @@ async fn create_member_bot(host: &Host, key: &str, name: &str) -> goat2_contract
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         },
     )
     .await

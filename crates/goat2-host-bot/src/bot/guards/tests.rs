@@ -334,7 +334,7 @@ fn progress_lines() {
             Step::Helper
         ]))
         .unwrap(),
-        "Still on it. So far I've searched the web, looked a few things up and asked a helper to pitch in. I'll reply here when it's done."
+        "Still on it. So far I've searched the web, looked a few things up and started a parallel check. I'll reply here when it's done."
     );
     assert!(
         progress_line(&Progress::Queued)
@@ -445,7 +445,7 @@ fn the_20s_line_says_a_worker_has_the_work_once_it_is_delegated() {
         .expect("a working line");
     assert_eq!(
         line,
-        "Still on it. So far I've searched the web and handed the longer part to a worker. I'll reply here when it reports back."
+        "Still on it. So far I've searched the web and started the deeper work in the background. I'll reply here once it's ready."
     );
     for raw in ["task.create", "thread.start", "goat_", "mcp__", "path"] {
         assert!(!line.contains(raw), "{raw:?} leaked into {line:?}");

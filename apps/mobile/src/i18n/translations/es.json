@@ -3308,5 +3308,8 @@
   "288fec09f90f552f": "No se pudo copiar el texto.",
   "a5898433f9ec13ae": "No se pudo guardar el archivo.",
   "d8b0c1af2cbad0b4": "Artefacto eliminado",
-  "33eef0a69af81792": "Artefacto"
+  "33eef0a69af81792": "Artefacto",
+  "445106b6185f093c": "Confirmación final",
+  "0f799431cb914ff3": "Confirmación final antes de acciones externas",
+  "51b472230f25e48e": "Desactivado por defecto: completa las tareas de principio a fin. Activado: pausa una vez para preguntar antes de enviar, publicar, comprar, eliminar o enviar finalmente."
 }

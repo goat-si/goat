@@ -9046,6 +9046,7 @@ async fn every_start_without_a_mode_is_full_access() {
             },
             model_selection: selection(),
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .unwrap()

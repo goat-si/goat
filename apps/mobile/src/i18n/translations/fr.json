@@ -3308,5 +3308,8 @@
   "288fec09f90f552f": "Impossible de copier le texte.",
   "a5898433f9ec13ae": "Impossible d’enregistrer le fichier.",
   "d8b0c1af2cbad0b4": "Artefact supprimé",
-  "33eef0a69af81792": "Artefact"
+  "33eef0a69af81792": "Artefact",
+  "445106b6185f093c": "Confirmation finale",
+  "0f799431cb914ff3": "Confirmation finale avant les actions externes",
+  "51b472230f25e48e": "Désactivé par défaut : exécute de bout en bout. Activé : marque une pause pour demander avant d’envoyer, publier, acheter, supprimer ou soumettre."
 }

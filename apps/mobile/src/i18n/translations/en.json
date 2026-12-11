@@ -3308,5 +3308,8 @@
   "288fec09f90f552f": "Could not copy text.",
   "a5898433f9ec13ae": "Could not save file.",
   "d8b0c1af2cbad0b4": "Artifact deleted",
-  "33eef0a69af81792": "Artifact"
+  "33eef0a69af81792": "Artifact",
+  "445106b6185f093c": "Final confirmation",
+  "0f799431cb914ff3": "Final confirmation before external actions",
+  "51b472230f25e48e": "Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting."
 }

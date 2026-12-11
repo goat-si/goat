@@ -358,6 +358,10 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabili
     walk_capabilities(host, thread_id, false)
 }
 
+pub fn is_external_boundary(host: &Host, thread_id: &ThreadId) -> bool {
+    thread_capabilities(host, thread_id).1
+}
+
 /// [thread_capabilities]; with `through_own_remote_launch`, the remote launch of `thread_id`
 /// itself (its launch edge and the creation ceiling that launch forced) is not a boundary
 /// ([remote_launch_is_the_only_context_boundary]).

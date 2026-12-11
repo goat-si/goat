@@ -3308,5 +3308,8 @@
   "288fec09f90f552f": "Não foi possível copiar o texto.",
   "a5898433f9ec13ae": "Não foi possível salvar o arquivo.",
   "d8b0c1af2cbad0b4": "Artefato excluído",
-  "33eef0a69af81792": "Artefato"
+  "33eef0a69af81792": "Artefato",
+  "445106b6185f093c": "Confirmação final",
+  "0f799431cb914ff3": "Confirmação final antes de ações externas",
+  "51b472230f25e48e": "Desativado por padrão: executa de ponta a ponta. Ativado: pausa uma vez para perguntar antes de enviar, publicar, comprar, excluir ou submeter."
 }

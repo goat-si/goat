@@ -184,9 +184,11 @@ fn build_with_handoff_options_and_range(
     });
     let notes_section =
         (!notes_text.is_empty()).then(|| section(SESSION_PREFIX_HEADINGS[1], &notes_text));
+    let external_boundary =
+        crate::bot::capabilities::is_external_boundary(host, &bot.session_thread_id);
     let parts = Parts {
         identity: identity_section(bot),
-        standing: SESSION_RULES.join("\n"),
+        standing: session_rules_for(external_boundary, bot.final_confirm),
         notes: notes_text,
         journal: journal(&kids),
         handoff_note,
@@ -200,6 +202,7 @@ fn build_with_handoff_options_and_range(
         rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
+        final_confirm: bot.final_confirm,
         capabilities: Some(crate::bot::capabilities::effective_bot_capabilities(bot)),
         capabilities_explicit: Some(bot.capabilities.is_some()),
         tools: bot.tools.clone(),
@@ -283,7 +286,9 @@ pub fn worker_prefix_with_notes(
     } else {
         notes::NotesSnapshot::default()
     };
-    let (mut prefix, notes_line, range) = worker_prefix_from_snapshot(bot, task, worker, &snap);
+    let external_boundary = crate::bot::capabilities::is_external_boundary(host, worker);
+    let (mut prefix, notes_line, range) =
+        worker_prefix_from_snapshot(bot, task, worker, &snap, external_boundary);
     if crate::bot::capabilities::local_owner_worker_history_allowed(host, worker) {
         prefix.push('\n');
         prefix.push_str(DELEGATED_LOCAL_HISTORY_RULE);
@@ -299,7 +304,7 @@ pub fn restricted_worker_prefix(
     worker: &ThreadId,
 ) -> (String, std::ops::Range<usize>) {
     let (prefix, _, range) =
-        worker_prefix_from_snapshot(bot, task, worker, &notes::NotesSnapshot::default());
+        worker_prefix_from_snapshot(bot, task, worker, &notes::NotesSnapshot::default(), true);
     (prefix, range)
 }
 
@@ -308,6 +313,7 @@ fn worker_prefix_from_snapshot(
     task: &str,
     worker: &ThreadId,
     snap: &notes::NotesSnapshot,
+    external_boundary: bool,
 ) -> (String, Option<String>, std::ops::Range<usize>) {
     let notes_rule = if snap.section().is_empty() {
         String::new()
@@ -332,15 +338,9 @@ fn worker_prefix_from_snapshot(
         lines.push(notes_rule);
     }
     lines.extend(
-        [
-            "Leave the bot's notes unchanged; this task did not ask to change a note.",
-            ASK_FIRST,
-            "If you need a decision from the person who asked, call goat_ask (or goat_call {path: \"request.ask\", args}; kind question, with questions and options), then stop.",
-            REPORT_RESULT,
-            FINISH,
-            PERSONAL_DATA_RULE,
-        ]
-        .map(str::to_owned),
+        worker_rules_for(external_boundary, bot.final_confirm)
+            .into_iter()
+            .map(str::to_owned),
     );
     let identity = identity_section(bot);
     let range = identity.len()..identity.len() + task.len();

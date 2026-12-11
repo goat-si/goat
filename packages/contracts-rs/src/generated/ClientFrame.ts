@@ -313,6 +313,11 @@ computerUseEnabled?: boolean,
  */
 cuaStrictInputGuards?: boolean,
 /**
+ * Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.
+ * A person's setting: controls whether normal threads ask before external actions.
+ */
+finalConfirm?: boolean,
+/**
  * Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
  * invalid. A person's setting: when false, agents cannot use browser tabs.
  */
@@ -588,6 +593,10 @@ approvedFallbacks?: Array<ApprovedFallback>,
  * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
  */
 runtimeMode?: RuntimeMode,
+/**
+ * Sets `BotProfile.finalConfirm` (absent leaves it unchanged).
+ */
+finalConfirm?: boolean,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
@@ -1248,6 +1257,10 @@ approvedFallbacks?: Array<ApprovedFallback>,
  * unchanged. Applied to the bot's own thread like a runtime mode picked in its chat.
  */
 runtimeMode?: RuntimeMode,
+/**
+ * Sets `BotProfile.finalConfirm` (default false = follow through).
+ */
+finalConfirm?: boolean,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

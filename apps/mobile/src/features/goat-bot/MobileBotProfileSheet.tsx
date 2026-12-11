@@ -14,6 +14,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  Switch,
   Text,
   TextInput,
   type TextInputInstance,
@@ -49,6 +50,7 @@ export function MobileBotProfileSheet(props: {
   const [avatar, setAvatar] = useState(props.initial.avatar ?? (props.mode === "create" ? defaultFace.shape : ""));
   const [purpose, setPurpose] = useState(props.initial.purpose);
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(props.initial.runtimeMode ?? "full-access");
+  const [finalConfirm, setFinalConfirm] = useState<boolean>(props.initial.finalConfirm === true);
   const [instructions, setInstructions] = useState(props.initial.instructions ?? "");
   const [color, setColor] = useState<string | null>(props.initial.color ?? (props.mode === "create" ? COLORS[defaultFace.color as keyof typeof COLORS].hex : null));
   const [busy, setBusy] = useState(false);
@@ -94,7 +96,7 @@ export function MobileBotProfileSheet(props: {
       ...(!create && props.instructionsEditable === true ? { instructions } : {}),
       // Without the swatches the form never carries a colour, so an older server gets no key.
       ...(props.colorEditable === true ? { color } : {}),
-    }), ...(!create && runtimeMode !== (props.initial.runtimeMode ?? "full-access") ? { runtimeMode } : {}) };
+    }), ...(!create && runtimeMode !== (props.initial.runtimeMode ?? "full-access") ? { runtimeMode } : {}), ...(!create && finalConfirm !== (props.initial.finalConfirm === true) ? { finalConfirm } : {}) };
     if (Object.keys(changes).length === 0 && props.extraChanged !== true) return props.onClose();
     setBusy(true);
     setError(null);
@@ -200,6 +202,20 @@ export function MobileBotProfileSheet(props: {
                   <Text className={runtimeMode === mode ? "font-semibold text-foreground" : "text-foreground-muted"}>{label}</Text>
                 </Pressable>
               ))}
+              <View className="mt-2 flex-row items-center justify-between gap-3 border-t border-border-subtle pt-3">
+                <View className="flex-1 gap-0.5">
+                  <Text className="text-foreground">{gt("Final confirmation before external actions")}</Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {gt("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.")}
+                  </Text>
+                </View>
+                <Switch
+                  accessibilityLabel={gt("Final confirmation before external actions")}
+                  value={finalConfirm}
+                  disabled={busy}
+                  onValueChange={setFinalConfirm}
+                />
+              </View>
             </View> : null}
             {!mainBot ? <>
             <Text className="text-foreground">{gt("Avatar")}</Text>

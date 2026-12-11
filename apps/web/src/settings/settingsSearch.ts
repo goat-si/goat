@@ -178,6 +178,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["sleep", "inhibit", "caffeinate", "idle", "power", "battery", "lid"],
   }),
   defineSettingsSearchEntry({
+    id: "general-final-confirm",
+    titleKey: "settings.general.finalConfirm.title",
+    descriptionKey: "settings.general.finalConfirm.description",
+    sectionKey: "settings.group.general",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "final-confirm",
+    scope: "host",
+    keywords: ["confirm", "confirmation", "submit", "send", "purchase", "delete", "pause", "ask"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-time-format",
     titleKey: "settings.general.timeFormat.title",
     descriptionKey: "settings.search.timeFormat.description",
