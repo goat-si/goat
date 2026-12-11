@@ -30,6 +30,53 @@ fn prefix_with(versions: &[&str]) -> Prefix {
 }
 
 #[cfg(unix)]
+#[test]
+fn gc_keeps_a_version_named_by_a_custom_config_unit() {
+    const CHILD: &str = "GOAT2_TEST_GC_CONFIG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("custom"))
+            .env(CHILD, "1")
+            .args([
+                "--exact",
+                "update::activation::tests::gc_keeps_a_version_named_by_a_custom_config_unit",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated GC check failed");
+        return;
+    }
+    let p = prefix_with(&["v1", "v2"]);
+    let versions = p.prefix.join("versions");
+    let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+    let units = config.join("systemd/user");
+    fs::create_dir_all(&units).unwrap();
+    fs::write(
+        units.join("goat2.service"),
+        format!(
+            "[Service]\nExecStart={} serve\n",
+            versions.join("v1/goat2-host").display()
+        ),
+    )
+    .unwrap();
+    let definitions = service_definition_texts();
+    let protected = Protected::gather(&versions, &p.bin, None, &[], &definitions);
+    collect_garbage(&versions, &protected, 0, SystemTime::now());
+    assert!(
+        versions.join("v1").is_dir(),
+        "unit-named version must survive GC"
+    );
+    assert!(
+        !versions.join("v2").exists(),
+        "unreferenced version is collected"
+    );
+}
+
+#[cfg(unix)]
 fn link(p: &Prefix, name: &str, version: &str) {
     let path = launcher_file(&p.bin, name);
     let _ = fs::remove_file(&path);
