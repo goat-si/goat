@@ -89,17 +89,10 @@ mod execute;
 mod helpers;
 mod ws_host;
 mod ws_host_reads;
-use admission::locked_admission;
-pub(crate) use dedupe_cache::InFlight;
-pub use dedupe_cache::{DedupeCache, DedupeEntry, RebuiltInput};
-use execute::execute;
-pub use execute::execute_part;
-pub use helpers::{CallerRun, Executed, NewThread, Refused};
-use helpers::{
-    DetachedStart, FinishInFlight, LockedRest, PreLockCommand, PreLockOutcome, RefreshAdmission,
-    box_handle_merge_back_pre_lock, hand_on, handle_merge_back_locked, route_remote_projects,
-    thread_value,
-};
+use admission::*;
+pub use dedupe_cache::*;
+pub use execute::*;
+pub use helpers::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_pause_memory(
