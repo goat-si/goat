@@ -147,6 +147,7 @@ function useLatest<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) 
 export function ArtifactsMode(props: ArtifactsModeProps) {
   const client = useClient();
   const webT = useWebT();
+  const locale = useWebLocale();
   const machines = useArtifactMachines();
   const fleet = useFleetFeed();
   const feed = useArtifactScopes(client, machines);
@@ -315,7 +316,15 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
       {panel.open ? null : (
         recent.length ? <div className="artifact-recent" data-artifacts-recent="">
           <h2>{webT("artifacts.well.recent")}</h2>
-          {recent.map(({ machine, artifact }) => <button type="button" key={selectionKey(machine, artifact.artifactId)} onClick={() => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}><ArtifactKindIcon kind={artifact.kind} />{artifact.title}</button>)}
+          {/* The sidebar row's grammar: kind, title over its version and age, and the machine when it is another one. */}
+          {recent.map(({ machine, artifact }) => <button type="button" className="artifact-recent-row" key={selectionKey(machine, artifact.artifactId)} onClick={() => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}>
+            <span className="artifact-list-row-icon"><ArtifactKindIcon kind={artifact.kind} /></span>
+            <span className="artifact-list-row-text">
+              <span className="artifact-list-row-title">{artifact.title}</span>
+              <span className="artifact-list-row-meta">{webT("artifacts.list.meta", { version: artifact.latestVersion, when: relativeTime(artifact.updatedAtMs, minute * 60_000, locale) })}</span>
+            </span>
+            {machine ? <span className="artifact-recent-machine">{machine.name || machine.nodeId}</span> : null}
+          </button>)}
         </div> : <div className="artifact-well-empty" data-artifacts-well-empty="">
           <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
           <p className="artifact-well-empty-title">{webT("artifacts.list.empty")}</p>

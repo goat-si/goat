@@ -79,6 +79,7 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("copy")}>{t(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("download")}>{t("artifacts.actions.download")}</button>
         <button className="artifact-action" type="button" onClick={() => { setOpenMenu(false); openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine }); }}>{t("artifacts.actions.openStudio")}</button>
+        <div className="artifact-menu-separator" role="separator" />
         <button className="artifact-action" type="button" disabled={busy} onClick={() => { setOpenMenu(false); void prepareDelete(); }}>{t("artifacts.actions.delete")}</button>
         {draft !== null ? <form onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>
           <input autoFocus aria-label={t("artifacts.actions.rename")} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setDraft(null); }} />
