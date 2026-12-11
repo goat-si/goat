@@ -269,7 +269,8 @@ export type BridgeClientFrame =
   | { readonly type: "ping" }
   | { readonly type: "auth_refresh"; readonly token: string }
   | { readonly type: "ack"; readonly dedupKey: string }
-  | { readonly type: "delivery_ack"; readonly deliveryId: string };
+  | { readonly type: "delivery_ack"; readonly deliveryId: string }
+  | { readonly type: "delivery_nack"; readonly deliveryId: string };
 
 export class BridgeError extends Error {
   readonly status: number;

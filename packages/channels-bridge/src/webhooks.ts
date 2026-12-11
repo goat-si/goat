@@ -98,16 +98,11 @@ async function enqueuePendingWebhookDelivery(
     .run();
 }
 
-async function deliverFrameToHostHub(
+async function pushFrameToHostHub(
   env: Env,
   hostNodeId: string,
-  platform: Platform,
-  dedupKey: string,
   frame: DeliverableBridgeHostFrame,
-  nowSec: number,
 ): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
-  let delivered = false;
-  let shouldQueue = false;
   try {
     const id = env.HOST_HUB.idFromName(hostNodeId);
     const stub = env.HOST_HUB.get(id);
@@ -117,38 +112,33 @@ async function deliverFrameToHostHub(
       body: JSON.stringify(frame),
     });
     if (resp.status === 200) {
-      delivered = true;
-    } else if (resp.status === 202 || resp.status >= 500) {
-      shouldQueue = true;
+      return { delivered: true, queued: false };
     }
   } catch {
-    shouldQueue = true;
+    // Row is already durably persisted in pending_webhook_deliveries; DO alarm/reconnect will drain it.
   }
+  return { delivered: false, queued: true };
+}
 
-  if (delivered) {
-    return { delivered: true, queued: false };
+async function deliverFrameToHostHub(
+  env: Env,
+  hostNodeId: string,
+  platform: Platform,
+  dedupKey: string,
+  frame: DeliverableBridgeHostFrame,
+  nowSec: number,
+): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  try {
+    await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
+  } catch {
+    await releaseWebhookDedup(env.DB, dedupKey);
+    throw new BridgeError(
+      503,
+      "delivery_unavailable",
+      "Failed to persist webhook delivery queue",
+    );
   }
-
-  if (shouldQueue) {
-    try {
-      await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
-      return { delivered: false, queued: true };
-    } catch {
-      await releaseWebhookDedup(env.DB, dedupKey);
-      throw new BridgeError(
-        503,
-        "delivery_unavailable",
-        "Failed to deliver webhook to host or persist offline delivery queue",
-      );
-    }
-  }
-
-  await releaseWebhookDedup(env.DB, dedupKey);
-  throw new BridgeError(
-    503,
-    "delivery_unavailable",
-    "Host delivery rejected; retryable",
-  );
+  return pushFrameToHostHub(env, hostNodeId, frame);
 }
 
 async function deliverToHostHub(
@@ -675,6 +665,12 @@ export async function handleTelegramWebhook(
       if (!validNonceSig) {
         return jsonResponse({ ok: true, redeemed: false, reason: "invalid_nonce" });
       }
+      const spentRow = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
+        .bind(`tg-deeplink:${nonce}`)
+        .first<{ readonly nonce: string }>();
+      if (spentRow !== null) {
+        return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
+      }
       const pending = await env.DB.prepare(
         "SELECT nonce, account_id, host_node_id, connection_id, bot_id, expires_at " +
           "FROM pending_deeplinks WHERE nonce = ? AND expires_at > ?",
@@ -684,29 +680,25 @@ export async function handleTelegramWebhook(
       if (pending === null) {
         return jsonResponse({ ok: true, redeemed: false, reason: "nonce_not_found" });
       }
-      const freshNonce = await consumeNonceAtomically(
-        env.DB,
-        `tg-deeplink:${nonce}`,
-        "telegram_deeplink",
-        pending.expires_at + 3600,
-        nowSec,
-      );
-      const deleted = await env.DB.prepare("DELETE FROM pending_deeplinks WHERE nonce = ?")
-        .bind(nonce)
-        .run();
-      if (!freshNonce || (deleted.meta.changes ?? 0) !== 1) {
-        return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
-      }
 
-      const binding = await claimChannelBinding(
-        env.DB,
-        "telegram",
-        chatId,
-        pending.account_id,
-        pending.host_node_id,
-        pending.connection_id,
-        nowSec,
-      );
+      let binding: { readonly version: number };
+      try {
+        binding = await claimChannelBinding(
+          env.DB,
+          "telegram",
+          chatId,
+          pending.account_id,
+          pending.host_node_id,
+          pending.connection_id,
+          nowSec,
+        );
+      } catch (err) {
+        if (err instanceof BridgeError) {
+          throw err;
+        }
+        await releaseWebhookDedup(env.DB, dedupKey);
+        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram channel binding");
+      }
 
       const fromObj = isRecord(messageObj["from"]) ? messageObj["from"] : null;
       const telegramUserId =
@@ -719,27 +711,32 @@ export async function handleTelegramWebhook(
       const handoffCode = randomBase64Url(24);
       const handoffExpiresAt = nowSec + TELEGRAM_HANDOFF_TTL_SECS;
 
-      await env.DB.prepare(
-        "INSERT INTO telegram_bound_handoffs " +
-          "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-        .bind(
-          handoffCode,
-          nonce,
-          pending.account_id,
-          pending.host_node_id,
-          pending.connection_id,
-          pending.bot_id,
-          chatId,
-          telegramUserId,
-          chatTitle,
-          botUsername,
-          binding.version,
-          nowSec,
-          handoffExpiresAt,
+      try {
+        await env.DB.prepare(
+          "INSERT INTO telegram_bound_handoffs " +
+            "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run();
+          .bind(
+            handoffCode,
+            nonce,
+            pending.account_id,
+            pending.host_node_id,
+            pending.connection_id,
+            pending.bot_id,
+            chatId,
+            telegramUserId,
+            chatTitle,
+            botUsername,
+            binding.version,
+            nowSec,
+            handoffExpiresAt,
+          )
+          .run();
+      } catch {
+        await releaseWebhookDedup(env.DB, dedupKey);
+        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram bound handoff");
+      }
 
       const boundFrame: DeliverableBridgeHostFrame = {
         type: "telegram_deeplink_bound",
@@ -757,15 +754,41 @@ export async function handleTelegramWebhook(
         bindingVersion: binding.version,
         boundAt: nowSec,
       };
-      const delivery = await deliverFrameToHostHub(
-        env,
-        pending.host_node_id,
-        "telegram",
-        dedupKey,
-        boundFrame,
+      try {
+        await enqueuePendingWebhookDelivery(env.DB, pending.host_node_id, "telegram", boundFrame, nowSec);
+      } catch {
+        await env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")
+          .bind(handoffCode)
+          .run()
+          .catch(() => undefined);
+        await releaseWebhookDedup(env.DB, dedupKey);
+        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram bound delivery");
+      }
+
+      const freshNonce = await consumeNonceAtomically(
+        env.DB,
+        `tg-deeplink:${nonce}`,
+        "telegram_deeplink",
+        pending.expires_at + 3600,
         nowSec,
       );
+      if (!freshNonce) {
+        await env.DB.prepare("DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?")
+          .bind(boundFrame.deliveryId)
+          .run()
+          .catch(() => undefined);
+        await env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")
+          .bind(handoffCode)
+          .run()
+          .catch(() => undefined);
+        return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
+      }
+      await env.DB.prepare("DELETE FROM pending_deeplinks WHERE nonce = ?")
+        .bind(nonce)
+        .run()
+        .catch(() => undefined);
 
+      const delivery = await pushFrameToHostHub(env, pending.host_node_id, boundFrame);
       return jsonResponse({
         ok: true,
         redeemed: true,

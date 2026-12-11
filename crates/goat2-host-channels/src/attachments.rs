@@ -676,7 +676,8 @@ mod tests {
         0x52,
     ];
 
-    struct RecordingSink(Mutex<Vec<(String, String, u64, String, Vec<u8>, Option<u32>)>>);
+    type StagedRecord = (String, String, u64, String, Vec<u8>, Option<u32>);
+    struct RecordingSink(Mutex<Vec<StagedRecord>>);
 
     #[async_trait]
     impl AttachmentStageSink for RecordingSink {

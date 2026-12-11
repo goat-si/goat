@@ -350,16 +350,14 @@ pub fn chunk_telegram_text_with_limit(text: &str, max_code_points: usize) -> Vec
 }
 
 fn find_best_cut(text: &str, max_code_points: usize) -> usize {
-    let mut count = 0usize;
     let mut window_end = 0usize;
     let mut last_newline = None;
     let mut last_space = None;
 
-    for (idx, ch) in text.char_indices() {
+    for (count, (idx, ch)) in text.char_indices().enumerate() {
         if count >= max_code_points {
             break;
         }
-        count += 1;
         window_end = idx + ch.len_utf8();
         if ch == '\n' {
             last_newline = Some(window_end);

@@ -28,6 +28,7 @@ import {
 } from "./types.ts";
 
 const HEARTBEAT_ALARM_INTERVAL_MS = 30_000;
+const INFLIGHT_DELIVERY_RETRY_SECS = 30;
 const MAX_INTERNAL_DO_BODY_BYTES = 1024 * 1024;
 
 interface ActiveSocketSession {
@@ -39,7 +40,8 @@ interface ActiveSocketSession {
   iat: number;
   exp: number;
   readonly connectedAt: number;
-  readonly inflightDeliveryIds: Set<string>;
+  readonly inflightDeliverySentAt: Map<string, number>;
+  retryPending: boolean;
 }
 
 export interface HostHubOptions {
@@ -169,11 +171,28 @@ export class HostHub {
     }
   }
 
+  private clearStaleInflight(sess: ActiveSocketSession, nowSec: number): number {
+    let cleared = 0;
+    for (const [deliveryId, sentAt] of sess.inflightDeliverySentAt.entries()) {
+      if (nowSec - sentAt >= INFLIGHT_DELIVERY_RETRY_SECS) {
+        sess.inflightDeliverySentAt.delete(deliveryId);
+        cleared += 1;
+      }
+    }
+    return cleared;
+  }
+
   private async drainPendingWebhookDeliveries(
     ws: BridgeWebSocket,
     nodeId: string,
     nowSec: number,
   ): Promise<void> {
+    const initialSess = this.sessions.get(ws);
+    if (initialSess === undefined || ws.readyState !== 1) {
+      return;
+    }
+    this.clearStaleInflight(initialSess, nowSec);
+
     let rows: {
       readonly results: readonly { readonly delivery_id: string; readonly payload_json: string }[];
     };
@@ -188,22 +207,32 @@ export class HostHub {
       return;
     }
 
+    let sendFailed = false;
     for (const row of rows.results) {
       const sess = this.sessions.get(ws);
       if (sess === undefined || ws.readyState !== 1) {
+        sendFailed = true;
         break;
       }
-      if (sess.inflightDeliveryIds.has(row.delivery_id)) {
+      const sentAt = sess.inflightDeliverySentAt.get(row.delivery_id);
+      if (sentAt !== undefined && nowSec - sentAt < INFLIGHT_DELIVERY_RETRY_SECS) {
         continue;
       }
       const serialized = this.serializePendingPayload(row.delivery_id, row.payload_json);
       if (serialized === null) {
         continue;
       }
-      sess.inflightDeliveryIds.add(row.delivery_id);
+      sess.inflightDeliverySentAt.set(row.delivery_id, nowSec);
       if (!this.sendRaw(ws, serialized)) {
-        sess.inflightDeliveryIds.delete(row.delivery_id);
+        sess.inflightDeliverySentAt.delete(row.delivery_id);
+        sendFailed = true;
         break;
+      }
+    }
+    if (!sendFailed) {
+      const postSess = this.sessions.get(ws);
+      if (postSess !== undefined) {
+        postSess.retryPending = false;
       }
     }
   }
@@ -253,7 +282,8 @@ export class HostHub {
       iat: identity.iat,
       exp: identity.exp,
       connectedAt: nowSec,
-      inflightDeliveryIds: new Set<string>(),
+      inflightDeliverySentAt: new Map<string, number>(),
+      retryPending: false,
     };
     this.sessions.set(pair.server, session);
 
@@ -327,6 +357,7 @@ export class HostHub {
         return;
       }
       this.sendFrame(ws, { type: "pong", now: nowSec });
+      await this.drainPendingWebhookDeliveries(ws, sess.nodeId, nowSec);
       return;
     }
 
@@ -378,29 +409,37 @@ export class HostHub {
         });
         return;
       }
-      let hasTracked = sess.inflightDeliveryIds.has(deliveryId);
-      if (!hasTracked) {
+      try {
+        await this.env.DB.prepare(
+          "DELETE FROM pending_webhook_deliveries WHERE delivery_id = ? AND node_id = ?",
+        )
+          .bind(deliveryId, sess.nodeId)
+          .run();
         for (const candidate of this.sessions.values()) {
-          if (candidate.nodeId === sess.nodeId && candidate.inflightDeliveryIds.has(deliveryId)) {
-            hasTracked = true;
-            break;
+          if (candidate.nodeId === sess.nodeId) {
+            candidate.inflightDeliverySentAt.delete(deliveryId);
           }
         }
+      } catch {
+        // Leave row in D1 so it can be redelivered or re-acked safely.
       }
-      if (hasTracked) {
-        try {
-          await this.env.DB.prepare(
-            "DELETE FROM pending_webhook_deliveries WHERE delivery_id = ? AND node_id = ?",
-          )
-            .bind(deliveryId, sess.nodeId)
-            .run();
-          for (const candidate of this.sessions.values()) {
-            if (candidate.nodeId === sess.nodeId) {
-              candidate.inflightDeliveryIds.delete(deliveryId);
-            }
-          }
-        } catch {
-          // Leave row in D1 so it can be redelivered or re-acked safely.
+      return;
+    }
+
+    if (frame.type === "delivery_nack") {
+      const deliveryId = readStringField(parsed, "deliveryId")?.trim() ?? "";
+      if (deliveryId.length === 0) {
+        this.sendFrame(ws, {
+          type: "error",
+          code: "invalid_delivery_nack",
+          message: "delivery_nack requires a non-empty deliveryId",
+        });
+        return;
+      }
+      for (const candidate of this.sessions.values()) {
+        if (candidate.nodeId === sess.nodeId) {
+          candidate.inflightDeliverySentAt.delete(deliveryId);
+          candidate.retryPending = true;
         }
       }
       return;
@@ -477,12 +516,12 @@ export class HostHub {
         : { type: "inbound_event", deliveryId, event: raw as unknown as NormalizedInboundEvent };
     const nowSec = this.runtime.nowSec();
     const expired: BridgeWebSocket[] = [];
-    const live: BridgeWebSocket[] = [];
+    const live: [BridgeWebSocket, ActiveSocketSession][] = [];
     for (const [ws, sess] of this.sessions.entries()) {
       if (nowSec >= sess.exp) {
         expired.push(ws);
       } else {
-        live.push(ws);
+        live.push([ws, sess]);
       }
     }
     for (const ws of expired) {
@@ -493,15 +532,25 @@ export class HostHub {
     }
     let deliveredCount = 0;
     const failedSockets: BridgeWebSocket[] = [];
-    for (const ws of live) {
+    const socketsToRedeliver: [BridgeWebSocket, string][] = [];
+    for (const [ws, sess] of live) {
+      const cleared = this.clearStaleInflight(sess, nowSec);
+      const needsRedeliver = cleared > 0 || sess.retryPending;
       if (this.sendFrame(ws, frame)) {
+        sess.inflightDeliverySentAt.set(deliveryId, nowSec);
         deliveredCount += 1;
+        if (needsRedeliver) {
+          socketsToRedeliver.push([ws, sess.nodeId]);
+        }
       } else {
         failedSockets.push(ws);
       }
     }
     for (const ws of failedSockets) {
       await this.closeSocket(ws, 1011, "send_failed");
+    }
+    for (const [ws, nodeId] of socketsToRedeliver) {
+      await this.drainPendingWebhookDeliveries(ws, nodeId, nowSec);
     }
     if (deliveredCount === 0) {
       return jsonResponse({ ok: true, delivered: false, reason: "send_failed" }, 202);
@@ -576,6 +625,11 @@ export class HostHub {
           .bind(nodeId, row.revocation_id)
           .run();
       }
+    }
+
+    const remainingSockets = [...this.sessions.entries()];
+    for (const [ws, sess] of remainingSockets) {
+      await this.drainPendingWebhookDeliveries(ws, sess.nodeId, nowSec);
     }
 
     await this.scheduleNextAlarm();

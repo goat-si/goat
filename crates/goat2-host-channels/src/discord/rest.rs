@@ -469,7 +469,7 @@ impl DiscordApiClient for DiscordRestClient {
                 let kind_label = match ch.kind {
                     0 => "text",
                     5 => "announcement",
-                    10 | 11 | 12 => "thread",
+                    10..=12 => "thread",
                     15 => "forum",
                     _ => return None,
                 };

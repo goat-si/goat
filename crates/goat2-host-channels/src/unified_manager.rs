@@ -298,7 +298,7 @@ impl UnifiedBotChannelsManager {
                 self.discord.complete_oauth_managed(DiscordCompleteOAuthRequest {
                     connection_id: cid.clone(), guild_id, guild_name, bot_user_id, bot_handle: None, target_bot_id: p.target_bot_id,
                 }).map_err(map_discord_err)?;
-                self.discord.get_connection(&cid).map_err(map_discord_err)?.ok_or_else(|| UnifiedChannelError::NotFound(cid))?
+                self.discord.get_connection(&cid).map_err(map_discord_err)?.ok_or(UnifiedChannelError::NotFound(cid))?
             }
             ChannelPlatform::Telegram => {
                 // Only bridge-verified /start <nonce> webhook bindings can redeem Telegram Managed grants.
@@ -319,7 +319,7 @@ impl UnifiedBotChannelsManager {
                     connection_id: Some(cid), chat_id, chat_title, bot_id, bot_username, target_bot_id: p.target_bot_id,
                     linked_external_user_id: telegram_user_id, linked_goat_account_id: linked_account, now_ms: now_ms(),
                 }).map_err(map_telegram_err)?;
-                self.telegram.get_connection(&cfg.connection_id).map_err(map_telegram_err)?.ok_or_else(|| UnifiedChannelError::NotFound(cfg.connection_id))?
+                self.telegram.get_connection(&cfg.connection_id).map_err(map_telegram_err)?.ok_or(UnifiedChannelError::NotFound(cfg.connection_id))?
             }
         };
         self.supervisor.sync_connection(p.platform, &res.0.connection_id);

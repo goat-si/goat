@@ -40,24 +40,27 @@
 - **C-Gate R1 (`REQUEST_CHANGES`, 4 P1s + 1 P2):** Resolved (1) separate push vs contiguous pull revocation cursors, (2) per-session `session_id` + `jti` tracking for overlapping sockets, (3) eliminated caller-supplied Telegram handoff JSON trust in favor of bridge-verified `telegram_bound_handoffs`, (4) real supervised Discord/Telegram/Bridge runtime loops + real Slack `auth.test` ping, and (P2) `pending_webhook_deliveries` offline queue.
 - **V3 Mobile Paired E2E catch (P0):** Caught duplicate Axum route merge for `GET /api/channels/oauth/callback` in `crates/goat2-host/src/server.rs:769`; removed duplicate merge (already mounted via `goat2-host-ws/src/lib.rs:42`).
 - **C-Gate R2 (`REQUEST_CHANGES`, 4 P1s):** Resolved (1) exact Discord (`guildId`) & Telegram (`method` + `payload`) managed outbound envelopes + never advancing `notified_seq` on error, (2) live zero-egress direct attachments wired through `UnifiedInboundMessage` → `HostUnifiedChannelSink` → `download_inbound_attachments_with_text`, (3) `platform` + `bridge_nonce` `hostState` on Telegram `redeem_oauth` + `delivery_ack` in `BridgeWsRunner`, and (4) `webhook_dedup` rollback on D1 enqueue failure (`503`), real `sendFrame` failure propagation (`202`), and explicit `delivery_ack` before deleting queued deliveries.
+- **C-Gate R3 (`REQUEST_CHANGES`, 3 durability P1s):** Resolved (1) Managed Discord/Telegram/Slack outbound routed through durable per-chunk SQLite outboxes (`crates/goat2-host-channels/src/unified_outbox.rs`) with automatic periodic retry (`run_managed_outbox_loop`, zero extra card updates needed) and strict terminal `Ambiguous` non-retry so earlier `Delivered` chunks are never replayed when a later chunk returns HTTP 5xx/timeout, (2) Bridge always persists metadata-only frames into `pending_webhook_deliveries` BEFORE calling DO `/deliver` so a live connected host crash before `delivery_ack` never drops events, plus `inflightDeliverySentAt` 30s alarm unstick + `delivery_nack` immediate retry, and (3) Telegram `/start <nonce>` preserves `pending_deeplinks` and unspent nonce until `channel_bindings` + `telegram_bound_handoffs` + `pending_webhook_deliveries` all commit (releasing `webhook_dedup` and returning `503` on failure so Telegram retries cleanly).
 
 ### Verification Proofs
 - `python3 scripts/check-layers.py --manifests`: PASS (`56 crates, 0 violations`)
+- `cargo clippy -p goat2-contracts -p goat2-host-kit -p goat2-host-channels -p goat2-host-ports -p goat2-host-ws --tests -- -D warnings`: PASS (`0 warnings`)
 - `cargo test -p goat2-contracts --test generated`: PASS (`6/6`)
-- `cargo test -p goat2-host-channels`: PASS (`194/194` unit + `1/1` integration)
+- `cargo test -p goat2-host-channels`: PASS (`195/195` unit + `1/1` integration)
 - `cargo test -p goat2-host-core --lib channels::`: PASS (`39/39`)
 - `cargo test -p goat2-host-core --lib bot_channel`: PASS (`3/3`)
 - `cargo test -p goat2-host-ws channel_oauth_http::`: PASS (`3/3`)
 - `cargo check --workspace --tests`: PASS (`0 errors`)
-- `pnpm --filter @goat2/channels-bridge test`: PASS (`22/22`)
+- `pnpm --filter @goat2/channels-bridge typecheck && test`: PASS (`25/25`)
 - `pnpm --filter @goat2/web` channel suites: PASS (`30/30`)
 - `pnpm --filter @goat2/client-runtime` channel methods: PASS (`11/11`)
 - `node --test apps/desktop/src/app/deepLinks.test.ts`: PASS (`5/5`)
 - `pnpm --filter @goat/mobile` `reactCompilerCoverage` + `colorClassCoverage` + `catalogs` (9 locales) + channel tests: PASS (`1,903/1,903`)
 - `pnpm check:parity`: PASS (`0 findings`)
 - `pnpm check:i18n`: PASS (`9 languages, 9,739 keys, 0 missing, 0 hardcoded UI strings`)
+- `pnpm check:ratchets`: PASS (`38/38`)
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (`0 findings`)
-- Web Light & Dark Playwright visual captures: verified 6 screens (`0` errors, AAA contrast, `0` overflow)
+- Web Light & Dark Playwright visual captures: verified 5 screens (`0` errors, AAA contrast, `0` overflow)
 - Mobile iOS Simulator Hermes Paired E2E (`GOAT Dev iPhone`, Hermes bytecode v99, isolated scratch GOAT Dev host, GOAT Phone Use `screen.phone()`): verified live populated `Settings › Channels` screen (`0` JS/LogBox errors, clean `xcrun simctl shutdown all` teardown)
 - `.dSYM` bundles in `target/debug/deps`: `0`
-- `NOT RUN:` Live Discord Managed OAuth2 end-to-end test (blocked on owner completing Discord Developer Portal hCaptcha and binding `DISCORD_*` + `REVOCATION_*` secrets on `goat2-channels-bridge`); full cross-platform `cargo test --workspace` (dispatched post-merge on `goat2` tip per `AGENTS.md`).
+- `NOT RUN:` Live Discord Managed OAuth2 end-to-end test (blocked on owner completing Discord Developer Portal hCaptcha and binding `DISCORD_*` + `REVOCATION_*` secrets on `goat2-channels-bridge`); re-deploying updated `packages/channels-bridge` durability commits to live Cloudflare Worker `goat2-channels-bridge` (owner follow-up alongside `DISCORD_*` + `REVOCATION_*` secret binding); full cross-platform `cargo test --workspace` (dispatched post-merge on `goat2` tip per `AGENTS.md`).

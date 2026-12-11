@@ -133,7 +133,7 @@ pub enum GatewayFrame {
     },
     Dispatch {
         seq: Option<u64>,
-        event: GatewayDispatch,
+        event: Box<GatewayDispatch>,
     },
     Unknown {
         op: u8,
@@ -225,7 +225,7 @@ pub fn parse_gateway_frame(raw: &str) -> Result<GatewayFrame, GatewayError> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let event = parse_dispatch_event(&event_name, data)?;
+            let event = Box::new(parse_dispatch_event(&event_name, data)?);
             Ok(GatewayFrame::Dispatch { seq, event })
         }
         other => Ok(GatewayFrame::Unknown { op: other }),
@@ -573,7 +573,7 @@ impl GatewaySessionState {
                 if let Some(s) = seq {
                     self.last_seq = Some(s);
                 }
-                match event {
+                match *event {
                     GatewayDispatch::Ready {
                         session_id,
                         resume_gateway_url,

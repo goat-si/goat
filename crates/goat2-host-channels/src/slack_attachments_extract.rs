@@ -322,6 +322,15 @@ pub fn collect_slack_scan_items(lines: &[LogLine]) -> SlackThreadScanItems {
     out
 }
 
+pub fn staged_failure_notice(text: String, reason: &str, max_total_chars: usize) -> String {
+    let f = ChannelAttachmentFailure {
+        external_id: "staged".into(),
+        filename: "attachments".into(),
+        reason: reason.into(),
+    };
+    append_failure_notices(text, &[f], max_total_chars)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,13 +444,4 @@ mod tests {
             Err(ChannelAttachmentError::SizeExceeded { .. })
         ));
     }
-}
-
-pub fn staged_failure_notice(text: String, reason: &str, max_total_chars: usize) -> String {
-    let f = ChannelAttachmentFailure {
-        external_id: "staged".into(),
-        filename: "attachments".into(),
-        reason: reason.into(),
-    };
-    append_failure_notices(text, &[f], max_total_chars)
 }

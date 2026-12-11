@@ -319,7 +319,7 @@ impl SlackOutboxLedger {
                  WHERE connection_id = ?1
                    AND status = 'pending'
                    AND next_attempt_at_ms <= ?2
-                 ORDER BY next_attempt_at_ms ASC, created_at_ms ASC, outbox_id ASC
+                 ORDER BY next_attempt_at_ms ASC, created_at_ms ASC, rowid ASC
                  LIMIT ?3",
             )?;
             let mut rows = stmt.query(params![connection_id, now_i64, limit as i64])?;
@@ -590,7 +590,7 @@ impl SlackOutboxLedger {
                     last_error, slack_message_ts
              FROM slack_outbox
              WHERE connection_id = ?1
-             ORDER BY created_at_ms ASC, outbox_id ASC",
+             ORDER BY created_at_ms ASC, rowid ASC",
         )?;
         let mut rows = stmt.query(params![connection_id])?;
         let mut entries = Vec::new();
