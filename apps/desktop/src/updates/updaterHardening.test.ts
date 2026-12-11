@@ -61,8 +61,8 @@ function makeRunningWork(initial = 0, overrides: Partial<RunningWorkPort> = {}):
 describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
   it("D1: verifyWindowsInstallerAuthenticode passes paths via env (never trailing -Command args) and uses X509 GetNameInfo", async () => {
     const captured: Array<{ file: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
-    const currentExe = "C:\\Users\\Alice\\AppData\\Local\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe";
-    const setupPath = "C:\\Users\\Alice\\AppData\\Roaming\\GOAT 2\\updates\\cache\\GOAT-2-1.2.0.exe";
+    const currentExe = "C:\\ProgramData\\GOAT2Fixture\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe";
+    const setupPath = "C:\\ProgramData\\GOAT2Fixture\\updates\\cache\\GOAT-2-1.2.0.exe";
     await verifyWindowsInstallerAuthenticode(
       currentExe,
       setupPath,
@@ -243,7 +243,7 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     await performForceQuitAndRelaunch({
       platform: "win32",
       isPackaged: true,
-      execPath: "C:\\Users\\Alice\\AppData\\Local\\Programs\\GOAT 2\\GOAT 2.exe",
+      execPath: join("C:", "ProgramData", "GOAT2Fixture", "GOAT 2.exe"),
       stopOwnedHost: async () => { winStopped += 1; },
       relaunchApp: () => { winRelaunched += 1; },
       exitApp: (c) => { winExit = c; },
@@ -259,12 +259,13 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     await performForceQuitAndRelaunch({
       platform: "darwin",
       isPackaged: true,
-      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      execPath: join("/", "Applications", "GOAT 2.app", "Contents", "MacOS", "GOAT 2"),
       processId: 7777,
       env: { PATH: "/usr/bin:/bin", GOAT2_HOST_TOKEN: "secret" },
       stopOwnedHost: () => new Promise(() => undefined), // intentionally hung
       hostStopTimeoutMs: 60,
-      spawnDetached: (file, args, env) => { macSpawns.push({ file, args, env }); },
+      isTargetLaunchable: async () => true,
+      spawnDetached: async (file, args, env) => { macSpawns.push({ file, args, env }); },
       relaunchApp: () => { macRelaunched += 1; },
       exitApp: (c) => { macExit = c; },
     });
@@ -277,19 +278,22 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     assert.equal(macExit, 0);
 
     // Linux AppImage: spawns detached $APPIMAGE with scrubbed env.
+    const appImageFixture = join("/", "opt", "goat2-fixture", "GOAT2.AppImage");
+    const appDirFixture = join("/", "tmp", ".mount_GOAT2");
     const linuxSpawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
     await performForceQuitAndRelaunch({
       platform: "linux",
       isPackaged: true,
-      execPath: "/tmp/.mount_GOAT2/goat2-desktop",
+      execPath: join(appDirFixture, "goat2-desktop"),
       processId: 8888,
-      env: { APPIMAGE: "/home/alice/GOAT2.AppImage", APPDIR: "/tmp/.mount_GOAT2", PATH: "/tmp/.mount_GOAT2/bin:/usr/bin" },
-      spawnDetached: (file, args, env) => { linuxSpawns.push({ file, args, env }); },
+      env: { APPIMAGE: appImageFixture, APPDIR: appDirFixture, PATH: `${join(appDirFixture, "bin")}:/usr/bin` },
+      isTargetLaunchable: async () => true,
+      spawnDetached: async (file, args, env) => { linuxSpawns.push({ file, args, env }); },
       relaunchApp: () => { assert.fail("should use detached AppImage helper"); },
       exitApp: () => undefined,
     });
     assert.equal(linuxSpawns.length, 1);
-    assert.ok(linuxSpawns[0]?.args.includes("/home/alice/GOAT2.AppImage"));
+    assert.ok(linuxSpawns[0]?.args.includes(appImageFixture));
     assert.equal(linuxSpawns[0]?.env["APPDIR"], undefined);
     assert.equal(linuxSpawns[0]?.env["PATH"], "/usr/bin");
   });
@@ -596,5 +600,122 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
 
     void createDesktopUpdaterBackend;
     void symlink;
+  });
+
+  it("R1-P0: performForceQuitAndRelaunch awaits real child spawn/error events, falls back to relaunchApp on ENOENT, and logs helper failure", async () => {
+    const root = await tempDir("goat2-r1-p0-");
+    const fakeBundle = join(root, "GOAT 2.app");
+    await mkdir(join(fakeBundle, "Contents", "MacOS"), { recursive: true });
+    let relaunched = 0;
+    let exited: number | null = null;
+    const logs: string[] = [];
+
+    // Use real defaultSpawnDetached with a nonexistent shell to force an async Node spawn 'error' event.
+    await performForceQuitAndRelaunch({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: join(fakeBundle, "Contents", "MacOS", "GOAT 2"),
+      processId: 99999999,
+      shellPath: join(root, "missing-shell-binary"),
+      relaunchApp: () => { relaunched += 1; },
+      exitApp: (code) => { exited = code; },
+      log: (line) => { logs.push(line); },
+    });
+    assert.equal(relaunched, 1, "async spawn error must be awaited and fall back to relaunchApp()");
+    assert.equal(exited, 0, "app must exit only after fallback relaunch is armed");
+    assert.ok(logs.some((line) => line.includes("falling back to app.relaunch")), "spawn failure must be logged");
+
+    // Also verify missing target bundle skips detached helper and falls back to relaunchApp().
+    let missingRelaunched = 0;
+    await performForceQuitAndRelaunch({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: join(root, "Gone.app", "Contents", "MacOS", "GOAT 2"),
+      processId: 99999999,
+      spawnDetached: async () => { assert.fail("must not spawn helper for nonexistent bundle"); },
+      relaunchApp: () => { missingRelaunched += 1; },
+      exitApp: () => undefined,
+    });
+    assert.equal(missingRelaunched, 1);
+
+    // On POSIX, a failing helper launch writes a diagnostic to logPath instead of failing silently.
+    if (process.platform !== "win32") {
+      const logPath = join(root, "relaunch-helper.log");
+      const badTarget = join(root, "missing-appimage");
+      await performForceQuitAndRelaunch({
+        platform: "linux",
+        isPackaged: true,
+        execPath: join(root, "goat2-desktop"),
+        processId: 99999999,
+        env: { APPIMAGE: badTarget, PATH: "/usr/bin:/bin" },
+        isTargetLaunchable: async () => true,
+        relaunchLogPath: logPath,
+        relaunchApp: () => undefined,
+        exitApp: () => undefined,
+      });
+      let recordedLog = "";
+      for (let i = 0; i < 400; i += 1) {
+        recordedLog = await readFile(logPath, "utf8").catch(() => "");
+        if (recordedLog.length > 0) break;
+        // discipline-allow: test-fixed-sleep bounded poll waiting for detached relaunch helper to write failure log
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.match(recordedLog, /relaunch exec failed/u, "detached helper must log launch failures to relaunchLogPath");
+    }
+  });
+
+  it("R1-P1: DesktopUpdates reserves action before awaiting downloadedFileExists on retry (blocks concurrent retry & stale channel staging)", async () => {
+    const feed = new FakeUpdateFeed();
+    feed.check = async () => { feed.emit("update-available", { version: "2.0.0" }); };
+    feed.download = async () => { feed.emit("update-downloaded", { version: "2.0.0", downloadedFile: "/cache/GOAT-2-2.0.0.dmg" }); };
+    let prepareCalls = 0;
+    let resolveExists: ((value: boolean) => void) | undefined;
+    let existsCalls = 0;
+    const updater = Object.assign(feed, {
+      async prepareUpdate() {
+        prepareCalls += 1;
+        if (prepareCalls === 1) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        }
+        return { preStaged: true };
+      },
+    });
+    const storage = new FakeUpdateStorage();
+    storage.files.add("/cache/GOAT-2-2.0.0.dmg");
+    storage.downloadedFileExists = async () => {
+      existsCalls += 1;
+      if (existsCalls === 1) {
+        return new Promise<boolean>((resolve) => { resolveExists = resolve; });
+      }
+      return true;
+    };
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "paused",
+      updater,
+      runningWork: makeRunningWork(0),
+      storage,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    cleanups.push(() => updates.dispose());
+    updates.configure();
+
+    await updates.check("manual/ipc");
+    await updates.download();
+    assert.equal(updates.getState().status, "error_disk_space");
+    assert.equal(prepareCalls, 1);
+
+    // Fire two concurrent retries + channel switch while downloadedFileExists is pending.
+    const firstRetry = updates.download();
+    const secondRetry = updates.download();
+    const channelSwitch = updates.setChannel("nightly");
+    await assert.rejects(channelSwitch, /in progress/iu, "channel switch must be blocked while retry holds action lock");
+    resolveExists?.(true);
+    const [r1, r2] = await Promise.all([firstRetry, secondRetry]);
+    assert.equal(r1.accepted, true);
+    assert.equal(r2.accepted, false, "concurrent retry must be rejected while action is reserved");
+    assert.equal(prepareCalls, 2, "prepareUpdate must run only once across concurrent retries");
   });
 });

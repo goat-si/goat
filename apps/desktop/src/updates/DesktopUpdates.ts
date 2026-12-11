@@ -16,17 +16,8 @@ import {
   relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId, type InstallationNoticeId,
 } from "./desktopUpdatesHelpers.ts";
 import {
-  available,
-  checkFailure,
-  checkStart,
-  downloadFailure,
-  initialState,
-  isReadyUpdateStatus,
-  noUpdate,
-  type AppliedDesktopUpdateInfo,
-  type DesktopUpdateInstallRequest,
-  type DesktopUpdateState,
-  type StagingSubPhase,
+  available, checkFailure, checkStart, downloadFailure, initialState, isReadyUpdateStatus, noUpdate,
+  type AppliedDesktopUpdateInfo, type DesktopUpdateInstallRequest, type DesktopUpdateState, type StagingSubPhase,
 } from "./updateMachine.ts";
 import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
@@ -530,15 +521,30 @@ export class DesktopUpdates {
       return this.result(true, false);
     }
     // Retry pre-staging directly when the verified artifact is already on disk instead of re-downloading.
-    if (retryableError && this.downloadedFile && typeof this.options.updater.prepareUpdate === "function" && (await this.options.storage.downloadedFileExists(this.downloadedFile))) {
+    const cachedFile = retryableError && typeof this.options.updater.prepareUpdate === "function" ? this.downloadedFile : null;
+    if (cachedFile) {
+      const channel = this.state.channel;
       this.action = "stage";
-      const pending = this.state.pendingUpdate ?? { version, channel: this.state.channel, downloadedAt: this.timestamp() };
-      const pendingRestartReason = this.deferredVersion ? "running-work" : this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason;
-      try { return await this.stageDownloaded(version, this.downloadedFile, pending, pendingRestartReason); }
-      finally {
-        this.action = null;
-        if (this.deferredVersion) { if (this.options.runningWork.count() === 0) void this.installWhenIdle(); }
-        else if (isReadyUpdateStatus(this.state.status) && this.state.installPolicy === "restart-when-idle") this.scheduleRestartWhenIdle();
+      let releaseAction = true;
+      try {
+        const exists = await this.options.storage.downloadedFileExists(cachedFile);
+        if (this.disposed || !this.configured || this.state.channel !== channel || this.state.availableVersion !== version || this.downloadedFile !== cachedFile) {
+          return this.result(false);
+        }
+        if (exists) {
+          const pending = this.state.pendingUpdate ?? { version, channel, downloadedAt: this.timestamp() };
+          const pendingRestartReason = this.deferredVersion ? "running-work" : this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason;
+          return await this.stageDownloaded(version, cachedFile, pending, pendingRestartReason);
+        }
+        this.action = "download";
+        releaseAction = false;
+        return await this.downloadReserved(version);
+      } finally {
+        if (releaseAction) {
+          this.action = null;
+          if (!this.disposed && this.deferredVersion) { if (this.options.runningWork.count() === 0) void this.installWhenIdle(); }
+          else if (!this.disposed && isReadyUpdateStatus(this.state.status) && this.state.installPolicy === "restart-when-idle") this.scheduleRestartWhenIdle();
+        }
       }
     }
     this.action = "download";
@@ -958,15 +964,9 @@ export class DesktopUpdates {
 
   private deferInstall(origin: "policy" | "explicit"): void {
     if (origin === "policy" && this.state.installPolicy !== "restart-when-idle") return;
-    if (this.idleInstallTimer !== undefined) {
-      clearTimeout(this.idleInstallTimer);
-      this.idleInstallTimer = undefined;
-    }
+    if (this.idleInstallTimer !== undefined) { clearTimeout(this.idleInstallTimer); this.idleInstallTimer = undefined; }
     this.deferredVersion = this.readyVersion();
-    if (!this.deferredVersion) {
-      this.deferredOrigin = null;
-      return;
-    }
+    if (!this.deferredVersion) { this.deferredOrigin = null; return; }
     this.deferredOrigin = origin;
     this.set({ ...this.state, pendingRestartReason: "running-work" });
     this.stopWork?.();
@@ -974,19 +974,8 @@ export class DesktopUpdates {
   }
 
   private async installWhenIdle(): Promise<void> {
-    const version = this.deferredVersion;
-    const origin = this.deferredOrigin;
-    if (
-      !version ||
-      !origin ||
-      this.action ||
-      this.disposed ||
-      (origin === "policy" && this.state.installPolicy !== "restart-when-idle") ||
-      this.options.runningWork.count() !== 0 ||
-      !this.readyVersion()
-    ) {
-      return;
-    }
+    const version = this.deferredVersion, origin = this.deferredOrigin;
+    if (!version || !origin || this.action || this.disposed || (origin === "policy" && this.state.installPolicy !== "restart-when-idle") || this.options.runningWork.count() !== 0 || !this.readyVersion()) return;
     this.deferredVersion = null;
     this.deferredOrigin = null;
     this.stopWork?.();

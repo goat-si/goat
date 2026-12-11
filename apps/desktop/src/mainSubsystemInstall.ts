@@ -258,6 +258,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         execPath: process.execPath,
         processId: process.pid,
         env: process.env,
+        relaunchLogPath: join(app.getPath("userData"), "updates", "relaunch-helper.log"),
         ...(supervisor.state.mode === "owned"
           ? { stopOwnedHost: () => supervisor.stop().then(() => undefined, () => undefined) }
           : {}),
