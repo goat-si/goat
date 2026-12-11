@@ -116,17 +116,23 @@ pub fn signed_out_message(cwd: &str, config_dir: Option<&str>) -> String {
     )
 }
 
-/// True when Claude refused to resume a transcript because it was created under a different
-/// account or API key.
-pub(super) fn is_account_switch_resume_refusal(text: &str) -> bool {
+/// True when Claude refused this session's login or transcript because the machine is now signed
+/// in to another account: the 2.1.x CLI's "OAuth 401: the login this session is using was
+/// refused. The login saved on this machine was not used because it may be a different account",
+/// "the host's token is for a different account than this machine's", and a resume refusal of a
+/// transcript created by a different account.
+pub(super) fn is_account_switch_refusal(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("allow-account-switch")
         || (lower.contains("different account")
-            && (lower.contains("resume") || lower.contains("session")))
+            && ["resume", "session", "login", "token"]
+                .iter()
+                .any(|word| lower.contains(word)))
 }
 
-pub(super) fn account_switch_resume_message() -> String {
-    "Claude refused to resume this session because it belongs to another Claude account. Switch back to the original account or start a new thread.".to_owned()
+/// The sign-in request and turn failure for [is_account_switch_refusal].
+pub(super) fn account_switch_message() -> String {
+    "This Claude session belongs to another Claude account than the one signed in now. Sign in again with that account (run `claude auth login` on this machine) to continue it, or start a new thread to continue with the current account.".to_owned()
 }
 
 /// A Claude `system/api_retry` message as GOAT's failure and attempt (v1
