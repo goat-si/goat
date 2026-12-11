@@ -219,13 +219,19 @@ export function ArrowUpIcon({ className = "size-3.5" }: IconProps) {
   );
 }
 
+/**
+ * The Media mark (rail, rail menu, gallery): two stacked photos (Lucide `images`, ISC) on the 24-unit grid with the
+ * 2-unit stroke the rail's other destinations use, so at the rail's 15px it is as open and light as they are. The
+ * former four-tile masonry on the 16-unit grid closed its 1-3px gaps at that size and read as a blurred pinwheel.
+ */
 export function GalleryIcon({ className = "size-3.5" }: IconProps) {
+  const px = iconPixels(className);
   return (
-    <svg {...svgProps(className)}>
-      <rect x="2.25" y="2.25" width="5" height="6.5" rx="1.25" />
-      <rect x="8.75" y="2.25" width="5" height="4" rx="1.25" />
-      <rect x="2.25" y="10.25" width="5" height="3.5" rx="1.25" />
-      <rect x="8.75" y="7.75" width="5" height="6" rx="1.25" />
+    <svg {...SVG_BASE} viewBox="0 0 24 24" strokeWidth={2} className={className} width={px} height={px}>
+      <path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16" />
+      <path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2" />
+      <circle cx="13" cy="7" r="1" fill="currentColor" />
+      <rect x="8" y="2" width="14" height="14" rx="2" />
     </svg>
   );
 }
