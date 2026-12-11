@@ -269,8 +269,9 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
     ...(color !== undefined && bot.role === "member" ? { color } : {}),
     ...(avatarImageUrl !== undefined ? { avatarImageUrl } : {}),
     ...(avatarCrop !== undefined ? { avatarCrop } : {}),
-    // The host leaves the key out while the bot shares memory.
+    // The host leaves the key out while the bot shares memory or follows through by default.
     ...(bot.excludeSharedMemory === true ? { excludeSharedMemory: true } : {}),
+    ...(bot.finalConfirm === true ? { finalConfirm: true } : {}),
   });
 }
 
@@ -424,6 +425,7 @@ export function createGoat2Bot(
           avatarCrop: input.avatarCrop,
         }),
         modelSelection: selection,
+        ...(input.finalConfirm !== undefined ? { finalConfirm: input.finalConfirm } : {}),
       },
       { clientRequestId: input.clientRequestId },
     );
@@ -477,6 +479,7 @@ export function updateGoat2Bot(
       ...(input.excludeSharedMemory !== undefined
         ? { excludeSharedMemory: input.excludeSharedMemory }
         : {}),
+      ...(input.finalConfirm !== undefined ? { finalConfirm: input.finalConfirm } : {}),
     });
     const bot = value?.bot;
     if (!bot) {

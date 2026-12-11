@@ -700,6 +700,7 @@ export interface BotProfileValues {
   readonly purpose: string;
   readonly instructions?: string;
   readonly runtimeMode?: import("@goat2/contracts").RuntimeMode;
+  readonly finalConfirm?: boolean;
   /** A member's accent; null is the theme's neutral. Absent where the server cannot store one. */
   readonly color?: string | null;
   /** Optional host-stored custom avatar image path. */

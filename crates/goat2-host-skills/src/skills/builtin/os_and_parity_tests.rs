@@ -26,12 +26,11 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
         for required in [
             "screen.tab()",
             "screen.app()",
-            "Tier 1 Hard-Block",
-            "accessibility_denied",
-            "screen_recording_denied",
-            "automation_denied",
+            "OS/guard stops (ask person)",
+            "permission denied",
             "user_in_control",
-            "app_excluded",
+            "excluded/private/secret surface",
+            "lock screen",
             "Tier 2",
             "driver_refused",
             "not_editable",
@@ -40,6 +39,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
             "control_unsupported",
             "DO NOT STOP",
             "RefusedResult",
+            "confirm/plan guard",
             "verdict: \"unverifiable\"",
             "NEVER confirmation",
         ] {
@@ -48,6 +48,7 @@ fn computer_use_l0_core_fits_1200_byte_budget_and_enforces_2_tier_refusal_policy
                 "L0 core for {profile:?} missing required token `{required}`:\n{core}"
             );
         }
+        assert!(!core.contains("Tier 1 Hard-Block"));
     }
 }
 

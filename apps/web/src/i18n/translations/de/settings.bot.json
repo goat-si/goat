@@ -39,6 +39,8 @@
   "settings.bot.computers.manageMachines": "Maschinen verwalten",
   "settings.bot.computers.title": "Computer und Kanäle",
   "settings.bot.discard": "Verwerfen",
+  "settings.bot.finalConfirm.description": "Standardmäßig aus: führt Aufgaben durchgehend aus. Ein: pausiert einmal vor dem Senden, Veröffentlichen, Kaufen, Löschen oder endgültigen Absenden.",
+  "settings.bot.finalConfirm.title": "Abschließende Bestätigung vor externen Aktionen",
   "settings.bot.identity.color": "Farbe",
   "settings.bot.identity.colorAria": "Farbe {color}",
   "settings.bot.identity.description": "Wie dieser Bot aussieht und wofür er da ist.",

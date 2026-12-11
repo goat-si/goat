@@ -304,6 +304,7 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
     let reply = host
         .command(ClientFrame::CreateBot {
             runtime_mode: None,
+            final_confirm: None,
             machine: None,
             req_id: "req-silent-bot".into(),
             client_request_id: "cid-silent-bot".into(),

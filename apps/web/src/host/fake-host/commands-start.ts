@@ -108,6 +108,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           ...(frame.face !== undefined ? { face: frame.face } : {}),
           ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
           ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
+          ...(frame.finalConfirm !== undefined ? { finalConfirm: frame.finalConfirm } : {}),
           ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
         };
         this.world.bots[i] = bot;
@@ -318,6 +319,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         }
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
+        if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
           const { directMode: _cleared, ...rest } = this.settings;

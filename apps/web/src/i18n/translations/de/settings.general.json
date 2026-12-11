@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "Zeilenänderungen, die nur Leerraum betreffen, in Diff-Panels und Inline-Datei-Diffs standardmäßig ausblenden.",
   "settings.general.diff.whitespaceResetLabel": "Leerraum in Diffs ignorieren",
   "settings.general.diff.whitespaceTitle": "Leerraum in Diffs ignorieren",
+  "settings.general.finalConfirm.description": "Standardmäßig aus: führt Aufgaben durchgehend aus. Ein: pausiert einmal vor dem Senden, Veröffentlichen, Kaufen, Löschen oder endgültigen Absenden.",
+  "settings.general.finalConfirm.title": "Abschließende Bestätigung vor externen Aktionen",
   "settings.general.hostLoading": "Host-Einstellungen werden geladen…",
   "settings.general.hostUnavailable": "Host-Einstellungen sind bei dieser Verbindung nicht verfügbar.",
   "settings.general.jump.composer": "Eingabefeld",

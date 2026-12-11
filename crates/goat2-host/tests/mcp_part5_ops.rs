@@ -148,6 +148,7 @@ async fn start_thread_with_kind(
                     options: None,
                 },
                 approved_fallbacks: None,
+                final_confirm: None,
             })
             .await
             .unwrap();

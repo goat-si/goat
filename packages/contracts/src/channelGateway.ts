@@ -434,6 +434,8 @@ export const ChannelUpdateBotInput = Schema.Struct({
   avatarCrop: BotProfile.fields.avatarCrop,
   /** Needs `goatBotMemoryIsolation`; the bot's session picks it up with its next message. */
   excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
+  /** Pause once before externally visible actions; default false (follow through). */
+  finalConfirm: Schema.optionalKey(Schema.Boolean),
 });
 export const ChannelUpdateBotResult = Schema.Struct({ bot: BotProfile });
 

@@ -184,6 +184,7 @@ async fn create_member(host: &Host, name: &str) -> BotProfile {
     let reply = host
         .command(ClientFrame::CreateBot {
             runtime_mode: None,
+            final_confirm: None,
             machine: None,
             req_id: "r".into(),
             client_request_id: format!("create-{name}"),

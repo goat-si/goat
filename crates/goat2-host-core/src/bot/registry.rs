@@ -494,6 +494,7 @@ fn create_bot_with_id_chosen_by(
         capabilities: None,
         trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
+        final_confirm: false,
         chat_tabs: Vec::new(),
     };
     save_bot_record(
@@ -1002,6 +1003,7 @@ mod tests {
             capabilities: None,
             trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
+            final_confirm: false,
             chat_tabs: Vec::new(),
         };
 
@@ -1151,6 +1153,7 @@ mod tests {
         host1
             .command(ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),
@@ -1289,6 +1292,7 @@ mod tests {
         host1
             .command(ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "r".into(),

@@ -51,6 +51,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
             let reply = host
                 .command(goat2_contracts::ClientFrame::CreateBot {
                     runtime_mode: None,
+                    final_confirm: None,
                     machine: None,
                     req_id: format!("req-{key}"),
                     client_request_id: format!("cid-{key}"),

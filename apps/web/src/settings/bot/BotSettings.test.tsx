@@ -214,6 +214,17 @@ describe("Settings > Bots identity, instructions and memory", () => {
     expect(client.getSnapshot().state.bots.scout?.runtimeMode).toBe("approval-required");
     expect(client.getSnapshot().state.cards["t-scout"]?.engine.runtimeMode).toBe("approval-required");
   });
+  it("defaults finalConfirm to off and sends update_bot when toggled", async () => {
+    const { host, sent } = await mountFake("scout");
+    const toggle = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Final confirmation before external actions"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => { toggle.click(); });
+    await flush();
+    expect(commands(sent, "update_bot")).toContainEqual(
+      expect.objectContaining({ type: "update_bot", botId: "scout", finalConfirm: true }),
+    );
+  });
   it("saves only changed identity fields with update_bot and keeps member faces goat:false", async () => {
     const { host, sent } = await mountFake("scout");
     const identity = cardOf(host, "Identity")!;

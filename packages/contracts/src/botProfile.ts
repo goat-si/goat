@@ -79,6 +79,8 @@ export const BotProfile = Schema.Struct({
    * means it shares; only servers with `goatBotMemoryIsolation` report it.
    */
   excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
+  /** Pause once via request.ask before externally visible actions. Absent or false = follow through. */
+  finalConfirm: Schema.optionalKey(Schema.Boolean),
 });
 export type BotProfile = typeof BotProfile.Type;
 

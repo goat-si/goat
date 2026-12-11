@@ -113,6 +113,7 @@ async fn create_bot_thread(host: &Host, key: &str) -> ThreadId {
     let reply = host
         .command(ClientFrame::CreateBot {
             runtime_mode: None,
+            final_confirm: None,
             machine: None,
             req_id: format!("req-{key}"),
             client_request_id: format!("cid-{key}"),

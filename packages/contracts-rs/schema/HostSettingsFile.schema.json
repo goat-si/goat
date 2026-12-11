@@ -197,6 +197,11 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "finalConfirm": {
+          "default": false,
+          "description": "Whether normal threads pause once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed (default false = follow through).",
+          "type": "boolean"
+        },
         "followChangeRequestTemplates": {
           "default": true,
           "type": "boolean"

@@ -15,6 +15,8 @@ export const ChannelCreateBotInput = Schema.Struct({
   color: Schema.optionalKey(BotColor),
   avatarImageUrl: BotProfile.fields.avatarImageUrl,
   avatarCrop: BotProfile.fields.avatarCrop,
+  /** Pause once before externally visible actions; default false (follow through). */
+  finalConfirm: Schema.optionalKey(Schema.Boolean),
 });
 export type ChannelCreateBotInput = typeof ChannelCreateBotInput.Type;
 

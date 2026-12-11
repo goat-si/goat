@@ -40,6 +40,7 @@ import {
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { StandingInstructionsSettings } from "./components/StandingInstructionsSettings";
 import { BlockedBrowserHostsSettings } from "./components/BlockedBrowserHostsSettings";
+import { FinalConfirmSettingsSection } from "./components/FinalConfirmSettingsSection";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -686,6 +687,11 @@ function ServerSettingsDetail(props: {
                       </SettingsSection>
                     );
                   })}
+                  <FinalConfirmSettingsSection
+                    value={uniform("finalConfirm")}
+                    disabled={disabledFor("finalConfirm")}
+                    onValueChange={(value) => write({ finalConfirm: value })}
+                  />
                   <SettingsSection
                     title={gt("Response streaming")}
                     trailing={

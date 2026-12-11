@@ -398,6 +398,11 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime_mode: Option<crate::RuntimeMode>,
+    /// When true, this bot pauses once via `request.ask` before externally visible sends, posts,
+    /// purchases, deletions, or final submits not yet confirmed. Default false (follow through).
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub final_confirm: bool,
     /// More chats of this bot (#4246): `bot` threads of the same bot beside
     /// [Self::session_thread_id], in tab order. Each shares the bot's identity, instructions,
     /// memory, tools and capabilities and has its own provider and model (its card's engine).
@@ -720,10 +725,12 @@ mod tests {
             trust_origin: Default::default(),
             tools: None,
             approved_fallbacks: Vec::new(),
+            final_confirm: true,
             chat_tabs: Vec::new(),
         };
         let encoded = serde_json::to_value(&isolated).unwrap();
         assert_eq!(encoded["excludeSharedMemory"], serde_json::json!(true));
+        assert_eq!(encoded["finalConfirm"], serde_json::json!(true));
         let roundtripped: BotProfile = serde_json::from_value(encoded).unwrap();
         assert_eq!(roundtripped, isolated);
     }

@@ -2682,6 +2682,7 @@ mod tests {
                     options: None,
                 },
                 approved_fallbacks: None,
+                final_confirm: None,
             })
             .await
             .unwrap();

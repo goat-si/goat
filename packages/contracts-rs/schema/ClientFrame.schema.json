@@ -7898,6 +7898,10 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "finalConfirm": {
+          "description": "Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.\nA person's setting: controls whether normal threads ask before external actions.",
+          "type": "boolean"
+        },
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
@@ -8613,6 +8617,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "finalConfirm": {
+          "description": "Sets `BotProfile.finalConfirm` (absent leaves it unchanged).",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "instructions": {
@@ -15352,6 +15363,13 @@
         },
         "face": {
           "$ref": "#/$defs/BotFace"
+        },
+        "finalConfirm": {
+          "description": "Sets `BotProfile.finalConfirm` (default false = follow through).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
