@@ -33,7 +33,11 @@ export function AppBar(props: AppBarProps) {
     closeSearch();
     return true;
   });
-  const menuView = props.menus?.map((menu) => {
+  const lastMenu = props.menus?.at(-1);
+  const mergedTrailingEllipsisMenu =
+    search?.mode !== "inline" && lastMenu?.icon === "ellipsis" ? lastMenu : undefined;
+  const renderedMenus = mergedTrailingEllipsisMenu ? props.menus?.slice(0, -1) : props.menus;
+  const menuView = renderedMenus?.map((menu) => {
     const actions = androidHeaderMenuActions(menu.items);
     const title = menu.status ?? menu.title;
     const onPressAction = ({ nativeEvent }: { nativeEvent: { event: string } }) => {
@@ -188,14 +192,10 @@ export function AppBar(props: AppBarProps) {
             ]
           : props.actions
       }
-      trailing={
-        menuView?.length || props.trailing ? (
-          <>
-            {menuView}
-            {props.trailing}
-          </>
-        ) : undefined
-      }
+      overflowMenu={mergedTrailingEllipsisMenu}
+      leadingMenus={menuView?.length ? <>{menuView}</> : undefined}
+      trailingSlotCount={(renderedMenus?.length ?? 0) + (props.trailing ? 1 : 0)}
+      trailing={props.trailing}
     />
   );
   return (

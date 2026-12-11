@@ -52,6 +52,7 @@ export function ComposerSurface(props: {
         animatedShapeStyle,
         {
           overflow: "hidden",
+          ...(Platform.OS === "android" ? { elevation: 2 } : undefined),
         },
       ]}
     >

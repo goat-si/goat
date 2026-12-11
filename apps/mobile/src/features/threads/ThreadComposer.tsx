@@ -1084,6 +1084,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   />
                   {showStopAction ? (
                     <ComposerActionButton
+                      size={hasSidebarTabBar ? "large" : "regular"}
                       accessibilityLabel={stop.stopLabel}
                       icon="stop.fill"
                       variant="danger"
@@ -1092,6 +1093,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     />
                   ) : showResumeAction && voicePresentation.showsSend ? (
                     <ComposerActionButton
+                      size={hasSidebarTabBar ? "large" : "regular"}
                       accessibilityLabel="Resume thread"
                       icon="play"
                       disabled={!props.canOperateThread || resumingQueue || stop.replacementBlocked}
@@ -1099,6 +1101,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     />
                   ) : voicePresentation.showsSend ? (
                     <SendActionButton
+                      size={hasSidebarTabBar ? "large" : "regular"}
                       accessibilityLabel={sendBlockedReason ?? sendLabel}
                       presentation={sendPresentation}
                       disabled={!canSend}

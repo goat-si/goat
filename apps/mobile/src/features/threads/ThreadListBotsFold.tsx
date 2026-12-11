@@ -44,7 +44,7 @@ function BotsFold(props: {
         accessibilityLabel={`Bots, ${count} running`}
         accessibilityHint={`${expanded ? "Collapses" : "Expands"} the coding threads bots are running.`}
         accessibilityState={{ expanded }}
-        className={cn("mb-1.5 mt-4 min-h-11 flex-row items-center gap-2.5 active:opacity-70", sidebar ? "px-3" : "px-5")}
+        className={cn("mb-1.5 mt-4 min-h-11 android:min-h-12 flex-row items-center gap-2.5 active:opacity-70", sidebar ? "px-3" : "px-5")}
         onPress={() => setExpanded((value) => !value)}
       >
         <SymbolView name="chevron.right" size={10}
@@ -79,7 +79,7 @@ function BotsFoldRows(props: {
           <Pressable key={rowKey(thread)} accessibilityRole="button"
             accessibilityLabel={`${title}, ${bot?.name ?? "GOAT"}${machine ? `, on ${machine}` : ""}, running`}
             accessibilityHint="Opens the thread."
-            className={cn("min-h-11 flex-row items-center gap-2.5 py-2 active:opacity-70", props.sidebar ? "px-3" : "px-5")}
+            className={cn("min-h-11 android:min-h-12 flex-row items-center gap-2.5 py-2 active:opacity-70", props.sidebar ? "px-3" : "px-5")}
             onPress={() => props.onSelectThread(thread)}>
             {member ? <GoatBotFaceAvatar state="working" size={20} emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)} accent={goatBotAccent(bot)} /> : <GoatBotFace state="working" size={20} />}
             <View className="min-w-0 flex-1">

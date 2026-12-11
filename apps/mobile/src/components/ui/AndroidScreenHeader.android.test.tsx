@@ -130,4 +130,31 @@ describe("AndroidScreenHeader Frame-0 width stability & Compose IME isolation", 
     expect(container.querySelectorAll('button[data-action]:not([data-action="More actions"])')).toHaveLength(1);
     expect(container.querySelector('[data-overflow="yes"]')).not.toBeNull();
   });
+
+  it("merges overflow actions with a trailing overflowMenu into one ellipsis button on Fold4 431dp detail", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    windowState.width = 690;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <WorkspaceSettledContentWidthContext value={431}>
+          <AndroidScreenHeader
+            title="Fold4 Slim Detail"
+            actions={actions}
+            overflowMenu={{
+              title: "Thread menu",
+              icon: "ellipsis",
+              items: [{ id: "history", title: "History", onPress: () => {} }],
+            }}
+          />
+        </WorkspaceSettledContentWidthContext>,
+      ),
+    );
+    cleanup = () => act(async () => root.unmount());
+
+    // 431dp detail pane gets 2 direct inline actions + exactly ONE merged overflow menu.
+    expect(container.querySelectorAll('button[data-action]:not([data-action="Thread menu"])')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-overflow="yes"]')).toHaveLength(1);
+  });
 });
