@@ -444,15 +444,14 @@ fn walk_capabilities(
                             team_id,
                             user_id,
                             ..
-                        } => {
-                            if !crate::channels::slack_runtime::sender_is_linked(
-                                host,
-                                connection_id,
-                                team_id,
-                                user_id,
-                            ) {
-                                return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
-                            }
+                        } if !crate::channels::slack_runtime::sender_is_linked(
+                            host,
+                            connection_id,
+                            team_id,
+                            user_id,
+                        ) =>
+                        {
+                            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
                         goat2_contracts::InputSource::Discord { .. }
                         | goat2_contracts::InputSource::Telegram { .. } => {
