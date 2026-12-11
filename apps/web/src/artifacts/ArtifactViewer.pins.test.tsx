@@ -81,6 +81,17 @@ describe("ArtifactViewer retention pins", () => {
     expect(save?.disabled).toBe(true);
     expect(save?.title).toBeTruthy();
   });
+  it("steps between retained versions with brackets outside text fields", async () => {
+    const container = await render(new ArtifactHost());
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("1");
+    expect(container.querySelector("[data-artifact-version-banner]")?.textContent).toContain("v1");
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
+    const input = document.createElement("input"); container.appendChild(input);
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true })); });
+    expect(container.querySelector<HTMLSelectElement>("[data-artifact-version-picker]")?.value).toBe("2");
+  });
   it("stars the artifact through the host", async () => {
     const host = new ArtifactHost();
     const container = await render(host);

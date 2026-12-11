@@ -22,6 +22,16 @@ export function artifactPanelTab(target: ArtifactDestination) {
 }
 
 const listeners = new Set<(target: ArtifactDestination) => void>();
+const studioListeners = new Set<() => void>();
+
+export function openArtifactsStudio(): void {
+  for (const listener of studioListeners) listener();
+}
+
+export function onOpenArtifactsStudio(listener: () => void): () => void {
+  studioListeners.add(listener);
+  return () => { studioListeners.delete(listener); };
+}
 
 export function openInArtifacts(target: ArtifactDestination): boolean {
   for (const listener of listeners) listener(target);

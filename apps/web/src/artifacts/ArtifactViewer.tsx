@@ -161,6 +161,22 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const shown = selected !== null && versions.some((v) => v.version === selected) ? selected : latest > 0 ? latest : null;
   // oxlint-disable-next-line goat/react-effect-budget -- The copied indicator applies only to the shown version.
   useEffect(() => { setCopied(false); }, [artifact.artifactId, machineKey, shown]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Keyboard navigation ignores editing controls.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.key !== "[" && event.key !== "]") || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || draft) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const sorted = versions.map((v) => v.version).sort((a, b) => a - b);
+      const index = shown === null ? -1 : sorted.indexOf(shown);
+      const next = sorted[index + (event.key === "[" ? -1 : 1)];
+      if (next === undefined) return;
+      event.preventDefault();
+      setSelected(next === latest ? null : next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [versions, shown, latest, draft]);
   const older = versions.filter((v) => shown !== null && v.version < shown).map((v) => v.version);
   const diffBase = base !== null && base !== shown && versions.some((v) => v.version === base) ? base : (older[0] ?? null);
   const kind = current?.kind ?? "code";
@@ -341,12 +357,15 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
             </form>
           )}
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
+          <details className="artifact-actions-menu" onClick={(event) => { if ((event.target as HTMLElement).closest("button")) event.currentTarget.open = false; }}><summary className="artifact-action">{webT("artifacts.actions.more")}</summary>
+          <div className="artifact-actions-menu-items">
           <button className="artifact-action" type="button" onClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{webT("artifacts.actions.rename")}</button>
           <button className="artifact-action" type="button" data-artifact-star="" aria-pressed={starOverride ?? current.starred ?? false} disabled={busy} onClick={() => void toggleStar()}>{webT((starOverride ?? current.starred) ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
           <button className="artifact-action" type="button" data-artifact-copy="" onClick={() => void sourceAction("copy")}>{webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
           <button className="artifact-action" type="button" data-artifact-download="" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} title={!current.threadId ? webT("artifacts.actions.noThread") : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
+          </div></details>
           {props.actions}
         </div>
         <div className="artifact-viewer-controls">
@@ -396,6 +415,13 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
             </button>
           ) : null}
         </div>
+        {shown !== null && shown < latest ? <div className="artifact-viewer-notice" data-artifact-version-banner="">
+          {webT("artifacts.actions.viewingVersion", { version: shown, latest })}{" · "}
+          <button className="artifact-action" type="button" onClick={() => setSelected(null)}>{webT("artifacts.actions.backLatest")}</button>
+        </div> : null}
+        {draft && latest > draft.base ? <div className="artifact-viewer-notice" role="status">
+          {webT("artifacts.actions.newVersion", { version: latest })}{" · "}<button className="artifact-action" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button>
+        </div> : null}
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
         {confirmDelete ? <div className="artifact-delete-confirm" role="dialog" aria-label={webT("artifacts.actions.delete")} data-artifact-delete-confirm="">
           <p>{webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length })}</p>

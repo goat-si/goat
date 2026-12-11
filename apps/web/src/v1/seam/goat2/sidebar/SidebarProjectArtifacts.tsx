@@ -11,7 +11,7 @@ import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useWebT } from "../../../../i18n/index.ts";
 import { ArtifactKindIcon, ArtifactsIcon } from "../../../../artifacts/ArtifactIcons.tsx";
-import { openInArtifacts } from "../../../../artifacts/navigation.ts";
+import { openArtifactsStudio, openInArtifacts } from "../../../../artifacts/navigation.ts";
 import { ChevronRightIcon } from "../../../components/solar/index.tsx";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -107,7 +107,7 @@ export function SidebarProjectArtifacts(props: {
       </button>
       {open ? (
         <ul role="presentation" className="flex flex-col gap-px pl-4">
-          {props.entries.map((entry) => (
+          {props.entries.slice(0, 5).map((entry) => (
             <li key={(entry.machine?.nodeId ?? "") + ":" + entry.artifact.artifactId} className="list-none">
               <button
                 type="button"
@@ -121,6 +121,7 @@ export function SidebarProjectArtifacts(props: {
               </button>
             </li>
           ))}
+          {props.entries.length > 5 ? <li><button type="button" data-sidebar-artifacts-all="" className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent" onClick={openArtifactsStudio}>{webT("artifacts.sidebar.viewAll", { count: props.entries.length })}</button></li> : null}
         </ul>
       ) : null}
     </li>

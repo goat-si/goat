@@ -355,6 +355,32 @@
   background: var(--surface-row-hover);
 }
 
+.artifact-actions-menu {
+  position: relative;
+}
+
+.artifact-actions-menu summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.artifact-actions-menu-items {
+  background: var(--surface-code-well);
+  border: 0.0625rem solid var(--border-subtle);
+  border-radius: 0.5rem;
+  display: grid;
+  min-width: 12rem;
+  padding: 0.25rem;
+  position: absolute;
+  right: 0;
+  z-index: 30;
+}
+
+.artifact-actions-menu-items .artifact-action {
+  border-color: transparent;
+  text-align: start;
+}
+
 .artifact-delete-confirm {
   background: var(--surface-code-well);
   border: 0.0625rem solid var(--border-subtle);
