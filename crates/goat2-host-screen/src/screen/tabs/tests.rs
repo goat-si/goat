@@ -6700,3 +6700,43 @@ async fn clear_storage_on_identity_provider_or_payment_page_is_refused_before_th
     assert_eq!(res.frame["value"], json!("sent"), "{}", res.frame);
     assert_eq!(sent_ops(&desktop, "clear_storage").len(), 1);
 }
+
+/// tab.evaluate() resolves to the raw value when nothing was cut, and to an explicit envelope (truncated, the
+/// partial value, the character counts and a next step) when the browser cut the result, so a partial JSON or HTML
+/// string is never mistaken for the whole.
+#[tokio::test]
+async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() {
+    let relay = relay();
+    let partial = "0123456789".repeat(410);
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Evaluate { expression, .. } if expression.as_str() == "cut()" => {
+            Some(ok(Some(json!({
+                "result": partial,
+                "truncated": true,
+                "totalChars": 10_000,
+                "returnedChars": 4_096,
+            }))))
+        }
+        ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({"result": "whole"})))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-eval-cut",
+        "eval-cut",
+        "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            const whole = await t.evaluate('ok()'); \
+            const cut = await t.evaluate('cut()'); \
+            return { whole, truncated: cut.truncated, len: cut.value.length, totalChars: cut.totalChars, \
+              returnedChars: cut.returnedChars, step: typeof cut.nextStep }",
+    )
+    .await;
+    assert_eq!(
+        res.frame["value"],
+        json!({"whole": "whole", "truncated": true, "len": 4_100, "totalChars": 10_000, "returnedChars": 4_096, "step": "string"}),
+        "{}",
+        res.frame
+    );
+}
+
