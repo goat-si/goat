@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "工件：打开 Studio",
+  "shortcuts.command.railJump": "导航栏：跳到第 {number} 项",
   "shortcuts.command.settingsOpen": "设置：打开",
   "shortcuts.command.shortcutsHelp": "快捷键：显示速查表",
   "shortcuts.help.builtin.browserHardReload": "硬重载浏览器页面",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "线程",
   "shortcuts.help.paletteAction": "键盘快捷键速查表",
   "shortcuts.help.searchPlaceholder": "搜索快捷键",
-  "shortcuts.help.title": "键盘快捷键"
+  "shortcuts.help.title": "键盘快捷键",
+  "shortcuts.railJump.palette": "前往{name}"
 }

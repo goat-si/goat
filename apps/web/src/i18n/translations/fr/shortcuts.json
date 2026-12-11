@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Artefacts : Ouvrir le Studio",
+  "shortcuts.command.railJump": "Barre : Aller à l’élément {number}",
   "shortcuts.command.settingsOpen": "Paramètres : Ouvrir",
   "shortcuts.command.shortcutsHelp": "Raccourcis : Afficher l’aide-mémoire",
   "shortcuts.help.builtin.browserHardReload": "Actualiser complètement la page du navigateur",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Fils",
   "shortcuts.help.paletteAction": "Aide-mémoire des raccourcis clavier",
   "shortcuts.help.searchPlaceholder": "Rechercher des raccourcis",
-  "shortcuts.help.title": "Raccourcis clavier"
+  "shortcuts.help.title": "Raccourcis clavier",
+  "shortcuts.railJump.palette": "Aller à {name}"
 }

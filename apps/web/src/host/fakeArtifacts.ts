@@ -328,6 +328,77 @@ export function seedDemoArtifacts(store: FakeArtifacts, nowMs: number) {
 
 /** Scene "artifacts-fleet" (ART-UX flicker check, e2e/artifacts.spec.ts): eight machines that answer at different times,
  * four with artifacts, one never reachable. */
+/** Scene "artifacts-gallery" (artifact viewer polish, e2e/artifacts-viewer-polish.spec.ts): the "artifacts" seed plus one
+ * artifact of every remaining kind, each with a second version so the compare view has something to show. */
+export function seedDemoArtifactGallery(store: FakeArtifacts, nowMs: number) {
+  seedDemoArtifacts(store, nowMs);
+  const minute = 60_000;
+  store.seed({
+    machine: null, title: "Latency review", kind: "markdown", projectId: "api-server", threadId: "t-billing", createdAtMs: nowMs - 40 * minute,
+    texts: [
+      "# Latency review\n\nThe p95 of the sidebar switch went from 180 ms to 64 ms.\n\n## Findings\n\n- Rows remounted on every switch\n- The list measured twice per frame\n",
+      [
+        "# Latency review",
+        "",
+        "The p95 of a sidebar switch went from **180 ms to 64 ms** after rows kept their keys and the list stopped measuring twice per frame.",
+        "",
+        "> Keep the row renderer memoized: a new closure per render undoes most of the gain.",
+        "",
+        "## Findings",
+        "",
+        "| Stage | Before | After |",
+        "|---|---:|---:|",
+        "| Parse | 22 ms | 21 ms |",
+        "| Layout | 96 ms | 28 ms |",
+        "| Paint | 62 ms | 15 ms |",
+        "",
+        "1. Rows remounted on every switch.",
+        "2. The list measured twice per frame.",
+        "3. The scrollbar forced a third layout.",
+        "",
+        "## Next",
+        "",
+        "- [x] Key rows by thread id",
+        "- [ ] Drop the second measure pass",
+        "",
+        "```ts",
+        "const key = threadKey(card.id, card.machine);",
+        "```",
+        "",
+      ].join("\n"),
+    ],
+  });
+  const svg = (accent: string, label: string) => [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 200" width="480" height="200">',
+    '<rect x="16" y="70" width="120" height="60" rx="10" fill="none" stroke="#6b7280" stroke-width="2"/>',
+    '<text x="76" y="105" text-anchor="middle" font-family="system-ui" font-size="15" fill="#374151">Client</text>',
+    '<rect x="180" y="70" width="120" height="60" rx="10" fill="none" stroke="' + accent + '" stroke-width="2"/>',
+    '<text x="240" y="105" text-anchor="middle" font-family="system-ui" font-size="15" fill="#374151">' + label + "</text>",
+    '<rect x="344" y="70" width="120" height="60" rx="10" fill="none" stroke="#6b7280" stroke-width="2"/>',
+    '<text x="404" y="105" text-anchor="middle" font-family="system-ui" font-size="15" fill="#374151">Store</text>',
+    '<path d="M136 100 H180 M300 100 H344" stroke="#9ca3af" stroke-width="2"/>',
+    "</svg>",
+  ].join("\n");
+  store.seed({
+    machine: null, title: "Request path", kind: "svg", projectId: "api-server", createdAtMs: nowMs - 30 * minute,
+    texts: [svg("#6b7280", "Host"), svg("#2563eb", "Host + cache")],
+  });
+  store.seed({
+    machine: null, title: "Weekly throughput", kind: "chart_json", projectId: "goat", createdAtMs: nowMs - 20 * minute,
+    texts: [
+      JSON.stringify({ type: "bar", title: "Turns per day", labels: ["Mon", "Tue", "Wed", "Thu", "Fri"], values: [42, 51, 47, 63, 58], unit: "turns" }),
+      JSON.stringify({ type: "line", title: "Turns per day", labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], values: [42, 51, 47, 63, 58, 22, 19], unit: "turns" }),
+    ],
+  });
+  store.seed({
+    machine: null, title: "rateLimiter.ts", kind: "code", projectId: "api-server", createdAtMs: nowMs - 10 * minute,
+    texts: [
+      "export function allow(bucket: Bucket, now: number): boolean {\n  refill(bucket, now);\n  if (bucket.tokens < 1) return false;\n  bucket.tokens -= 1;\n  return true;\n}\n",
+      "/** Token bucket: one token per request, refilled at rate per second up to capacity. */\nexport function allow(bucket: Bucket, now: number, cost = 1): boolean {\n  refill(bucket, now);\n  if (bucket.tokens < cost) return false;\n  bucket.tokens -= cost;\n  return true;\n}\n\nfunction refill(bucket: Bucket, now: number): void {\n  const elapsed = (now - bucket.at) / 1000;\n  bucket.tokens = Math.min(bucket.capacity, bucket.tokens + elapsed * bucket.rate);\n  bucket.at = now;\n}\n",
+    ],
+  });
+}
+
 export const DEMO_ARTIFACT_FLEET = [
   { nodeId: "fleet-a", name: "Atlas", delayMs: 150, artifacts: 2 },
   { nodeId: "fleet-b", name: "Birch", delayMs: 1300, artifacts: 1 },
