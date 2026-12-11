@@ -42,6 +42,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { CommandBody, HostFrame } from "./frames.ts";
+import { GOAT2_SCOPED_USAGE_LEDGER_METHOD, queryGoat2ScopedUsageLedger } from "./scopedUsageLedger.ts";
 import { readCachedGoat2LocalCards } from "./shellMethod.ts";
 import {
   Goat2CommandError,
@@ -985,6 +986,7 @@ export const registerGoat2UsageMethods = () => ({
     refreshGoat2Providers(wire, input),
   [WS_METHODS.serverRefreshUsageRates]: () => refreshGoat2UsageRates(),
   [GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD]: (wire: Wire) => subscribeGoat2FleetUsage(wire),
+  [GOAT2_SCOPED_USAGE_LEDGER_METHOD]: (wire: Wire, input: unknown) => queryGoat2ScopedUsageLedger(wire, input),
 });
 
 /** Every machine's provider limits after one applied fleet usage frame. */

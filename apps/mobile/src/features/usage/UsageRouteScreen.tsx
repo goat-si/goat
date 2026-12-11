@@ -8,11 +8,11 @@ import {
   usageProgress,
 } from "@goat2/client-runtime/state/usage-progress";
 import { isCompatibleUsageContractVersion, type DailyTotals } from "@goat2/shared/usageMerge";
+import { buildDayTotalsHeatmap } from "@goat2/client-runtime/goat2/usage-ledger";
 import {
   enumerateDays,
   enumerateHourStarts,
   formatUsageContractMismatch,
-  makeWindow,
   usageSourceMessages,
 } from "@goat2/shared/usageFormat";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
@@ -30,12 +30,34 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { environmentPresentations } from "../../state/presentation";
+import { useScopedUsageLedgerReader } from "../../state/scopedUsageLedger";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { withNativeGlassHeaderItem } from "../layout/native-glass-header-items";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
+import {
+  CONNECTED_SCOPE,
+  machineReportOf,
+  scopedLedgerUsage,
+  usageScopeTarget,
+  type UsageScope,
+} from "./ledger/scopedLedgerView";
+import {
+  scopedNoticeText,
+  UsageMachinesBreakdown,
+  UsageScopeNotice,
+  UsageScopePicker,
+  usageScopeLabel,
+} from "./ledger/UsageLedgerScope";
+import { useScopedUsageLedger } from "./ledger/useScopedUsageLedger";
+import {
+  heatmapRangeOf,
+  usageRangeWindow,
+  type UsageRange,
+} from "./ledger/usageRange";
 import { isGoat2PendingEnvironments, isGoat2SnapshotSummary } from "./snapshotUsage";
-import type { UsageChartMetric } from "./usageChartData";
+import { trimLeadingIdleDays, type UsageChartMetric } from "./usageChartData";
+import type { UsageChartKind } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import { useRefreshLimits } from "./UsageLimitsSection";
@@ -79,13 +101,17 @@ function UsageScreen(props: {
   }
   const tab = resolveUsageTab({ choice: selection.choice, param: props.tabParam, fleetVisible });
   const setTab = (choice: UsageTab) => setSelection({ params: props.tabParam, choice });
-  const [windowSelection, setWindowSelection] = useState(() => ({
-    days: 30,
-    window: makeWindow(30),
-  }));
+  const [windowSelection, setWindowSelection] = useState<{
+    readonly range: UsageRange;
+    readonly window: ReturnType<typeof usageRangeWindow>;
+  }>(() => ({ range: "7d", window: usageRangeWindow("7d") }));
   const [metric, setMetric] = useState<UsageChartMetric>("tokens");
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const [chartKind, setChartKind] = useState<UsageChartKind>("bar");
+  const [longRangeView, setLongRangeView] = useState<"heatmap" | "chart">("heatmap");
+  const [scope, setScope] = useState<UsageScope>(CONNECTED_SCOPE);
+  const { range, window } = windowSelection;
+  const isPast24Hours = range === "1d";
+  const heatmapRange = heatmapRangeOf(range);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
@@ -139,7 +165,7 @@ function UsageScreen(props: {
     (environment) => environment.canReadDiagnostics,
   );
 
-  const days = enumerateDays(window.sinceDay, window.untilDay);
+  const days = trimLeadingIdleDays(enumerateDays(window.sinceDay, window.untilDay), merged.daily, range === "all");
   const useHourlyChart = isPast24Hours && (merged.hourly.length > 0 || merged.daily.length === 0);
   const chartDays =
     useHourlyChart && window.sinceTime !== undefined && window.untilTime !== undefined
@@ -158,6 +184,79 @@ function UsageScreen(props: {
   const refreshingRef = useRef(false);
   const showingLimits = tab === "limits";
   const showingFleet = tab === "fleet";
+  const showingTokens = !showingLimits && !showingFleet;
+
+  // All machines and single machines are read through a connected host (query_usage machine / fleet over Pen).
+  const ledgerHosts = selectedEnvironments
+    .filter((environment) => environment.isConnected && environment.canReadDiagnostics)
+    .map((environment) => ({ environmentId: environment.environmentId, label: environment.label }));
+  const readScopedLedger = useScopedUsageLedgerReader();
+  const scoped = useScopedUsageLedger(
+    readScopedLedger,
+    ledgerHosts,
+    showingTokens ? usageScopeTarget(scope) : null,
+  );
+  const scopedMode = scope.kind !== "connected";
+  const viaLabel = scoped.via?.label ?? ledgerHosts[0]?.label ?? null;
+  const selectedReport =
+    scope.kind === "machine" && scoped.ledger !== null
+      ? machineReportOf(scoped.ledger, scope.machine.nodeId)
+      : null;
+  const scopedUsage =
+    scopedMode &&
+    scoped.ledger !== null &&
+    (scope.kind === "fleet" || selectedReport?.status === "reporting")
+      ? scopedLedgerUsage({
+          ledger: scoped.ledger,
+          range,
+          window,
+          days: enumerateDays(window.sinceDay, window.untilDay),
+          metric,
+          nowMs: Date.now(),
+          label: usageScopeLabel(scope, gt),
+        })
+      : null;
+  const scopedNotice =
+    scope.kind === "connected" || scoped.status === "local"
+      ? null
+      : scopedNoticeText({ scope, status: scoped.status, viaLabel, entry: selectedReport, gt });
+  const showScopePicker =
+    showingTokens && (scopedMode || (ledgerHosts.length > 0 && !isGoat2Snapshot));
+
+  const showHeatmap = heatmapRange !== null && longRangeView === "heatmap";
+  const connectedHeatmap =
+    showHeatmap && !scopedMode && periodOnlyModel === undefined
+      ? buildDayTotalsHeatmap(merged.daily, {
+          range: heatmapRange,
+          metric,
+          nowMs: Date.now(),
+          timeZone: window.timeZone,
+        })
+      : null;
+  const chartView = showHeatmap ? "heatmap" : chartKind;
+  const chartViewOptions = (heatmapRange !== null ? (["heatmap", "line", "bar"] as const) : (["line", "bar"] as const)).map(
+    (value) => ({
+      value,
+      label: value === "heatmap" ? gt("Heatmap") : value === "line" ? gt("Line") : gt("Bar"),
+    }),
+  );
+  const selectChartView = (view: "heatmap" | UsageChartKind) => {
+    if (view === "heatmap") {
+      setLongRangeView("heatmap");
+      return;
+    }
+    setChartKind(view);
+    if (heatmapRange !== null) setLongRangeView("chart");
+  };
+  const chartViewControl = (
+    <SegmentedControl
+      options={chartViewOptions}
+      selected={chartView}
+      onSelect={selectChartView}
+      size="compact"
+      className={heatmapRange !== null ? "w-[168px]" : "w-[112px]"}
+    />
+  );
   const progress = usageProgress(selectedEnvironments, {
     refreshing: refreshingUsage,
     providerLabel,
@@ -167,11 +266,11 @@ function UsageScreen(props: {
     loading.everyProvider || loading.providers.has(provider);
 
   const windowOptions = [
-    { value: 1, label: "24h", accessibilityLabel: gt("Past 24 hours") },
-    { value: 7, label: "7d", accessibilityLabel: gt("Past 7 days") },
-    { value: 30, label: "30d", accessibilityLabel: gt("Past 30 days") },
-    { value: 90, label: "90d", accessibilityLabel: gt("Past 90 days") },
-  ] as const;
+    { value: "1d", label: "1D", accessibilityLabel: gt("Today, by hour") },
+    { value: "7d", label: "7D", accessibilityLabel: gt("Past 7 days") },
+    { value: "30d", label: "30D", accessibilityLabel: gt("Past 30 days") },
+    { value: "all", label: gt("All"), accessibilityLabel: gt("All time") },
+  ] as const satisfies readonly { value: UsageRange; label: string; accessibilityLabel: string }[];
 
   const metricOptions = [
     { value: "tokens", label: gt("Tokens") },
@@ -188,22 +287,19 @@ function UsageScreen(props: {
           : gt("Tokens & cost"),
   }));
 
-  const selectWindow = (nextDays: number) => {
-    setWindowSelection({
-      days: nextDays,
-      window: makeWindow(nextDays, undefined, nextDays === 1 ? "hour" : "day"),
-    });
+  const selectWindow = (nextRange: UsageRange) => {
+    setWindowSelection({ range: nextRange, window: usageRangeWindow(nextRange) });
   };
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = usageRangeWindow(range);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ range, window: nextWindow });
     }
     refreshingRef.current = true;
     setRefreshingUsage(true);
@@ -307,7 +403,9 @@ function UsageScreen(props: {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         refreshControl={
-          !showingFleet && (showingLimits || canReadDiagnostics) ? (
+          showingTokens && scopedMode ? (
+            <RefreshControl refreshing={scoped.refreshing} onRefresh={() => void scoped.refresh()} />
+          ) : !showingFleet && (showingLimits || canReadDiagnostics) ? (
             <RefreshControl
               refreshing={showingLimits ? limits.refreshing : refreshingUsage}
               onRefresh={showingLimits ? () => void limits.refresh() : refreshWindow}
@@ -341,7 +439,7 @@ function UsageScreen(props: {
             />
           ) : (
             <>
-              {isGoat2Snapshot ? (
+              {isGoat2Snapshot && !scopedMode ? (
                 <View className="flex-row items-center justify-between gap-3">
                   <Text className="text-sm text-foreground-muted">
                     {gt("Live thread snapshots")}
@@ -358,7 +456,7 @@ function UsageScreen(props: {
                 <View className="gap-3 ios:flex-row ios:items-center">
                   <SegmentedControl
                     options={windowOptions}
-                    selected={windowDays}
+                    selected={range}
                     onSelect={selectWindow}
                     size="compact"
                     className="w-full ios:flex-1"
@@ -372,6 +470,80 @@ function UsageScreen(props: {
                   />
                 </View>
               )}
+              {showScopePicker ? (
+                <UsageScopePicker
+                  scope={scope}
+                  machines={scoped.machines}
+                  viaLabel={viaLabel}
+                  onSelect={setScope}
+                />
+              ) : null}
+              {scope.kind !== "connected" ? (
+                scopedUsage !== null ? (
+                  <View className="gap-6">
+                    <ChartCard
+                      merged={scopedUsage.merged}
+                      days={scopedUsage.chartKeys}
+                      daily={scopedUsage.chartTotals}
+                      metric={metric}
+                      sinceDay={window.sinceDay}
+                      untilDay={window.untilDay}
+                      isPast24Hours={false}
+                      timeZone={window.timeZone}
+                      periodLabel={range === "all" ? gt("All") : range}
+                      kind={chartKind}
+                      heatmap={showHeatmap ? scopedUsage.heatmap : null}
+                      viewControl={chartViewControl}
+                      {...(scopedUsage.hourly
+                        ? {
+                            formatLabel: (hour: string) => `${hour}:00`,
+                            axisLabels: ["00:00", "23:00"] as const,
+                          }
+                        : {})}
+                    />
+                    {scope.kind === "fleet" && scoped.ledger !== null ? (
+                      <UsageMachinesBreakdown
+                        report={scoped.ledger.scope}
+                        range={range}
+                        metric={metric}
+                        onSelectMachine={(machine) => setScope({ kind: "machine", machine })}
+                      />
+                    ) : null}
+                    <ProviderSection
+                      merged={scopedUsage.merged}
+                      metric={metric}
+                      cursorAccessEnvironments={[]}
+                      showCursorEnvironment={false}
+                      onCursorEnabled={refreshAfterCursorEnable}
+                      loading={() => false}
+                    />
+                    <TotalsSection
+                      merged={scopedUsage.merged}
+                      isPast24Hours={isPast24Hours}
+                      isSnapshot={false}
+                      periodOnly={false}
+                    />
+                    <CostSection merged={scopedUsage.merged} />
+                    <ModelsSection merged={scopedUsage.merged} metric={metric} loading={() => false} />
+                  </View>
+                ) : scopedNotice !== null ? (
+                  <UsageScopeNotice
+                    message={scopedNotice}
+                    status={selectedReport?.status ?? scoped.status}
+                    onRetry={
+                      scoped.status === "failed" || selectedReport?.status === "unreachable"
+                        ? () => void scoped.refresh()
+                        : null
+                    }
+                    onShowAllMachines={
+                      scope.kind === "machine" && scoped.status !== "unsupported"
+                        ? () => setScope({ kind: "fleet" })
+                        : null
+                    }
+                  />
+                ) : null
+              ) : (
+              <>
               <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
               {merged.duplicateSources.length > 0 ? (
                 <Text className="text-sm text-foreground-muted">
@@ -425,7 +597,10 @@ function UsageScreen(props: {
                           isPast24Hours={isPast24Hours}
                           timeZone={window.timeZone}
                           periodOnlyModel={periodOnlyModel}
-                          periodLabel={windowDays === 1 ? "24h" : `${windowDays}d`}
+                          periodLabel={range === "all" ? gt("All") : range}
+                          kind={chartKind}
+                          heatmap={connectedHeatmap}
+                          viewControl={periodOnlyModel === undefined ? chartViewControl : undefined}
                         />
                       </UsageDim>
                     ) : null}
@@ -449,6 +624,8 @@ function UsageScreen(props: {
                     <ModelsSection merged={merged} metric={metric} loading={providerLoading} />
                   </UsageUpdating>
                 </>
+              )}
+              </>
               )}
             </>
           )}
