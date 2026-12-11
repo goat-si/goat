@@ -24,3 +24,12 @@ NOT RUN: red-first regression, slice gate, formatting, clippy, typecheck, ratche
 
 ## Open Gaps
 The current device boundary does not provide trustworthy last-use data. The platform-specific source and its semantics for external use have not been established. Running-state checks can race independent device launches; no cross-process exclusion or platform atomic delete precondition has been identified. Do not infer safety from stale listings or filesystem modification times. Resolve these before implementing a deletion path.
+
+## Follow-up audit (2026-12-12)
+On branch `goat2_pr076-r2` at `19da474b82586e0f93d687684105c241f6e05bd8`, the approved design selects last boot time for simulators and the newest file modification time for emulator folders, with unknown values kept. An independently published simulator-list JSON fixture contains an RFC 3339 `lastBootedAt` field on device rows; no matching field was found in this repository. Its provenance still needs to be recorded alongside a sanitized local test fixture before treating the simulator path as verified.
+
+Existing Android discovery is not a safe deletion predicate: `crates/goat2-host-device/src/device/android_adb.rs:342` falls back to a serial when a running emulator's name cannot be read, and `android_adb.rs:450` skips a failed name lookup. A cleaner must instead fail the platform's discovery when any relevant running emulator cannot be identified. It must also recheck all evidence before each deletion. Even then, an externally started emulator can race the final recheck and deletion; this residual race needs explicit disclosure.
+
+`scripts/disk-preflight.sh`: passed; 252 GB free. No implementation or regression test was written in this follow-up.
+
+NOT RUN: red-first regression, all requested gates, independent review, and real device commands. The branch is not ready for a PR.
