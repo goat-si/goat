@@ -160,7 +160,7 @@ impl super::Host {
         let host = self.clone();
         let task = tokio::spawn(async move {
             let armed = || {
-                let live = host.inner.live.lock().expect("live");
+                let live = host.inner.live.lock().unwrap_or_else(|e| e.into_inner());
                 let entries = live
                     .values()
                     .map(|e| (entry_bytes(e), is_hot(e), e.tx.receiver_count() > 0));
