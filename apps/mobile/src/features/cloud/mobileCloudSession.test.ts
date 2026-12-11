@@ -421,3 +421,123 @@ describe("mobileCloudSession Account Room listeners, large accounts and sign-out
     expect(ctrl.getSnapshot().status).toBe("signed_out");
   });
 });
+
+describe("mobileCloudSession chunked metadata durability", () => {
+  const NOISE_PUB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const manyMembers = (count: number, tag: string) =>
+    Array.from({ length: count }, (_, i) => ({
+      nodeId: "node_" + tag + "_" + "abcdefghijklmnop" + String(i).padStart(4, "0"),
+      name: "Machine " + tag + " " + i + " in the studio",
+      noisePub: NOISE_PUB,
+      relays: ["https://relay.trygoat.ai", "https://158-180-76-7.sslip.io"],
+    }));
+  const payload = (accountId: string, count: number, tag: string) => ({
+    accountId,
+    email: accountId + "@trygoat.ai",
+    provider: "google" as const,
+    members: manyMembers(count, tag),
+  });
+
+  it("keeps the previous account readable when a chunked write stops part-way", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await ctrl.applySignedInPayload(payload("acct_v1", 12, "a"));
+
+    // The next write dies after its first part, as if the app were killed.
+    let partWrites = 0;
+    const setItem = store.setItemAsync;
+    store.setItemAsync = async (k, v) => {
+      if (k.includes(".part")) {
+        partWrites += 1;
+        if (partWrites > 1) throw new Error("app killed");
+      }
+      await setItem(k, v);
+    };
+    await expect(ctrl.applySignedInPayload(payload("acct_v1", 14, "b"))).rejects.toThrow(/app killed/);
+    store.setItemAsync = setItem;
+
+    const relaunched = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await relaunched.restore();
+    expect(relaunched.getSnapshot().status).toBe("signed_in");
+    expect(relaunched.getSnapshot().account?.machines.map((m) => m.nodeId)).toEqual(manyMembers(12, "a").map((m) => m.nodeId));
+
+    // Sign-out also removes the half-written slot.
+    await relaunched.signOut();
+    expect([...store.map.keys()]).toEqual([]);
+  });
+
+  it("serializes concurrent writers so the stored account is one complete version", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await ctrl.applySignedInPayload(payload("acct_c", 11, "a"));
+    await Promise.all([
+      ctrl.applySignedInPayload(payload("acct_c", 13, "b")),
+      ctrl.markMachineRevoked(manyMembers(11, "a")[0]!.nodeId, 777),
+      ctrl.applySignedInPayload(payload("acct_c", 15, "c")),
+    ]);
+    const relaunched = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await relaunched.restore();
+    const restored = relaunched.getSnapshot().account?.machines ?? [];
+    const expected = ctrl.getSnapshot().account?.machines ?? [];
+    expect(restored.map((m) => m.nodeId)).toEqual(expected.map((m) => m.nodeId));
+    // Only one slot holds parts after the writes settle.
+    const slots = new Set([...store.map.keys()].filter((k) => k.includes(".part")).map((k) => k.split(".part")[0]));
+    expect(slots.size).toBe(1);
+  });
+
+  it("wipes orphan parts on sign-out and reports a part that could not be deleted", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    // Orphans left by an interrupted first chunked write: parts with no header pointing at them.
+    store.map.set(MOBILE_CLOUD_META_KEY + ".s0.part0", "orphan-a");
+    store.map.set(MOBILE_CLOUD_META_KEY + ".s1.part3", "orphan-b");
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await ctrl.signOut();
+    expect(store.map.size).toBe(0);
+    expect(ctrl.getSnapshot().error).toBeNull();
+
+    await ctrl.applySignedInPayload(payload("acct_w", 12, "a"));
+    const failingKey = MOBILE_CLOUD_META_KEY + ".s0.part1";
+    const del = store.deleteItemAsync;
+    store.deleteItemAsync = async (k) => {
+      if (k === failingKey) throw new Error("keychain busy");
+      await del(k);
+    };
+    await ctrl.signOut();
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(ctrl.getSnapshot().error).toMatch(/could not be erased/);
+    // Everything else was still attempted and removed.
+    expect([...store.map.keys()]).toEqual([failingKey]);
+  });
+
+  it("never lets a stale restore delete the metadata of a newer session", async () => {
+    const map = new Map<string, string>();
+    let hold: ((v: string | null) => void) | null = null;
+    let held = false;
+    const store: SecureKeyValueStore = {
+      getItemAsync: async (k) => {
+        if (k === MOBILE_CLOUD_META_KEY && !held) {
+          held = true;
+          return new Promise<string | null>((r) => { hold = r; });
+        }
+        return map.get(k) ?? null;
+      },
+      setItemAsync: async (k, v) => { map.set(k, v); },
+      deleteItemAsync: async (k) => { map.delete(k); },
+    };
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    const staleRestore = ctrl.restore();
+    await ctrl.signOut();
+    await ctrl.applySignedInPayload(payload("acct_new", 12, "n"));
+    // The stale restore now reads damaged metadata and would clean it up.
+    (hold as unknown as (v: string | null) => void)("{not json");
+    await staleRestore;
+    expect(ctrl.getSnapshot().account?.accountId).toBe("acct_new");
+    const relaunched = createMobileCloudSessionController({ store: { ...store, getItemAsync: async (k) => map.get(k) ?? null }, loadPenBridge: async () => fake.bridge });
+    await relaunched.restore();
+    expect(relaunched.getSnapshot().account?.accountId).toBe("acct_new");
+  });
+});

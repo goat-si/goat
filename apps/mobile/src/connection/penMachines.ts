@@ -19,6 +19,11 @@ export interface PenMachine {
   label?: string;
   /** When the host refused this phone (4401) on an identity read: no longer listed; pair again or forget it. */
   refusedAt?: number;
+  /**
+   * The key this machine was stored with before an account approval replaced it (the phone had paired the machine
+   * itself first). Signing the account out puts it back instead of forgetting the machine.
+   */
+  previousPhoneKeyRef?: string;
 }
 
 export type PenMachineStorage = SecureItems;
@@ -108,6 +113,10 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
       const { refusedAt: _refused, ...rest } = merged;
       const next: PenMachine = {
         ...rest,
+        // Keep the key the phone paired this machine with itself, so removing the account restores it.
+        ...(existing && existing.phoneKeyRef !== machine.phoneKeyRef
+          ? { previousPhoneKeyRef: existing.previousPhoneKeyRef ?? existing.phoneKeyRef }
+          : {}),
         relays: await filter(merged.relays, penMachineDirect(merged)),
         environmentId,
         label: identity.label,
@@ -169,16 +178,33 @@ export function createPenMachines(storage: PenMachineStorage, register: (target:
     if (!machine) throw new Error("Pen machine is unavailable");
     await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
   });
-  /** Removes every machine stored with this phone key (an account's machines on sign-out) in one queued step. */
-  const removeByPhoneKeyRef = (phoneKeyRef: string) => write(async () => {
-    const removed: PenMachine[] = [];
-    for (const nodeId of await items.ids()) {
-      const stored = await read(nodeId);
-      if (stored?.phoneKeyRef !== phoneKeyRef) continue;
-      await items.remove(nodeId);
-      removed.push(stored);
+  /**
+   * Drops this phone key from every machine stored with it (an account's machines on sign-out) in one queued step:
+   * a machine the phone had paired itself before goes back to its own key and is registered again; the rest are removed.
+   */
+  const removeByPhoneKeyRef = async (phoneKeyRef: string) => {
+    const outcome = await write(async () => {
+      const removed: PenMachine[] = [];
+      const restored: PenMachine[] = [];
+      for (const nodeId of await items.ids()) {
+        const stored = await read(nodeId);
+        if (stored?.phoneKeyRef !== phoneKeyRef) continue;
+        const { previousPhoneKeyRef, ...rest } = stored;
+        if (previousPhoneKeyRef && previousPhoneKeyRef !== phoneKeyRef) {
+          const back: PenMachine = { ...rest, phoneKeyRef: previousPhoneKeyRef };
+          await items.set(nodeId, JSON.stringify(back));
+          restored.push(back);
+        } else {
+          await items.remove(nodeId);
+          removed.push(stored);
+        }
+      }
+      return { removed, restored };
+    });
+    for (const machine of outcome.restored) {
+      if (machine.environmentId && machine.label) await register(targetOf(machine, machine.environmentId, machine.label));
     }
-    return removed;
-  });
+    return outcome;
+  };
   return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect, removeByPhoneKeyRef };
 }
