@@ -669,10 +669,16 @@ export async function importOpenVsxThemeExtension(
   }
   signal?.throwIfAborted();
   let zip: JSZip;
+  let JSZipLibrary: typeof JSZip;
+  try {
+    ({ default: JSZipLibrary } = await import("jszip"));
+  } catch (cause) {
+    signal?.throwIfAborted();
+    throw new Error("The theme installer could not be loaded. Reload to try again.", { cause });
+  }
+  signal?.throwIfAborted();
   try {
     const inspectedPackageBytes = inspectZipDirectory(packageBytes);
-    const { default: JSZipLibrary } = await import("jszip");
-    signal?.throwIfAborted();
     zip = await JSZipLibrary.loadAsync(inspectedPackageBytes);
     signal?.throwIfAborted();
     inspectZip(zip);

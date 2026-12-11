@@ -19,11 +19,12 @@ import { deferredSurface } from "../../deferredSurface.ts";
 import { webT } from "../../i18n/index.ts";
 
 // PR-057: the rich editor (TipTap starter kit, ProseMirror plugins, the markdown codec) is its own chunk. Opening a file
-// fetches it, so Edit finds it loaded; a chunk that did not load says so in the editor's place with a retry.
+// fetches it, and Edit waits for it with the file still shown, so the editor never opens blank; a chunk that did not
+// load says so in the editor's place with a retry.
 function MemoryEditorLoadFailed({ retry }: { readonly retry: () => void }) {
   return (
-    <div data-memory-editor-load-failed="" role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, color: "var(--fg-muted)", fontSize: 13 }}>
-      <p style={{ margin: 0 }}>{webT("app.chunkLoadFailed")}</p>
+    <div data-memory-editor-load-failed="" role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+      <p style={{ margin: "0 0 8px", ...text(13, "var(--fg-muted)") }}>{webT("app.chunkLoadFailed")}</p>
       <Button onClick={retry}>{webT("app.errorBoundary.tryAgain")}</Button>
     </div>
   );
@@ -324,7 +325,7 @@ export function MemoryOverviewTab({
               dreamStage={dreamStage}
               removing={removingFile}
               onToggleHistory={onToggleHistory}
-              onEdit={onStartEdit}
+              onEdit={() => { void prefetchMemoryEditor().then(onStartEdit); }}
               onRemoveFile={onRemoveFile}
               onOpenEffectivePrompt={onOpenEffectivePrompt}
               onForgetFile={onForgetFile}
