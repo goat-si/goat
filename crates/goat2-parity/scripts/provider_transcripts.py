@@ -177,12 +177,12 @@ def write(scenario, provider, protocol, version, engine, follows, description, r
     path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in [start, *records]))
 
 
-# Cells the matrix leaves to the driver tests (tests/provider_matrix.rs DRIVER_TESTED).
-DRIVER_TESTED = {("interrupt_ack_then_terminal", "antigravity"), ("interrupt_ack_then_terminal", "grok")}
+# Known gaps the matrix leaves uncovered (tests/provider_matrix.rs NOT_COVERED).
+NOT_COVERED = {("interrupt_ack_then_terminal", "antigravity"), ("interrupt_ack_then_terminal", "grok")}
 
 for scenario, script in SCRIPTS.items():
     for provider, spec in ACP.items():
-        if (scenario, provider) in DRIVER_TESTED:
+        if (scenario, provider) in NOT_COVERED:
             path = ROOT / scenario / "transcripts" / f"{provider}.ndjson"
             if path.exists():
                 path.unlink()

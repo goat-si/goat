@@ -29,27 +29,29 @@ const SCENARIOS: &[&str] = &[
 /// stdio replay like the others; it follows in its own change.
 const PROVIDERS: &[&str] = &["claude", "cursor", "antigravity", "grok", "pi"];
 
-/// Cells the replay cannot judge, each with the driver tests that cover it instead. Antigravity
-/// and Grok restart the agent right after an interrupt (`restart_after_interrupt`), and whether
+/// Known gaps: cells this matrix does not cover, and nothing else proves either. Antigravity and
+/// Grok restart the agent right after an interrupt (`restart_after_interrupt`), and whether
 /// `session/cancel` goes out first depends on whether the prompt already settled (a settled
 /// prompt gets none: goat2-engine-acp tests/grok.rs:566). The runner saw the cancel missing in 3 to
-/// 4 runs of 10 with the trace still right, so a recording that requires the cancel flakes and one
-/// that makes it optional would pass a driver that never sends it.
-const DRIVER_TESTED: &[(&str, &str, &str)] = &[
+/// 4 runs of 10 with the host trace still right, so a recording that requires the cancel flakes and
+/// one that makes it optional would pass a driver that never sends it. The driver tests near the
+/// cited lines check the interrupted outcome and the restart, not that the cancel was sent: proving
+/// the send needs an assertion at the driver's write boundary (open for the ACP lane).
+const NOT_COVERED: &[(&str, &str, &str)] = &[
     (
         "interrupt_ack_then_terminal",
         "antigravity",
-        "crates/goat2-engine-acp/tests/antigravity.rs:2422",
+        "no test asserts session/cancel is sent (crates/goat2-engine-acp/tests/antigravity.rs:2422 checks the restart)",
     ),
     (
         "interrupt_ack_then_terminal",
         "grok",
-        "crates/goat2-engine-acp/tests/grok.rs:776",
+        "no test asserts session/cancel is sent (crates/goat2-engine-acp/tests/grok.rs:776 checks the settled outcome)",
     ),
 ];
 
-fn driver_tested(scenario: &str, provider: &str) -> bool {
-    DRIVER_TESTED
+fn not_covered(scenario: &str, provider: &str) -> bool {
+    NOT_COVERED
         .iter()
         .any(|(s, p, _)| *s == scenario && *p == provider)
 }
@@ -71,17 +73,17 @@ fn selected(provider: &str, scenario: &str) -> bool {
 }
 
 /// Every cell has a recording whose provenance and frames load as that scenario's provider
-/// variant, and a driver-tested cell has none (no recording hides behind it): no host needed.
+/// variant, and a known-gap cell has none (no recording hides behind it): no host needed.
 #[test]
 fn every_cell_has_a_valid_provider_recording() {
     let mut problems = Vec::new();
     for scenario in SCENARIOS {
         for provider in PROVIDERS {
             let loaded = LoadedScenario::load_for_provider(&scenarios().join(scenario), provider);
-            match (driver_tested(scenario, provider), loaded) {
+            match (not_covered(scenario, provider), loaded) {
                 (false, Err(e)) => problems.push(format!("{scenario}/{provider}: {e}")),
                 (true, Ok(_)) => problems.push(format!(
-                    "{scenario}/{provider}: driver-tested, but a recording is listed"
+                    "{scenario}/{provider}: a known gap, but a recording is listed"
                 )),
                 _ => {}
             }
@@ -126,7 +128,7 @@ fn every_provider_produces_the_scenario_trace() {
     let mut ran = 0;
     for scenario in SCENARIOS {
         for provider in PROVIDERS {
-            if !selected(provider, scenario) || driver_tested(scenario, provider) {
+            if !selected(provider, scenario) || not_covered(scenario, provider) {
                 continue;
             }
             ran += 1;
