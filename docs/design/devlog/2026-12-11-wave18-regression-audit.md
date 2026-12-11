@@ -31,9 +31,12 @@ Continuous regression audit of `5875445e10..ead7c44d6c` on `goat2` (#5239, #5240
 
 - P1 (#5244): `act_with_locked_options` sent `WaitStable` to the sidecar and refused any confirmed reply without
   explicit clear flags (`crates/goat2-phone/src/adapter/actions.rs`), so every sidecar waitStable failed as a
-  privacy curtain. Fix: sample sidecar devices from the adapter's own observations with
-  `wait::wait_until_stable`, as `waitFor`/`waitGone` already do there and `daemon_wait_stable` does in
-  `goat2-host-device`; every frame must carry explicit clear flags. `wait_until_stable` now ends a wait whose
+  privacy curtain. Fix: sample sidecar devices with `wait::wait_until_stable` over `background: true`
+  observations (`observe_background_for_wait` in `crates/goat2-phone/src/adapter/state.rs`: the same redaction
+  and policy check as `observe`, nothing written to the snapshot cache); every frame must carry explicit clear
+  flags, and the reply names no snapshot. The fix review (round 1) caught that sampling through `observe` made
+  each frame the caller's snapshot, so a bare `@eN` action after waitStable could target a frame nobody saw.
+  `wait_until_stable` now ends a wait whose
   last frames all lacked clear evidence as `privacy_curtain_active` (as it already did for transient curtains),
   which keeps the existing flagless assertion of `sidecar_wait_stable_fails_closed_on_curtained_receipt_or_host_curtain`.
 - P1 (#5243): after the pre-mutation foreground probe, `merge_background_probe_into_cache` cleared the caller's
@@ -64,7 +67,16 @@ Continuous regression audit of `5875445e10..ead7c44d6c` on `goat2` (#5239, #5240
 - RED on `ead7c44d6c`: `sidecar_wait_stable_settles_from_clear_observations_not_the_daemon_reply` (Refused
   `privacy_curtain_active`) and `unadvertised_sidecar_honoring_background_probe_keeps_ref_taps_and_fills_working`
   (Refused `stale_snapshot`, reason "legacy foreground probe invalidated cached snapshot"); both GREEN after the fix.
-- `cargo test -p goat2-phone`: 109 passed, 0 failed.
+- RED on `d225e65940` (the first waitStable fix): `sidecar_wait_stable_frames_never_become_the_callers_snapshot`
+  (the reply carried the sampled `snap_w_1`); GREEN after background sampling.
+- Live against alpha.13 `--mock` with the final branch: locked screen, waitStable Refused `privacy_curtain_active`;
+  unlocked, waitStable Confirmed (`settled: true`, `clearFrames: 3`, no snapshot), the cached snapshot stays the
+  observed `snap_mock_0003` and the next bare `@e1` tap is sent and confirmed on `snap_mock_0003`.
+- `cargo test -p goat2-phone`: 110 passed, 0 failed. `cargo clippy -p goat2-phone --all-targets -- -D warnings`,
+  `cargo fmt --all -- --check` and `node scripts/check-discipline.ts origin/goat2` (0 findings): clean.
+- `cargo test -p goat2-host-screen -p goat2-host-device`: 543 and 303 passed, 0 failed, with
+  `device::tests::erase_and_shutdown_reject_bulk_simctl_selectors_and_undiscovered_uuids` skipped: it fails the
+  same way on `ead7c44d6c` on this Mac (it reaches the local `simctl`), unrelated to this change.
 
 ## Open Gaps
 
