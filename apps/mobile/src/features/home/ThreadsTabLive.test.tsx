@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 // MUX-4 children render nothing here.
 vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../workspace/NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
+vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "18.0" },
   View: (props: { children?: ReactNode; testID?: string }) => (
