@@ -817,3 +817,68 @@ fn default_antigravity_storage_choice_persists_across_system_token_sync_and_rest
         Some(&user_home)
     ));
 }
+
+/// Runs a Grok slot sign-in with `script` standing in for `grok`; returns its last phase and
+/// whether the slot reads as signed in afterwards.
+#[cfg(unix)]
+async fn grok_slot_sign_in_with(script: &str) -> (goat2_contracts::ProviderAuthPhase, bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("grok-login-stand-in");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let factory = grok_factory(dir.path(), Some(&bin));
+    let target = ProviderTarget {
+        instance_id: "grok".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut last = factory
+        .auth_start(&target, Some("grok-unified-oauth".into()), tx)
+        .await
+        .unwrap()
+        .phase;
+    while let Some(state) = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+        .await
+        .expect("the sign-in ends in time")
+    {
+        last = state.phase;
+        if matches!(
+            last,
+            goat2_contracts::ProviderAuthPhase::Succeeded
+                | goat2_contracts::ProviderAuthPhase::Failed
+                | goat2_contracts::ProviderAuthPhase::Cancelled
+        ) {
+            break;
+        }
+    }
+    let auth = factory.flavor().grok_auth().expect("grok auth");
+    let signed_in = auth.slot_status(GrokAuthSlot::Unified, "grok").signed_in;
+    (last, signed_in)
+}
+
+/// `grok login` exiting 0 without saving credentials in the slot is not a sign-in: the flow fails
+/// and the slot stays signed out (no record claims otherwise).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_login_that_saves_no_credentials_does_not_sign_the_slot_in() {
+    let (phase, signed_in) = grok_slot_sign_in_with("#!/bin/sh\nexit 0\n").await;
+    assert_eq!(phase, goat2_contracts::ProviderAuthPhase::Failed);
+    assert!(!signed_in);
+}
+
+/// The same login that does save credentials where the slot pins them signs the slot in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_login_that_saves_credentials_signs_the_slot_in() {
+    let (phase, signed_in) = grok_slot_sign_in_with(
+        "#!/bin/sh\nprintf '{\"access_token\":\"t\"}' > \"$GROK_AUTH_PATH\"\nexit 0\n",
+    )
+    .await;
+    assert_eq!(phase, goat2_contracts::ProviderAuthPhase::Succeeded);
+    assert!(signed_in);
+}

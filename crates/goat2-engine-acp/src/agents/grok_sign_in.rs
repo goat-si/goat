@@ -285,7 +285,7 @@ fn resolve_grok_login_program(
     slot: GrokAuthSlot,
 ) -> (PathBuf, BTreeMap<String, String>) {
     let cwd = crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."));
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = inherited_login_env(std::env::vars());
     let mut program = PathBuf::from("grok");
     if let Ok(scoped) = crate::probe::instance_factory(factory, target) {
         if let Some(slot_program) = scoped
@@ -314,6 +314,13 @@ fn resolve_grok_login_program(
         }
     }
     (program, env)
+}
+
+/// The environment `grok login` starts from: this process's variables.
+fn inherited_login_env(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> BTreeMap<String, String> {
+    vars.into_iter().collect()
 }
 
 fn start_slot_oauth(
@@ -878,5 +885,21 @@ mod tests {
         }
         assert!(saw_url, "login URL after huge line must still be captured");
         assert_eq!(final_phase, ProviderAuthPhase::Succeeded);
+    }
+
+    /// The host's runtime variables (its token, data dir, port, Electron's node switch) never
+    /// reach `grok login`; the person's own environment does.
+    #[test]
+    fn grok_login_env_drops_the_host_runtime_variables() {
+        let env = inherited_login_env([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("HOME".to_owned(), "/home/person".to_owned()),
+            ("GOAT2_HOST_TOKEN".to_owned(), "host-secret".to_owned()),
+            ("GOAT2_DATA_DIR".to_owned(), "/data".to_owned()),
+            ("GOAT2_HOST_PORT".to_owned(), "4100".to_owned()),
+            ("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned()),
+        ]);
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(names, ["HOME", "PATH"]);
     }
 }
