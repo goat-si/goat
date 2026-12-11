@@ -41,6 +41,20 @@ impl Phones {
             .and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf))
     }
 
+    /// Revokes removed phones in `<data dir>/mesh/offline-trust.sqlite`: an active tombstone, their
+    /// offline queues and uplink keys wiped. Needs no data key, so it works while that key is unavailable.
+    pub(super) fn tombstone_offline_trust(
+        &self,
+        ids: &[String],
+        at_ms: u64,
+    ) -> Result<(), crate::offline_trust::OfflineTrustError> {
+        let Some(dir) = self.room_data_dir() else {
+            return Ok(());
+        };
+        crate::offline_trust::revoke_devices(&crate::offline_trust::db_path(&dir), ids, at_ms)
+            .map(|_| ())
+    }
+
     /// The journaled revocations; a journal that does not parse is moved aside (its phones are
     /// already gone from this machine's list) so it never blocks the ones journaled after it.
     fn read_room_revocations(path: &Path) -> std::io::Result<RoomRevocations> {

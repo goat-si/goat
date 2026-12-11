@@ -823,12 +823,15 @@ impl Phones {
     pub async fn remove(self: &Arc<Self>, ids: &[String]) -> Result<(), RemoveError> {
         let _change = self.change.lock().await;
         let removed_at = now_ms();
-        let revoked: room_revocations::RoomRevocations = {
+        let (revoked, removed_ids): (room_revocations::RoomRevocations, Vec<String>) = {
             let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
-            list.iter()
-                .filter(|p| ids.contains(&p.id))
-                .map(|p| (p.noise_pub.clone(), removed_at))
-                .collect()
+            let listed = || list.iter().filter(|p| ids.contains(&p.id));
+            (
+                listed()
+                    .map(|p| (p.noise_pub.clone(), removed_at))
+                    .collect(),
+                listed().map(|p| p.id.clone()).collect(),
+            )
         };
         // Journal first (phones_room_revocations.rs): a crash after the list changed never loses the
         // mesh-wide account room key rotation. A journal that cannot be written does not hold the
@@ -838,6 +841,16 @@ impl Phones {
                 let res = self.journal_room_revocations(&revoked);
                 if let Err(e) = &res {
                     tracing::warn!(%e, "removed phones could not be journaled for the account room key rotation");
+                }
+                res.is_ok()
+            };
+        // The offline trust store refuses the removed phones from here on (offline_trust/tombstone.rs):
+        // their queued envelopes and uplink keys are wiped before the list changes.
+        let tombstoned = removed_ids.is_empty()
+            || {
+                let res = self.tombstone_offline_trust(&removed_ids, removed_at);
+                if let Err(e) = &res {
+                    tracing::warn!(%e, "removed phones could not be tombstoned in the offline trust store");
                 }
                 res.is_ok()
             };
@@ -868,7 +881,7 @@ impl Phones {
             self.resend_later();
             return Err(RemoveError::NotRevokedAtNode);
         }
-        if !journaled {
+        if !journaled || !tombstoned {
             return Err(RemoveError::NotSaved);
         }
         saved.map_err(|()| RemoveError::NotSaved)
