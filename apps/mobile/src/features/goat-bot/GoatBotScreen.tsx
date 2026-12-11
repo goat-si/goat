@@ -107,6 +107,9 @@ import {
   useGoatBotUnread,
 } from "./GoatBotUnreadMarker";
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
+import { useGoatBotEarlierHistory } from "./useGoatBotEarlierHistory";
+import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
+import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
@@ -415,6 +418,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
   }, [caughtUp, reducedMotion]);
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
+  // Earlier messages load as the person drags up toward the top, and the rows they read hold still.
+  const historyControls = useGoatBotHistoryControls(session.historyEnvironmentId, session.threadId);
+  const earlierHistory = useGoatBotEarlierHistory({
+    controls: historyControls,
+    threadKey: sweepStatusKey,
+    itemCount: unread.items.length,
+  });
+  const earlierHistoryScroll = earlierHistory.onScroll;
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
   const findKey =
     session.historyEnvironmentId && session.threadId
@@ -611,8 +622,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           contentHeight: contentSize.height,
         }),
       );
+      earlierHistoryScroll(event);
     },
-    [measureList, onNewBelowScroll],
+    [earlierHistoryScroll, measureList, onNewBelowScroll],
   );
   const handleFeedContentSizeChange = useCallback(
     (_width: number, height: number) => measureList({ contentHeight: height }),
@@ -904,9 +916,25 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
             scrollEventThrottle={16}
             onScroll={handleFeedScroll}
+            onScrollBeginDrag={earlierHistory.onScrollBeginDrag}
+            onScrollEndDrag={earlierHistory.onScrollEndDrag}
+            onMomentumScrollBegin={earlierHistory.onMomentumScrollBegin}
+            onMomentumScrollEnd={earlierHistory.onMomentumScrollEnd}
+            onLoad={earlierHistory.onLoad}
+            {...(earlierHistory.maintainVisibleContentPosition
+              ? { maintainVisibleContentPosition: earlierHistory.maintainVisibleContentPosition }
+              : {})}
             onContentSizeChange={handleFeedContentSizeChange}
             onLayout={handleFeedLayout}
             ListEmptyComponent={listEmptyComponent}
+            ListHeaderComponent={
+              historyControls ? (
+                <ThreadFeedLoadEarlierControl
+                  {...historyControls}
+                  onLoadEarlier={earlierHistory.loadEarlier}
+                />
+              ) : null
+            }
             ListFooterComponent={listFooterComponent}
           />
           {unread.pill !== null ? (

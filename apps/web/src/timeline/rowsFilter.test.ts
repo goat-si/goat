@@ -170,6 +170,21 @@ function withoutAdaptation(source: string): string {
     '              data-workspace-focus-default\n              data-timeline-ready={findListReady ? "true" : undefined}\n',
     "              data-workspace-focus-default\n",
   );
+  // Auto top load (2026-12-12): scrolling up toward the top loads the earlier turns and holds the row being read
+  // (useEarlierHistoryPrefetch.ts); the control learns whether the list can scroll and keeps its slot.
+  s = cut(s, 'import { TimelineHistoryControl } from "./TimelineHistoryControl";\nimport { useEarlierHistoryPrefetch } from "./useEarlierHistoryPrefetch";\n', 'import { TimelineHistoryControl } from "./TimelineHistoryControl";\n');
+  s = cut(
+    s,
+    "  // GOAT 2: scrolling up toward the top loads the earlier turns and holds the row being read (useEarlierHistoryPrefetch).\n  const earlierHistory = useEarlierHistoryPrefetch({\n    history: guardedHistoryControls,\n    identity: listIdentityKey,\n    ready: findListReady && !restoringThreadPosition && !findActive && !citationPositioning,\n    isPostSendGuarded,\n    oldestEntryId: allTimelineEntries[0]?.id ?? null,\n    listRef,\n  });\n",
+    "",
+  );
+  s = cut(
+    s,
+    "      {earlierHistory.history ? <TimelineHistoryControl {...earlierHistory.history} /> : null}\n",
+    "      {guardedHistoryControls ? <TimelineHistoryControl {...guardedHistoryControls} /> : null}\n",
+  );
+  s = cut(s, "    const detachEarlierHistory = viewport ? earlierHistory.attach(viewport) : undefined;\n", "");
+  s = cut(s, "      detachViewport?.();\n      detachEarlierHistory?.();\n", "      detachViewport?.();\n");
   // RENDER-STABILITY-02: post-send scroll guard prevents transient scrollTop=0 frames from firing load-older or poisoning remembered scroll.
   s = cut(
     s,
