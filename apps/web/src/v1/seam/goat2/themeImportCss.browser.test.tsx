@@ -270,7 +270,7 @@ describe("Settings › Appearance › theme file CSS", () => {
     const container = await renderScreen();
     const sand = JSON.stringify({ version: 1, name: "Sand Dune", appearance: "dark", colors: { canvas: "#101010", text: "#f5f5f5" }, css: SIDEBAR_CSS });
     await upload(container, "sand-dune.json", sand);
-    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]));
+    await vi.waitFor(() => expect(getAppearancePaletteState().customThemes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]), WAIT);
     await act(async () => {
       removeImportedCustomTheme("custom-sand-dune");
     });

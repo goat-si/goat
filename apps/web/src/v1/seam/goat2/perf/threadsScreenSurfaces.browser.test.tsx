@@ -45,7 +45,14 @@ function surfaces() {
     const target = (a.effect as KeyframeEffect | null)?.target
     if (!(target instanceof Element)) return false
     const r = target.getBoundingClientRect()
-    return !target.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth
+    // A fade-in that has not started yet (its own first keyframe at opacity 0) does not hide its target; any other
+    // transparent target, and a transparent ancestor, still do.
+    const keyframes = (a.effect as KeyframeEffect).getKeyframes()
+    const startingFadeIn = keyframes.length > 1 && Number(keyframes[0]!.opacity) === 0 && Number(keyframes.at(-1)!.opacity) > 0 && (a.pending || Number(a.currentTime) === 0)
+    const seen = startingFadeIn
+      ? target.checkVisibility({ visibilityProperty: true }) && (target.parentElement?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ?? true)
+      : target.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    return !seen || r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth
   })
   const name = (a: Animation) => ((a as CSSAnimation).animationName ?? 'transition') + '@' + describeElement((a.effect as KeyframeEffect).target as Element)
   // An opacity below 1 on an ancestor of a running (composited) animation makes the compositor draw that whole subtree
@@ -57,7 +64,8 @@ function surfaces() {
       if (Number(getComputedStyle(el).opacity) < 1) translucentOverAnimation.add(describeElement(el) + ' over ' + name(a))
     }
   }
-  return { elements: all.length, willChange, willChangeButtons, backdrop, running: running.map(name), hidden: hidden.map(name), translucentOverAnimation: [...translucentOverAnimation] }
+  const revealing = running.filter((a) => (a as CSSAnimation).animationName === 'goat-word-reveal' && Number(a.currentTime) > 0).length
+  return { elements: all.length, willChange, willChangeButtons, backdrop, running: running.map(name), hidden: hidden.map(name), revealing, translucentOverAnimation: [...translucentOverAnimation] }
 }
 
 async function layers(): Promise<number> {
@@ -135,6 +143,9 @@ it('measures compositor work on the threads screen while the open thread streams
   expect(during.willChangeButtons).toEqual([])
   // Nothing animates where it cannot be seen (v1 visibleAnimation pauses off-screen and hidden-window spinners).
   expect(during.hidden).toEqual([])
+  // Streamed words fade in while text keeps arriving: #5181 replaced every word span on each append, so each fade
+  // restarted at opacity 0 and the newest words stayed invisible for as long as the thread streamed.
+  expect(during.revealing).toBeGreaterThan(0)
   // goat2 124cbe6f24: the 5 receding working rows (v1 opacity-70 on the whole row) held a running spinner each.
   expect(during.translucentOverAnimation).toEqual([])
 })
