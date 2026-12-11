@@ -355,6 +355,7 @@ impl Inner {
                     state.model = model.clone();
                     state.exited = false;
                     state.background_commands.clear();
+                    state.scheduled_tasks.clear();
                     state.live_subagent_tasks.clear();
                     state.finished_subagent_tasks.clear();
                     state.stopping = false;
@@ -629,6 +630,7 @@ impl Inner {
         state.exited = true;
         // Background commands and subagents die with the process.
         state.background_commands.clear();
+        state.scheduled_tasks.clear();
         state.live_subagent_tasks.clear();
         state.finished_subagent_tasks.clear();
         let reason = if state.shutting_down {
@@ -755,6 +757,7 @@ impl Inner {
         !state.exited
             && (!state.async_subagents.is_empty()
                 || !state.background_commands.is_empty()
+                || !state.scheduled_tasks.is_empty()
                 || !state.live_subagent_tasks.is_empty()
                 || state.wake.is_some())
     }
@@ -766,6 +769,7 @@ impl Inner {
         // A held wake is Claude's own turn after background work: a new process would lose it.
         if !state.async_subagents.is_empty()
             || !state.background_commands.is_empty()
+            || !state.scheduled_tasks.is_empty()
             || !state.live_subagent_tasks.is_empty()
             || state.wake.is_some()
         {

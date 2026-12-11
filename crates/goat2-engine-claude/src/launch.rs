@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::process::Launch;
 
 mod build;
-mod parse;
+pub(crate) mod parse;
 mod task_list;
 #[allow(unused_imports, reason = "the parent re-exports what build defines")]
 pub use build::*;

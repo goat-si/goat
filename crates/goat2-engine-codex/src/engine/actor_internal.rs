@@ -633,9 +633,11 @@ impl Actor {
                         }
                     }
                     Err(CallError::Rpc(error)) => {
-                        self.finish_dispatch(TurnStartResult::Declined {
-                            reason: error.message,
-                        });
+                        let reason =
+                            crate::retry::active_writer_message(error.code, &error.message)
+                                .map(str::to_owned)
+                                .unwrap_or(error.message);
+                        self.finish_dispatch(TurnStartResult::Declined { reason });
                         for inbound in std::mem::take(&mut self.early) {
                             Box::pin(self.handle_inbound(inbound)).await;
                         }

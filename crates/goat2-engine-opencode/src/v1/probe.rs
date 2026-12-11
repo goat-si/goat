@@ -318,11 +318,9 @@ async fn cli_version(spec: Option<&LaunchSpec>, cwd: Option<&PathBuf>) -> Result
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     };
-    let output = tokio::time::timeout(Duration::from_secs(10), run)
-        .await
-        .map_err(|_| true)?;
+    let timed = tokio::time::timeout(Duration::from_secs(10), run).await;
     child.shutdown().await;
-    let text = output?;
+    let text = timed.map_err(|_| true)??;
     let regex = Regex::new(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)").map_err(|_| true)?;
     let stderr = child.stderr_tail();
     regex

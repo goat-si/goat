@@ -164,6 +164,62 @@ impl EngineSession for SigninPending {
         }
     }
 
+    async fn start_continuation(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        match self.live() {
+            Some(live) => live.start_continuation(key, inputs, settings).await,
+            None => TurnStartResult::Declined {
+                reason: "the agent has not started".into(),
+            },
+        }
+    }
+
+    async fn start_continuation_gated(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        match self.live() {
+            Some(live) => {
+                live.start_continuation_gated(key, inputs, settings, gate)
+                    .await
+            }
+            None => TurnStartResult::Declined {
+                reason: "the agent has not started".into(),
+            },
+        }
+    }
+
+    async fn withdraw_memory(
+        &self,
+        replacement: Option<goat2_engine_api::Instructions>,
+    ) -> Result<(), EngineError> {
+        match self.live() {
+            Some(live) => live.withdraw_memory(replacement).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn read_item(
+        &self,
+        locator: &goat2_contracts::EngineItemLocator,
+    ) -> Result<goat2_contracts::TurnItem, EngineError> {
+        match self.live() {
+            Some(live) => live.read_item(locator).await,
+            None => Err(EngineError::Unavailable("the agent has not started".into())),
+        }
+    }
+
+    fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+        self.live().and_then(|live| live.running_program())
+    }
+
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         // The host's stop during a start names no turn. It is recorded here first and then passed
         // to the live session: the live start reads this record when it marks itself in flight,

@@ -73,7 +73,7 @@ pub(crate) async fn open(
                 ("OPENCODE_CONFIG_CONTENT".into(), content),
             ],
             password,
-            strict_announcement: false,
+            strict_announcement: true,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             memory_limit,
         };

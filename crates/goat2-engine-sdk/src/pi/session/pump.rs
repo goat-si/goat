@@ -266,7 +266,46 @@ pub(super) async fn pump(
                     && record_type != "response"
                     && !record_type.starts_with("t3.")
                 {
-                    state.wake.as_mut().expect("wake").1.push(record);
+                    const MAX_WAKE_RECORDS: usize = 4_096;
+                    let is_delta = is_wake_delta(&record);
+                    let is_settled = record_type == "agent_settled";
+                    let limit = if is_settled {
+                        MAX_WAKE_RECORDS
+                    } else {
+                        MAX_WAKE_RECORDS - 1
+                    };
+                    let mut overflowed = false;
+                    {
+                        let records = &mut state.wake.as_mut().expect("wake").1;
+                        if records.len() < limit {
+                            records.push(record);
+                        } else if is_delta {
+                            // Streaming deltas are redundant once the wake buffer fills; the
+                            // corresponding `*_end` / `tool_execution_end` record carries the full
+                            // finalized content.
+                        } else {
+                            records.retain(|existing| !is_wake_delta(existing));
+                            if records.len() < limit {
+                                records.push(record);
+                            } else {
+                                overflowed = true;
+                            }
+                        }
+                    }
+                    if overflowed {
+                        if let Some((key, _)) = state.wake.take() {
+                            let _ = tx.send(EngineEvent::ContinuationWithdrawn { key });
+                        }
+                        let process = state.exit(
+                            "Pi background activity exceeded the buffered event limit",
+                            &tx,
+                        );
+                        drop(state);
+                        if let Some(process) = process {
+                            process.lock().await.kill_group();
+                        }
+                        return;
+                    }
                     continue;
                 }
                 if state.turn.is_none()
@@ -490,6 +529,21 @@ pub(super) async fn pump(
         }
     }
 }
+/// Streaming delta records whose finalized content is delivered by a subsequent `*_end` or
+/// `tool_execution_end` record; safe to compact when an unadopted background wake fills its buffer.
+fn is_wake_delta(record: &Value) -> bool {
+    match record.get("type").and_then(Value::as_str) {
+        Some("tool_execution_update") => true,
+        Some("message_update") => matches!(
+            record
+                .pointer("/assistantMessageEvent/type")
+                .and_then(Value::as_str),
+            Some("text_delta" | "thinking_delta" | "toolcall_delta")
+        ),
+        _ => false,
+    }
+}
+
 pub(in crate::pi) fn spawn(
     launch: &Launch,
 ) -> Result<(ChildProcess, Arc<Client>, mpsc::UnboundedReceiver<Inbound>), EngineError> {

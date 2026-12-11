@@ -39,7 +39,26 @@ const KNOWN_CODES: &[&str] = &[
     "responseStreamDisconnected",
     "responseTooManyFailedAttempts",
     "activeTurnNotSteerable",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "modelNotFound",
+    "policyCapacityUnavailable",
+    "bioPolicy",
+    "inferenceHookDenied",
 ];
+
+/// Actionable single-writer conflict message when Codex rejects a thread operation with JSON-RPC
+/// `-32600` because another client already holds the writer lock on the thread.
+pub(crate) fn active_writer_message(code: i64, message: &str) -> Option<&'static str> {
+    (code == -32600
+        && message
+            .to_ascii_lowercase()
+            .contains("already has an active writer"))
+    .then_some(
+        "This Codex thread is already open in another client (active writer conflict). Close it in the other client or start a new thread before continuing.",
+    )
+}
 
 /// CodexErrorInfo's code: a string, or the one key of a tagged object
 /// (`{"httpConnectionFailed": {"httpStatusCode": 502}}`), when it is one this build knows.
@@ -146,7 +165,8 @@ fn class(code: Option<&str>, info: Option<&Value>, message: &str) -> ProviderFai
     if is_rate_limit(code, info) {
         return ProviderFailureClass::ProviderError;
     }
-    if http_status(info) == Some(403)
+    if matches!(code, Some("bioPolicy" | "inferenceHookDenied"))
+        || http_status(info) == Some(403)
         || message.contains("MODEL_NOT_IN_PLAN")
         || message.contains("403 Forbidden")
         || message.contains("Provider error 403")
@@ -354,6 +374,27 @@ mod tests {
         );
         assert_eq!(failure.code, None);
         assert!(!format!("{failure:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn newer_error_info_codes_are_preserved_and_classified() {
+        for code in [
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+            "modelNotFound",
+            "policyCapacityUnavailable",
+            "bioPolicy",
+            "inferenceHookDenied",
+        ] {
+            let (failure, _) = retry(&err("err", json!(code)), None, 0, &TimeZone::UTC);
+            assert_eq!(failure.code.as_deref(), Some(code));
+            if matches!(code, "bioPolicy" | "inferenceHookDenied") {
+                assert_eq!(failure.class, ProviderFailureClass::PermissionError);
+            } else {
+                assert_eq!(failure.class, ProviderFailureClass::ProviderError);
+            }
+        }
     }
 
     #[test]

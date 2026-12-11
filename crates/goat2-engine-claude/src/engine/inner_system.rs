@@ -124,6 +124,12 @@ impl Inner {
     ) {
         let is_command =
             |value: &Value| value.get("task_type").and_then(Value::as_str) == Some("local_bash");
+        let is_scheduled = |value: &Value| {
+            matches!(
+                value.get("task_type").and_then(Value::as_str),
+                Some("cron" | "scheduled" | "scheduled_task" | "loop")
+            )
+        };
         // Subagent liveness: local_agent tasks from task_started until a terminal update.
         let task_id = protocol::str_field(message, "task_id");
         if let Some(task_id) = &task_id {
@@ -133,7 +139,7 @@ impl Inner {
                         .get("patch")
                         .and_then(|p| p.get("status"))
                         .and_then(Value::as_str),
-                    Some("completed" | "failed" | "killed")
+                    Some("completed" | "failed" | "killed" | "cancelled" | "deleted")
                 );
             match subtype {
                 "task_started"
@@ -142,13 +148,18 @@ impl Inner {
                 {
                     state.live_subagent_tasks.insert(task_id.clone());
                 }
+                "task_started" if is_scheduled(message) => {
+                    state.scheduled_tasks.insert(task_id.clone());
+                }
                 "task_notification" => {
                     state.live_subagent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
+                    state.scheduled_tasks.remove(task_id);
                 }
                 _ if terminal_update => {
                     state.live_subagent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
+                    state.scheduled_tasks.remove(task_id);
                 }
                 _ => {}
             }
@@ -172,7 +183,7 @@ impl Inner {
                     let patch = message.get("patch");
                     let terminal = matches!(
                         patch.and_then(|p| p.get("status")).and_then(Value::as_str),
-                        Some("completed" | "failed" | "killed")
+                        Some("completed" | "failed" | "killed" | "cancelled" | "deleted")
                     );
                     let backgrounded = patch
                         .and_then(|p| p.get("is_backgrounded"))
@@ -191,6 +202,12 @@ impl Inner {
                 state.background_commands = tasks
                     .iter()
                     .filter(|task| is_command(task))
+                    .filter_map(|task| protocol::str_field(task, "task_id"))
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                state.scheduled_tasks = tasks
+                    .iter()
+                    .filter(|task| is_scheduled(task))
                     .filter_map(|task| protocol::str_field(task, "task_id"))
                     .filter(|id| !id.is_empty())
                     .collect();
