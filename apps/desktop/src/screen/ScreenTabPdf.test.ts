@@ -163,7 +163,7 @@ test("tab.fetch() of an encrypted or scanned PDF answers no bytes and a note say
 });
 
 test("tab.read() of a PDF tab answers the document's text even when the viewer shows only stub chrome", async () => {
-  const url = "https://docs.example.test/q3/report.pdf";
+  const url = "https://docs.example.test/view?doc=q3";
   const { port, destroy } = pdfTab(url, { contentType: "application/pdf", body: fixture("chrome-report.pdf"), stub: "---" });
   const tabRef = (await port.openAgentTab({ requestId: reqId(7), url })) as AgentTabRef;
   const read = await serveRequest(port, reqId(8), { op: "read_page", tabRef, format: "text" }, 60_000, () => 0);
@@ -192,5 +192,18 @@ test("the page's fetch hands a PDF over byte for byte, past the text cap, when t
   assert.ok(fetched !== null && typeof fetched === "object" && fetched.kind === "ok", JSON.stringify(fetched).slice(0, 200));
   assert.equal(fetched.truncated, false);
   assert.ok(Buffer.from(fetched.text, "latin1").equals(pdf), "the PDF bytes arrive intact");
+});
+
+
+test("tab.read() of a page that only embeds a PDF keeps the page's own text", async () => {
+  const url = "https://docs.example.test/portal";
+  const { port, destroy } = pdfTab(url, { contentType: "text/html; charset=utf-8", body: Buffer.from("<html><body>Welcome to the docs portal</body></html>"), stub: "Welcome to the docs portal" });
+  const tabRef = (await port.openAgentTab({ requestId: reqId(9), url })) as AgentTabRef;
+  const read = await serveRequest(port, reqId(10), { op: "read_page", tabRef, format: "text" }, 60_000, () => 0);
+  assert.equal(read.kind, "ok");
+  const value = read.value as { text: string; contentType?: string };
+  assert.equal(value.contentType, undefined);
+  assert.match(value.text, /Welcome to the docs portal/);
+  destroy();
 });
 

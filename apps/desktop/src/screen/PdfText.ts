@@ -279,7 +279,7 @@ class PdfDoc {
 
   load(): void {
     const text = latin1(this.bytes);
-    const objRe = /(\d+)\s+(\d+)\s+obj\b/g;
+    const objRe = /(\d+)[\0\t\n\f\r ]+(\d+)[\0\t\n\f\r ]+obj(?![A-Za-z0-9_])/g;
     let m: RegExpExecArray | null;
     while ((m = objRe.exec(text)) !== null) {
       if (this.objects.size >= PDF_TEXT_LIMITS.maxObjects) {
@@ -301,7 +301,7 @@ class PdfDoc {
         let end = -1;
         if (typeof declared === "number" && declared >= 0 && start + declared <= this.bytes.length) {
           const tail = latin1(this.bytes.subarray(start + declared, Math.min(this.bytes.length, start + declared + 32)));
-          if (/^\s*endstream/.test(tail)) end = start + declared;
+          if (/^[\0\t\n\f\r ]*endstream/.test(tail)) end = start + declared;
         }
         if (end < 0) {
           const found = text.indexOf("endstream", start);
@@ -312,7 +312,7 @@ class PdfDoc {
       } else objRe.lastIndex = Math.max(objRe.lastIndex, after);
       this.objects.set(num, stream ? { value, stream } : { value });
     }
-    const trailerRe = /trailer\s*<</g;
+    const trailerRe = /trailer[\0\t\n\f\r ]*<</g;
     while ((m = trailerRe.exec(text)) !== null) {
       const v = parseValue(new Lexer(this.bytes, m.index + "trailer".length), 0);
       if (isDict(v)) this.trailers.push(v);
@@ -391,7 +391,9 @@ class PdfDoc {
         }
         try {
           data = inflateSync(data, { maxOutputLength: room, finishFlush: zlibConstants.Z_SYNC_FLUSH });
-        } catch {
+        } catch (error) {
+          // Past the size cap the stream is skipped and the result says it was cut; a corrupt stream is skipped.
+          if (error instanceof RangeError) this.budget.truncated = true;
           return null;
         }
         this.budget.inflated += data.length;

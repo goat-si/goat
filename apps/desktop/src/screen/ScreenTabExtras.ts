@@ -197,12 +197,14 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
           pdfTruncated = fetched.truncated;
           extractedPdfText = fetched.pdf.status === "text" && fetched.text.trim().length > 0 ? fetched.text : null;
           pdfNote = fetched.pdf.note;
-        } else if (!obsIsPdf && fetched.ok && fetched.contentType.trim().length > 0) {
+        } else if (fetched.ok && fetched.contentType.trim().length > 0) {
           confirmedPdf = false;
         }
       }
     }
-    if (confirmedPdf) {
+    // A page that only embeds a PDF (the fetch answered it as another type) keeps its own text; without an answer a
+    // PDF tab whose page shows no words gets the PDF fallback.
+    if (confirmedPdf && (pdfByteSize !== undefined || extractedPdfText !== null || pdfNote !== undefined || !/[\p{L}\p{N}]/u.test(fullText))) {
       detectedContentType = "application/pdf";
       fullText =
         extractedPdfText ??
