@@ -92,7 +92,7 @@ pub async fn thread_organize_remote(
         }
         Err(e) => return e,
     }
-    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+    if host.is_caller_in_plan_mode(caller) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "caller_changed",
@@ -201,7 +201,7 @@ pub async fn thread_resend_remote(
         }
         Err(e) => return e,
     }
-    if host.is_plan_mode(caller).await || host.caller_in_plan_mode(caller).await {
+    if host.is_caller_in_plan_mode(caller) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "caller_changed",

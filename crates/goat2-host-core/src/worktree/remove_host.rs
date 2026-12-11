@@ -762,7 +762,7 @@ pub async fn host_remove_worktree_keyed(
 
 /// Peer-only constraint: the caller must authorize ManageThreads before calling this.
 /// The constraint is internal and cannot be selected by a wire request.
-pub(crate) async fn host_remove_worktree_peer_keyed(
+pub async fn host_remove_worktree_peer_keyed(
     host: &crate::core::Host,
     key: &str,
     args: &str,

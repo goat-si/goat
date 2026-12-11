@@ -225,10 +225,7 @@ fn unsupported_host_entry(host_id: &str, message: &str) -> Value {
 
 /// Execute `scheduler.status` (`goat_scheduler_status`) using live local admission,
 /// pressure, active/queued thread counts, provider status, and optional bounded Pen 2 fan-out.
-pub(crate) async fn execute_scheduler_status(
-    host: &Host,
-    args: SchedulerStatusArgs,
-) -> SurfaceResult {
+pub async fn execute_scheduler_status(host: &Host, args: SchedulerStatusArgs) -> SurfaceResult {
     let admission = host.inner.sched.admission();
     let pressure = host.pressure();
     let local_machine = WsHost::this_machine(host).unwrap_or_else(|| MachineRef {

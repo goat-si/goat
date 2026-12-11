@@ -356,7 +356,7 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
 
 /// Starts a run in the background, or joins (or skips, per `when_active`) the active one: the
 /// run's state now and a receiver for how it ends. `None` when skipped.
-pub(crate) fn accept(
+pub fn accept(
     host: &crate::core::Host,
     trigger: StorageCleanupTrigger,
     when_active: WhenActive,

@@ -37,7 +37,7 @@ const FOLDER_CHECKS: usize = 8;
 
 /// What the sweeps last read, per watch generation, and how long a rate limit pauses them.
 #[derive(Debug, Default)]
-pub(crate) struct ReadState {
+pub struct ReadState {
     last: HashMap<String, LastRead>,
     paused_until_ms: i64,
 }
@@ -87,12 +87,12 @@ impl From<ForgeHostError> for PollError {
     }
 }
 
-pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
+pub async fn sweep(host: &Host) -> Result<(), String> {
     sweep_at(host, chrono::Utc::now().timestamp_millis()).await
 }
 
 /// One sweep at `now` (milliseconds since the epoch; tests pass their own clock).
-pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
+pub async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
     let mut watches = {
         let _lock = host.inner.forge.lock_pr_watch().await;
         read(&path(host)).map_err(|e| e.to_string())?
@@ -107,7 +107,7 @@ pub(crate) async fn sweep_at(host: &Host, now: i64) -> Result<(), String> {
     let placed: HashMap<std::path::PathBuf, std::path::PathBuf> =
         futures_util::stream::iter(folders)
             .map(|folder| async move {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 super::write_faults::reach("sweep.place", &folder).await;
                 let placed = host.forge().credential_context_cwd(&folder).await;
                 (folder, placed)

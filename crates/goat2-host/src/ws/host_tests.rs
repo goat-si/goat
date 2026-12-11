@@ -1295,7 +1295,8 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
         process_generation: 1,
         kind: goat2_contracts::ThreadKind::User,
     };
-    let single = host
+    let mcp = goat2_host_mcp_dispatch::McpSurface::of(&host);
+    let single = mcp
         .environment_usage(
             &caller,
             EnvironmentUsageArgs {
@@ -1310,7 +1311,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     assert_eq!(single_val["value"]["window"], "today");
     assert_eq!(single_val["value"]["bucket"]["totals"]["totalTokens"], 600);
 
-    let q90 = host
+    let q90 = mcp
         .environment_usage(
             &caller,
             EnvironmentUsageArgs {
@@ -1325,7 +1326,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     assert_eq!(q90_val["value"]["window"], "quarter90d");
     assert_eq!(q90_val["value"]["bucket"]["totals"]["totalTokens"], 600);
 
-    let fleet_rollup = host
+    let fleet_rollup = mcp
         .environment_usage(
             &caller,
             EnvironmentUsageArgs {
@@ -1345,7 +1346,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
         600
     );
 
-    let bad_combo = host
+    let bad_combo = mcp
         .environment_usage(
             &caller,
             EnvironmentUsageArgs {
@@ -1361,7 +1362,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     assert_eq!(bad_val["error"]["code"], "invalid_request");
     assert_eq!(bad_val["error"]["reason"], "invalid_arguments");
 
-    let full = host
+    let full = mcp
         .environment_usage(
             &caller,
             EnvironmentUsageArgs {
@@ -1379,7 +1380,7 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     assert!(full_val["value"]["quarter90d"].is_object());
 
     // 4. MCP host.diagnostics and authenticated GET /diagnostics wire read exposure.
-    let mcp_diag = host
+    let mcp_diag = mcp
         .mcp_host_diagnostics(
             &caller,
             crate::api::HostDiagnosticsArgs {

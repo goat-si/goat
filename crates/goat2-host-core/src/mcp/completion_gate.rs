@@ -24,7 +24,7 @@ const AWAITED_RESULT_MAX: Duration = COMPLETION_WAKE_DEADLINE;
 /// How often a watcher holding a run end checks the thread again without a new log line: what
 /// keeps the thread busy can end with none (an awaited launch deleted, its 24 h passing, a
 /// launcher that refused the wake).
-const HELD_RECHECK: Duration = if cfg!(test) {
+const HELD_RECHECK: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_millis(100)
 } else {
     Duration::from_secs(60)
@@ -54,7 +54,7 @@ const REPORTED_RUNS_KEPT: usize = 64;
 /// restart neither sends a wake it held nor drops the one still owed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CompletionGate {
+pub struct CompletionGate {
     /// The newest completed run end whose wake waits for the thread to go idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<goat2_contracts::RunFinished>,
@@ -76,7 +76,7 @@ impl CompletionGate {
 /// still tell that it was pending at an older run end.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct AwaitedResult {
+pub struct AwaitedResult {
     pub waiting_thread_id: ThreadId,
     /// The launched thread on this machine; none for a remote dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,7 +209,7 @@ impl RemoteDispatchService {
     }
 
     /// `waiting` launched or dispatched `correlation_id` and asked to be woken with its result.
-    pub(super) fn await_result(
+    pub fn await_result(
         &self,
         host: &Host,
         correlation_id: &str,
@@ -281,7 +281,7 @@ impl RemoteDispatchService {
 }
 
 /// Whether `thread_id` still has work in flight, so a completed run end is not its last word.
-pub(super) fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
+pub fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
     let Some(fold) = host.inner.store.fold(thread_id) else {
         return false;
     };

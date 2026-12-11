@@ -3,6 +3,7 @@
 //! machine keeps it a full peer; a worker member is refused, and nothing is sent without `host`.
 
 use goat2_host::api::McpHost;
+use goat2_host_mcp_dispatch::HostMcp as _;
 use serde_json::json;
 
 use super::*;
@@ -62,12 +63,17 @@ async fn agent_reads_another_machines_files_and_schedules_with_host() {
     let other = idle_thread_in(&b.host, "surface-other", folder.path()).await;
 
     let read = json!({"threadId": other, "path": "note.txt", "host": "peer-b"});
-    let answer = a.host.surface_remote(&coord, "workspace.read", &read).await;
+    let answer = a
+        .host
+        .mcp()
+        .surface_remote(&coord, "workspace.read", &read)
+        .await;
     let value = unwrap_ok(answer.expect("routed to peer-b"));
     assert_eq!(value["contents"], "hello\n", "{value}");
     assert_eq!(value["host"], "peer-b", "{value}");
     let listed = a
         .host
+        .mcp()
         .surface_remote(&coord, "schedule.list", &json!({"host": "peer-b"}))
         .await;
     assert_eq!(unwrap_ok(listed.expect("routed"))["tasks"], json!([]));
@@ -75,6 +81,7 @@ async fn agent_reads_another_machines_files_and_schedules_with_host() {
     let local = json!({"threadId": other, "path": "note.txt"});
     assert!(
         a.host
+            .mcp()
             .surface_remote(&coord, "workspace.read", &local)
             .await
             .is_none()
@@ -82,10 +89,15 @@ async fn agent_reads_another_machines_files_and_schedules_with_host() {
 
     // The owner narrows peer-a to a worker: only its own launches, no schedules.
     b.access.set_member_role("peer-a", PeerRole::Worker);
-    let refused = a.host.surface_remote(&coord, "workspace.read", &read).await;
+    let refused = a
+        .host
+        .mcp()
+        .surface_remote(&coord, "workspace.read", &read)
+        .await;
     assert_eq!(surface_error(refused.unwrap()).reason, "not_authorized");
     let refused = a
         .host
+        .mcp()
         .surface_remote(&coord, "schedule.list", &json!({"host": "peer-b"}))
         .await;
     assert_eq!(surface_error(refused.unwrap()).reason, "not_authorized");

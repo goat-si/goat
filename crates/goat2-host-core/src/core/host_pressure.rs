@@ -770,14 +770,14 @@ impl Host {
         self.inner.sched.touch();
     }
 
-    pub(crate) fn has_resource_reading(&self) -> bool {
+    pub fn has_resource_reading(&self) -> bool {
         self.inner
             .pressure
             .resource_sampled
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub(crate) fn latest_fleet_reading(&self) -> Option<goat2_fleet::Reading> {
+    pub fn latest_fleet_reading(&self) -> Option<goat2_fleet::Reading> {
         self.inner
             .pressure
             .fleet_reading

@@ -168,10 +168,7 @@ fn save_bot_record(host: &Host, record: &BotRecord) -> Result<(), StoreError> {
 
 /// Read any persisted pending deferred provider switch for a bot thread from `bots/<botId>.json`.
 /// Safe to call during startup settlement before `load_bots` fills the bot profiles (`host.inner.bot.lock_bots()`).
-pub(crate) fn persisted_pending_deferred_switch(
-    host: &Host,
-    card: &ThreadCard,
-) -> Option<ModelSelection> {
+pub fn persisted_pending_deferred_switch(host: &Host, card: &ThreadCard) -> Option<ModelSelection> {
     if card.kind != ThreadKind::Bot {
         return None;
     }
@@ -307,8 +304,8 @@ fn target_enabled(host: &Host, selection: &ModelSelection) -> bool {
         .is_some_and(|i| i.enabled)
 }
 
-#[cfg(test)]
-pub(crate) fn create_bot(
+#[cfg(any(test, feature = "test-support"))]
+pub fn create_bot(
     host: &Host,
     name: String,
     purpose: String,
@@ -500,7 +497,7 @@ fn create_bot_with_id_chosen_by(
 }
 
 /// Replace a bot's profile (fields not given stay). Saved, then broadcast as `bot_changed`.
-pub(crate) fn update_bot(
+pub fn update_bot(
     host: &Host,
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile),
@@ -699,7 +696,7 @@ pub(crate) fn delete_bot(host: &Host, bot_id: &BotId) -> Result<Option<BotProfil
 /// brief, memory ceiling, notes and recent conversation follow the chat the person is in. Use
 /// [primary_bot_of_thread] where only the bot's own session thread counts, and never save or
 /// broadcast the returned profile (read the stored one with `host.bot`).
-pub(crate) fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
+pub fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<BotProfile> {
     host.inner
         .bot
         .lock_bots()
@@ -744,7 +741,7 @@ pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> 
 /// 3. Fall back to `codex` / `DEFAULT_CODEX_MODEL` only when no catalog is loaded yet or no
 ///    enabled provider has models (`models::reconcile` moves an unstarted fallback bot once the
 ///    catalog arrives).
-pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
+pub fn initial_main_bot_selection(host: &Host) -> ModelSelection {
     if let Some(list) = host.inner.providers.current()
         && let Some(selection) = super::models::best_provider_selection(&list)
     {

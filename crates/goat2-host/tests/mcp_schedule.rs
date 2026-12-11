@@ -3,6 +3,7 @@
 //! restarts, bound & unbound firing, pause/resume/delete, webhook deliveries, and `scheduler.status`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -53,7 +54,7 @@ impl TestEnv {
         .unwrap();
 
         let router = goat2_host::mcp::router_with_challenge_store(
-            Arc::new(host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
             Arc::new(McpChallengeStore::new()),
             false,
         );
@@ -129,8 +130,8 @@ async fn live_token(host: &Host, fake: &FakeEngine, id: &ThreadId) -> String {
                 ..
             } if &thread_id == id => Some(mcp_token),
             _ => None,
-        }) && let Some(grant) = host.grant(&token)
-            && host.caller(&grant).await.is_ok()
+        }) && let Some(grant) = host.mcp().grant(&token)
+            && host.mcp().caller(&grant).await.is_ok()
         {
             return token;
         }
@@ -1297,6 +1298,7 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
         process_generation: 0,
     };
     let before = host
+        .mcp()
         .scheduler_status(
             &caller,
             goat2_host::mcp::schedule::SchedulerStatusArgs {
@@ -1313,6 +1315,7 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     // 2. After `host.start()`, controllerEnabled flips to true.
     host.start(&[]).await.unwrap();
     let after_start = host
+        .mcp()
         .scheduler_status(
             &caller,
             goat2_host::mcp::schedule::SchedulerStatusArgs {
@@ -1369,6 +1372,7 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     }
 
     let with_usage = host
+        .mcp()
         .scheduler_status(
             &caller,
             goat2_host::mcp::schedule::SchedulerStatusArgs {
@@ -1575,6 +1579,7 @@ async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
 
     let res_create = serde_json::to_value(
         env.host
+            .mcp()
             .schedule_create(
                 &ended_caller,
                 serde_json::from_value(json!({
@@ -1591,6 +1596,7 @@ async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
 
     let res_update = serde_json::to_value(
         env.host
+            .mcp()
             .schedule_update(
                 &ended_caller,
                 serde_json::from_value(json!({
@@ -1607,6 +1613,7 @@ async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
 
     let res_delete = serde_json::to_value(
         env.host
+            .mcp()
             .schedule_delete(
                 &ended_caller,
                 serde_json::from_value(json!({
@@ -1622,6 +1629,7 @@ async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
 
     let res_run = serde_json::to_value(
         env.host
+            .mcp()
             .schedule_run(
                 &ended_caller,
                 serde_json::from_value(json!({

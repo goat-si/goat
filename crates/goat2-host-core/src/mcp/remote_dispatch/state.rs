@@ -72,16 +72,16 @@ pub struct DispatchedThread {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LaunchReceipt {
-    pub(super) fingerprint: String,
-    pub(super) response: Value,
+pub struct LaunchReceipt {
+    pub fingerprint: String,
+    pub response: Value,
     /// Digest of the launch's attachment manifest (lane AT): a retry with other files is a mismatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) attachments: Option<String>,
+    pub attachments: Option<String>,
 }
 
 /// A digest of an ordered attachment manifest (name, size, SHA-256); `None` without files.
-pub(super) fn manifest_digest(
+pub fn manifest_digest(
     manifest: &[goat2_host_peer::rpc::AgentAttachmentManifestEntry],
 ) -> Option<String> {
     if manifest.is_empty() {
@@ -106,12 +106,12 @@ pub(super) fn manifest_digest(
 }
 
 /// Whether a stored launch receipt is only a reservation (its launch may not have finished).
-pub(super) fn receipt_pending(receipt: &LaunchReceipt) -> bool {
+pub fn receipt_pending(receipt: &LaunchReceipt) -> bool {
     receipt.response.get("pending").is_some()
 }
 
 /// The fingerprint of a launch's arguments, the key left out (attachment paths are in it).
-pub(super) fn args_fingerprint<T: Serialize>(unkeyed: &T) -> String {
+pub fn args_fingerprint<T: Serialize>(unkeyed: &T) -> String {
     let json = serde_json::to_string(unkeyed).unwrap_or_default();
     Sha256::digest(json.as_bytes())
         .iter()
@@ -395,7 +395,7 @@ pub(super) fn cancel_retry_at(now_ms: i64, attempts: u32) -> i64 {
 /// result across the hop and never applies twice (an unarchive in between stays).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct OrganizeReceipt {
+pub struct OrganizeReceipt {
     pub(super) fingerprint: String,
     /// None while pending: reserved before the change, not yet recorded as done.
     #[serde(default)]
@@ -411,40 +411,40 @@ pub(super) const MAX_ORGANIZE_RECEIPTS: usize = 2048;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PersistedState {
+pub struct PersistedState {
     #[serde(default)]
-    pub(super) origin_bindings: HashMap<String, RemoteOriginBinding>,
+    pub origin_bindings: HashMap<String, RemoteOriginBinding>,
     #[serde(default)]
-    pub(super) local_launches: HashMap<String, LocalLaunchBinding>,
+    pub local_launches: HashMap<String, LocalLaunchBinding>,
     #[serde(default)]
-    pub(super) dispatched: HashMap<String, DispatchedThread>,
+    pub dispatched: HashMap<String, DispatchedThread>,
     /// Cancels of dispatched threads still to reach their machine, by correlation id (a bot whose
     /// tools narrowed, lane goat2_p7_host_events S1b): retried with backoff until the peer answers.
     #[serde(default)]
-    pub(super) pending_cancels: HashMap<String, PendingCancel>,
+    pub pending_cancels: HashMap<String, PendingCancel>,
     #[serde(default)]
-    pub(super) launch_receipts: HashMap<String, LaunchReceipt>,
+    pub launch_receipts: HashMap<String, LaunchReceipt>,
     #[serde(default)]
-    pub(super) ui_launch_receipts: HashMap<String, UiLaunchReceipt>,
+    pub ui_launch_receipts: HashMap<String, UiLaunchReceipt>,
     #[serde(default)]
-    pub(super) organize_receipts: HashMap<String, OrganizeReceipt>,
+    pub organize_receipts: HashMap<String, OrganizeReceipt>,
     /// Device id -> last launch time, in Unix seconds. Independent of UI connections.
     #[serde(default)]
-    pub(super) remote_card_holds: HashMap<String, i64>,
+    pub remote_card_holds: HashMap<String, i64>,
     /// Watched thread id -> its held run end and last self-reported run ([completion_gate]).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub(super) completion_gates: HashMap<String, CompletionGate>,
+    pub completion_gates: HashMap<String, CompletionGate>,
     /// Correlation id -> the thread that waits on that launch's or dispatch's result.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub(super) awaited_results: HashMap<String, AwaitedResult>,
+    pub awaited_results: HashMap<String, AwaitedResult>,
     /// Dispatches whose launcher unwatched them (`thread.unwatch` with host), by correlation id:
     /// the other machine still sends their run ends, and a completed one is dropped here.
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
-    pub(super) unwatched_dispatches: HashSet<String>,
+    pub unwatched_dispatches: HashSet<String>,
     /// Artifact pushes this host published, by `<peer>:<caller thread>:<clientRequestId>` (lane AT
     /// PR 4 review r2): a retry of the key answers the file it published.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub(super) artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
+    pub artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
 }
 
 impl PersistedState {
@@ -491,7 +491,7 @@ impl PersistedState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct UiLaunchReceipt {
+pub struct UiLaunchReceipt {
     pub(super) fingerprint: String,
     pub(super) reply: Option<crate::api::CommandReply>,
 }

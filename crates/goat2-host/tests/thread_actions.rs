@@ -2,6 +2,7 @@
 //! the auto-settle sweep, and all of it across a host restart.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::collections::BTreeSet;
@@ -2041,7 +2042,7 @@ async fn mcp_organize(
     v: serde_json::Value,
 ) -> serde_json::Value {
     use goat2_host::api::McpHost;
-    serde_json::to_value(t.host.thread_organize(who, organize_input(v)).await).unwrap()
+    serde_json::to_value(t.host.mcp().thread_organize(who, organize_input(v)).await).unwrap()
 }
 
 #[tokio::test]
@@ -3519,7 +3520,7 @@ async fn peer_and_mcp_surfaces_refuse_soft_delete_recovery_commands() {
         assert!(Instant::now() < deadline, "MCP token never minted");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let mcp: Arc<dyn McpHost> = Arc::new(host.clone());
+    let mcp: Arc<dyn McpHost> = Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mcp_server =

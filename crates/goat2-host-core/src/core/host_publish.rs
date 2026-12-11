@@ -50,16 +50,12 @@ impl Host {
         });
     }
 
-    pub(crate) fn append_replay(
-        &self,
-        id: &ThreadId,
-        events: Vec<LogEvent>,
-    ) -> StoreResult<Appended> {
+    pub fn append_replay(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, false, false)
     }
 
     /// Called under the approval registry's publication guard, before store and live delivery.
-    pub(super) fn redact_approval_events(&self, events: &mut [LogEvent]) {
+    pub fn redact_approval_events(&self, events: &mut [LogEvent]) {
         for event in events {
             match event {
                 LogEvent::RequestOpened(opened)
@@ -109,7 +105,7 @@ impl Host {
     /// thread's publish order and the approval values' publication guard (which another thread's
     /// append also takes) stays bounded by the kept size. The originals of outputs the seal
     /// changed are kept for [Self::reseal_tool_outputs] ([Self::seal_tool_output]).
-    pub(super) fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
+    pub fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
         let generation = self.inner.secrets.approval_values().generation();
         let mut originals = Vec::new();
         for (at, event) in events.iter_mut().enumerate() {
@@ -223,7 +219,7 @@ impl Host {
     /// originals, here, under the guard: a full pass over each changed output of the batch (up to
     /// `TOOL_OUTPUT_READ_MAX_BYTES`, 64 MiB, about 0.3 s in release, each) while other threads'
     /// appends wait, only when a registration races this append.
-    pub(super) fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
+    pub fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
         if self.inner.secrets.approval_values().generation() == sealed.generation {
             return;
         }
@@ -568,7 +564,7 @@ impl Host {
     /// Atomically update and rebroadcast the single best-matching currently running `goat_run` row
     /// for `(thread_id, run_id)` under the `live` lock so a completed or ended item can never be
     /// reinserted as running.
-    pub(crate) fn rebroadcast_code_run_progress(
+    pub fn rebroadcast_code_run_progress(
         &self,
         thread_id: &ThreadId,
         run_id: &RunId,
@@ -621,7 +617,7 @@ impl Host {
     }
 
     /// Streaming text for an unfinished item (never stored).
-    pub(crate) fn stream_text(
+    pub fn stream_text(
         &self,
         id: &ThreadId,
         item_id: &ItemId,
@@ -724,7 +720,7 @@ impl Host {
 
     /// The item's stream ended: it leaves the live set (call it BEFORE appending the item's
     /// item.completed, see [StreamingText]) and later deltas of the item in this run are dropped.
-    pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
+    pub fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
         let mut live = self.inner.live.lock().expect("live");
         // Recorded even when the thread has no live entry yet (no subscriber, no delta so far):
         // a trailing delta must not start the item's stream after its item.completed.
@@ -810,10 +806,7 @@ impl Host {
             .unwrap_or_default()
     }
 
-    pub(crate) fn watch(
-        &self,
-        id: &ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+    pub fn watch(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         entry.last_use = live_residency::next_use();

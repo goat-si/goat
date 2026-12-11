@@ -57,7 +57,7 @@ impl RemoteDispatchService {
 /// (this host's name or node id means here); otherwise the caller's launch on another machine
 /// that owns the item's thread, else here (where an unknown id is not found).
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
-pub(crate) fn decision_machine(
+pub fn decision_machine(
     host: &Host,
     caller: &Caller,
     id: &str,
@@ -250,7 +250,7 @@ pub(crate) async fn decision_read_remote(
 
 /// `decision.answer` of an item of a thread `caller` launched on `machine`: that machine checks
 /// it against its full stored request with a local parent's rules and records it.
-pub(crate) async fn decision_answer_remote(
+pub async fn decision_answer_remote(
     host: &Host,
     caller: &Caller,
     machine: &str,

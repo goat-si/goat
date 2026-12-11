@@ -3,7 +3,7 @@
 use super::*;
 
 /// GOAT 1 resolveInteractionMode, OrchestratorMcpService.ts:443-455.
-pub(crate) fn child_interaction_mode(
+pub fn child_interaction_mode(
     parent_plan: bool,
     requested: Option<goat2_contracts::ChildInteractionMode>,
     action: &str,
@@ -20,7 +20,7 @@ pub(crate) fn child_interaction_mode(
     }
 }
 
-pub(crate) async fn check_child_plan_support(
+pub async fn check_child_plan_support(
     host: &Host,
     selection: &goat2_contracts::ModelSelection,
     mode: &goat2_contracts::ProviderInteractionMode,
@@ -59,7 +59,7 @@ fn plan_unsupported(
     ))
 }
 
-pub(crate) fn check_child_plan_support_now(
+pub fn check_child_plan_support_now(
     host: &Host,
     selection: &goat2_contracts::ModelSelection,
     mode: &goat2_contracts::ProviderInteractionMode,

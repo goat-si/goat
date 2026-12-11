@@ -443,7 +443,7 @@ fn standing_or_open(
 /// inside the active run. Callers that subsequently dispatch onto an actor (`schedule.run`) MUST
 /// drop the returned guard before awaiting the actor round-trip to prevent self-deadlock.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn fence_and_authorize_schedule_write(
+pub async fn fence_and_authorize_schedule_write(
     host: &Host,
     caller: &Caller,
     path: &str,

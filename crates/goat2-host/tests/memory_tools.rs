@@ -3,6 +3,7 @@
 //! commands (`subscribe_memory` + 8 `memory_*` commands).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -82,8 +83,8 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
                 ..
             } if &thread_id == id => Some(mcp_token),
             _ => None,
-        }) && let Some(grant) = host.grant(&token)
-            && let Ok(caller) = host.caller(&grant).await
+        }) && let Some(grant) = host.mcp().grant(&token)
+            && let Ok(caller) = host.mcp().caller(&grant).await
         {
             return caller;
         }
@@ -100,6 +101,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 1. memory.remember (user scope) + replace via memoryId
     let SurfaceResult::Ok { value: rem1, .. } = host
+        .mcp()
         .memory_remember(
             &caller,
             MemoryRememberArgs {
@@ -121,6 +123,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
     assert_eq!(rem1["replaced"], false);
 
     let SurfaceResult::Ok { value: rem2, .. } = host
+        .mcp()
         .memory_remember(
             &caller,
             MemoryRememberArgs {
@@ -141,6 +144,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 2. memory.read & memory.source
     let SurfaceResult::Ok { value: doc, .. } = host
+        .mcp()
         .memory_read(
             &caller,
             MemoryReadArgs {
@@ -157,6 +161,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
     assert!(!doc["history"].as_array().unwrap().is_empty());
 
     let SurfaceResult::Ok { value: src, .. } = host
+        .mcp()
         .memory_source(
             &caller,
             MemorySourceArgs {
@@ -179,6 +184,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 3. memory.edit optimistic concurrency -> memory_conflict with currentRevision/currentContent
     let SurfaceResult::Ok { value: edited, .. } = host
+        .mcp()
         .memory_edit(
             &caller,
             MemoryEditArgs {
@@ -197,6 +203,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
     let rev_dep = edited["revision"].as_str().unwrap().to_owned();
 
     let SurfaceResult::Error { error: conflict } = host
+        .mcp()
         .memory_edit(
             &caller,
             MemoryEditArgs {
@@ -225,6 +232,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 4. memory.search (including Hangul particle query)
     let SurfaceResult::Ok { value: _, .. } = host
+        .mcp()
         .memory_remember(
             &caller,
             MemoryRememberArgs {
@@ -242,6 +250,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
         panic!("korean remember should succeed");
     };
     let SurfaceResult::Ok { value: found, .. } = host
+        .mcp()
         .memory_search(
             &caller,
             MemorySearchArgs {
@@ -268,6 +277,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 5. memory.forget purges across files/history/index
     let SurfaceResult::Ok { value: forgot, .. } = host
+        .mcp()
         .memory_forget(
             &caller,
             MemoryForgetArgs {
@@ -285,6 +295,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
     assert_eq!(forgot["noop"], false);
 
     let SurfaceResult::Ok { value: after, .. } = host
+        .mcp()
         .memory_search(
             &caller,
             MemorySearchArgs {
@@ -304,7 +315,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
 
     // 6. memory.status
     let SurfaceResult::Ok { value: status, .. } =
-        host.memory_status(&caller, MemoryStatusArgs {}).await
+        host.mcp().memory_status(&caller, MemoryStatusArgs {}).await
     else {
         panic!("memory.status should succeed");
     };
@@ -321,6 +332,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
 
     // User writes thread-private memory.
     let SurfaceResult::Ok { .. } = host
+        .mcp()
         .memory_remember(
             &user_caller,
             MemoryRememberArgs {
@@ -347,7 +359,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
         "cwd": "/tmp",
     }))
     .unwrap();
-    let worker_tid = match host.thread_start(&user_caller, worker_args).await {
+    let worker_tid = match host.mcp().thread_start(&user_caller, worker_args).await {
         SurfaceResult::Ok { value, .. } => ThreadId::new(
             value["started"]["childThreadId"]
                 .as_str()
@@ -363,11 +375,13 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
         kind: ThreadKind::Worker,
     };
     assert!(matches!(
-        host.memory_status(&worker_caller, MemoryStatusArgs {})
+        host.mcp()
+            .memory_status(&worker_caller, MemoryStatusArgs {})
             .await,
         SurfaceResult::Ok { .. }
     ));
     let SurfaceResult::Error { error: w_edit } = host
+        .mcp()
         .memory_edit(
             &worker_caller,
             MemoryEditArgs {
@@ -386,6 +400,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     assert_eq!(w_edit.reason, "capability_denied");
 
     let SurfaceResult::Error { error: w_rem } = host
+        .mcp()
         .memory_remember(
             &worker_caller,
             MemoryRememberArgs {
@@ -406,6 +421,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
 
     // Cross-thread private memory read, search, and forget denied; forgotten.jsonl unreadable via MCP.
     let SurfaceResult::Error { error: fg_read } = host
+        .mcp()
         .memory_read(
             &user_caller,
             MemoryReadArgs {
@@ -428,6 +444,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     let SurfaceResult::Ok {
         value: cross_fg, ..
     } = host
+        .mcp()
         .memory_forget(
             &other_user_caller,
             MemoryForgetArgs {
@@ -448,6 +465,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     let SurfaceResult::Ok {
         value: still_there, ..
     } = host
+        .mcp()
         .memory_read(
             &user_caller,
             MemoryReadArgs {
@@ -467,6 +485,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     );
 
     let SurfaceResult::Error { error: x_read } = host
+        .mcp()
         .memory_read(
             &worker_caller,
             MemoryReadArgs {
@@ -483,6 +502,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     let SurfaceResult::Ok {
         value: w_search, ..
     } = host
+        .mcp()
         .memory_search(
             &worker_caller,
             MemorySearchArgs {
@@ -509,6 +529,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
         .await
         .unwrap();
     let SurfaceResult::Error { error: none_read } = host
+        .mcp()
         .memory_status(&worker_caller, MemoryStatusArgs {})
         .await
     else {
@@ -527,6 +548,7 @@ async fn server_side_ceilings_disabled_toggle_and_thread_isolation_enforced() {
     host.command(disable).await.unwrap();
 
     let SurfaceResult::Error { error: off_err } = host
+        .mcp()
         .memory_search(
             &user_caller,
             MemorySearchArgs {

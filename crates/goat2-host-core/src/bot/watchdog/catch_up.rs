@@ -5,15 +5,15 @@ use super::*;
 
 /// One finished run of a worker, from its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RunEnd {
-    pub(crate) run_id: String,
-    pub(crate) at_ms: i64,
-    pub(crate) started_at_ms: Option<i64>,
-    pub(crate) by_person: bool,
+pub struct RunEnd {
+    pub run_id: String,
+    pub at_ms: i64,
+    pub started_at_ms: Option<i64>,
+    pub by_person: bool,
     /// `started_at_ms` is the run's own `run.started` (false: inferred, [fill_starts]).
-    pub(crate) start_exact: bool,
+    pub start_exact: bool,
     /// True when this run opened a `RequestKind::UsageLimit` request (`usage_limit:<gen>:<run_id>`).
-    pub(crate) usage_limited: bool,
+    pub usage_limited: bool,
 }
 
 /// Every run of `thread` that finished at or after `since_ms`, oldest first, each with its
@@ -21,7 +21,7 @@ pub(crate) struct RunEnd {
 /// `since_ms` and every run end found has its start (or the log begins). Err when a page
 /// cannot be read.
 fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<RunEnd>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if FAIL_LOG_READS.lock().expect("fail reads").contains(thread) {
         return Err("injected read failure".to_owned());
     }
@@ -93,7 +93,7 @@ fn run_ends_since(host: &Host, thread: &ThreadId, since_ms: i64) -> Result<Vec<R
 /// Give each run end (oldest first) its `run.started` time. A run whose start is gone (a
 /// compacted log) is bounded by the end of the run before it, or by the window's start: a
 /// report written after that counts for it, so it is still judged.
-pub(crate) fn fill_starts(
+pub fn fill_starts(
     ends: &mut [RunEnd],
     starts: &std::collections::HashMap<String, i64>,
     since_ms: i64,
@@ -110,8 +110,8 @@ pub(crate) fn fill_starts(
 }
 
 /// Tests: threads whose log reads fail ([run_ends_since]).
-#[cfg(test)]
-pub(crate) static FAIL_LOG_READS: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static FAIL_LOG_READS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<ThreadId>>,
 > = std::sync::LazyLock::new(Default::default);
 

@@ -71,6 +71,7 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
     let plain = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord,
                 ThreadWaitArgs {
@@ -88,21 +89,22 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
     let host = peer_a.host.clone();
     let (me, to) = (coord.clone(), target.clone());
     let sent = tokio::spawn(async move {
-        host.thread_send(
-            &me,
-            ThreadSendArgs {
-                thread_id: to,
-                host: Some("peer-b".into()),
-                text: "remote question".into(),
-                mode: Some(InputMode::Followup),
-                client_request_id: Some("rw-remote-1".into()),
-                wait_for_reply: Some(true),
-                wait_timeout_ms: Some(30_000),
-                reply_to: None,
-                attachments: None,
-            },
-        )
-        .await
+        host.mcp()
+            .thread_send(
+                &me,
+                ThreadSendArgs {
+                    thread_id: to,
+                    host: Some("peer-b".into()),
+                    text: "remote question".into(),
+                    mode: Some(InputMode::Followup),
+                    client_request_id: Some("rw-remote-1".into()),
+                    wait_for_reply: Some(true),
+                    wait_timeout_ms: Some(30_000),
+                    reply_to: None,
+                    attachments: None,
+                },
+            )
+            .await
     });
     wait_for_log_matching(&peer_b.host, &target, "the remote message", |text| {
         text.contains("remote question")
@@ -128,6 +130,7 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
     let again = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord,
                 remote_reply_args(&target, Some(baseline), Some(&input), 1_000),
@@ -140,6 +143,7 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
     let idle = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord,
                 remote_reply_args(&target, again["nextAfterSeq"].as_u64(), None, 2_000),

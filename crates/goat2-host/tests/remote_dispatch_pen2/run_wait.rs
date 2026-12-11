@@ -54,6 +54,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let status = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_status(
                 &watcher,
                 ThreadStatusArgs {
@@ -76,6 +77,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let timed_out = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(&watcher, remote_run_wait(&target, "peer-b", None, 50))
             .await,
     );
@@ -90,7 +92,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
         watcher.clone(),
         remote_run_wait(&target, "peer-b", Some(run.clone()), 30_000),
     );
-    let waiter = tokio::spawn(async move { host.thread_wait(&me, args).await });
+    let waiter = tokio::spawn(async move { host.mcp().thread_wait(&me, args).await });
     assert!(peer_b.fake.finish_turn(&target, "done on B"));
     let ended = unwrap_ok(waiter.await.unwrap());
     assert_eq!(ended["released"], "completed", "{ended}");
@@ -102,6 +104,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let again = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &watcher,
                 remote_run_wait(&target, "peer-b", Some(run.clone()), 30_000),
@@ -115,6 +118,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let missing = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &watcher,
                 remote_run_wait(&target, "peer-b", Some(RunId::new("run_nope")), 1_000),
@@ -128,6 +132,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let status_refused = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_status(
                 &watcher,
                 ThreadStatusArgs {
@@ -144,6 +149,7 @@ async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
     let wait_refused = surface_error(
         peer_a
             .host
+            .mcp()
             .thread_wait(&watcher, remote_run_wait(&target, "peer-b", None, 1_000))
             .await,
     );
@@ -268,7 +274,7 @@ async fn a_remote_run_wait_fails_closed_when_the_peer_goes_away_and_stops_when_c
             ..remote_run_wait(&target, "peer-silent", None, 30_000)
         },
     );
-    let waiter = tokio::spawn(async move { host.thread_wait(&me, args).await });
+    let waiter = tokio::spawn(async move { host.mcp().thread_wait(&me, args).await });
     let held = next_seen(&mut seen).await;
     let PeerRpcBody::WaitThread {
         caller_thread_id,
@@ -294,7 +300,7 @@ async fn a_remote_run_wait_fails_closed_when_the_peer_goes_away_and_stops_when_c
         watcher.clone(),
         remote_run_wait(&target, "peer-silent", None, 30_000),
     );
-    let waiter = tokio::spawn(async move { host.thread_wait(&me, args).await });
+    let waiter = tokio::spawn(async move { host.mcp().thread_wait(&me, args).await });
     let held = next_seen(&mut seen).await;
     waiter.abort();
     assert!(waiter.await.unwrap_err().is_cancelled());
@@ -331,6 +337,7 @@ async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
     let started = unwrap_ok(
         peer_b
             .host
+            .mcp()
             .task_create(
                 &launched_caller,
                 TaskCreateArgs {
@@ -364,9 +371,21 @@ async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
         thread_id: thread_id.clone(),
         host: Some("peer-b".into()),
     };
-    let refused = surface_error(peer_a.host.thread_status(&coord, status(&child)).await);
+    let refused = surface_error(
+        peer_a
+            .host
+            .mcp()
+            .thread_status(&coord, status(&child))
+            .await,
+    );
     assert_eq!(refused.reason, "not_authorized", "{refused:?}");
-    let own = unwrap_ok(peer_a.host.thread_status(&coord, status(&launched)).await);
+    let own = unwrap_ok(
+        peer_a
+            .host
+            .mcp()
+            .thread_status(&coord, status(&launched))
+            .await,
+    );
     assert_eq!(own["activeRunId"], run.as_str(), "{own}");
 
     // Its own run ends; the busy child is not followed, so the wait answers at once.
@@ -374,6 +393,7 @@ async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
     let settled = unwrap_ok(
         peer_a
             .host
+            .mcp()
             .thread_wait(
                 &coord,
                 ThreadWaitArgs {
