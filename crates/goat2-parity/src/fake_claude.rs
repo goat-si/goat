@@ -1,4 +1,5 @@
-//! Strict, ordered replay of a recorded Claude Code session over its stream-json stdio protocol,
+//! Strict, ordered replay of a recorded Claude Code session over its stream-json stdio protocol
+//! (and of a Pi RPC session, see [PI_PROTOCOL]),
 //! the one GOAT 2's Claude driver speaks (goat2-engine-claude: `--input-format stream-json
 //! --output-format stream-json`, launch/build.rs). Each line either side writes is one JSON
 //! object; the transcript keeps them whole (protocol `claude.stream-json`).
@@ -24,6 +25,60 @@ use crate::transcript::{self, ExitStatus, Record};
 
 /// The protocol name a Claude recording's `transcript_start` carries.
 pub const PROTOCOL: &str = "claude.stream-json";
+/// The protocol name of a Pi recording: Pi's `--mode rpc` JSON lines (goat2-engine-sdk pi), which
+/// this replay serves the same way. A GOAT command `{"id", "type"}` is an open request of its
+/// type (`"$request:<type>"` answers it), `agent_settled` ends a turn, and `abort` stops one.
+pub const PI_PROTOCOL: &str = "pi.rpc";
+
+/// Which line protocol a recording speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Claude,
+    Pi,
+}
+
+impl Dialect {
+    fn of(protocol: &str) -> Option<Self> {
+        match protocol {
+            PROTOCOL => Some(Self::Claude),
+            PI_PROTOCOL => Some(Self::Pi),
+            _ => None,
+        }
+    }
+
+    /// The key a GOAT request line is answered by: a Claude `control_request`'s subtype, a Pi
+    /// command's type. None for a line GOAT expects no answer to.
+    fn request_key(self, line: &Value) -> Option<String> {
+        match self {
+            Self::Claude => (line["type"] == "control_request").then(|| {
+                line["request"]["subtype"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+            Self::Pi => line
+                .get("id")
+                .filter(|id| !id.is_null())
+                .and(line["type"].as_str())
+                .map(str::to_owned),
+        }
+    }
+
+    fn stops_turn(self, key: &str) -> bool {
+        match self {
+            Self::Claude => key == "interrupt",
+            Self::Pi => key == "abort",
+        }
+    }
+
+    fn ends_turn(self, line: &Value) -> bool {
+        let kind = line.get("type").and_then(Value::as_str);
+        match self {
+            Self::Claude => kind == Some("result"),
+            Self::Pi => kind == Some("agent_settled"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
@@ -40,18 +95,22 @@ pub enum Entry {
 
 /// The sessions of a Claude recording (`runtime_exit`-separated, empty ones dropped).
 pub fn sessions(bytes: &[u8]) -> Result<Vec<Vec<Entry>>, String> {
+    Ok(dialect_sessions(bytes)?.1)
+}
+
+fn dialect_sessions(bytes: &[u8]) -> Result<(Dialect, Vec<Vec<Entry>>), String> {
     let records = transcript::parse(bytes).map_err(|e| e.to_string())?;
+    let mut dialect = Dialect::Claude;
     let mut segments: Vec<Vec<Entry>> = vec![Vec::new()];
     for (line, record) in records.into_iter().enumerate() {
         let line = line + 1;
         let segment = segments.last_mut().ok_or("no segment")?;
         match record {
-            Record::Start { protocol, .. } if protocol != PROTOCOL => {
-                return Err(format!(
-                    "line {line}: protocol {protocol:?} is not {PROTOCOL}"
-                ));
+            Record::Start { protocol, .. } => {
+                dialect = Dialect::of(&protocol).ok_or_else(|| {
+                    format!("line {line}: protocol {protocol:?} is not {PROTOCOL} or {PI_PROTOCOL}")
+                })?;
             }
-            Record::Start { .. } => {}
             Record::ExpectOutbound {
                 frame,
                 host_text_contains,
@@ -99,9 +158,9 @@ pub fn sessions(bytes: &[u8]) -> Result<Vec<Vec<Entry>>, String> {
     }
     segments.retain(|s| !s.is_empty());
     if segments.is_empty() {
-        return Err("the Claude recording has no frames".into());
+        return Err("the recording has no frames".into());
     }
-    Ok(segments)
+    Ok((dialect, segments))
 }
 
 /// How many Claude processes a full replay needs (one report each).
@@ -121,6 +180,7 @@ fn check_line(frame: &Value) -> Result<(), String> {
 /// One Claude process replaying one recorded session.
 #[derive(Debug)]
 pub struct Replay {
+    dialect: Dialect,
     entries: Vec<Entry>,
     cursor: usize,
     claim: usize,
@@ -140,7 +200,8 @@ pub struct Replay {
 impl Replay {
     /// Take the next free claim in `dir` and replay its session.
     pub fn open(transcript: &Path, dir: &Path) -> Result<Self, String> {
-        let sessions = sessions(&fs::read(transcript).map_err(|e| e.to_string())?)?;
+        let (dialect, sessions) =
+            dialect_sessions(&fs::read(transcript).map_err(|e| e.to_string())?)?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut claim = 0;
         loop {
@@ -155,6 +216,7 @@ impl Replay {
             }
         }
         let mut replay = Self {
+            dialect,
             entries: Vec::new(),
             cursor: 0,
             claim,
@@ -177,7 +239,7 @@ impl Replay {
             None => {
                 replay.stopped = true;
                 replay.report.mismatches.push(format!(
-                    "Claude process {claim} has no recorded session (the recording has {claim})"
+                    "process {claim} has no recorded session (the recording has {claim})"
                 ));
             }
         }
@@ -282,7 +344,7 @@ impl Replay {
                 self.fail(problem);
                 break;
             }
-            let ends_turn = line.get("type").and_then(Value::as_str) == Some("result");
+            let ends_turn = self.dialect.ends_turn(&line);
             self.queued.push_back(self.may_stop);
             out.push(if ends_turn && !std::mem::take(&mut self.interrupted) {
                 Out::HoldTurnEnd(line)
@@ -325,18 +387,15 @@ impl Replay {
             self.fail(problem);
             return Vec::new();
         }
-        if message["type"] == "control_request" {
-            let subtype = message["request"]["subtype"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            if subtype == "interrupt" {
+        if let Some(key) = self.dialect.request_key(message) {
+            if self.dialect.stops_turn(&key) {
                 self.interrupted = true;
             }
-            self.open_requests
-                .entry(subtype)
-                .or_default()
-                .push_back(message["request_id"].clone());
+            let id = match self.dialect {
+                Dialect::Claude => message["request_id"].clone(),
+                Dialect::Pi => message["id"].clone(),
+            };
+            self.open_requests.entry(key).or_default().push_back(id);
         }
         self.cursor += 1;
         self.report.consumed += 1;
@@ -358,7 +417,7 @@ impl Replay {
                 self.report.significant_total -= self.remaining();
                 self.cursor = self.entries.len();
             } else {
-                self.fail("GOAT closed Claude before the recording ended".into());
+                self.fail("GOAT closed the process before the recording ended".into());
             }
         }
     }

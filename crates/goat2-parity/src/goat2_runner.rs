@@ -1105,6 +1105,23 @@ pub mod drive {
         }
     }
 
+    /// The `pi` provider instance with the replay CLI as its binary, in the host's
+    /// `provider-instances.json` (kept as is when a restarted host finds it).
+    fn write_pi_instance(data_dir: &Path, binary: &Path) -> Result<(), String> {
+        let path = data_dir.join("provider-instances.json");
+        if path.is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+        let instances = serde_json::json!([{
+            "instanceId": "pi",
+            "driver": "pi",
+            "enabled": true,
+            "config": {"binaryPath": binary.to_string_lossy()},
+        }]);
+        std::fs::write(&path, instances.to_string()).map_err(|e| e.to_string())
+    }
+
     fn start_host(
         base: &Path,
         transcript: Option<&Path>,
@@ -1113,9 +1130,10 @@ pub mod drive {
     ) -> Result<Host, String> {
         let acp = match engine {
             Engine::Acp { flavor } => Some(*flavor),
-            Engine::Codex | Engine::Claude => None,
+            Engine::Codex | Engine::Claude | Engine::Pi => None,
         };
         let claude = matches!(engine, Engine::Claude);
+        let pi = matches!(engine, Engine::Pi);
         let host_bin = std::env::var_os("GOAT2_HOST_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-host"));
@@ -1139,6 +1157,16 @@ pub mod drive {
         }
         if claude {
             needed.push(("goat2-parity-fake-claude", &fake_claude));
+        }
+        let fake_pi = std::env::var_os("GOAT2_PARITY_FAKE_PI_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sibling("goat2-parity-fake-pi"));
+        if pi {
+            needed.push(("goat2-parity-fake-pi", &fake_pi));
+            // Pi has no program variable: its instance's binaryPath names the replay CLI
+            // (goat2-host-engines providers settings BINARY_PATH), written before the host opens
+            // its provider instances.
+            write_pi_instance(&base.join("data"), &fake_pi)?;
         }
         for (what, path) in needed {
             if !path.is_file() {
@@ -1176,7 +1204,7 @@ pub mod drive {
         let none = base.join("no-recording.ndjson");
         let (codex_transcript, acp_transcript) = match engine {
             Engine::Codex => (transcript.map_or(none.clone(), Path::to_path_buf), none),
-            Engine::Acp { .. } | Engine::Claude => {
+            Engine::Acp { .. } | Engine::Claude | Engine::Pi => {
                 (none.clone(), transcript.map_or(none, Path::to_path_buf))
             }
         };
@@ -1840,7 +1868,7 @@ pub mod drive {
                 Engine::Acp { .. } => {
                     crate::fake_acp::claim_count(path).map(|n| fake_reports(&base.join("acp"), n))
                 }
-                Engine::Claude => crate::fake_claude::claim_count(path)
+                Engine::Claude | Engine::Pi => crate::fake_claude::claim_count(path)
                     .map(|n| fake_reports(&base.join("acp"), n)),
                 Engine::Codex => crate::fake_codex::claim_count(path)
                     .map(|n| fake_reports(&base.join("fake"), n)),

@@ -64,5 +64,25 @@
         "reason": "No recorded grok session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's grok driver sends and what the provider answers; a recorded session replaces this file."
       }
     }
+  },
+  "pi": {
+    "engine": "pi",
+    "transcript": "transcripts/pi.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/followup_queued_in_order/transcripts/pi.ndjson",
+      "commit": "none",
+      "sourceSha256": "7f8387d6c6594269d20f06dde39cc03ac47e2060fe2ff2bf2bb4d16068dfdfa3",
+      "sha256": "7f8387d6c6594269d20f06dde39cc03ac47e2060fe2ff2bf2bb4d16068dfdfa3",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-sdk/src/pi/session/factory.rs:201",
+          "crates/goat2-engine-sdk/src/pi/session/factory.rs:293",
+          "crates/goat2-engine-sdk/src/pi/session/pump.rs:167",
+          "crates/goat2-engine-sdk/src/pi/events/translate.rs:105"
+        ],
+        "reason": "No recorded pi session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's pi driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
   }
 }

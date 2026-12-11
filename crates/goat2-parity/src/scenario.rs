@@ -86,6 +86,9 @@ pub enum Engine {
     /// Claude Code over its stream-json stdio protocol, replayed by crate::fake_claude as the
     /// program `GOAT2_CLAUDE_BIN` names.
     Claude,
+    /// Pi over its `--mode rpc` JSON lines, replayed by crate::fake_claude (Pi dialect) as the
+    /// binary the runner configures for the `pi` provider instance.
+    Pi,
 }
 /// GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines
 /// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`, and the replay agent learns
@@ -123,6 +126,7 @@ impl Engine {
             Self::Codex => "codex",
             Self::Acp { flavor } => flavor.instance_id(),
             Self::Claude => "claudeAgent",
+            Self::Pi => "pi",
         }
     }
 }
@@ -881,7 +885,7 @@ impl LoadedScenario {
                 Engine::Acp { .. } => {
                     crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
                 }
-                Engine::Claude => {
+                Engine::Claude | Engine::Pi => {
                     crate::fake_claude::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
                 }
                 Engine::Codex => {}

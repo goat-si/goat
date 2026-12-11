@@ -1,0 +1,23 @@
+{"type":"transcript_start","provider":"pi","protocol":"pi.rpc","version":"0.0.0 (written for GOAT 2)","scenario":"interrupt_ack_then_terminal","metadata":{"model":"parity/replay","description":"interrupt_ack_then_terminal over the Pi RPC driver: session state and models, then the scenario's turns.","engine":"pi","authored":{"date":"2026-12-12","follows":["crates/goat2-engine-sdk/src/pi/session/factory.rs:201","crates/goat2-engine-sdk/src/pi/session/factory.rs:293","crates/goat2-engine-sdk/src/pi/session/pump.rs:167","crates/goat2-engine-sdk/src/pi/events/translate.rs:105"],"reason":"No recorded pi session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's pi driver sends and what the provider answers; a recorded session replaces this file."}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_available_models","frame":{"id":"<any>","type":"get_available_models"}}
+{"type":"emit_inbound","label":"get_available_models","frame":{"id":"$request:get_available_models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"parity","id":"replay","name":"Parity replay"}]}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"prompt","frame":{"id":"<any>","type":"prompt","message":"Do not answer immediately. First run the local shell command `sleep 30`, then respond with exactly: interrupt fixture should not finish naturally.","images":[],"streamingBehavior":"<any>"}}
+{"type":"emit_inbound","label":"prompt","frame":{"id":"$request:prompt","type":"response","command":"prompt","success":true}}
+{"type":"emit_inbound","label":"agent_start","frame":{"type":"agent_start"}}
+{"type":"expect_outbound","label":"abort","frame":{"id":"<any>","type":"abort"}}
+{"type":"emit_inbound","label":"abort","frame":{"id":"$request:abort","type":"response","command":"abort","success":true}}
+{"type":"expect_outbound","label":"clear_queue","frame":{"id":"<any>","type":"clear_queue"}}
+{"type":"emit_inbound","label":"clear_queue","frame":{"id":"$request:clear_queue","type":"response","command":"clear_queue","success":true}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"aborted"}}}
+{"type":"emit_inbound","label":"agent_end","frame":{"type":"agent_end","messages":[]}}
+{"type":"emit_inbound","label":"agent_settled","frame":{"type":"agent_settled"}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_session_stats","frame":{"id":"<any>","type":"get_session_stats"}}
+{"type":"emit_inbound","label":"get_session_stats","frame":{"id":"$request:get_session_stats","type":"response","command":"get_session_stats","success":true,"data":{}}}

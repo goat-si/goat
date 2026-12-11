@@ -15,6 +15,8 @@ import json, pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "scenarios"
 DATE = "2026-12-12"
 MODEL = "parity-replay"
+# Pi lists models as <provider>/<id> (goat2-engine-sdk pi/probe.rs parse_models).
+PI_MODEL = "parity/replay"
 
 # Per scenario: the turns GOAT runs, in order: ("turn", text, reply), ("interrupt", text) (GOAT
 # stops the turn), or ("crash", text) (the host stops while the turn runs; nothing follows).
@@ -146,7 +148,7 @@ def write(scenario, provider, protocol, version, engine, follows, description, r
         "version": version,
         "scenario": scenario,
         "metadata": {
-            "model": MODEL,
+            "model": PI_MODEL if provider == "pi" else MODEL,
             "description": description,
             "engine": engine,
             "authored": {
@@ -236,4 +238,69 @@ for scenario, script in SCRIPTS.items():
         scenario, "claude", "claude.stream-json", "2.1.332 (written for GOAT 2)", "claude", CLAUDE_FOLLOWS,
         f"{scenario} over the Claude stream-json driver: initialize, GOAT's MCP server, then the scenario's turns.",
         claude_records(script),
+    )
+
+
+# Pi over --mode rpc JSON lines (goat2-engine-sdk pi): GOAT reads the session state and model
+# inventory, then writes each turn as a prompt command; Pi streams the assistant message, ends the
+# agent run, and GOAT's extension reports agent_settled. GOAT then checks Pi is idle (get_state)
+# and reads the turn's usage (get_session_stats) before it settles the turn.
+PI_STATE = {"model": {"provider": "parity", "id": "replay"}, "thinkingLevel": "off", "sessionId": "pi-parity-1",
+            "isStreaming": False, "sessionFile": "<workspace>/.pi/pi-parity-1.jsonl"}
+PI_MODELS = {"models": [{"provider": "parity", "id": "replay", "name": "Parity replay"}]}
+PI_FOLLOWS = [
+    "crates/goat2-engine-sdk/src/pi/session/factory.rs:201",
+    "crates/goat2-engine-sdk/src/pi/session/factory.rs:293",
+    "crates/goat2-engine-sdk/src/pi/session/pump.rs:167",
+    "crates/goat2-engine-sdk/src/pi/events/translate.rs:105",
+]
+
+
+def pi_call(command, data=None, **params):
+    frame = {"id": "<any>", "type": command, **params}
+    answer = {"id": f"$request:{command}", "type": "response", "command": command, "success": True}
+    if data is not None:
+        answer["data"] = data
+    return [expect(command, frame), emit(command, answer)]
+
+
+def pi_turn_events(reply, stop="stop"):
+    return [
+        emit("agent_start", {"type": "agent_start"}),
+        *([emit("message_update", {"type": "message_update", "message": {"role": "assistant"},
+                                   "assistantMessageEvent": {"type": "text_delta", "delta": reply}})] if reply else []),
+        emit("message_end", {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}] if reply else [], "stopReason": stop}}),
+        emit("agent_end", {"type": "agent_end", "messages": []}),
+    ]
+
+
+def pi_records(script):
+    out = (pi_call("get_state", PI_STATE) + pi_call("get_state", PI_STATE)
+           + pi_call("get_available_models", PI_MODELS)
+           + pi_call("get_state", PI_STATE))
+    for n, step in enumerate(script):
+        if n > 0:
+            # A later turn on the live session checks its state and model again first.
+            out += (pi_call("get_state", PI_STATE) + pi_call("get_available_models", PI_MODELS)
+                    + pi_call("get_state", PI_STATE))
+        prompt = expect("prompt", {"id": "<any>", "type": "prompt", "message": step[1], "images": [], "streamingBehavior": "<any>"})
+        accepted = emit("prompt", {"id": "$request:prompt", "type": "response", "command": "prompt", "success": True})
+        if step[0] == "turn":
+            out += [prompt, accepted, *pi_turn_events(step[2]), emit("agent_settled", {"type": "agent_settled"})]
+            out += pi_call("get_state", PI_STATE) + pi_call("get_session_stats", {})
+        elif step[0] == "crash":
+            out += [prompt, accepted, emit("agent_start", {"type": "agent_start"})]
+        else:
+            out += [prompt, accepted, emit("agent_start", {"type": "agent_start"})]
+            out += pi_call("abort") + pi_call("clear_queue")
+            out += [*pi_turn_events("", stop="aborted")[1:], emit("agent_settled", {"type": "agent_settled"})]
+            out += pi_call("get_state", PI_STATE) + pi_call("get_session_stats", {})
+    return out
+
+
+for scenario, script in SCRIPTS.items():
+    write(
+        scenario, "pi", "pi.rpc", "0.0.0 (written for GOAT 2)", "pi", PI_FOLLOWS,
+        f"{scenario} over the Pi RPC driver: session state and models, then the scenario's turns.",
+        pi_records(script),
     )
