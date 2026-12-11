@@ -43,4 +43,20 @@ describe("Pen machines", () => {
     expect(await machines.load(nodeId)).toMatchObject({ phoneKeyRef: "goat.pen.key.new", environmentId: "env-1", label: "Mac" });
     expect(targets[0]).toMatchObject({ phoneKeyRef: "goat.pen.key.new" });
   });
+
+  it("removes only the machines stored with a given phone key and keeps the rest listed", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    const accountKey = "goat.mobile.cloud.noiseKey.v1";
+    await machines.put({ ...machine, nodeId: "bbbbbbbbbbbbbbbbbbbbbbbbbe", phoneKeyRef: accountKey });
+    await machines.put(machine);
+    await machines.put({ ...machine, nodeId: "cccccccccccccccccccccccccq", phoneKeyRef: accountKey });
+
+    const removed = await machines.removeByPhoneKeyRef(accountKey);
+
+    expect(removed.map((m) => m.nodeId).sort()).toEqual(["bbbbbbbbbbbbbbbbbbbbbbbbbe", "cccccccccccccccccccccccccq"]);
+    expect((await machines.list()).map((m) => m.nodeId)).toEqual([nodeId]);
+    expect(await machines.load("bbbbbbbbbbbbbbbbbbbbbbbbbe")).toBeUndefined();
+    expect(await machines.removeByPhoneKeyRef(accountKey)).toEqual([]);
+  });
 });
