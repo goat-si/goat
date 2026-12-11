@@ -64,6 +64,10 @@ pub struct McpOAuthBroker {
     settings: Arc<SettingsStore>,
     guard: NetGuard,
     pending: Mutex<Vec<flow::PendingLogin>>,
+    /// Per server, bumped on every sign-out and every stored sign-in. Taken together with the
+    /// pending login (under the pending lock), so a code exchange that outlived a sign-out or a
+    /// newer sign-in sees the change and drops its tokens instead of storing them.
+    sign_in_epochs: Mutex<HashMap<String, u64>>,
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
@@ -86,6 +90,7 @@ impl McpOAuthBroker {
             settings,
             guard,
             pending: Mutex::new(Vec::new()),
+            sign_in_epochs: Mutex::new(HashMap::new()),
             refresh_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
