@@ -85,7 +85,7 @@ describe("main-process compile cache", () => {
   it("skips an AppImage, whose mount path changes at every launch, unless NODE_COMPILE_CACHE names a folder", () => {
     const fake = fakeApi({ status: STATUS.ENABLED, directory: "/c/k/v24" });
     const skipped = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/home/me/GOAT.AppImage" }, root: "/c", versionKey: "k" });
-    assert.deepEqual([skipped.status, skipped.directory], ["skipped", null]);
+    assert.deepEqual([skipped.status, skipped.directory, skipped.message], ["skipped", null, "APPIMAGE"]);
     assert.deepEqual(fake.enabled, []);
     const chosen = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/x", NODE_COMPILE_CACHE: "/mine" }, root: "/c", versionKey: "k" });
     assert.equal(chosen.source, "env");

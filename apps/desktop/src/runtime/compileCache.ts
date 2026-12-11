@@ -44,6 +44,8 @@ export interface CompileCacheOutcome {
 }
 
 const SAFE_KEY = /^[A-Za-z0-9._-]+$/u;
+/** Set by the AppImage runtime to the image's path. */
+const APPIMAGE_ENV = "APPIMAGE";
 
 export function compileCacheRoot(input: { readonly platform: NodeJS.Platform; readonly homeDir: string; readonly bundleId: string; readonly userDataDir: string }): string {
   return input.platform === "darwin"
@@ -73,8 +75,8 @@ export function enableMainCompileCache(input: {
   const versionDir = fromEnv ? null : join(input.root, input.versionKey);
   const status = input.api.constants.compileCacheStatus;
   // An AppImage runs from a new /tmp/.mount_* path at each launch: every launch would add a full set of entries.
-  if (!fromEnv && (input.env["APPIMAGE"] ?? "") !== "") {
-    return { source, status: "skipped", directory: null, versionDir, message: "AppImage" };
+  if (!fromEnv && (input.env[APPIMAGE_ENV] ?? "") !== "") {
+    return { source, status: "skipped", directory: null, versionDir, message: APPIMAGE_ENV };
   }
   try {
     const result = versionDir === null ? input.api.enableCompileCache() : input.api.enableCompileCache(versionDir);
