@@ -550,30 +550,36 @@ export function deriveTurnFolds(input: {
   return foldsByAnchorEntryId;
 }
 
+/** The load a thread without older pages or folded turns hands to find. */
+const NO_LOAD = (): void => {};
+
 /**
- * What thread find reads as "more to load" (Perf-R6a): the folded turns' work first, newest turn first, because it lies
- * inside the loaded range; then the older pages of `history`. A failed turn is retried before another starts. Without
- * folded turns it is `history` as it is.
+ * What thread find reads as "more to load" (Perf-R6a): the work of the turns the host's replay folded, which lies inside
+ * the loaded range, and older pages. Folded turns count only when `history.onFindOlder` (HostClient.readOlderForFind)
+ * can load them. `onLoadOlder` is always one of the history's stable callbacks, never a new function per render: find
+ * loads again whenever that reference changes, so a new one each streamed delta paged the whole thread under the reader.
  */
 export function threadFindHistory(
-  history: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined,
+  history:
+    | {
+        readonly hasOlder: boolean;
+        readonly loading: boolean;
+        readonly error?: string | null;
+        readonly onLoadOlder: () => void;
+        readonly onFindOlder?: (() => void) | undefined;
+      }
+    | undefined,
   foldedTurns: ReadonlyArray<{ readonly runId: string }> | undefined,
   foldPages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
-  onExpandFoldedTurn: ((runId: string) => void) | undefined,
 ): { hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void } {
-  const folded = onExpandFoldedTurn ? (foldedTurns ?? []) : [];
+  const findOlder = history?.onFindOlder;
+  const folded = findOlder ? (foldedTurns ?? []) : [];
   const pages = folded.map((turn) => foldPages?.[turn.runId]);
   const failed = pages.find((page) => page?.reqId == null && page?.error !== undefined)?.error ?? null;
-  const next = folded.findLast((_, index) => pages[index] === undefined);
-  const retry = folded.findLast((_, index) => pages[index]?.reqId == null && pages[index]?.error !== undefined);
   return {
     hasOlder: folded.length > 0 || (history?.hasOlder ?? false),
     loading: pages.some((page) => page?.reqId != null) || (folded.length === 0 && (history?.loading ?? false)),
     pageError: folded.length > 0 ? failed : (history?.error ?? null),
-    onLoadOlder: () => {
-      const turn = retry ?? next;
-      if (turn !== undefined) onExpandFoldedTurn?.(turn.runId);
-      else if (folded.length === 0) history?.onLoadOlder();
-    },
+    onLoadOlder: findOlder ?? history?.onLoadOlder ?? NO_LOAD,
   };
 }

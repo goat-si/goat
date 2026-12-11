@@ -80,3 +80,30 @@ Round 2 (same reviewer): REQUEST_CHANGES with one P1. A folded answerless run wi
 Two P2s: the thread-named reqId could pass 256 characters for long remote keys, and find retried a new fold before a
 failed one. All three are fixed red-first in the final commit. The review rules allow two rounds, so these fixes were
 checked by the new tests and the gates below rather than a third review.
+
+## Hotfix: thread find and the long-thread perf test (2026-12-12)
+
+The full CI run on the landed change failed two Chromium files.
+
+- `threadFindScroll.browser.test.tsx`: the reader's match jumped by thousands of pixels while text streamed, and a
+  match in older history was not found. The cause was `threadFindHistory`, which built a new `onLoadOlder` closure on
+  every render. `ThreadFind` loads again whenever that reference changes, so every streamed delta asked for more. Find
+  then loaded the folded turns one at a time and kept paging the whole thread back to its first line under the reader.
+  The older page that holds a match was also reached only after every folded turn.
+- `ownerLoad.performance.browser.test.tsx`: paging back counted 1994 (and, after five appended turns, 1999) loaded
+  items against 2000. The 6 missing items are the folded commands of the settled turns in the fresh replay, held on
+  the host and loaded on demand, so the test was counting only part of what the view holds.
+
+Fix:
+
+- Find loads more through one stable callback: `HostClient.readOlderForFind`, passed by `ThreadColumn` as
+  `history.onFindOlder`. It starts every folded turn without a page in flight (`foldedTurnsToLoad`, newest first,
+  failed ones included) together with one older page, so matches in either show after one round trip.
+  `threadFindHistory` now only computes the find flags, and always returns one of the history's stable callbacks.
+  Find again asks for more only when its loading state changes.
+- `ownerLoad` counts the thread's items as loaded plus folded (`foldedTurns[].omittedItems`) and prints both. The
+  2,000-item gate and every timing budget are unchanged.
+
+Proof: both browser files failed on `origin/goat2` (find: the match moved 12191 px; ownerLoad: 1994 and 1999 against
+2000) and pass after the fix (find 3/3 on three runs, ownerLoad 14/14). The new unit tests cover the stable loader
+identity and `foldedTurnsToLoad`.

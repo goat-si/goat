@@ -813,7 +813,7 @@ export declare const V1ThreadTimeline: ComponentType<{
   /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
   onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
-  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
   /** Settled turns the host's replay sent without their work (thread view foldedTurns, Perf-R6a). */
   foldedTurns?: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined;
   /** The pages loading those turns (thread view foldPages). */
