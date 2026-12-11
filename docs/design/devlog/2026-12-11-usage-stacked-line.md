@@ -11,6 +11,14 @@ stays as it was (per-bucket values, tooltip, legend, axis, ranges, Bar mode).
   the line beneath it between readings. Hover points sit at the stacked height. One provider draws the same curve as
   before; `smoothLinePath` is folded into the new function.
 - The Y axis already scales to the stacked column total (it did for bars), so nothing clips.
+- Line mode also sizes the Y axis to the smoothed stacked top (`stackedCurvePeak`, exact cubic extremes): bands that
+  each stay within their readings can sum to a curve that bends above the tallest column between readings (bands
+  [50,20,50,20] + [10,0,50,70] peak at 103.84 against a tallest column of 100), and the line would leave the plot.
+
+## Review
+
+- Independent review (Codex gpt-6.1-terra, high) of `a3ca850057`: approve, no P0/P1. One P2 (stacked top above the
+  axis between readings) fixed in this branch with a regression test that failed first (unit peak and rendered line).
 
 ## Proofs (branch `goat2_feat-usage-cumulative-stacked-chart`)
 

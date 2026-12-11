@@ -104,6 +104,20 @@ export function stackedSmoothLinePaths(
   xs: readonly number[],
   bands: ReadonlyArray<readonly number[]>,
 ): string[] {
+  return stackedCurves(xs, bands).map(({ heights, slopes }) =>
+    hermitePath(
+      xs,
+      heights.map((height) => 100 - height),
+      slopes.map((slope) => -slope),
+    ),
+  );
+}
+
+/** Each stacked line's heights and tangents at the readings: running sums of every band's own monotone curve. */
+function stackedCurves(
+  xs: readonly number[],
+  bands: ReadonlyArray<readonly number[]>,
+): Array<{ heights: number[]; slopes: number[] }> {
   const heights = xs.map(() => 0);
   const slopes = xs.map(() => 0);
   return bands.map((band) => {
@@ -113,12 +127,45 @@ export function stackedSmoothLinePaths(
       heights[i] = (heights[i] ?? 0) + (values[i] ?? 0);
       slopes[i] = (slopes[i] ?? 0) + (tangents[i] ?? 0);
     }
-    return hermitePath(
-      xs,
-      heights.map((height) => 100 - height),
-      slopes.map((slope) => -slope),
-    );
+    return { heights: [...heights], slopes: [...slopes] };
   });
+}
+
+/**
+ * The highest point of the top stacked line, readings and the curve between them. Each band stays within its own
+ * readings, but their sum can bend slightly above the highest stacked reading, so the axis is sized to this peak.
+ */
+export function stackedCurvePeak(xs: readonly number[], bands: ReadonlyArray<readonly number[]>): number {
+  const top = stackedCurves(xs, bands).at(-1);
+  if (top === undefined) return 0;
+  let peak = top.heights.reduce((acc, height) => Math.max(acc, height), 0);
+  for (let i = 0; i < xs.length - 1; i += 1) {
+    // The segment as a cubic Bezier in t: control values p0..p3; its extremes are where the derivative is zero.
+    const third = ((xs[i + 1] ?? 0) - (xs[i] ?? 0)) / 3;
+    const p0 = top.heights[i] ?? 0;
+    const p3 = top.heights[i + 1] ?? 0;
+    const p1 = p0 + (top.slopes[i] ?? 0) * third;
+    const p2 = p3 - (top.slopes[i + 1] ?? 0) * third;
+    const a = -p0 + 3 * p1 - 3 * p2 + p3;
+    const b = 2 * (p0 - 2 * p1 + p2);
+    const c = p1 - p0;
+    const roots: number[] = [];
+    if (Math.abs(a) < 1e-12) {
+      if (Math.abs(b) > 1e-12) roots.push(-c / b);
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        roots.push((-b + sq) / (2 * a), (-b - sq) / (2 * a));
+      }
+    }
+    for (const t of roots) {
+      if (!(t > 0 && t < 1)) continue;
+      const u = 1 - t;
+      peak = Math.max(peak, u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3);
+    }
+  }
+  return peak;
 }
 
 function niceScale(peak: number, count: number): { max: number; ticks: readonly number[] } {
@@ -186,7 +233,20 @@ export function UsageDailyChart({
   });
 
   const peak = rawColumns.reduce((acc, col) => (col.total > acc ? col.total : acc), 0);
-  const scale = niceScale(peak, TICK_COUNT);
+  const isLine = kind === "line";
+  // Today's lines stop at the latest hour with usage: the hours still ahead are not zero use yet.
+  let lastFilled = rawColumns.length - 1;
+  if (hourly) {
+    while (lastFilled > 0 && (rawColumns[lastFilled]?.total ?? 0) <= 0) lastFilled -= 1;
+  }
+  // Lines stack vertically like the bars: each provider is drawn on top of the providers listed before it.
+  const lineColumns = rawColumns.slice(0, lastFilled + 1);
+  const lineXs = lineColumns.map((_, index) => index + 0.5);
+  const lineBands = activeProviders.map((provider) =>
+    lineColumns.map((column) => column.items.find((item) => item.provider === provider)?.value ?? 0),
+  );
+  // The smoothed stacked top can bend a little above the tallest column between readings: the axis covers it too.
+  const scale = niceScale(isLine ? Math.max(peak, stackedCurvePeak(lineXs, lineBands)) : peak, TICK_COUNT);
 
   const columns: readonly StackedDayColumn[] = rawColumns.map((col) => ({
     day: col.day,
@@ -200,20 +260,10 @@ export function UsageDailyChart({
 
   const formatValue = (value: number) => (metric === "cost" ? formatUsd(value) : formatTokens(value));
   const formatColumn = (key: string) => (hourly ? t("usage.chart.hourLabel", { hour: key }) : formatDayShort(key));
-  const isLine = kind === "line";
   const heightPct = (value: number) => (scale.max > 0 ? Math.min(100, (value / scale.max) * 100) : 0);
-  // Today's lines stop at the latest hour with usage: the hours still ahead are not zero use yet.
-  let lastFilled = rawColumns.length - 1;
-  if (hourly) {
-    while (lastFilled > 0 && (rawColumns[lastFilled]?.total ?? 0) <= 0) lastFilled -= 1;
-  }
-  // Lines stack vertically like the bars: each provider is drawn on top of the providers listed before it.
-  const lineColumns = rawColumns.slice(0, lastFilled + 1);
   const stackedPaths = stackedSmoothLinePaths(
-    lineColumns.map((_, index) => index + 0.5),
-    activeProviders.map((provider) =>
-      lineColumns.map((column) => heightPct(column.items.find((item) => item.provider === provider)?.value ?? 0)),
-    ),
+    lineXs,
+    lineBands.map((band) => band.map(heightPct)),
   );
   const linePaths = new Map(activeProviders.map((provider, index) => [provider, stackedPaths[index] ?? ""] as const));
   /** Top of a provider's layer in a column: its own value plus every provider stacked below it. */

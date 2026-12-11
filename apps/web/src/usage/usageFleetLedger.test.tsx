@@ -13,7 +13,7 @@ import type { FleetMachineSummary } from "./fleetAccountQuota.ts";
 import { UsageScopeContext, type UsageScopeContextValue } from "./usageScopeContext.tsx";
 import type { ScopedUsageLedgerState } from "./useScopedUsageLedger.ts";
 import type { DailyTotals } from "@goat2/usage-model";
-import { stackedSmoothLinePaths, UsageDailyChart } from "./UsageDailyChart.tsx";
+import { stackedCurvePeak, stackedSmoothLinePaths, UsageDailyChart } from "./UsageDailyChart.tsx";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
@@ -356,6 +356,53 @@ describe("stackedSmoothLinePaths", () => {
         lowerY0 = segment[2]?.[1] ?? 0;
         upperY0 = upperSegment[2]?.[1] ?? 0;
       });
+    }
+  });
+
+  it("keeps the stacked top inside the plot between readings: the axis covers the smoothed curve's own peak", () => {
+    // Each band stays within its readings, but their smoothed sum peaks above the highest stacked reading (100).
+    const xs = [0.5, 1.5, 2.5, 3.5];
+    const bands = [
+      [50, 20, 50, 20],
+      [10, 0, 50, 70],
+    ];
+    expect(stackedCurvePeak(xs, bands)).toBeGreaterThan(103.8);
+    expect(stackedCurvePeak(xs, bands)).toBeLessThan(103.9);
+    expect(stackedCurvePeak([], [])).toBe(0);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    unmount = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    const keys = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"];
+    const daily: DailyTotals[] = keys.map((key, i) => {
+      const codex = bands[0]?.[i] ?? 0;
+      const claude = bands[1]?.[i] ?? 0;
+      return {
+        day: key,
+        totalTokens: codex + claude,
+        costUsd: 0,
+        byProvider: new Map([
+          ["codex", { totalTokens: codex, costUsd: 0 }],
+          ["claude", { totalTokens: claude, costUsd: 0 }],
+        ]),
+      };
+    });
+    act(() => {
+      root.render(
+        <V1I18n>
+          <UsageDailyChart providers={["codex", "claude"]} days={keys} daily={daily} metric="tokens" kind="line" />
+        </V1I18n>,
+      );
+    });
+    const top = host.querySelector('[data-usage-chart-line="claude"]')?.getAttribute("d") ?? "";
+    let y0 = start(top)[1] ?? 0;
+    for (const segment of parse(top)) {
+      for (let step = 0; step <= 40; step += 1) expect(bezierY(y0, segment, step / 40)).toBeGreaterThanOrEqual(0);
+      y0 = segment[2]?.[1] ?? 0;
     }
   });
 
