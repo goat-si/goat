@@ -112,10 +112,13 @@ fn the_channel_and_node_come_from_the_data_folder() {
 type WatchScript = fn(usize) -> (Vec<String>, bool);
 
 /// A fake Pen node on a real control socket in a fresh data folder: its watch connections follow the script,
-/// service.register is answered and held (service.clients answered); every event is reported.
+/// service.register is answered and held (service.clients answered); every event is reported. With outage set, the
+/// first watch the script closes stays open until the host registered, then the control socket goes away for that
+/// long and the watch closes: new connections (the watch opened again) fail meanwhile, the open registration stays.
 #[cfg(unix)]
-async fn fake_pen(
+async fn fake_pen_with_outage(
     script: WatchScript,
+    outage: Option<Duration>,
 ) -> (
     tempfile::TempDir,
     PathBuf,
@@ -135,10 +138,28 @@ async fn fake_pen(
     let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
     let (seen, events) = mpsc::unbounded_channel::<&'static str>();
     let watches = Arc::new(AtomicUsize::new(0));
+    // an outage request carries the ack sent once the socket file is gone
+    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+    let (registered_tx, registered_rx) = tokio::sync::watch::channel(false);
+    let sock = data.join("pen/control.sock");
     tokio::spawn(async move {
+        let mut listener = listener;
         loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (seen, watches) = (seen.clone(), watches.clone());
+            let (stream, _) = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap(),
+                Some(gone) = outage_rx.recv() => {
+                    let _ = std::fs::remove_file(&sock);
+                    let _ = gone.send(());
+                    if let Some(outage) = outage {
+                        tokio::time::sleep(outage).await;
+                    }
+                    listener = tokio::net::UnixListener::bind(&sock).unwrap();
+                    let _ = seen.send("socket_back");
+                    continue;
+                }
+            };
+            let (seen, watches, outage_tx) = (seen.clone(), watches.clone(), outage_tx.clone());
+            let (registered_tx, mut registered_rx) = (registered_tx.clone(), registered_rx.clone());
             tokio::spawn(async move {
                 let mut r = BufReader::new(stream);
                 let mut line = String::new();
@@ -150,6 +171,19 @@ async fn fake_pen(
                     let (lines, close) = script(n);
                     // a reader that went away (the host reopened its watch) ends this connection
                     let sent = r.get_mut().write_all(lines.concat().as_bytes()).await;
+                    if close && n == 0 && outage.is_some() && sent.is_ok() {
+                        // the host registers on this watch's first snapshot; only then does the socket go away
+                        tokio::time::timeout(
+                            Duration::from_secs(10),
+                            registered_rx.wait_for(|r| *r),
+                        )
+                        .await
+                        .expect("the host registered")
+                        .unwrap();
+                        let (gone_tx, gone) = tokio::sync::oneshot::channel();
+                        let _ = outage_tx.send(gone_tx);
+                        let _ = gone.await;
+                    }
                     if close || sent.is_err() {
                         return;
                     }
@@ -162,6 +196,7 @@ async fn fake_pen(
                         .write_all(format!("{answer}\n").as_bytes())
                         .await
                         .unwrap();
+                    let _ = registered_tx.send(true);
                     loop {
                         let mut next = String::new();
                         if r.read_line(&mut next).await.unwrap_or(0) == 0 {
@@ -197,7 +232,17 @@ fn snapshot_line(seq: u64, relay: &str) -> String {
 /// exactly one, never closed. Returns how many watches were opened.
 #[cfg(unix)]
 async fn run_until_applied(script: WatchScript, relay: &str) -> usize {
-    let (_dir, data, mut events) = fake_pen(script).await;
+    run_until_applied_with_outage(script, None, relay).await
+}
+
+/// [run_until_applied] against [fake_pen_with_outage].
+#[cfg(unix)]
+async fn run_until_applied_with_outage(
+    script: WatchScript,
+    outage: Option<Duration>,
+    relay: &str,
+) -> usize {
+    let (_dir, data, mut events) = fake_pen_with_outage(script, outage).await;
     let host = scratch_host(&data);
     let phones = Arc::new(crate::phones::Phones::in_memory());
     let mut mesh = scratch_mesh(&data, None);
@@ -283,6 +328,66 @@ async fn a_watch_the_node_closes_is_opened_again_without_ending_the_run() {
     )
     .await;
     assert_eq!(watches, 2);
+}
+
+/// A watch the node closes while its control socket is gone for a moment (a reopen fails, Pen restarting its
+/// listener) is tried again under the reopen floor; the run, its one registration and its links stay. One failed
+/// open used to end the run and wait 30 s before registering again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_that_cannot_be_opened_again_at_once_keeps_the_run() {
+    let watches = run_until_applied_with_outage(
+        |n| match n {
+            0 => (vec![snapshot_line(1, "https://first.example")], true),
+            _ => (vec![snapshot_line(9, "https://second.example")], false),
+        },
+        Some(Duration::from_millis(1500)),
+        "https://second.example",
+    )
+    .await;
+    assert_eq!(watches, 2);
+}
+
+/// A watch opened again that connects but never sends a snapshot leaves the member list stale: the run ends after
+/// SNAPSHOT_STALE_LIMIT and its registration closes (every stream it admitted closes with it), so a member removed
+/// meanwhile keeps no access.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_list_that_stays_stale_ends_the_run() {
+    let (_dir, data, mut events) = fake_pen_with_outage(
+        |n| match n {
+            0 => (vec![snapshot_line(1, "https://first.example")], true),
+            _ => (Vec::new(), false),
+        },
+        None,
+    )
+    .await;
+    let run = spawn(
+        scratch_host(&data),
+        data.clone(),
+        WsOptions::default(),
+        scratch_mesh(&data, None),
+    );
+    let started = tokio::time::Instant::now();
+    let ended = tokio::time::timeout(SNAPSHOT_STALE_LIMIT + Duration::from_secs(10), async {
+        while let Some(e) = events.recv().await {
+            if e == "register_closed" {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    run.abort();
+    assert_eq!(
+        ended,
+        Ok(true),
+        "the run ended once its member list stayed stale"
+    );
+    assert!(
+        started.elapsed() >= SNAPSHOT_STALE_LIMIT,
+        "not before the limit: a reopen keeps the run"
+    );
 }
 
 /// Perform the real 3-line Pen delivery proof over loopback TCP for the given canonical identity JSON `j`.

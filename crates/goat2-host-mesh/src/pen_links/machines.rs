@@ -333,6 +333,7 @@ impl PenLinks {
                             existing.link_status = None;
                             existing.connected = false;
                             existing.host_unreachable = false;
+                            existing.rpc_failures = 0;
                             existing.reachability_seq = self.next_gen();
                             existing.task.abort();
                             existing.task = tokio::spawn(member(
@@ -378,6 +379,7 @@ impl PenLinks {
                                 last_status: None,
                                 version_mismatch: false,
                                 host_unreachable: false,
+                                rpc_failures: 0,
                                 reachability_seq: self.next_gen(),
                                 status_task: None,
                                 last_activity_at: std::time::Instant::now(),

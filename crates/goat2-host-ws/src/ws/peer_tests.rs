@@ -1,4 +1,5 @@
 // The peer router (R-D S13; owner and lane E conditions, 2026-11-30).
+#[path = "peer_relay_s3_tests.rs"] mod peer_relay_s3_tests;
 use super::*;
 use crate::ws::peer::{Peer, PeerAccess, PeerCapability, PEER_CARDS_PATH, PEER_THREAD_PATH, peer_io, peer_router, serve_peers};
 use std::collections::BTreeSet;

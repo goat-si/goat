@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use goat2_contracts::MachinePath;
 use goat2_mesh::pen::{
-    DeliveryListener, PenNode, Registration, RegistrationEvent, ServiceKey, WatchStale,
-    listen_deliveries, register, watch_snapshots,
+    ControlError, DeliveryListener, PenNode, Registration, RegistrationEvent, ServiceKey,
+    SnapshotWatch, WatchStale, listen_deliveries, register, watch_snapshots,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -33,6 +33,10 @@ use crate::ws::phone::{
 pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node, should_supervise};
 pub use goat2_host_peer::pen_retry::RaftReconnectPolicy;
 use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_restart};
+
+/// The longest a run serves on a member list it cannot refresh (its watch ended and is being opened again, or opened
+/// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
+pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
 pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
     let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
@@ -377,12 +381,20 @@ async fn session(
     options: WsOptions,
     mesh: &MeshParts,
 ) -> Result<String, String> {
-    let mut snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
-    let first = snapshots
+    let mut first_watch = watch_snapshots(node).await.map_err(|e| e.to_string())?;
+    let first = first_watch
         .snapshots
         .recv()
         .await
         .ok_or("the snapshot watch closed")?;
+    // The open watch; None while it is being opened again (reopen_at, then reopen_task), when the rest of the run
+    // (deliveries, registrations, phones, Raft) keeps going.
+    let mut snapshots: Option<SnapshotWatch> = Some(first_watch);
+    let mut reopen_at: Option<tokio::time::Instant> = None;
+    let mut reopen_task: AbortTaskOnDrop<Result<SnapshotWatch, ControlError>> =
+        AbortTaskOnDrop(None);
+    // Set when the watch ends, cleared by the next snapshot (SNAPSHOT_STALE_LIMIT).
+    let mut stale_until: Option<tokio::time::Instant> = None;
     if first.mesh.is_empty() || first.self_id.is_empty() {
         return Err("this node is in no mesh".into());
     }
@@ -411,6 +423,8 @@ async fn session(
     if let Some(lan) = &mesh.lan {
         lan.observe(&first);
     }
+    // when this run ends its Pen's listener report and advice no longer hold (pen-lan-off.md)
+    let _forget_pen = mesh.lan.clone().map(crate::pen_lan::ForgetPenOnDrop);
     let _lan = mesh
         .lan
         .clone()
@@ -592,6 +606,7 @@ async fn session(
     loop {
         let raft_disconnected = raft_reg.is_none();
         let raft_connecting = raft_connect_task.is_some();
+        let reopening = reopen_task.is_some();
         let (mut raft_listener, mut raft_events) = match raft_reg.as_mut() {
             Some(r) => (Some(&mut r.listener), Some(&mut r.events)),
             None => (None, None),
@@ -601,12 +616,18 @@ async fn session(
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
+                if refused_while_stale(stale_until.is_some(), &delivery.identity.from) {
+                    tracing::debug!(target: "goat2_host::pen_service", "member stream refused: the member list is being refreshed");
+                    continue;
+                }
                 dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
             }
             delivery = recv_delivery(&mut raft_listener) => {
                 match delivery {
                     Some(delivery) => {
-                        if let Some(cp) = &active_cp {
+                        if refused_while_stale(stale_until.is_some(), &delivery.identity.from) {
+                            tracing::debug!(target: "goat2_host::pen_service", "raft stream refused: the member list is being refreshed");
+                        } else if let Some(cp) = &active_cp {
                             dispatch_raft_delivery(delivery, &access, cp);
                         }
                     }
@@ -678,12 +699,16 @@ async fn session(
                     }
                 }
             }
-            snapshot = snapshots.snapshots.recv() => {
+            snapshot = recv_snapshot(&mut snapshots) => {
                 let Some(snapshot) = snapshot else {
                     // a watch that ended (a gen gap, lag, or the node closing it) is opened again in place: the run,
                     // its registration and its links stay (lane D G1b/G1c: ending the run dropped every link); a bad
-                    // line or a refusal ends the run. Reopens keep a floor (lane E P2 on 1720d106688).
-                    let stale = (&mut snapshots.stale).await.ok();
+                    // line or a refusal ends the run. Reopens keep a floor (lane E P2 on 1720d106688) and wait in
+                    // their own branch below, so nothing else in the run waits for them.
+                    let stale = match snapshots.take() {
+                        Some(mut ended) => (&mut ended.stale).await.ok(),
+                        None => None,
+                    };
                     if !matches!(
                         stale,
                         Some(WatchStale::Lagged) | Some(WatchStale::Gap { .. }) | Some(WatchStale::Closed)
@@ -694,10 +719,11 @@ async fn session(
                         return Ok(format!("the snapshot watch kept ending: {stale:?}"));
                     };
                     tracing::debug!(?stale, wait_ms = wait.as_millis() as u64, "pen snapshot watch ended; opening it again");
-                    tokio::time::sleep(wait).await;
-                    snapshots = watch_snapshots(node).await.map_err(|e| e.to_string())?;
+                    reopen_at = Some(tokio::time::Instant::now() + wait);
+                    stale_until.get_or_insert(tokio::time::Instant::now() + SNAPSHOT_STALE_LIMIT);
                     continue;
                 };
+                stale_until = None;
                 if snapshot.mesh != first.mesh || snapshot.self_id != first.self_id {
                     // another mesh or node identity: every stream of this run ends and the service starts over
                     return Ok("the node's mesh or identity changed".into());
@@ -710,6 +736,11 @@ async fn session(
                 mesh.phones.set_node(node_info(node, &snapshot));
                 if let Some(links) = &pen_links {
                     links.sync(&snapshot.members);
+                    // links pinned on a relay that lost its uplink dial again over a live path
+                    let lost = lost_relays(&last_snapshot, &snapshot);
+                    if !lost.is_empty() {
+                        links.retire_links_on_lost_relays(&lost);
+                    }
                 }
                 if let Some(cp) = &active_cp {
                     cp.sync_pen_snapshot(&snapshot.members, &mesh.bindings);
@@ -723,6 +754,34 @@ async fn session(
                     &mesh.bindings,
                     pen_links.as_deref(),
                 );
+            }
+            () = sleep_until_opt(stale_until), if stale_until.is_some() => {
+                return Ok(format!(
+                    "no fresh snapshot within {} s: the member list is stale",
+                    SNAPSHOT_STALE_LIMIT.as_secs()
+                ));
+            }
+            () = sleep_until_opt(reopen_at), if reopen_at.is_some() && !reopening => {
+                reopen_at = None;
+                let node = node.clone();
+                reopen_task.set(tokio::spawn(async move { watch_snapshots(&node).await }));
+            }
+            joined = join_opt(&mut reopen_task), if reopening => {
+                let err = match joined {
+                    Ok(Ok(watch)) => {
+                        snapshots = Some(watch);
+                        continue;
+                    }
+                    Ok(Err(err)) => err.to_string(),
+                    Err(join_err) => format!("the watch open was aborted: {join_err}"),
+                };
+                // the node did not take the watch (its socket is gone for a moment, or its watcher places are full):
+                // try again under the same floor and burst limit, never ending the run on one failed open
+                let Some(wait) = reopens.next(std::time::Instant::now()) else {
+                    return Ok(format!("the snapshot watch could not be opened again: {err}"));
+                };
+                tracing::debug!(%err, wait_ms = wait.as_millis() as u64, "pen snapshot watch did not open again; trying later");
+                reopen_at = Some(tokio::time::Instant::now() + wait);
             }
             changed = watch_changed_opt(&mut cp_membership_rx) => {
                 if changed {

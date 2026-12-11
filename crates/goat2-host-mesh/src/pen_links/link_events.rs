@@ -33,6 +33,7 @@ impl PenLinks {
             m.connected = true;
             m.version_mismatch = false;
             m.host_unreachable = false;
+            m.rpc_failures = 0;
             m.reachability_seq = self.next_gen();
             m.last_hello = Some(hello);
             m.last_seen_at = Some(now);
@@ -173,7 +174,8 @@ impl PenLinks {
                 && obs_seq > m.reachability_seq
             {
                 m.reachability_seq = obs_seq;
-                if !m.host_unreachable {
+                m.rpc_failures = m.rpc_failures.saturating_add(1);
+                if m.rpc_failures >= UNREACHABLE_AFTER_FAILURES && !m.host_unreachable {
                     m.host_unreachable = true;
                     true
                 } else {

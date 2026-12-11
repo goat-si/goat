@@ -91,6 +91,7 @@ struct GateState {
     waiters: VecDeque<(DialRank, u64, oneshot::Sender<DialSlot>)>,
     next_waiter: u64,
     in_flight: usize,
+    live: usize,
     max_in_flight: usize,
     /// One counter for every grant, release and [DialGate::tick], under this lock: the order /debug/mesh reports, so
     /// "at most 4 in flight" can be recounted exactly (lane D, mesh-30 phase 2).
@@ -123,6 +124,7 @@ impl DialGate {
                 waiters: VecDeque::new(),
                 next_waiter: 0,
                 in_flight: 0,
+                live: 0,
                 max_in_flight: 0,
                 order: 0,
             })),
@@ -177,7 +179,10 @@ impl DialGate {
     async fn wait_for_slot(&self, rank: DialRank) -> Option<DialSlot> {
         let (id, rx, should_drain) = {
             let mut s = self.lock();
-            if s.in_flight < s.capacity && s.waiters.is_empty() {
+            if s.in_flight < s.capacity
+                && s.live < s.capacity.saturating_mul(2)
+                && s.waiters.is_empty()
+            {
                 let reserved = Self::reserve_locked(&mut s);
                 drop(s);
                 return Some(self.activate(reserved));
@@ -225,6 +230,7 @@ impl DialGate {
 
     fn reserve_locked(s: &mut GateState) -> ReservedSlot {
         s.in_flight += 1;
+        s.live += 1;
         s.max_in_flight = s.max_in_flight.max(s.in_flight);
         s.order += 1;
         ReservedSlot {
@@ -243,15 +249,18 @@ impl DialGate {
             reserved.released.clone(),
         );
         let deadline = tokio::time::Instant::now() + self.hold;
-        tokio::spawn(async move {
+        let timer = tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             gate.free(&flag, &at);
-        });
+        })
+        .abort_handle();
         DialSlot {
             gate: self.clone(),
             freed: reserved.freed,
             granted: reserved.granted,
             released: reserved.released,
+            timer,
+            suppress_drain: false,
         }
     }
 
@@ -262,7 +271,7 @@ impl DialGate {
             let batch: Vec<(oneshot::Sender<DialSlot>, ReservedSlot)> = {
                 let mut s = self.lock();
                 let mut batch = Vec::new();
-                while s.in_flight < s.capacity {
+                while s.in_flight < s.capacity && s.live < s.capacity.saturating_mul(2) {
                     let Some((_, _, tx)) = s.waiters.pop_front() else {
                         break;
                     };
@@ -277,7 +286,9 @@ impl DialGate {
             let mut any_failed = false;
             for (tx, reserved) in batch {
                 let slot = self.activate(reserved);
-                if let Err(slot) = tx.send(slot) {
+                if let Err(mut slot) = tx.send(slot) {
+                    slot.suppress_drain = true;
+                    any_failed = true;
                     // That waiter gave up between leaving the queue and receiving. Whoever sets the slot's
                     // freed flag first owns freeing it: take it back under a scoped lock before `slot` drops
                     // (its Drop calls `free` which checks `freed` and returns immediately).
@@ -287,7 +298,6 @@ impl DialGate {
                             s.in_flight -= 1;
                             s.order += 1;
                             slot.released.store(s.order, Ordering::Release);
-                            any_failed = true;
                         }
                     }
                     drop(slot);
@@ -341,6 +351,8 @@ pub struct DialSlot {
     freed: Arc<AtomicBool>,
     granted: u64,
     released: Arc<AtomicU64>,
+    timer: tokio::task::AbortHandle,
+    suppress_drain: bool,
 }
 
 impl DialSlot {
@@ -357,10 +369,27 @@ impl DialSlot {
 
 impl Drop for DialSlot {
     fn drop(&mut self) {
-        self.gate.free(&self.freed, &self.released);
+        self.timer.abort();
+        let should_drain = {
+            let mut s = self.gate.lock();
+            s.live -= 1;
+            if !self.freed.swap(true, Ordering::AcqRel) {
+                s.in_flight -= 1;
+                s.order += 1;
+                self.released.store(s.order, Ordering::Release);
+            }
+            s.in_flight < s.capacity && !s.waiters.is_empty()
+        };
+        if should_drain && !self.suppress_drain {
+            self.gate.drain_waiters();
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "connect_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "connect_s4_tests.rs"]
+mod s4_tests;

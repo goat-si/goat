@@ -2085,6 +2085,11 @@ impl Host {
 
 #[async_trait]
 impl WsHost for Host {
+    fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
+        self.inner
+            .mesh
+            .with_pen_links(|links| links.map(|links| links.aggregate_relay_counters()))
+    }
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
