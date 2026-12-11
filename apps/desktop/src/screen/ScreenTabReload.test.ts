@@ -101,7 +101,7 @@ function fakeDesktop(withReload: boolean, reloadTimesOut = false) {
       observeSources: async () => (guestAlive ? (SOURCES as never) : null),
     },
   });
-  return { ports, cdpMethods, reloads };
+  return { ports, cdpMethods, reloads, states, emit };
 }
 
 test("reload: the guest reloads itself, so observe works afterwards and the surface generation moves on", async () => {
@@ -167,5 +167,23 @@ test("reload: a reload whose commit wait gives up answers unknown and still reti
   const after = await port.tabStatus(ref);
   assert.ok(!("kind" in after && after.kind === "refused"));
   assert.ok((after as { surfaceGeneration: number }).surfaceGeneration > (before as { surfaceGeneration: number }).surfaceGeneration);
+  desktop.ports.destroy();
+});
+
+test("reload: a reload the page or the person starts moves the surface generation on once", async () => {
+  const desktop = fakeDesktop(true);
+  const port = desktop.ports.portFor(THREAD);
+  const opened = await serveRequest(port, reqId(41), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  const ref = opened.tabRef as NonNullable<typeof opened.tabRef>;
+  const surface = async () => ((await port.tabStatus(ref)) as { surfaceGeneration: number }).surfaceGeneration;
+  const before = await surface();
+  const [id, settled] = [...desktop.states.entries()][0] as [string, DesktopPreviewTabState];
+  const url = "https://app.example/form";
+  // location.reload() in the page: the main frame loads the same URL again, with two Loading updates on the way.
+  desktop.emit(id, { ...settled, navStatus: { kind: "Loading", url, title: "" } });
+  desktop.emit(id, { ...settled, navStatus: { kind: "Loading", url, title: "Reload page" } });
+  desktop.emit(id, { ...settled, navStatus: { kind: "Success", url, title: "Reload page" } });
+  assert.equal(await surface(), before + 1);
   desktop.ports.destroy();
 });

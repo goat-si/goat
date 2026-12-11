@@ -3114,6 +3114,9 @@ async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() 
                 "_verification": {"verdict": "suspected_noop", "evidence": evidence}
             }))))
         }
+        ScreenTabRequest::Drag { .. } => Some(ok(Some(json!({
+            "_verification": {"verdict": "suspected_noop", "evidence": ["observed:no_drag_target"]}
+        })))),
         other => desktop(other),
     });
     let s = supervisor(&relay, None);
@@ -3125,7 +3128,8 @@ async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() 
             const t = await screen.openTab({url: 'http://localhost:3000'});
             const r0 = await t.click('#terms', { checked: true, verify: true });
             const r1 = await t.click('#terms', { checked: true, verify: true });
-            return { verdicts: [r0.verdict, r1.verdict], checked: r0.result.debug.value.checked, evidence: r0.result.debug.evidence };
+            const dragged = await t.drag({ x: 10, y: 10 }, { x: 50, y: 10 });
+            return { verdicts: [r0.verdict, r1.verdict, dragged.verdict], checked: r0.result.debug.value.checked, evidence: r0.result.debug.evidence };
             "#,
     )
     .await;
@@ -3133,7 +3137,7 @@ async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() 
     assert_eq!(
         res.frame["value"],
         json!({
-            "verdicts": ["suspected_noop", "unverifiable"],
+            "verdicts": ["suspected_noop", "unverifiable", "suspected_noop"],
             "checked": false,
             "evidence": ["observed:checked_unchanged"]
         }),

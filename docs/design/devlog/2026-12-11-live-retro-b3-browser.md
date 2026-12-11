@@ -96,3 +96,24 @@ need a readback, and window closes go in their own cell. Loopback origin pinning
 - GOAT 1 (`916b5ccc1b2` `apps/desktop/src/preview/DesktopBrowserHost.ts:544-549`, `GuestInput.ts:408-413`) intercepted
   root CDP `Page.reload` and reloaded the guest's webContents; this branch restores that behavior by removing
   `Page.reload` from the lease.
+
+## Coordinator checks: the five reload paths and the drag result site
+
+- (a) `direct_cdp` `drop_tab` on detach (`events.rs`): a raw CDP probe on Chromium for Testing 159 (headless shell,
+  scratch, `--no-sandbox` only for the probe) showed `Page.reload` on a flattened page session emits only
+  `Target.targetInfoChanged`, and the same session evaluates afterwards. No detach, so `drop_tab` does not fire. Its
+  reload already bumps `doc_generation` (`ops_nav.rs`). Not a zombie path.
+- (b) Desktop surface generation on a same-URL reload: the state listener (`AutomationPorts.ts`) counted only URL
+  changes. It now also counts a main-frame load that starts from a settled state at the same URL (`Loading` comes from
+  `isLoadingMainFrame`, so iframes and same-document changes do not count). That covers reloads the page or the person
+  starts (`ScreenTabReload.test.ts`: no bump on base).
+- (c) Raw CDP `Page.reload`: removed (section 1).
+- (d) Ephemeral partition loss and (e) the webview unmount: both followed from (c). An Electron 45 probe with an
+  in-memory partition showed that CDP `Page.reload` reloads the embedder once, destroys the guest and loses the
+  partition's cookie. `webContents.reload()` reloads the embedder 0 times, keeps the guest and keeps the cookie. No other
+  path on `origin/goat2` reloads the embedder for an agent step.
+- `AutomationLeaseHelpers.ts` synthetic HTML5 drag ignored the page's `{ ok: false }` (no draggable source or drop
+  target at those points) and settled the step dispatched. It now reports `dropped: false`, and the drag answers
+  `suspected_noop` with `observed:no_drag_target`; the host passes that through for drags. A coordinate drag whose start
+  or end lies outside the viewport is refused before any mouse event (`ScreenTabDragNoTarget.test.ts`, 3 of 3 failed on
+  the earlier code; host test extended).

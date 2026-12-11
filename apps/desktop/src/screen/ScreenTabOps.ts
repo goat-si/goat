@@ -292,6 +292,17 @@ async function withLease(
   }
 }
 
+/** Whether any of these CSS points lies outside the layout viewport (false when the viewport cannot be read). */
+async function outsideViewport(lease: CdpLease, points: ReadonlyArray<{ readonly x: number; readonly y: number }>): Promise<boolean> {
+  const metrics = await lease.send("Page.getLayoutMetrics", {});
+  if (isRefusal(metrics)) return false;
+  const viewport = (metrics.result["cssLayoutViewport"] ?? metrics.result["layoutViewport"]) as { readonly clientWidth?: unknown; readonly clientHeight?: unknown } | undefined;
+  const width = viewport?.clientWidth;
+  const height = viewport?.clientHeight;
+  if (typeof width !== "number" || typeof height !== "number" || width <= 0 || height <= 0) return false;
+  return points.some((pt) => pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height);
+}
+
 /** Where a resolved node's center is now (it may have moved since it was resolved); a point target stays put. */
 async function readNodeCenter<T extends { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string }>(
   lease: CdpLease,
@@ -755,6 +766,9 @@ export async function serveExtendedTabOp(input: {
         }
         const first = waypoints[0];
         if (!first) return refused("params_not_allowed");
+        // A coordinate drag that starts or ends outside the viewport reaches nothing there: refuse before any mouse event.
+        const last = waypoints[waypoints.length - 1] ?? first;
+        if (await outsideViewport(lease, [first, last])) return refused(steps.effectStarted ? "scrolled_not_in_viewport" : "not_in_viewport");
         const html5Drag = await detectHtml5DragSource(port, tabRef, first, request, deadline);
         return executeDragSequence({
           lease,
@@ -773,6 +787,8 @@ export async function serveExtendedTabOp(input: {
           },
         });
       });
+      // The page found no drag source or drop target: keep that answer (later reads might show unrelated changes).
+      if (outcome.kind === "ok" && (outcome.value as { _verification?: { verdict?: string } } | undefined)?._verification?.verdict === "suspected_noop") return outcome;
       return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "drag", outcome, hadDialogBefore, before, verifyOpts: { deadline, now } });
     }
     case "select_text": {

@@ -132,10 +132,13 @@ pub(super) fn classify_browser_action_outcome(
         return (None, Vec::new());
     };
     // confirmed: the desktop saw the change. suspected_noop: the input went out, yet the state it set (a checked
-    // click's checkbox) was read back unchanged. Either needs observed evidence; anything else stays unverifiable.
+    // click's checkbox) was read back unchanged, or a drag found nothing to drag from or drop on. Either
+    // needs observed evidence; anything else stays unverifiable.
     let category = match verdict {
         Some("confirmed") => "confirmed",
-        Some("suspected_noop") if method == TabMethod::Click => "suspected_noop",
+        Some("suspected_noop") if matches!(method, TabMethod::Click | TabMethod::Drag) => {
+            "suspected_noop"
+        }
         _ => return (None, Vec::new()),
     };
     if raw_evidence.is_empty() {
