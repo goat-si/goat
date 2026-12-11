@@ -33,6 +33,11 @@ Baseline `ed016bc5e4` (`goat2`, 2026-12-12).
 - Artifact Code fences a mermaid source as `mermaid-source` so Code shows source, never a second diagram.
 - A success toast for Save to workspace was tried and dropped: it covered the header's More menu for its lifetime
   (`e2e/artifacts-lifecycle.spec.ts` "confirms workspace overwrite" failed on it). The in-viewer notice names the path.
+- Review round 1 (Codex gpt-6.1-terra, high): P1, side-by-side Compare opened two HTML frames of one artifact while
+  the host keeps one live render per artifact and connection (`crates/goat2-host-assets/src/artifact_render/mod.rs`
+  generation), so one pane lost its storage bridge. Fixed in `76182a3948`: HTML compares line by line only. P2,
+  Ctrl+Alt+digit inside a terminal: the rail defaults now carry `!terminalFocus` like the other mod+alt defaults.
+  Round 2: no P0/P1.
 - Mobile polish was delegated to a Codex child (gpt-6.1-terra, xhigh) limited to `apps/mobile/src/features/artifacts/`;
   its diff and checks were rerun here (catalog entries for two new strings were missing and were added).
 
@@ -40,7 +45,8 @@ Baseline `ed016bc5e4` (`goat2`, 2026-12-12).
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | GOAT worktree branch of this thread | this lane | Part 1 shortcuts | `30790cf17d` (2026-12-12) |
-| same | this lane | Part 2 artifact viewer + mobile | next commit on the branch |
+| same | this lane | Part 2 artifact viewer + mobile | `c37caaab98` (2026-12-12) |
+| same | this lane | Review round 1 fixes | `76182a3948` (2026-12-12) |
 
 ## Verification Proofs
 - RED first: `apps/web/src/ui-state/sidebarJumpShortcuts.test.ts` 7 of 11 failed on the base code, 11 pass after;
@@ -54,12 +60,15 @@ Baseline `ed016bc5e4` (`goat2`, 2026-12-12).
   phone width, rail tooltip on macOS and Linux labels). `artifacts.spec.ts`, `artifacts-lifecycle.spec.ts`,
   `artifacts-redesign.spec.ts`: all pass except "keeps the composer shortcut when the composer has focus", which fails
   the same way on the `goat2` tip without this change.
-- `pnpm run check:i18n`: 9 languages, 0 missing keys, 0 problems. `check:ratchets`, `pnpm -r typecheck` and
-  `node scripts/check-discipline.ts origin/goat2 HEAD`: see the PR body for the final head.
+- On `76182a3948`: `pnpm -r typecheck` exit 0; `pnpm run check:ratchets` exit 0 (the first run flagged
+  `shortcuts.ts` at 1012 lines; the sidebar order readers moved to `sidebarJump.ts`); `pnpm run check:i18n` 9 languages,
+  0 missing keys, 0 problems; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - NOT RUN: iOS Simulator / Android emulator capture of the phone viewer (no simulator on this Linux lane machine);
   Windows AltGr on a physical German layout (covered by a unit test only).
 
 ## Open Gaps
 1. Phone viewer simulator screenshot: the mobile PR evidence rule needs a `GOAT Dev iPhone` capture from a Mac.
-2. Chat inline artifact chips keep their current look; this pass covered the viewer, the Studio and the side panel.
+2. GOAT 1 shows Cmd+N hints on sidebar rows while the modifier is held (v1 `Sidebar.tsx` and
+   `sidebar/threadJumpHints.ts` @916b5ccc1b2, reported by the reviewer); this slice verifies every slot by test instead.
+3. Chat inline artifact chips keep their current look; this pass covered the viewer, the Studio and the side panel.
 
