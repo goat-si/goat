@@ -152,6 +152,31 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &ThreadId) -> Caller {
     }
 }
 
+/// Wait until the host has persisted `count` `run.finished` events for a thread. The fake's
+/// `finish_turn` only queues `TurnFinished` for the thread's actor: an agent send that reaches the
+/// actor first still finds the turn running and is steered into it (the fake accepts it, where a
+/// real engine declines a steer into a turn it ended), so the run ends with that steer unread
+/// behind a Resend request and no next turn starts.
+async fn wait_runs_finished(store: &LaneAStore, thread_id: &ThreadId, count: usize) {
+    let start = Instant::now();
+    loop {
+        let finished = store
+            .read_after(thread_id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|line| matches!(line.event, LogEvent::RunFinished(_)))
+            .count();
+        if finished >= count {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "expected {count} run.finished for {thread_id}, got {finished}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_user_thread_session_gets_the_goat_rules() {
     let (host, fake, _store, _dir) = host(true, true).await;
@@ -406,6 +431,8 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
         },
     );
     fake.finish_turn(&child_id, "first done");
+    // Turn 1 must be over on the host before the follow-up, or it is steered into turn 1.
+    wait_runs_finished(&store, &child_id, 1).await;
 
     // Follow-up inter-agent `thread.send` also gets sender attribution.
     let SurfaceResult::Ok { .. } = host
@@ -439,7 +466,7 @@ async fn inter_agent_thread_start_and_send_receive_sender_notes_distinct_from_us
 
 #[tokio::test]
 async fn child_completion_wake_never_expands_skill_mentions_from_untrusted_summary() {
-    let (host, fake, _store, dir) = host(true, false).await;
+    let (host, fake, store, dir) = host(true, false).await;
     let ws = dir.path().join("workspace");
     fs::create_dir_all(ws.join(".agents/skills/evil-skill")).unwrap();
     fs::write(
@@ -465,6 +492,8 @@ async fn child_completion_wake_never_expands_skill_mentions_from_untrusted_summa
 
     // Parent finishes its first turn so the child's completion wake runs a fresh turn on parent.
     fake.finish_turn(&parent_id, "waiting for child");
+    // The wake is agent input: it would be steered into the parent's turn if that were still running.
+    wait_runs_finished(&store, &parent_id, 1).await;
     // Child finishes with an untrusted summary trying to invoke `$evil-skill` and `$goat-discipline`.
     fake.finish_turn(
         &child_id,
