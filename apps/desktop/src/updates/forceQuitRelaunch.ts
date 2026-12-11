@@ -15,6 +15,7 @@ export interface ForceQuitAndRelaunchDeps {
   readonly hostStopTimeoutMs?: number;
   readonly shellPath?: string;
   readonly relaunchLogPath?: string;
+  readonly allowFailureUi?: boolean;
   readonly isTargetLaunchable?: (target: string, kind: "open" | "exec") => Promise<boolean>;
   readonly relaunchApp: () => void;
   readonly exitApp: (code: number) => void;
@@ -33,8 +34,25 @@ const DEFAULT_SPAWN_WAIT_TIMEOUT_MS = 2_000;
  * recording any failure to `$LOG` when provided.
  */
 const POSIX_RELAUNCH_SCRIPT = [
-  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5',
+  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5; ALLOW_UI=$6',
   'log_err() { if [ -n "$LOG" ]; then mkdir -p "$(dirname "$LOG")" 2>/dev/null || true; printf "%s %s\\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo now)" "$1" >> "$LOG" 2>/dev/null; fi; }',
+  'notify_failure() {',
+  '  [ "$ALLOW_UI" = "1" ] || return 0',
+  '  if [ "$KIND" = open ]; then',
+  '    [ -e "$TARGET" ] && open -R "$TARGET" >/dev/null 2>&1 || true',
+  '    if command -v osascript >/dev/null 2>&1; then',
+  '      osascript -e \'display alert "GOAT 2 could not reopen" message "Please reopen GOAT 2 from Applications." as warning giving up after 30\' >/dev/null 2>&1 || true',
+  "    fi",
+  "  else",
+  '    if command -v notify-send >/dev/null 2>&1; then',
+  '      notify-send -u critical "GOAT 2 could not reopen" "Please reopen GOAT 2 manually. Details were saved to the update log." >/dev/null 2>&1 || true',
+  '    elif command -v zenity >/dev/null 2>&1; then',
+  '      zenity --error --timeout=30 --title="GOAT 2 could not reopen" --text="Please reopen GOAT 2 manually." >/dev/null 2>&1 || true',
+  '    elif command -v kdialog >/dev/null 2>&1; then',
+  '      kdialog --error "GOAT 2 could not reopen. Please reopen GOAT 2 manually." >/dev/null 2>&1 || true',
+  "    fi",
+  "  fi",
+  "}",
   'try_exec() {',
   '  bin=$1; extract=$2',
   '  [ -n "$bin" ] && [ -x "$bin" ] || return 126',
@@ -67,11 +85,13 @@ const POSIX_RELAUNCH_SCRIPT = [
   '  try_exec "$FALLBACK" 0 && exit 0',
   '  rc=$?',
   '  log_err "relaunch direct fallback failed (code $rc)"',
+  "  notify_failure",
   '  exit "$rc"',
   "else",
   '  if [ ! -x "$TARGET" ]; then',
   '    log_err "relaunch exec failed: target not executable"',
   '    try_exec "$FALLBACK" 0 && exit 0',
+  "    notify_failure",
   "    exit 126",
   "  fi",
   '  try_exec "$TARGET" 0 && exit 0',
@@ -85,6 +105,7 @@ const POSIX_RELAUNCH_SCRIPT = [
   '    rc=$?',
   '    log_err "relaunch fallback executable failed (code $rc)"',
   "  fi",
+  "  notify_failure",
   '  exit "$rc"',
   "fi",
 ].join("\n");
@@ -142,6 +163,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   const pid = deps.processId ?? process.pid;
   const shellPath = deps.shellPath ?? "/bin/sh";
   const relaunchLogPath = deps.relaunchLogPath ?? "";
+  const allowFailureUi = deps.allowFailureUi === false ? "0" : "1";
   const isTargetLaunchable = deps.isTargetLaunchable ?? defaultIsTargetLaunchable;
   const stopTimeoutMs = Math.max(50, deps.hostStopTimeoutMs ?? DEFAULT_HOST_STOP_TIMEOUT_MS);
 
@@ -170,7 +192,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath, macFallbackExec],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath, macFallbackExec, allowFailureUi],
           helperEnvironment(env),
         );
         launchedViaHelper = true;
@@ -184,7 +206,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath, deps.execPath],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath, deps.execPath, allowFailureUi],
           helperEnvironment(env),
         );
         launchedViaHelper = true;

@@ -778,6 +778,73 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.equal(fbResult, "fallback-ok", "helper must launch fallback executable when primary AppImage fails");
+
+    // Case 3: When ALL launch fallbacks are exhausted, helper invokes user-visible failure notification.
+    const binDir = join(root, "bin");
+    await mkdir(binDir, { recursive: true });
+    const notifyOut = join(root, "notify-out.txt");
+    await writeFile(
+      join(binDir, "notify-send"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${notifyOut}.tmp" && mv "${notifyOut}.tmp" "${notifyOut}"\n`,
+      { mode: 0o755 },
+    );
+    const exhaustedLog = join(root, "exhausted.log");
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: join(root, "missing-fallback-bin"),
+      processId: 99999999,
+      env: { APPIMAGE: brokenAppImage, PATH: `${binDir}:/usr/bin:/bin` },
+      relaunchLogPath: exhaustedLog,
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    let notified = "";
+    for (let i = 0; i < 400; i += 1) {
+      notified = await readFile(notifyOut, "utf8").catch(() => "");
+      if (notified.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached helper failure notification
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.match(notified, /GOAT 2 could not reopen/u, "exhausted fallbacks must show user-visible recovery notice");
+    assert.match(await readFile(exhaustedLog, "utf8"), /relaunch AppImage extract-and-run failed/u);
+
+    // Case 4: macOS open exhausted fallbacks reveal target via `open -R` and show osascript alert.
+    const macBinDir = join(root, "mac-bin");
+    await mkdir(macBinDir, { recursive: true });
+    const macBundle = join(root, "Broken.app");
+    await mkdir(join(macBundle, "Contents", "MacOS"), { recursive: true });
+    const macEvents = join(root, "mac-events.log");
+    await writeFile(
+      join(macBinDir, "open"),
+      `#!/bin/sh\nprintf 'open:%s\\n' "$*" >> "${macEvents}"\nif [ "$1" = "-R" ]; then exit 0; fi\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      join(macBinDir, "osascript"),
+      `#!/bin/sh\nprintf 'osascript:%s\\n' "$*" >> "${macEvents}.tmp" && cat "${macEvents}" "${macEvents}.tmp" > "${macEvents}.all" && mv "${macEvents}.all" "${macEvents}.done"\n`,
+      { mode: 0o755 },
+    );
+    await performForceQuitAndRelaunch({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: join(macBundle, "Contents", "MacOS", "GOAT 2"),
+      processId: 99999999,
+      env: { PATH: `${macBinDir}:/usr/bin:/bin` },
+      relaunchLogPath: join(root, "mac-exhausted.log"),
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    let macDone = "";
+    for (let i = 0; i < 400; i += 1) {
+      macDone = await readFile(`${macEvents}.done`, "utf8").catch(() => "");
+      if (macDone.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached macOS helper failure alert
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.match(macDone, /open:-n /u);
+    assert.match(macDone, /open:-R /u);
+    assert.match(macDone, /osascript:-e display alert "GOAT 2 could not reopen"/u);
   });
 
   it("R2-P1: markBundleUnlinked during downloadedFileExists or prepareUpdate is never overwritten by retry staging", async () => {
