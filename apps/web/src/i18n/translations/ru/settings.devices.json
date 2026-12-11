@@ -18,6 +18,7 @@
   "settings.devices.lanOfferTitle": "Разрешить телефону подключаться к этому компьютеру",
   "settings.devices.lanTimeout": "Этот компьютер не начал вовремя принимать подключения в этой сети. Попробуйте связать устройство ещё раз.",
   "settings.devices.lastSeenAgo": "Последняя активность {time}",
+  "settings.devices.overviewSubtitle": "Подключайте iPhone, iPad, Android, симуляторы и сопряжённые мобильные устройства.",
   "settings.devices.pairDevice": "Выполнить сопряжение устройства",
   "settings.devices.pairedAgo": "Сопряжено {time}",
   "settings.devices.pairingCodeAria": "Код сопряжения",

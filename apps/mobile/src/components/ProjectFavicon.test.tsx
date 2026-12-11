@@ -12,7 +12,9 @@ vi.mock("expo-image", () => ({
     <img alt="" src={source.uri} />
   ),
 }));
-vi.mock("./ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("./ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { readonly name: { readonly ios: string } }) => <i data-symbol={name.ios} />,
+}));
 vi.mock("./ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -26,9 +28,10 @@ vi.mock("../state/assets", async () => {
     '<svg xmlns="http://www.w3.org/2000/svg"><style>@media (prefers-color-scheme: dark) { :root { color: white } }</style><path fill="currentColor"/></svg>';
   const adaptiveUrl = `data:image/svg+xml;base64,${Buffer.from(adaptiveSvg).toString("base64")}`;
   const adaptive = Atom.make<string | null>(adaptiveUrl);
+  const none = Atom.make<string | null>(null);
   return {
     projectFaviconUrlAtom: ({ cwd }: { readonly cwd: string }) =>
-      cwd === "/adaptive" ? adaptive : url,
+      cwd === "/adaptive" ? adaptive : cwd === "/no-logo" ? none : url,
   };
 });
 import { EnvironmentId } from "@goat2/contracts";
@@ -75,6 +78,28 @@ it("loads an inline favicon with the app's dark variant", async () => {
     const source = container.querySelector("img")?.getAttribute("src");
     const resolved = Buffer.from(source?.split(",")[1] ?? "", "base64").toString();
     expect(resolved).toContain('<svg color="white"');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+it("draws the neutral folder, never a monogram of the title, when the repository has no logo", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectFavicon
+          environmentId={EnvironmentId.make("env-1")}
+          projectTitle="Goat Two"
+          workspaceRoot="/no-logo"
+        />,
+      ),
+    );
+    expect(container.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("folder.fill");
+    expect(container.textContent).not.toContain("GT");
+    expect(container.querySelector("img")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

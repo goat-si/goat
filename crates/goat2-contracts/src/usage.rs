@@ -712,6 +712,33 @@ pub struct UsageLedgerModelRow {
 pub struct UsageLedgerDailyRow {
     pub day: String,
     pub provider: UsageLedgerProvider,
+    /// Distinct sessions of this provider with usage on this day. Absent from older hosts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(as = "Option<u64>", optional)]
+    #[schemars(with = "Option<u64>")]
+    pub session_count: Option<u64>,
+    pub aggregate: UsageLedgerAggregate,
+}
+
+/// Most [UsageLedgerBucket::by_hour] rows a host sends (24 hours times 16 providers).
+pub const MAX_USAGE_LEDGER_HOURLY_ROWS: usize = 24 * 16;
+
+/// Usage aggregated for a single `(hour, provider)` pair of the host's current calendar day. `hour` is
+/// formatted `YYYY-MM-DDTHH` in the same time zone as [UsageLedgerDailyRow::day].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerHourlyRow {
+    pub hour: String,
+    pub provider: UsageLedgerProvider,
+    /// Distinct sessions of this provider with usage in this hour.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub session_count: u64,
     pub aggregate: UsageLedgerAggregate,
 }
 
@@ -741,6 +768,12 @@ pub struct UsageLedgerBucket {
     pub by_model: Vec<UsageLedgerModelRow>,
     pub by_day: Vec<UsageLedgerDailyRow>,
     pub by_session: Vec<UsageLedgerSessionRow>,
+    /// Hourly rows of the current day, on the `today` bucket only, at most
+    /// [MAX_USAGE_LEDGER_HOURLY_ROWS]. Absent when empty and from older hosts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<UsageLedgerHourlyRow>>")]
+    #[schemars(length(max = 384))]
+    pub by_hour: Vec<UsageLedgerHourlyRow>,
 }
 
 /// Multi-window Usage Ledger snapshot produced by the host.
@@ -761,4 +794,75 @@ pub struct UsageLedgerSnapshot {
     #[ts(optional)]
     pub quarter_90d: Option<UsageLedgerBucket>,
     pub all: UsageLedgerBucket,
+}
+
+/// Most machines one [UsageLedgerScopeReport] lists (this host and 32 peers).
+pub const MAX_USAGE_LEDGER_SCOPE_MACHINES: usize = 33;
+
+crate::open_enum! {
+    /// Whether a machine's ledger is in a scoped `query_usage` answer.
+    pub enum UsageLedgerMachineStatus {
+        /// The machine answered; its rows are in the merged ledger.
+        Reporting => "reporting",
+        /// The machine did not answer in time or is not connected.
+        Unreachable => "unreachable",
+        /// The machine runs a build that does not serve its ledger to peers.
+        Unsupported => "unsupported",
+    }
+}
+
+/// The totals of every window of one machine's ledger.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerWindowTotals {
+    pub today: UsageLedgerAggregate,
+    #[serde(rename = "week7d")]
+    pub week_7d: UsageLedgerAggregate,
+    #[serde(rename = "month30d")]
+    pub month_30d: UsageLedgerAggregate,
+    /// Absent when the machine's ledger has no 90-day window (older hosts).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "quarter90d"
+    )]
+    #[ts(optional)]
+    pub quarter_90d: Option<UsageLedgerAggregate>,
+    pub all: UsageLedgerAggregate,
+}
+
+/// One machine of a [UsageLedgerScopeReport].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerMachineReport {
+    pub machine: crate::MachineRef,
+    pub status: UsageLedgerMachineStatus,
+    /// When that machine built its ledger (`reporting` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generated_at: Option<String>,
+    /// The machine's own totals per window (`reporting` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub totals: Option<UsageLedgerWindowTotals>,
+    /// Why the machine is not reporting: one secret-free line of at most
+    /// [MAX_USAGE_STATUS_DETAIL_CHARS] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 256))]
+    pub detail: Option<String>,
+}
+
+/// Which machines a scoped `query_usage` answer covers (`value.usageLedgerScope`): the connected host
+/// first, then its peers by name, at most [MAX_USAGE_LEDGER_SCOPE_MACHINES].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerScopeReport {
+    #[schemars(length(max = 33))]
+    pub machines: Vec<UsageLedgerMachineReport>,
+    /// Enabled machines past the fan-out bound that were not asked.
+    #[serde(default, with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub omitted_machines: u64,
 }

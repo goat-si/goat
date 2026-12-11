@@ -288,7 +288,15 @@ export function watchInboxFeed<H>(slot: InboxFeedSlot<H>, deps: InboxFeedDeps<H>
 export interface UsageFeedSlot<S, H> {
   watchers: number;
   subId: string | null;
-  readonly pending: Map<string, { resolve: (snapshot: S | null) => void; timer: H }>;
+  readonly pending: Map<string, UsagePendingEntry<S, H>>;
+}
+
+/** A waiting query_usage. `scoped` marks a read of another machine or the fleet: its answer goes to the
+ * caller only (raw command value, or null on a refusal), never into the connected host's own ledger. */
+export interface UsagePendingEntry<S, H> {
+  readonly resolve: (snapshot: S | null) => void;
+  readonly timer: H;
+  readonly scoped?: (value: unknown) => void;
 }
 
 export function subscribeUsageLedgerFeed<S, H>(slot: UsageFeedSlot<S, H>, link: FeedLink): void {
@@ -324,6 +332,38 @@ export function refreshUsageLedgerOnce<S, H>(
     }, deps.timeoutMs);
     slot.pending.set(reqId, { resolve, timer });
     link.send({ type: "query_usage", reqId, refresh: true });
+  });
+}
+
+/** Which ledger a scoped query_usage reads: one machine (over Pen 2) or the fleet merged. */
+export type UsageLedgerTarget = { readonly machine: MachineRef } | { readonly fleet: true };
+
+/** query_usage with `machine` or `fleet` (send only while host_status.remoteUsageLedger is true): resolves with
+ * the answer `parse` reads from the command value, or null on a refusal, a timeout or while closed. */
+export function queryScopedUsageLedgerOnce<S, H, T>(
+  slot: UsageFeedSlot<S, H>,
+  deps: { readonly link: FeedLink; readonly timers: TimerPort<H>; readonly newId: () => string; readonly timeoutMs: number },
+  target: UsageLedgerTarget,
+  options: { readonly refresh?: boolean; readonly parse: (value: unknown) => T | null },
+): Promise<T | null> {
+  const { link, timers } = deps;
+  if (!link.isOpen()) return Promise.resolve(null);
+  const reqId = deps.newId();
+  return new Promise((resolve) => {
+    const timer = timers.setTimeout(() => {
+      if (slot.pending.delete(reqId)) resolve(null);
+    }, deps.timeoutMs);
+    slot.pending.set(reqId, {
+      resolve: () => resolve(null),
+      timer,
+      scoped: (value) => resolve(options.parse(value)),
+    });
+    link.send({
+      type: "query_usage",
+      reqId,
+      ...(options.refresh === true ? { refresh: true } : {}),
+      ...("machine" in target ? { machine: { nodeId: target.machine.nodeId, name: target.machine.name } } : { fleet: true }),
+    });
   });
 }
 

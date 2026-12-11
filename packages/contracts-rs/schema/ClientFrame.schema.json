@@ -7199,6 +7199,14 @@
     {
       "description": "One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with\n`value.usageLedger` (never deduped or stored).",
       "properties": {
+        "fleet": {
+          "description": "Read every reachable machine's ledger, merged (this host and its enabled Pen peers, bounded\nfan-out). Sent only when `host_status.remoteUsageLedger` is true. Absent-only; null is invalid.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only\nwhen `host_status.remoteUsageLedger` is true. Not combined with `fleet`."
+        },
         "refresh": {
           "type": "boolean"
         },

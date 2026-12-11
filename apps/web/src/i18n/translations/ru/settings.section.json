@@ -5,6 +5,7 @@
   "settings.section.archivedThreads": "Архивные треды",
   "settings.section.bots": "Боты",
   "settings.section.botsChannels": "Боты и каналы",
+  "settings.section.browser": "Браузер",
   "settings.section.channels": "Каналы",
   "settings.section.computerUse": "Управление компьютером",
   "settings.section.developer": "Для разработчиков",
@@ -17,6 +18,7 @@
   "settings.section.memoryStorage": "Память и хранилище",
   "settings.section.notifications": "Уведомления",
   "settings.section.permissions": "Разрешения",
+  "settings.section.phoneDevices": "Телефон и устройства",
   "settings.section.projects": "Проекты",
   "settings.section.projectsGit": "Проекты и Git",
   "settings.section.providers": "Провайдеры",
@@ -27,5 +29,6 @@
   "settings.section.snapshots": "Снимки",
   "settings.section.sourceControl": "Система контроля версий",
   "settings.section.storage": "Хранение",
+  "settings.section.vaultSecrets": "Хранилище и секреты",
   "settings.section.voice": "Голос"
 }

@@ -169,16 +169,27 @@ pub struct Running {
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
     /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
     pub speech: Arc<crate::speech::SpeechService>,
+    chrome_bridge: Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker>,
     cua: Option<Arc<crate::cua::engine::CuaAppEngine>>, // stopped after the engines (#4771)
 }
 
 impl Running {
+    /// Handle to the local Chrome MV3 extension bridge broker, when active on this host.
+    pub fn chrome_bridge(
+        &self,
+    ) -> Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        self.chrome_bridge.as_ref().map(|b| b.handle())
+    }
+
     /// Stop engines and the server.
     pub async fn shutdown(self) {
         // A recovery in flight ends first, as when start itself ran it (never cut halfway).
         let _ = self.recovery.await;
         self.keep_awake_stop.send_replace(true);
         let _ = self.keep_awake.await;
+        if let Some(bridge) = self.chrome_bridge {
+            bridge.shutdown().await;
+        }
         self.speech.shutdown().await;
         self.host.shutdown().await;
         futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
@@ -803,6 +814,22 @@ async fn start_inner(
         bridge.abort();
         let _ = bridge.await;
     });
+    let chrome_bridge = if real_engine && std::env::var("GOAT2_CHROME_BRIDGE").as_deref() != Ok("0")
+    {
+        match goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker::start(
+            &data_dir,
+            version(),
+        ) {
+            Ok(broker) => Some(broker),
+            Err(err) => {
+                tracing::warn!(%err, "chrome bridge broker unavailable; continuing host startup");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     Ok(Running {
         host,
         ready: Ready {
@@ -825,6 +852,7 @@ async fn start_inner(
         _drain_listener: drain_listener,
         lifecycle,
         speech,
+        chrome_bridge,
         cua: cua_engine,
     })
 }

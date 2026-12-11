@@ -31,6 +31,9 @@ pub trait RemoteThreadView: Send + Sync {
 pub type StorageCleanupRunWatch =
     tokio::sync::watch::Receiver<goat2_host_worktree::storage::RunFeed>;
 
+/// The usage ledger feed of a host, now and on every change ([WsHost::watch_usage]).
+pub type UsageWatch = tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>;
+
 /// One committed artifact change for `subscribe_artifacts` (GOAT Artifacts P1-B): the record after a
 /// create, update or promote, or as it was when it was deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,9 +454,7 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// Live multi-window usage ledger feed (`subscribe_usage`); None = usage ledger not wired.
-    fn watch_usage(
-        &self,
-    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+    fn watch_usage(&self) -> Option<UsageWatch> {
         None
     }
     /// Whether the usage ledger has completed at least one scan (`Some(false)` = cache is cold).
@@ -463,6 +464,33 @@ pub trait WsHost: Send + Sync + 'static {
     /// One-shot multi-window usage ledger query (`query_usage`); None = usage ledger not wired.
     async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
         let _ = refresh;
+        None
+    }
+    /// A `query_usage` with `machine` (Some: that Pen-linked machine's ledger, read over Pen 2) or
+    /// `fleet` (None: this host's ledger and every reachable peer's, merged), with the report naming
+    /// the machines the ledger covers (host status `remoteUsageLedger`).
+    async fn query_usage_scoped(
+        &self,
+        machine: Option<goat2_contracts::MachineRef>,
+        refresh: bool,
+    ) -> Result<
+        (
+            goat2_contracts::UsageLedgerSnapshot,
+            goat2_contracts::UsageLedgerScopeReport,
+        ),
+        CommandError,
+    > {
+        crate::usage_scope::query_usage_scoped(
+            self.pen_links(),
+            self.this_machine(),
+            self.query_usage(refresh),
+            machine,
+            refresh,
+        )
+        .await
+    }
+    /// This host's Pen 2 links (None when Pen 2 is off or not wired).
+    fn pen_links(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
         None
     }
     /// One-shot host diagnostics snapshot (`GET /diagnostics`, `host.diagnostics`); None when unavailable.

@@ -5,7 +5,6 @@ import {
   CARD_STYLE,
   SettingRow,
   StatusPill,
-  SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
 
 export type PasskeyPlatform = "mac_os" | "windows" | "linux" | "unsupported";
@@ -250,6 +249,8 @@ export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {
 
   return (
     <section
+      id="vault-passkeys"
+      tabIndex={-1}
       data-passkeys-status-row=""
       aria-label={webT("passkeys.sectionTitle")}
       style={CARD_STYLE}
@@ -263,7 +264,7 @@ export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {
           flexWrap: "wrap",
         }}
       >
-        <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+        <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
           <h2 style={{ ...text(14, INK, 600), margin: 0 }}>{webT("passkeys.sectionTitle")}</h2>
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>
             {webT("passkeys.sectionSubtitle")}
@@ -285,46 +286,44 @@ export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {
         label={webT("passkeys.platformLabel")}
         description={webT(platformKey(activeStatus.platform))}
       >
-        {activeStatus.requiresUserPresence ? (
-          <StatusPill
-            dot
-            tone={activeStatus.available ? "info" : "muted"}
-            label={webT("passkeys.presenceRequired")}
-          />
-        ) : null}
-        <StatusPill
-          dot
-          tone={activeStatus.supportsAssertion ? "ready" : "muted"}
-          label={`${webT("passkeys.capability.assertion")}: ${
-            activeStatus.supportsAssertion
-              ? webT("passkeys.capability.supported")
-              : webT("passkeys.capability.notSupported")
-          }`}
-        />
-        <StatusPill
-          dot
-          tone={activeStatus.supportsRegistration ? "ready" : "muted"}
-          label={`${webT("passkeys.capability.registration")}: ${
-            activeStatus.supportsRegistration
-              ? webT("passkeys.capability.supported")
-              : webT("passkeys.capability.notSupported")
-          }`}
-        />
+        <span style={{ ...text(12, MUTED), display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          {activeStatus.requiresUserPresence ? (
+            <span>{webT("passkeys.presenceRequired")}</span>
+          ) : null}
+          <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+          <span>
+            {`${webT("passkeys.capability.assertion")}: ${
+              activeStatus.supportsAssertion
+                ? webT("passkeys.capability.supported")
+                : webT("passkeys.capability.notSupported")
+            }`}
+          </span>
+          <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+          <span>
+            {`${webT("passkeys.capability.registration")}: ${
+              activeStatus.supportsRegistration
+                ? webT("passkeys.capability.supported")
+                : webT("passkeys.capability.notSupported")
+            }`}
+          </span>
+        </span>
       </SettingRow>
 
       {unavailableText ? (
-        <div
+        <p
           data-passkeys-unavailable-reason=""
           style={{
-            ...SUBTLE_BOX_STYLE,
-            padding: "8px 12px",
+            ...text(12, MUTED),
+            margin: 0,
+            borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))",
+            paddingTop: 12,
           }}
         >
-          <p style={{ ...text(12, MUTED), margin: 0 }}>{unavailableText}</p>
-        </div>
+          {unavailableText}
+        </p>
       ) : null}
 
-      <p style={{ ...text(11, FAINT), margin: 0 }}>{webT("passkeys.readOnlyNote")}</p>
+      <p style={{ ...text(12, FAINT), margin: 0 }}>{webT("passkeys.readOnlyNote")}</p>
     </section>
   );
 }

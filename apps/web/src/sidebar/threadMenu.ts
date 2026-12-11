@@ -224,39 +224,113 @@ export function threadMenuItems(
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
   });
-  const served = card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items);
-  const withCopy = promoteCopyThread(served);
-  const clearItem = {
+  // GOAT 2 calls them chats (owner 2026-12-11): v1's "New thread on <branch>" reads "New chat on <branch>".
+  const labelled = items.map((item) =>
+    item.id === "new-thread-on-branch" && branch ? { ...item, label: webT("sidebar.menu.newChatOnBranch", { branch }) } : item,
+  );
+  const served = card.machine ? disableRemoteActions(laterDisabled(labelled), card.machine, options) : laterDisabled(labelled);
+  const clearItem: ContextMenuItem<ThreadActionMenuId> = {
     id: "clear-session" as ThreadActionMenuId,
     label: webT("sidebar.menu.clearSession"),
     icon: "rotate-ccw",
     ...(card.machine && options.remoteThreadCommands !== true ? { disabled: true } : {}),
   };
-  const archiveIndex = withCopy.findIndex((item) => item.id === "archive");
-  const withClear = archiveIndex >= 0
-    ? [...withCopy.slice(0, archiveIndex), clearItem, ...withCopy.slice(archiveIndex)]
-    : [...withCopy, clearItem];
-  return { items: withClear, snoozePresets };
+  return { items: arrangeThreadMenu([...served, clearItem]), snoozePresets };
 }
 
-/**
- * "Copy thread" as a first-class item (owner 2026-12-10): first in the menu and out of the Copy submenu, which keeps
- * Path, Branch and Thread ID. Copying needs no operate right and no forwarding host, so it is the same on a thread
- * here, on a linked machine over Pen 2 or behind a hub. Pasting the link into a composer makes a thread chip.
- */
-export function promoteCopyThread(
+/** The id of the row menu's "More" submenu (a container: it never comes back from the menu as a pick). */
+export const THREAD_MENU_MORE_ID = "more" as ThreadActionMenuId;
+
+// GOAT 2 row menu layout (owner 2026-12-11: "too T3"; replaces the 16-row v1 list and the first-class Copy thread of
+// 2026-12-10). Four groups, every row with a 14px icon: quick state, working with the chat (secondary actions in More),
+// utilities, lifecycle. An item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
+const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
+const WORK: ReadonlyArray<ReadonlyArray<string>> = [["find"], ["fork", "fork:current"]];
+const MORE_ORDER: ReadonlyArray<string> = ["new-thread-on-branch", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings"];
+const UTILITIES: ReadonlyArray<ReadonlyArray<string>> = [["copy"], ["clear-session"]];
+const LIFECYCLE: ReadonlyArray<ReadonlyArray<string>> = [["archive"], ["delete"]];
+const COPY_ORDER: ReadonlyArray<string> = ["copy-thread", "copy-thread-id", "copy-path", "copy-branch"];
+const COPY_ICONS: Readonly<Record<string, string>> = { "copy-thread": "link", "copy-thread-id": "hash", "copy-path": "folder", "copy-branch": "git-branch" };
+
+/** Arranges the row menu's items into GOAT 2's grouped layout (see QUICK_STATE..LIFECYCLE above). */
+export function arrangeThreadMenu(
   items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
 ): ContextMenuItem<ThreadActionMenuId>[] {
-  const rest = items.map((item) =>
-    item.id === "copy" && item.children
-      ? { ...item, children: item.children.filter((child) => child.id !== "copy-thread") }
-      : item,
-  );
-  const [next, ...others] = rest;
-  return [
-    { id: "copy-thread", label: webT("sidebar.menu.copyThread"), icon: "copy" },
-    ...(next ? [{ ...next, separatorBefore: true }, ...others] : []),
+  const byId = new Map<string, ContextMenuItem<ThreadActionMenuId>>(items.map((item) => [item.id, item]));
+  const placed = new Set<string>();
+  const take = (ids: ReadonlyArray<string>) => {
+    for (const id of ids) {
+      const item = byId.get(id);
+      if (item && !placed.has(id)) {
+        placed.add(id);
+        return item;
+      }
+    }
+    return null;
+  };
+  const group = (slots: ReadonlyArray<ReadonlyArray<string>>) =>
+    slots.flatMap((ids) => {
+      const item = take(ids);
+      return item ? [item] : [];
+    });
+  const quick = group(QUICK_STATE);
+  const work = group(WORK);
+  const utilities = group(UTILITIES).map((item) => (item.id === "copy" ? arrangeCopySubmenu(item) : item));
+  const lifecycle = group(LIFECYCLE);
+  const moreChildren = [
+    ...MORE_ORDER.flatMap((id) => {
+      const item = take([id]);
+      return item ? [item] : [];
+    }),
+    ...items.filter((item) => !placed.has(item.id)),
   ];
+  if (moreChildren.length > 0) {
+    work.push({
+      id: THREAD_MENU_MORE_ID,
+      label: webT("sidebar.menu.more"),
+      icon: "more-horizontal",
+      children: moreChildren.map((item) => ({ ...item, separatorBefore: false })),
+    });
+  }
+  return [quick, work, utilities, lifecycle]
+    .filter((rows) => rows.length > 0)
+    .flatMap((rows, groupIndex) =>
+      rows.map((item, index) => ({ ...item, separatorBefore: groupIndex > 0 && index === 0 })),
+    );
+}
+
+/** Copy > Thread link first (the link a paste turns into a thread chip), then Thread ID, Path and Branch, each with an icon. */
+function arrangeCopySubmenu(item: ContextMenuItem<ThreadActionMenuId>): ContextMenuItem<ThreadActionMenuId> {
+  const children = [...(item.children ?? [])].sort((a, b) => rank(COPY_ORDER, a.id) - rank(COPY_ORDER, b.id));
+  return {
+    ...item,
+    children: children.map((child) => {
+      const icon = COPY_ICONS[child.id] ?? child.icon;
+      return {
+        ...child,
+        ...(child.id === "copy-thread" ? { label: webT("sidebar.menu.copyThreadLink") } : {}),
+        ...(icon !== undefined ? { icon } : {}),
+      };
+    }),
+  };
+}
+
+function rank(order: ReadonlyArray<string>, id: string): number {
+  const index = order.indexOf(id);
+  return index < 0 ? order.length : index;
+}
+
+/** Drops the given ids at any depth (the global agent hides some), and a submenu left empty. */
+export function withoutThreadMenuIds(
+  items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+  hidden: ReadonlySet<string>,
+): ContextMenuItem<ThreadActionMenuId>[] {
+  return items.flatMap((item) => {
+    if (hidden.has(item.id)) return [];
+    if (!item.children) return [item];
+    const children = withoutThreadMenuIds(item.children, hidden);
+    return children.length > 0 ? [{ ...item, children }] : [];
+  });
 }
 
 /**

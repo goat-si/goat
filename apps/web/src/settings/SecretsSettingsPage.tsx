@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useState, type CSSProperties } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebLocale } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -63,22 +63,6 @@ const WIDE_PAGE_COLUMN: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: 18,
-};
-
-const SUMMARY_GRID: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-  gap: 10,
-};
-
-const METRIC_CARD: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 10,
-  padding: "12px 14px",
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
 };
 
 const SCOPE_FILTERS: readonly SecretScopeFilter[] = ["all", ...SECRET_SCOPES];
@@ -144,6 +128,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
   // Another machine's vault: this computer's OS passkeys are not part of it.
   const remoteVault = useContext(ForgetSecretValueOnFailure);
   const locale = useWebLocale();
+  const webT = useWebT();
   const copy = getSecretsCopy(locale);
   const hostClient = useOptionalHostClient();
   const searchId = useId();
@@ -255,7 +240,6 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
   const counts = countSecretsByScope(secrets);
   const filteredSecrets = filterSecrets(secrets, scopeFilter, searchQuery);
   const vaultCount = secrets.filter((entry) => entry.source === "local_vault").length;
-  const refCount = secrets.filter((entry) => entry.source === "secret_reference").length;
   const uniqueDomains = new Set(
     secrets.map((entry) => entry.domain?.trim().toLowerCase()).filter((item): item is string => Boolean(item)),
   ).size;
@@ -266,6 +250,8 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
     <main data-secrets-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
       <div style={WIDE_PAGE_COLUMN}>
         <header
+          id="vault-overview"
+          tabIndex={-1}
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -296,16 +282,27 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
         <section
           aria-label={copy.safetyTitle}
           style={{
-            ...SUBTLE_BOX_STYLE,
-            padding: "12px 14px",
+            ...CARD_STYLE,
+            backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
+            gap: 10,
+            padding: "14px 18px",
           }}
         >
-          <div style={text(12, INK, 600)}>{copy.safetyTitle}</div>
-          <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={text(13, INK, 600)}>{copy.safetyTitle}</span>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
+          </div>
           {/* The host vault is storage only: no agent turn, routine or integration reads a saved value yet. */}
           <div
             data-secrets-agent-access="unavailable"
-            style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, marginTop: 4 }}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-start",
+              gap: 6,
+              borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))",
+              paddingTop: 10,
+            }}
           >
             <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
             <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
@@ -390,32 +387,27 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
         ) : (
           <>
             {secrets.length > 0 ? (
-              <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
-                <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryTotalLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {secrets.length}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryVaultLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {vaultCount}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryReferenceLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {refCount}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryDomainsLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {uniqueDomains}
-                  </span>
-                </div>
-              </section>
+              <div
+                id="vault-credentials"
+                tabIndex={-1}
+                aria-label={copy.summaryTotalLabel}
+                style={{
+                  ...text(12, MUTED, 500),
+                  fontVariantNumeric: "tabular-nums",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <span>
+                  {webT("settings.secrets.inlineSummary", {
+                    total: secrets.length,
+                    local: vaultCount,
+                    domains: uniqueDomains,
+                  })}
+                </span>
+              </div>
             ) : null}
 
             {secrets.length > 0 ? (

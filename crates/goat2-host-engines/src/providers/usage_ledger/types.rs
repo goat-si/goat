@@ -323,6 +323,21 @@ pub struct ModelUsageRow {
 pub struct DailyUsageRow {
     pub day: String,
     pub provider: UsageProvider,
+    /// Distinct sessions of this provider with usage on this day.
+    #[serde(default)]
+    pub session_count: u64,
+    pub aggregate: UsageAggregate,
+}
+
+/// Usage aggregated for a single `(hour, provider)` pair (`hour` formatted `YYYY-MM-DDTHH` in the
+/// same time zone as [DailyUsageRow::day]). Filled on the [UsageWindow::Today] bucket only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourlyUsageRow {
+    pub hour: String,
+    pub provider: UsageProvider,
+    /// Distinct sessions of this provider with usage in this hour.
+    pub session_count: u64,
     pub aggregate: UsageAggregate,
 }
 
@@ -351,6 +366,9 @@ pub struct UsageBucketReport {
     pub by_model: Vec<ModelUsageRow>,
     pub by_day: Vec<DailyUsageRow>,
     pub by_session: Vec<SessionUsageRow>,
+    /// Hourly rows of the current day, on the [UsageWindow::Today] bucket only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_hour: Vec<HourlyUsageRow>,
 }
 
 /// Multi-window snapshot produced by the Usage Ledger.

@@ -4100,3 +4100,79 @@ async fn primary_candidate_commit_fences_old_relay_telemetry() {
     );
     f.pen.stop();
 }
+
+/// Review P1 (usage fleet ledgers): a ledger cached from an earlier /mesh/usage read is served only while the
+/// machine is still the same enabled, bound member with no identity alert. Disabling it, an identity alert or a
+/// rejoin (new member incarnation) refuses the cached ledger exactly as an uncached read refuses the machine.
+#[tokio::test]
+async fn cached_peer_usage_is_refused_once_the_machine_is_disabled_flagged_or_rejoined() {
+    fn usage(device: &str) -> PeerHostUsage {
+        let aggregate = serde_json::json!({
+            "eventCount": 0, "inputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 0,
+            "reasoningTokens": 0, "totalTokens": 0, "cacheHitRate": 0.0, "estimatedCostUsd": 0.0,
+            "effectiveCostUsd": 0.0, "pricedEventCount": 0, "unpricedEventCount": 0
+        });
+        let bucket = |window: &str| {
+            serde_json::json!({
+                "window": window, "totals": aggregate, "byProvider": [], "byModel": [], "byDay": [], "bySession": []
+            })
+        };
+        serde_json::from_value(serde_json::json!({
+            "machine": {"nodeId": device, "name": "peer"},
+            "collectedAt": "2026-12-11T00:00:00Z",
+            "snapshot": {
+                "generatedAt": "2026-12-11T00:00:00Z", "today": bucket("today"), "week7d": bucket("week7d"),
+                "month30d": bucket("month30d"), "all": bucket("all")
+            }
+        }))
+        .unwrap()
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let alerts = Arc::new(IdentityAlerts::default());
+    let pen = links(bindings, alerts.clone());
+    pen.sync(&[member(A)]);
+
+    // A fresh cached ledger of the current, enabled member answers without dialing.
+    pen.seed_usage_cache_for_test(A, "device-a", usage("device-a"));
+    assert!(
+        pen.fetch_host_usage_cached(A, "device-a", false)
+            .await
+            .is_ok()
+    );
+
+    pen.set_machine_enabled("device-a", false).unwrap();
+    assert!(
+        matches!(
+            pen.fetch_host_usage_cached(A, "device-a", false).await,
+            Err(PeerStatusError::NotFound)
+        ),
+        "a disabled machine's cached ledger must not be served"
+    );
+    pen.set_machine_enabled("device-a", true).unwrap();
+
+    pen.seed_usage_cache_for_test(A, "device-a", usage("device-a"));
+    alerts.raise(
+        A,
+        "device-a",
+        Refusal::DeviceHeld { holder: B.into() },
+        None,
+    );
+    assert!(
+        pen.fetch_host_usage_cached(A, "device-a", false)
+            .await
+            .is_err(),
+        "a machine with an identity alert must not be served from cache"
+    );
+    alerts.clear(A);
+
+    pen.seed_usage_cache_for_test(A, "device-a", usage("device-a"));
+    pen.sync(&[]);
+    pen.sync(&[member(A)]);
+    assert!(
+        pen.fetch_host_usage_cached(A, "device-a", false)
+            .await
+            .is_err(),
+        "a rejoined member (new incarnation) must not be served the old incarnation's ledger"
+    );
+}

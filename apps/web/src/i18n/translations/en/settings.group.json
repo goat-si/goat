@@ -3,6 +3,7 @@
   "settings.group.agents": "Agents",
   "settings.group.app": "App",
   "settings.group.automation": "Automation",
+  "settings.group.controls": "Controls",
   "settings.group.data": "Data",
   "settings.group.general": "General",
   "settings.group.machines": "Machines",

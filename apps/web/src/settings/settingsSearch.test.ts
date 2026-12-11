@@ -10,6 +10,7 @@ import {
   searchGeneralPageAndOtherSettings,
   searchSettingsEntries,
 } from "./settingsSearch.ts";
+import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
 
 describe("settingsSearch", () => {
   it("normalizes diacritics, punctuation, casing, and whitespace while preserving Unicode letters", () => {
@@ -93,6 +94,38 @@ describe("settingsSearch", () => {
     expect(matchSettingsSectionPaths("vault", { isMac: false }).has("/settings/secrets")).toBe(true);
     expect(matchSettingsSectionPaths("routines", { isMac: false }).has("/settings/routines")).toBe(true);
     expect(matchSettingsSectionPaths("cron", { isMac: false }).has("/settings/routines")).toBe(true);
+  });
+
+  it("matches bilingual Korean and English synonyms across control surfaces, vault, models, memory, and notifications", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["비밀번호", "/settings/secrets"],
+      ["볼트", "/settings/secrets"],
+      ["금고", "/settings/secrets"],
+      ["vault", "/settings/secrets"],
+      ["컴퓨터", "/settings/computer-use"],
+      ["컴퓨터유즈", "/settings/computer-use"],
+      ["화면", "/settings/computer-use"],
+      ["폰", "/settings/devices"],
+      ["폰유즈", "/settings/devices"],
+      ["아이폰", "/settings/devices"],
+      ["안드로이드", "/settings/devices"],
+      ["브라우저", "/settings/browser"],
+      ["확장", "/settings/browser"],
+      ["크롬 확장", "/settings/browser"],
+      ["브라우저확장", "/settings/browser"],
+      ["모델", "/settings/providers"],
+      ["api", "/settings/providers"],
+      ["메모리", "/settings/memory-storage"],
+      ["저장", "/settings/storage"],
+      ["알림", "/settings/notifications"],
+      ["단축키", "/settings/keybindings"],
+      ["다크모드", "/settings/appearance"],
+    ];
+    const allEntries = [...SETTINGS_SEARCH_ENTRIES, ...EXTRA_SETTINGS_SEARCH_ENTRIES];
+    for (const [query, expectedPath] of cases) {
+      const hit = searchSettingsEntries(query, { isMac: true, entries: allEntries }).some((e) => e.path === expectedPath);
+      expect(hit, `query "${query}" should match ${expectedPath}`).toBe(true);
+    }
   });
 
   it("maintains unique ids and valid anchors across all search entries", () => {

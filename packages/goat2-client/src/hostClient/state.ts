@@ -94,7 +94,7 @@ export abstract class HostClientState {
   /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
   protected usageWatchers = 0;
   protected usageSubId: string | null = null;
-  protected usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: HostTimer }>();
+  protected usagePending = new Map<string, import("../feedCommands.ts").UsagePendingEntry<UsageLedgerSnapshot, HostTimer>>();
   protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   /** Remote thread views whose machine could not be reached: each subscribes again from its cursor after a backoff. */
   protected readonly remoteThreadRecovery = new RemoteThreadRecovery<HostTimer>(this.timers, (threadId) => this.resumeRemoteThreadView(threadId));

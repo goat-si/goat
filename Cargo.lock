@@ -2238,9 +2238,11 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-secrets",
  "goat2-phone",
+ "hmac",
  "image",
  "libc",
  "rand 0.9.5",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2250,9 +2252,11 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.28.0",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

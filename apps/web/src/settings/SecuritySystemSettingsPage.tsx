@@ -66,6 +66,50 @@ function RemoteSecrets({ machine, label }: { readonly machine: MachineRef; reado
   );
 }
 
+/** Dedicated Vault & Secrets page (/settings/secrets) with full remote-machine vault parity. */
+export function VaultSecretsPage() {
+  const webT = useWebT();
+  const scoped = useRemoteScope();
+  const remote = scoped?.pending ? null : scoped;
+  return (
+    <div
+      data-settings-page="secrets"
+      style={{
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        display: "flex",
+        flex: "1 1 0%",
+        flexDirection: "column",
+        minHeight: 0,
+        minWidth: 0,
+        overflow: "auto",
+      }}
+    >
+      <div
+        style={{
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          marginInline: "auto",
+          maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH,
+          padding: "20px 28px 0",
+          width: "100%",
+        }}
+      >
+        <SettingsScopeSentence compact />
+      </div>
+      <div id="secrets" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        {scoped?.pending ? null : !remote ? (
+          <SecretsSettingsMain />
+        ) : remote.openable && remote.machine ? (
+          <RemoteSecrets key={remote.machine.nodeId} machine={remote.machine} label={remote.label} />
+        ) : (
+          <RemoteNote data="data-secrets-remote-unavailable">{webT("settings.securitySystem.remoteUnavailable", { machine: remote.label })}</RemoteNote>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface SecuritySystemSettingsMainProps {
   readonly tab?: SecuritySystemTab | undefined;
   readonly onSelectTab?: ((tab: SecuritySystemTab) => void) | undefined;

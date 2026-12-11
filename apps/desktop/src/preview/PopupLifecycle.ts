@@ -205,12 +205,14 @@ export interface ManagedPopupRegistry {
 
 /** Lightweight in-memory popup tab registry exposing child popups with openerTabId to listTabs()/tab(). */
 export function createManagedPopupRegistry(options?: {
+  readonly onRegister?: (record: ManagedPopupTabRecord) => void;
   readonly onUnregister?: (tabId: string) => void;
 }): ManagedPopupRegistry {
   const entries = new Map<string, ManagedPopupTabRecord>();
   return {
     registerPopup(record) {
       entries.set(record.tabId, record);
+      options?.onRegister?.(record);
     },
     unregisterPopup(tabId) {
       entries.delete(tabId);

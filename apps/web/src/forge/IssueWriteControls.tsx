@@ -4,6 +4,8 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { beginIssueCreate, finishIssueCreate, issueCreateState, subscribeIssueCreates } from "./issueCreateGuard.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
+import { PlusIcon } from "../components/solar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle } from "../components/ui/alert-dialog";
 
@@ -25,7 +27,19 @@ export type IssueRepository = Omit<IssueTarget, "number" | "threadId" | "machine
 type Capabilities = Extract<IssueResult, { kind: "capabilities" }>;
 const unknown = (error: unknown): boolean => typeof error === "object" && error !== null && (("reason" in error && error.reason === "unknown_outcome") || ("code" in error && error.code === "unknown_outcome"));
 
-export function NewIssueButton({ repositories, execute, onCreated }: { repositories: readonly IssueRepository[]; execute: IssueExecute; onCreated?: (() => void) | undefined }) {
+export type CreatedIssue = { number: number; url: string };
+
+export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
+  const t = useWebT();
+  return <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueCreated", { number: issue.number })} {issue.url ? <a className="text-foreground underline" href={issue.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a> : null}</p>;
+}
+
+/**
+ * `labelClassName` may hide the visible label (e.g. at narrow widths); a tooltip then names the button.
+ * `inlineNotice={false}` leaves the "issue created" notice to the caller (`onCreated` receives the issue), so a
+ * toolbar row never grows by the notice.
+ */
+export function NewIssueButton({ repositories, execute, onCreated, labelClassName, inlineNotice = true }: { repositories: readonly IssueRepository[]; execute: IssueExecute; onCreated?: ((issue: CreatedIssue) => void) | undefined; labelClassName?: string | undefined; inlineNotice?: boolean | undefined }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(0);
@@ -38,7 +52,7 @@ export function NewIssueButton({ repositories, execute, onCreated }: { repositor
   const [candidates, setCandidates] = useState<Extract<IssueResult, { kind: "candidates" }> | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ number: number; url: string } | null>(null);
+  const [created, setCreated] = useState<CreatedIssue | null>(null);
   const sequence = useRef(0);
   const writing = useRef(false);
   const load = (index: number) => {
@@ -66,8 +80,9 @@ export function NewIssueButton({ repositories, execute, onCreated }: { repositor
     void execute({ ...repository, number: 1, expectedAccountId: capabilities.accountId }, { kind: "candidates", query: query.trim() }).then((options) => { if (sequence.current === id && options.kind === "candidates") setCandidates(options); }, () => { if (sequence.current === id) setMessage(t("pullRequestPanel.issueLoadFailed")); });
   };
   return <>
-    <Button size="xs" variant="outline" className="self-start" disabled={repositories.length === 0} onClick={() => { setOpen(true); setCreated(null); load(0); }}>{t("pullRequestPanel.issueNew")}</Button>
-    {created ? <p role="status" className="text-xs">{t("pullRequestPanel.issueCreated", { number: created.number })} {created.url ? <a className="underline" href={created.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a> : null}</p> : null}
+    {created && inlineNotice ? <IssueCreatedNotice issue={created} /> : null}
+    {labelClassName === undefined ? <Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={() => { setOpen(true); setCreated(null); load(0); }}><PlusIcon aria-hidden className="size-3.5" />{t("pullRequestPanel.issueNew")}</Button>
+      : <Tooltip><TooltipTrigger render={<Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={() => { setOpen(true); setCreated(null); load(0); }} />}><PlusIcon aria-hidden className="size-3.5" /><span className={labelClassName}>{t("pullRequestPanel.issueNew")}</span></TooltipTrigger><TooltipPopup side="bottom">{t("pullRequestPanel.issueNew")}</TooltipPopup></Tooltip>}
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setOpen(next); if (!next) sequence.current++; } }}>
       <DialogPopup><DialogHeader><DialogTitle>{t("pullRequestPanel.issueNew")}</DialogTitle><DialogDescription>{t("pullRequestPanel.issueNewDescription")}</DialogDescription></DialogHeader>
         <DialogPanel><div className="space-y-3">
@@ -88,7 +103,7 @@ export function NewIssueButton({ repositories, execute, onCreated }: { repositor
             let url = "";
             try { const parsed = new URL(result.url), expected = new URL(`https://${repository.host}`); if (parsed.protocol === "https:" && parsed.origin === expected.origin && !parsed.username && !parsed.password && !parsed.search && !parsed.hash && parsed.pathname.toLowerCase() === `/${repository.repository}/issues/${result.number}`.toLowerCase()) url = parsed.href; } catch { /* A malformed link is never rendered. */ }
             if (!url) throw Object.assign(new Error("invalid result"), { code: "unknown_outcome" });
-            finishIssueCreate(repository, attempt, false); setCreated({ number: result.number, url }); setOpen(false); setTitle(""); setBody(""); onCreated?.();
+            finishIssueCreate(repository, attempt, false); setCreated({ number: result.number, url }); setOpen(false); setTitle(""); setBody(""); onCreated?.({ number: result.number, url });
           }).catch((error: unknown) => { const isUnknown = unknown(error); finishIssueCreate(repository, attempt, isUnknown); setMessage(t(isUnknown ? "pullRequestPanel.issueUnknown" : "pullRequestPanel.issueWriteFailed")); }).finally(() => { writing.current = false; setBusy(false); });
         }}>{t("pullRequestPanel.issueCreate")}</Button></DialogFooter>
       </DialogPopup>

@@ -16,7 +16,6 @@ import { Atom } from "effect/reactivity";
 import { projectFaviconUrlAtom } from "../state/assets";
 import {
   countGlyphs,
-  projectAutoMonogram,
   projectIconColorClassNames,
   resolveProjectIconGlyph,
   resolveProjectIconSymbol,
@@ -186,7 +185,6 @@ function ProjectFaviconImage(props: {
     [requestUrl, themeAppearance],
   );
   const showImage = faviconRequest !== null && status === "loaded";
-  const fallbackGlyph = showImage ? null : projectAutoMonogram(props.projectTitle);
 
   return (
     <View
@@ -197,9 +195,9 @@ function ProjectFaviconImage(props: {
         justifyContent: "center",
       }}
     >
-      {showImage ? null : fallbackGlyph ? (
-        <ProjectIconGlyphView glyph={fallbackGlyph} size={props.size} />
-      ) : (
+      {/* No repository logo (or it has not loaded): the neutral folder, never a coloured monogram of the title
+          (owner 2026-12-11; a person's own monogram or emoji is drawn above, before this image path). */}
+      {showImage ? null : (
         <SymbolView
           name={{ ios: "folder.fill", android: props.open ? "folder_open" : "folder" }}
           size={props.size}

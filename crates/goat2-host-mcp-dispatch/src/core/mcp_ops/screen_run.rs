@@ -163,20 +163,33 @@ impl McpSurface {
                 .supervisor()
                 .set_secret_requests(secrets.clone());
         }
+        let home = crate::screen::upload_guard::resolve_host_home(
+            self.options().skills_home_dir.as_deref(),
+        );
+        let data_dir = &self.options().data_dir;
         let upload_card = self
             .store()
             .card(&caller.thread_id)
             .filter(|card| card.workspace.is_some() || card.kind == ThreadKind::User);
-        let upload_roots: Vec<std::path::PathBuf> = match upload_card {
-            Some(card) => crate::worktree::wiring::resolve_thread_cwd(&card)
-                .await
-                .ok()
-                .filter(|p| !p.trim().is_empty())
-                .map(std::path::PathBuf::from)
-                .into_iter()
-                .collect(),
-            None => Vec::new(),
+        let workspace_cwd = match &upload_card {
+            Some(card) => crate::worktree::wiring::resolve_thread_cwd(card).await.ok(),
+            None => None,
         };
+        let thread_scratch = upload_card.as_ref().and_then(|card| {
+            crate::core::actor::resolve_thread_scratch_dir(
+                card.workspace.as_ref(),
+                workspace_cwd.as_deref().unwrap_or(""),
+                home.as_deref(),
+                data_dir,
+            )
+        });
+        let upload_roots = crate::screen::upload_guard::resolve_for_thread(
+            caller.thread_id.as_str(),
+            workspace_cwd.as_deref(),
+            thread_scratch.as_deref(),
+            home.as_deref(),
+            data_dir,
+        );
         let engine_mark = self.screen_state().engine_router().choice_mark();
         let outcome = self
             .screen_state()

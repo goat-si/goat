@@ -2,7 +2,173 @@
 
 use super::*;
 
+/// How long a peer's usage ledger read over /mesh/usage is reused for a read without refresh. The
+/// peer serves its own cached ledger anyway; this keeps a busy Usage page (several windows, tab
+/// switches, the whole fleet) from dialing every peer on every read.
+pub const PEER_USAGE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// Most peers one fleet usage read asks; the rest are counted as omitted.
+pub const FLEET_USAGE_MAX_REMOTES: usize = 32;
+/// Most peers asked at once during a fleet usage read.
+pub const FLEET_USAGE_CONCURRENCY: usize = 8;
+/// The whole fleet usage read ends after this; peers that did not answer read as unreachable.
+pub const FLEET_USAGE_BUDGET: Duration = Duration::from_secs(8);
+
+/// One peer's answer in a [PenLinks::fetch_fleet_usage] read: its device id, the name the mesh
+/// knows it by, and its ledger or why there is none.
+pub type FleetUsageAnswer = (String, String, Result<PeerHostUsage, PeerStatusError>);
+
+/// The answers of a fleet usage read and how many enabled peers were left out by the bound.
+#[derive(Debug)]
+pub struct FleetUsageFanout {
+    pub answers: Vec<FleetUsageAnswer>,
+    pub omitted: usize,
+}
+
+/// A peer's ledger in [PenLinks]'s usage cache, with the member incarnation it was read from.
+#[derive(Debug, Clone)]
+pub(super) struct CachedPeerUsage {
+    pub(super) at: std::time::Instant,
+    pub(super) pen_node_id: String,
+    pub(super) member_gen: u64,
+    pub(super) usage: PeerHostUsage,
+}
+
 impl PenLinks {
+    /// The member incarnation a usage read of `(pen_node_id, device_id)` may use now: the member's generation when
+    /// it is still bound to that device, enabled, connected to this session and free of identity alerts.
+    fn usage_read_incarnation(&self, pen_node_id: &str, device_id: &str) -> Option<u64> {
+        let member_gen = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)?
+            .member_gen;
+        self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen)
+            .then_some(member_gen)
+    }
+
+    /// Tests: put `usage` in the peer usage cache as if `device_id` had just answered over its current incarnation.
+    #[cfg(test)]
+    pub(crate) fn seed_usage_cache_for_test(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        usage: PeerHostUsage,
+    ) {
+        let member_gen = self
+            .usage_read_incarnation(pen_node_id, device_id)
+            .expect("an authorized member");
+        self.usage_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                device_id.to_owned(),
+                CachedPeerUsage {
+                    at: std::time::Instant::now(),
+                    pen_node_id: pen_node_id.to_owned(),
+                    member_gen,
+                    usage,
+                },
+            );
+    }
+
+    /// [Self::fetch_host_usage_for_member_with_refresh] through a per-peer cache: a read without
+    /// `refresh` reuses a ledger this host read from the same peer within [PEER_USAGE_CACHE_TTL], and only while
+    /// that peer is still the same authorized incarnation (bound to the device, enabled, no identity alert, the
+    /// member generation the ledger was read from). Anything else drops the entry and reads as an uncached call
+    /// does, so a disabled, flagged or rejoined machine is refused exactly as without the cache. Only answers are
+    /// cached, so a peer that failed is asked again next time.
+    pub async fn fetch_host_usage_cached(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        refresh: bool,
+    ) -> Result<PeerHostUsage, PeerStatusError> {
+        let incarnation = self.usage_read_incarnation(pen_node_id, device_id);
+        {
+            let mut cache = self.usage_cache.lock().unwrap_or_else(|p| p.into_inner());
+            cache.retain(|_, entry| entry.at.elapsed() < PEER_USAGE_CACHE_TTL);
+            let current = cache.get(device_id).filter(|entry| {
+                incarnation == Some(entry.member_gen) && entry.pen_node_id == pen_node_id
+            });
+            match current {
+                Some(entry) if !refresh => return Ok(entry.usage.clone()),
+                Some(_) => {}
+                None => {
+                    cache.remove(device_id);
+                }
+            }
+        }
+        let usage = self
+            .fetch_host_usage_for_member_with_refresh(pen_node_id, device_id, refresh)
+            .await?;
+        // Cache only what the still-current incarnation answered: a machine disabled or flagged while the read was
+        // in flight leaves nothing behind.
+        if let Some(member_gen) = incarnation.filter(|read_gen| {
+            self.usage_read_incarnation(pen_node_id, device_id) == Some(*read_gen)
+        }) {
+            self.usage_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    device_id.to_owned(),
+                    CachedPeerUsage {
+                        at: std::time::Instant::now(),
+                        pen_node_id: pen_node_id.to_owned(),
+                        member_gen,
+                        usage: usage.clone(),
+                    },
+                );
+        }
+        Ok(usage)
+    }
+
+    /// Reads the usage ledger of every bound, enabled peer except `local_device_id`: at most
+    /// [FLEET_USAGE_MAX_REMOTES] peers in the order `order` leaves them, [FLEET_USAGE_CONCURRENCY]
+    /// at a time, all within [FLEET_USAGE_BUDGET], through [Self::fetch_host_usage_cached].
+    pub async fn fetch_fleet_usage(
+        self: &Arc<Self>,
+        local_device_id: &str,
+        refresh: bool,
+        order: impl FnOnce(&mut Vec<(String, String, String)>),
+    ) -> FleetUsageFanout {
+        let mut members: Vec<(String, String, String)> = self
+            .bound_members()
+            .into_iter()
+            .filter(|(_, device_id, _)| device_id != local_device_id)
+            .collect();
+        order(&mut members);
+        let omitted = members.len().saturating_sub(FLEET_USAGE_MAX_REMOTES);
+        members.truncate(FLEET_USAGE_MAX_REMOTES);
+        let sem = Arc::new(tokio::sync::Semaphore::new(FLEET_USAGE_CONCURRENCY));
+        let deadline = tokio::time::Instant::now() + FLEET_USAGE_BUDGET;
+        let over_budget = || {
+            Err(PeerStatusError::Unreachable(
+                "fleet usage read ran out of time".into(),
+            ))
+        };
+        let reads = members.into_iter().map(|(pen_node_id, device_id, name)| {
+            let links = self.clone();
+            let sem = sem.clone();
+            async move {
+                let result = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
+                    Ok(Ok(_permit)) => tokio::time::timeout_at(
+                        deadline,
+                        links.fetch_host_usage_cached(&pen_node_id, &device_id, refresh),
+                    )
+                    .await
+                    .unwrap_or_else(|_| over_budget()),
+                    _ => over_budget(),
+                };
+                (device_id, name, result)
+            }
+        });
+        FleetUsageFanout {
+            answers: futures_util::future::join_all(reads).await,
+            omitted,
+        }
+    }
+
     /// Fetch live [PeerHostUsage] over Pen 2 for a specific authorized `(pen_node_id, device_id)`.
     pub async fn fetch_host_usage_for_member(
         self: &Arc<Self>,

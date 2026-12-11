@@ -145,9 +145,28 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
       expect(svg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
     }
 
-    // antigravity renders image mark
-    const ag = mount(<ProviderGlyph driver="antigravity" size={16} />);
-    expect(ag.querySelector("svg image")).not.toBeNull();
+    // antigravity draws the vector mark (no raster <image>), and two marks on one page each paint with their own
+    // gradients: every url(#id) resolves to a gradient inside the same <svg>, and no id repeats across the page.
+    const ag = mount(
+      <>
+        <ProviderGlyph driver="antigravity" size={16} />
+        <ProviderGlyph driver="antigravity" size={24} />
+      </>,
+    );
+    expect(ag.querySelector("image")).toBeNull();
+    const marks = [...ag.querySelectorAll("svg")];
+    expect(marks).toHaveLength(2);
+    const gradientIds = [...ag.querySelectorAll("linearGradient, radialGradient")].map((gradient) => gradient.id);
+    expect(new Set(gradientIds).size).toBe(gradientIds.length);
+    for (const mark of marks) {
+      const paths = [...mark.querySelectorAll("path")];
+      expect(paths.length).toBeGreaterThan(1);
+      for (const pathEl of paths) {
+        const id = /^url\(#(.+)\)$/.exec(pathEl.getAttribute("fill") ?? "")?.[1];
+        expect(id).toBeDefined();
+        expect(mark.querySelector(`[id="${id}"]`)?.tagName).toMatch(/^(linearGradient|radialGradient)$/);
+      }
+    }
 
     // unknown driver renders initials fallback (auto inherits, explicit dark pins color)
     const unknown = mount(<ProviderGlyph driver="custom" size={16} />);

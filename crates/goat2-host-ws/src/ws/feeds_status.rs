@@ -334,6 +334,8 @@ pub(super) async fn host_status(
                         remote_devices: true,
                         // Fleet > Routing's Remote MCP Connect for another machine.
                         remote_fleet_routing: true,
+                        // Usage > Tokens & cost for another machine and the whole fleet (query_usage machine/fleet).
+                        remote_usage_ledger: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).
                         remote_memory: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).

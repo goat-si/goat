@@ -1612,9 +1612,11 @@ fn fleet_usage_rollup_recomputes_weighted_cache_hit_rate_handles_unreachable_and
         by_day: vec![WireDailyRow {
             day: "2026-11-30".to_owned(),
             provider: WireProvider::Codex,
+            session_count: None,
             aggregate: agg_a.clone(),
         }],
         by_session: sessions_a,
+        by_hour: Vec::new(),
     };
     let bucket_b = WireBucket {
         window: WireWindow::Quarter90d,
@@ -1631,9 +1633,11 @@ fn fleet_usage_rollup_recomputes_weighted_cache_hit_rate_handles_unreachable_and
         by_day: vec![WireDailyRow {
             day: "2026-11-30".to_owned(),
             provider: WireProvider::Codex,
+            session_count: None,
             aggregate: agg_b.clone(),
         }],
         by_session: sessions_b,
+        by_hour: Vec::new(),
     };
 
     let make_snap = |q90: WireBucket| -> WireSnapshot {

@@ -107,6 +107,14 @@
           },
           "type": "array"
         },
+        "byHour": {
+          "description": "Hourly rows of the current day, on the `today` bucket only, at most\n[MAX_USAGE_LEDGER_HOURLY_ROWS]. Absent when empty and from older hosts.",
+          "items": {
+            "$ref": "#/$defs/UsageLedgerHourlyRow"
+          },
+          "maxItems": 384,
+          "type": "array"
+        },
         "byModel": {
           "items": {
             "$ref": "#/$defs/UsageLedgerModelRow"
@@ -153,11 +161,49 @@
         },
         "provider": {
           "$ref": "#/$defs/UsageLedgerProvider"
+        },
+        "sessionCount": {
+          "description": "Distinct sessions of this provider with usage on this day. Absent from older hosts.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
         "day",
         "provider",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerHourlyRow": {
+      "description": "Usage aggregated for a single `(hour, provider)` pair of the host's current calendar day. `hour` is\nformatted `YYYY-MM-DDTHH` in the same time zone as [UsageLedgerDailyRow::day].",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "hour": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        },
+        "sessionCount": {
+          "description": "Distinct sessions of this provider with usage in this hour.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hour",
+        "provider",
+        "sessionCount",
         "aggregate"
       ],
       "type": "object"

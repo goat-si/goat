@@ -98,5 +98,6 @@
   "pulls.sortAria": "拉取请求排序",
   "pulls.stateFilterAria": "按状态筛选",
   "pulls.unavailableDescription": "此主机未启用代码托管平台集成。",
-  "pulls.unavailableTitle": "拉取请求不可用"
+  "pulls.unavailableTitle": "拉取请求不可用",
+  "pulls.viewAria": "拉取请求或议题"
 }

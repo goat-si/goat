@@ -6,6 +6,7 @@
 //!
 //! Both modules keep their folders (`src/screen/`, `src/cursor/`) so every moved file is a git rename.
 
+pub mod chrome_bridge;
 pub mod cursor;
 pub mod direct_cdp;
 pub mod screen;
