@@ -181,4 +181,90 @@ class GoatFoldPostureTest {
     container.removeView(view)
     controller.pause().stop().destroy()
   }
+
+  @Test
+  fun detachClearsReportedHingeAndReattachReportsTheNewWindow() {
+    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val activity = controller.get()
+    val sensorManager = activity.getSystemService(SensorManager::class.java)
+    shadowOf(sensorManager).addSensor(ShadowSensor.newInstance(Sensor.TYPE_HINGE_ANGLE))
+
+    val emittedEvents = mutableListOf<Map<String, Any>>()
+    val view = GoatFoldPostureView(activity, createAppContext(TestActivityProvider(activity))).apply {
+      onHingeEventForTest = { emittedEvents += it }
+    }
+    val container = FrameLayout(activity)
+    activity.setContentView(container)
+    container.addView(view, ViewGroup.LayoutParams(100, 100))
+
+    view.applyDisplayFeatures(listOf(FakeFoldingFeature(state = FoldingFeature.State.HALF_OPENED)))
+    assertTrue("Expected a book-posture hinge", emittedEvents.last().isNotEmpty())
+    assertTrue(shadowOf(sensorManager).hasListener(view))
+
+    // Detaching (activity recreation, a cover/inner display switch that rebuilds the window) must not
+    // leave the layout splitting around the hinge the old window had.
+    container.removeView(view)
+    assertTrue("Expected the stale hinge to be cleared on detach", emittedEvents.last().isEmpty())
+    assertEquals(null, getField(view, "fold"))
+    assertEquals(null, getField(view, "reported"))
+    assertFalse(getBooleanField(view, "bent"))
+    assertFalse(getBooleanField(view, "hasSensorReading"))
+    assertFalse(shadowOf(sensorManager).hasListener(view))
+
+    // Reattached, the view reports the window it now sees, even when that equals an earlier report.
+    container.addView(view, ViewGroup.LayoutParams(100, 100))
+    val beforeReattachReport = emittedEvents.size
+    view.applyDisplayFeatures(listOf(FakeFoldingFeature(state = FoldingFeature.State.HALF_OPENED)))
+    assertTrue(emittedEvents.size > beforeReattachReport)
+    assertTrue(emittedEvents.last().isNotEmpty())
+
+    container.removeView(view)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun horizontalFlexPostureClearsVerticalHingeAndStopsSensor() {
+    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val activity = controller.get()
+    val sensorManager = activity.getSystemService(SensorManager::class.java)
+    val hingeSensor = ShadowSensor.newInstance(Sensor.TYPE_HINGE_ANGLE)
+    shadowOf(sensorManager).addSensor(hingeSensor)
+
+    val emittedEvents = mutableListOf<Map<String, Any>>()
+    val view = GoatFoldPostureView(activity, createAppContext(TestActivityProvider(activity))).apply {
+      onHingeEventForTest = { emittedEvents += it }
+    }
+    val container = FrameLayout(activity)
+    activity.setContentView(container)
+    container.addView(view, ViewGroup.LayoutParams(100, 100))
+
+    view.applyDisplayFeatures(listOf(FakeFoldingFeature(state = FoldingFeature.State.HALF_OPENED)))
+    view.onSensorChanged(fakeSensorEvent(hingeSensor, 110f))
+    assertTrue(getBooleanField(view, "bent"))
+    assertTrue(emittedEvents.last().isNotEmpty())
+
+    // Rotated into tabletop / Flex Mode the crease runs across the screen: no vertical split.
+    view.applyDisplayFeatures(
+      listOf(
+        FakeFoldingFeature(
+          bounds = Rect(0, 1000, 1800, 1000),
+          orientation = FoldingFeature.Orientation.HORIZONTAL,
+          state = FoldingFeature.State.HALF_OPENED,
+        ),
+      ),
+    )
+    assertTrue("Expected no hinge in a horizontal posture", emittedEvents.last().isEmpty())
+    assertEquals(null, getField(view, "fold"))
+    assertFalse(getBooleanField(view, "bent"))
+    assertFalse(getBooleanField(view, "hasSensorReading"))
+    assertFalse(shadowOf(sensorManager).hasListener(view))
+
+    // Back in book posture, the hinge returns from the platform state until the sensor reports again.
+    view.applyDisplayFeatures(listOf(FakeFoldingFeature(state = FoldingFeature.State.HALF_OPENED)))
+    assertTrue(emittedEvents.last().isNotEmpty())
+    assertTrue(shadowOf(sensorManager).hasListener(view))
+
+    container.removeView(view)
+    controller.pause().stop().destroy()
+  }
 }
