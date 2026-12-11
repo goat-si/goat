@@ -576,8 +576,13 @@ pub(super) fn stage_and_publish_as(
     // Trust is settled before anything is fetched: a key given by hand is read (and refused on release
     // builds), the built-in key parsed, the policy settled (stable refuses prefer), and require
     // without any key stops here.
-    let mldsa_override = options
-        .mldsa65_public_key
+    let mldsa_path = options.mldsa65_public_key.clone().or_else(|| {
+        std::env::var(pq::PUBLIC_KEY_PATH_ENV)
+            .ok()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+    });
+    let mldsa_override = mldsa_path
         .as_ref()
         .map(|path| {
             read_regular_bounded(

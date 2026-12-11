@@ -85,19 +85,8 @@ fn valid_version(version: &str) -> bool {
 }
 
 fn validate_base_url(raw: &str) -> Result<String, CliOutcome> {
-    let url = url::Url::parse(raw)
-        .map_err(|_| CliOutcome::error("invalid_base_url", "invalid release base URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(CliOutcome::error(
-            "invalid_base_url",
-            "release base URL must be http/https without credentials, query, or fragment",
-        ));
-    }
+    let url = goat2_host_service::update::validate_release_base_url(raw)
+        .map_err(|err| CliOutcome::error("invalid_base_url", err))?;
     Ok(url.to_string())
 }
 
@@ -238,7 +227,15 @@ async fn check_remote_release(
                     }
                     _ => {}
                 }
-                let update_available = latest.as_deref().map(|v| v != current_version);
+                let update_available = latest.as_deref().map(|v| {
+                    v != current_version
+                        && release_source::check_update_target(
+                            v,
+                            current_version,
+                            Default::default(),
+                        )
+                        .is_ok()
+                });
                 let requested_available = requested_version.map(|req| {
                     latest.as_deref() == Some(req)
                         || manifest
