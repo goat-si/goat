@@ -20,7 +20,7 @@ function baseWireInstance(e: ServerProviderEntry) {
   };
 }
 
-export function GrokAuthSection({ e }: { e: ServerProviderEntry }) {
+export function GrokAuthSection({ e, onSignIn }: { e: ServerProviderEntry; onSignIn: (methodId: string) => void }) {
   const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
@@ -45,13 +45,7 @@ export function GrokAuthSection({ e }: { e: ServerProviderEntry }) {
       }),
     );
 
-  const signInSlot = (methodId: string) =>
-    act.run(`signin-${methodId}`, () =>
-      call("providerAuth.start", {
-        instanceId: e.instanceId,
-        methodId,
-      }),
-    );
+  const signInSlot = (methodId: string) => onSignIn(methodId);
 
   return (
     <Section title={tr("providers.grokDualAuth.sectionTitle")}>
@@ -79,7 +73,7 @@ export function GrokAuthSection({ e }: { e: ServerProviderEntry }) {
           <Button
             actionId="grok-signin-unified"
             disabled={busy}
-            onClick={() => void signInSlot(GROK_UNIFIED_OAUTH_METHOD_ID)}
+            onClick={() => signInSlot(GROK_UNIFIED_OAUTH_METHOD_ID)}
           >
             {tr("providers.grokDualAuth.signInSlot")}
           </Button>
@@ -112,7 +106,7 @@ export function GrokAuthSection({ e }: { e: ServerProviderEntry }) {
           <Button
             actionId="grok-signin-legacy-sub"
             disabled={busy}
-            onClick={() => void signInSlot(GROK_LEGACY_SUB_OAUTH_METHOD_ID)}
+            onClick={() => signInSlot(GROK_LEGACY_SUB_OAUTH_METHOD_ID)}
           >
             {tr("providers.grokDualAuth.signInSlot")}
           </Button>

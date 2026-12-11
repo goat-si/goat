@@ -316,11 +316,18 @@ fn resolve_grok_login_program(
     (program, env)
 }
 
-/// The environment `grok login` starts from: this process's variables.
+/// The environment `grok login` starts from: this process's variables without the host's runtime
+/// ones (its token, data dir, port, helper entries, Electron's node switch), which a child must
+/// never inherit (`goat2_engine_api::process::scrub_host_runtime_env`).
 fn inherited_login_env(
     vars: impl IntoIterator<Item = (String, String)>,
 ) -> BTreeMap<String, String> {
-    vars.into_iter().collect()
+    vars.into_iter()
+        .filter(|(name, _)| {
+            !goat2_engine_api::process::is_host_runtime_env_key(name)
+                && !name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+        })
+        .collect()
 }
 
 fn start_slot_oauth(
@@ -356,6 +363,15 @@ fn start_slot_oauth(
             run_official_grok_login(&program, &base_env, &flow).await?;
             flow.verifying();
             let status = auth.slot_status(slot, flow_instance_id.as_str());
+            // `grok login` exiting 0 is not a sign-in until its credentials are in the slot (the
+            // slot pins GROK_HOME, where it writes auth.json): nothing is recorded as signed in
+            // without them.
+            if !status.has_auth_file {
+                return Err(
+                    "Grok sign-in finished without saving credentials. Start sign-in again."
+                        .to_owned(),
+                );
+            }
             auth.slots()
                 .save_slot_record(
                     slot,
@@ -480,6 +496,8 @@ async fn run_official_grok_login_with_timeout(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // Also for variables a caller put into `env`: the host's runtime variables never reach the child.
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     #[cfg(unix)]
     cmd.process_group(0);
     // No Node inspector in the child: a followed npm shim starts node.exe itself

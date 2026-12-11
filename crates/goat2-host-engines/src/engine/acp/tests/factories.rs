@@ -876,7 +876,7 @@ async fn a_grok_login_that_saves_no_credentials_does_not_sign_the_slot_in() {
 #[tokio::test]
 async fn a_grok_login_that_saves_credentials_signs_the_slot_in() {
     let (phase, signed_in) = grok_slot_sign_in_with(
-        "#!/bin/sh\nprintf '{\"access_token\":\"t\"}' > \"$GROK_AUTH_PATH\"\nexit 0\n",
+        "#!/bin/sh\nprintf '{\"access_token\":\"t\"}' > \"$GROK_HOME/auth.json\"\nexit 0\n",
     )
     .await;
     assert_eq!(phase, goat2_contracts::ProviderAuthPhase::Succeeded);
