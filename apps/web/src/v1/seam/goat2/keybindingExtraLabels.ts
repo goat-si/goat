@@ -7,5 +7,6 @@ import { webT } from "../../../i18n/index.ts";
 export function extraKeybindingLabel(command: KeybindingCommand): string | undefined {
   if (command === "settings.open") return webT("shortcuts.command.settingsOpen");
   if (command === "shortcuts.help") return webT("shortcuts.command.shortcutsHelp");
+  if (command === "artifacts.open") return webT("shortcuts.command.artifactsOpen");
   return undefined;
 }

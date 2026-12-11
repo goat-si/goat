@@ -484,6 +484,11 @@ export function dispatchDailyShortcut(
       deps.setUi({ mode: cur.ui.mode === "usage" ? "threads" : "usage" });
       return true;
 
+    case "open_artifacts":
+      event.preventDefault();
+      deps.setUi({ mode: "artifacts" });
+      return true;
+
     case "cycle_composer_host": {
       if (cur.ui.mode !== "threads" || cur.ui.threadId !== null) return false;
       const trigger = findVisibleButton(doc, 'button[data-composer-shortcut~="composer.host"]:not(:disabled)', '[data-slot="composer-shell"]');

@@ -35,6 +35,7 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_shortcuts_help" }
   | { readonly type: "navigate_history"; readonly direction: "back" | "forward" }
   | { readonly type: "open_usage" }
+  | { readonly type: "open_artifacts" }
   | { readonly type: "open_inbox" }
   | { readonly type: "next_needs_answer" }
   | { readonly type: "open_composer_control"; readonly command: ComposerControlCommand }
@@ -234,6 +235,9 @@ export function resolveDailyShortcut(
         case "usage.open":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "open_usage" };
+        case "artifacts.open":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "open_artifacts" };
         case "inbox.open":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "open_inbox" };

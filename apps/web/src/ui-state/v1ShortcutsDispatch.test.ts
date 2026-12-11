@@ -92,6 +92,28 @@ describe("dispatchDailyShortcut -> sidebar.toggleActivity", () => {
   });
 });
 
+describe("dispatchDailyShortcut -> artifacts.open", () => {
+  it("Opt+Cmd+L / Ctrl+Alt+L opens the Artifacts Studio from anywhere outside a terminal or overlay", () => {
+    const mac = makeDeps("threads");
+    const macEvt = makeEvent("¬", { metaKey: true, altKey: true, code: "KeyL" });
+    expect(dispatchDailyShortcut(macEvt, mac)).toBe(true);
+    expect(macEvt.prevented()).toBe(true);
+    expect(mac.setUi).toHaveBeenCalledWith({ mode: "artifacts" });
+
+    const linux = { ...makeDeps("bots"), platform: "Linux x86_64" };
+    const linuxEvt = makeEvent("l", { ctrlKey: true, altKey: true, code: "KeyL" });
+    expect(dispatchDailyShortcut(linuxEvt, linux)).toBe(true);
+    expect(linux.setUi).toHaveBeenCalledWith({ mode: "artifacts" });
+  });
+
+  it("leaves Cmd+Shift+A to the composer mode menu", () => {
+    const deps = makeDeps("threads");
+    const evt = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
+    dispatchDailyShortcut(evt, deps);
+    expect(deps.setUi).not.toHaveBeenCalledWith({ mode: "artifacts" });
+  });
+});
+
 describe("open_favorite_editor target (verdict 44a)", () => {
   it("opens a local thread's folder but never a remote thread's path on this Mac", () => {
     const local = { id: "t1", projectId: null, engine: { cwd: "/Users/jun/Developer/goat" } } as never;

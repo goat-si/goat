@@ -204,6 +204,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     searchTerms: ["artifacts", "studio", "documents"],
     title: tr("artifacts.actions.paletteStudio"),
     icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "artifacts.open",
     run: async () => { openArtifactsStudio(); },
   });
   if (artifactTarget) {

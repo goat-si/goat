@@ -71,6 +71,7 @@ const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "settings.open": "Settings: Open",
   "shortcuts.help": "Shortcuts: Show Cheatsheet",
   "usage.open": msg("Usage: Toggle"),
+  "artifacts.open": "Artifacts: Open Studio",
   "inbox.open": msg("Inbox: Open"),
   "workspace.nextNeedsAnswer": msg("Workspace: Next Needs Answer"),
   "notes.new": msg("Notes: New"),

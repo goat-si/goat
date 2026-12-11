@@ -116,6 +116,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "settings.open",
   "shortcuts.help",
   "usage.open",
+  "artifacts.open",
   "inbox.open",
   "workspace.nextNeedsAnswer",
   "notes.new",

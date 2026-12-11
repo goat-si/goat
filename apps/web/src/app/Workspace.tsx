@@ -244,16 +244,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
-      const mac = /mac|iphone|ipad|ipod/i.test(navigator.platform);
-      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!e.defaultPrevented && !e.repeat && mod && e.shiftKey && !e.altKey && e.code === "KeyA"
-        && !target?.closest('[data-slot="composer-shell"], input, textarea, select, iframe, [contenteditable="true"], [role="textbox"], [data-terminal], [data-keybinding-capture]')
-        && !document.querySelector('[role="dialog"][data-state="open"]')) {
-        e.preventDefault();
-        setUi({ mode: "artifacts" });
-        return;
-      }
       dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);

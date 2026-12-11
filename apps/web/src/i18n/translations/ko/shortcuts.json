@@ -1,4 +1,5 @@
 {
+  "shortcuts.command.artifactsOpen": "아티팩트: Studio 열기",
   "shortcuts.command.settingsOpen": "설정: 열기",
   "shortcuts.command.shortcutsHelp": "단축키: 요약 보기",
   "shortcuts.help.builtin.browserHardReload": "브라우저 페이지 강력 새로고침",
