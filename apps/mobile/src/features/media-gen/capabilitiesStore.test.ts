@@ -4,7 +4,8 @@ import { EMPTY_MEDIA_STUDIO_DRAFT, resolveMediaStudioModel, type MediaCapabiliti
 
 vi.mock("./api", () => ({ fetchMobileMediaCapabilities: vi.fn() }));
 
-import { applyMobileMediaCapabilities } from "./capabilitiesStore";
+import { fetchMobileMediaCapabilities } from "./api";
+import { applyMobileMediaCapabilities, ensureMobileMediaCapabilitiesLoaded } from "./capabilitiesStore";
 import { getMobileMediaStudioDraft, updateMobileMediaStudioDraft } from "./events";
 
 function makeCaps(openaiConfigured: boolean, codexConfigured: boolean): MediaCapabilitiesResponse {
@@ -80,5 +81,32 @@ describe("mobile media capabilities pinning", () => {
     const afterCodexDisabled = makeCaps(true, false);
     applyMobileMediaCapabilities(envId, afterCodexDisabled);
     expect(resolveMediaStudioModel(afterCodexDisabled, getMobileMediaStudioDraft(envId))).toBeNull();
+  });
+
+  it("pins implicit default model across a failed refresh (ready CLI -> error -> ready BYOK+CLI)", async () => {
+    const envId = "env_refresh_error_test" as EnvironmentId;
+    updateMobileMediaStudioDraft(envId, () => ({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "ceramic bowl" }));
+    const fetchMock = vi.mocked(fetchMobileMediaCapabilities);
+    const fakeTarget = {} as Parameters<typeof ensureMobileMediaCapabilitiesLoaded>[1];
+
+    // 1. Ready with only Codex CLI (implicit default, draft.modelId === null).
+    applyMobileMediaCapabilities(envId, makeCaps(false, true));
+    expect(getMobileMediaStudioDraft(envId).modelId).toBeNull();
+
+    // 2. Forced refresh fails -> error state MUST pin Codex CLI before clearing cached data.
+    fetchMock.mockRejectedValueOnce(new Error("temporary network blip"));
+    ensureMobileMediaCapabilitiesLoaded(envId, fakeTarget, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getMobileMediaStudioDraft(envId).provider).toBe("codex_cli");
+    expect(getMobileMediaStudioDraft(envId).modelId).toBe("codex-cli-image");
+
+    // 3. Subsequent refresh succeeds with higher-precedence paid BYOK + CLI -> stays on Codex CLI!
+    const recovered = makeCaps(true, true);
+    fetchMock.mockResolvedValueOnce(recovered);
+    ensureMobileMediaCapabilitiesLoaded(envId, fakeTarget, true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolveMediaStudioModel(recovered, getMobileMediaStudioDraft(envId))?.provider).toBe("codex_cli");
   });
 });

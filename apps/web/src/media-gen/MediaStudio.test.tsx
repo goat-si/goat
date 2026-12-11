@@ -334,6 +334,50 @@ describe("Media Studio page", () => {
 
     await view.unmount();
   });
+
+  it("pins implicit default across a failed capabilities refresh (ready CLI -> error -> ready BYOK+CLI)", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok" };
+    let phase: "cli_only" | "error" | "byok_and_cli" = "cli_only";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("/api/media-gen/library")) return json({ items: [], total: 0 });
+      if (url.endsWith("/api/media-gen/capabilities")) {
+        if (phase === "error") return new Response("host unavailable", { status: 503 });
+        return json({
+          models: [
+            model({ provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", routeKind: "byok", configured: phase === "byok_and_cli" }),
+            model({ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: true }),
+          ],
+          providers: [],
+        });
+      }
+      return json({});
+    });
+
+    const MediaStudioMode = await loadStudio();
+    const { ensureMediaCapabilitiesLoaded } = await import("./capabilitiesStore.ts");
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: vi.fn() }));
+    await settle();
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
+
+    // Forced refresh fails -> must pin Codex CLI before clearing cached snapshot.
+    phase = "error";
+    await act(async () => {
+      ensureMediaCapabilitiesLoaded(true);
+    });
+    await settle();
+
+    // Subsequent refresh succeeds with higher-precedence paid OpenAI BYOK + Codex CLI -> stays on Codex CLI!
+    phase = "byok_and_cli";
+    await act(async () => {
+      ensureMediaCapabilitiesLoaded(true);
+    });
+    await settle();
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).not.toContain("GPT Image 2.6");
+    await view.unmount();
+  });
 });
 
 describe("chat card and composer button", () => {

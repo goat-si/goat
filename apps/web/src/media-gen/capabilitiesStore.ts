@@ -17,11 +17,21 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function commitReadyCapabilities(data: MediaCapabilitiesResponse): void {
+function notifyBeforeSnapshotChange(): void {
   if (state.data) {
     for (const hook of beforeUpdateListeners) hook(state.data);
   }
+}
+
+function commitReadyCapabilities(data: MediaCapabilitiesResponse): void {
+  notifyBeforeSnapshotChange();
   state = { status: "ready", data, error: null };
+  emit();
+}
+
+function commitErrorCapabilities(error: string): void {
+  notifyBeforeSnapshotChange();
+  state = { status: "error", data: null, error };
   emit();
 }
 
@@ -38,8 +48,7 @@ export function onBeforeMediaCapabilitiesUpdate(
 export function ensureMediaCapabilitiesLoaded(force = false): void {
   if (!force && (state.status === "ready" || inFlight)) return;
   if (!isMediaGenApiAvailable()) {
-    state = { status: "error", data: null, error: "no_host" };
-    emit();
+    commitErrorCapabilities("no_host");
     return;
   }
   state = { ...state, status: "loading", error: null };
@@ -53,8 +62,7 @@ export function ensureMediaCapabilitiesLoaded(force = false): void {
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
           : "Failed to load media capabilities.";
-      state = { status: "error", data: null, error: msg };
-      emit();
+      commitErrorCapabilities(msg);
     })
     .finally(() => {
       inFlight = null;

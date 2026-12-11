@@ -28,9 +28,9 @@ function emit(): void {
 
 function setStateForKey(key: string, next: MobileMediaCapabilitiesState): void {
   const prev = snapshotMap.get(key)?.data ?? null;
-  if (prev && next.status === "ready" && next.data) {
-    // Pin an implicit default `(provider, modelId)` before swapping capabilities so saving a key,
-    // toggling a provider, or refreshing from the host never silently switches to another route.
+  if (prev && (next.status === "ready" || next.status === "error")) {
+    // Pin an implicit default `(provider, modelId)` before replacing OR clearing capabilities (on
+    // refresh error) so a subsequent refresh can never silently switch to another (paid) route.
     const envId = key as EnvironmentId;
     const currentDraft = getMobileMediaStudioDraft(envId);
     if (currentDraft.modelId === null) {

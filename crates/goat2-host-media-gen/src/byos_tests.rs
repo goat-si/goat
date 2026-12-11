@@ -1045,6 +1045,7 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
     svc1.set_provider_api_key("openai", "sk-original-unchanged")
         .await
         .expect("initial key save succeeds");
+    std::fs::create_dir_all(data_dir1.join("media-gen")).unwrap();
     std::fs::write(
         data_dir1.join("media-gen").join("provider-prefs.json"),
         b"{corrupt json",
@@ -1119,4 +1120,68 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
     assert!(!openai_en, "openai must remain OFF after concurrent toggle");
     assert!(!google_en, "google must remain OFF after concurrent toggle");
     assert!(xai_en, "untouched xai remains ON");
+
+    // 3. Vault failure after flipping OFF -> ON reverts provider-prefs.json back to OFF.
+    let (_tmp3, assets3, data_dir3) = make_assets_and_dir();
+    let svc3 = MediaGenService::with_byos_runtime(
+        assets3,
+        data_dir3.clone(),
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime::disabled_for_tests(),
+    );
+    svc3.set_provider_enabled("openai", false).await.unwrap();
+    // Replace `<data_dir>/secrets` with a regular file so opening `ManagedSecretsVault` fails.
+    let _ = std::fs::remove_dir_all(data_dir3.join("secrets"));
+    std::fs::write(data_dir3.join("secrets"), b"not-a-directory").unwrap();
+    let vault_fail_err = svc3
+        .set_provider_api_key("openai", "sk-vault-fail")
+        .await
+        .expect_err("vault open failure must fail set_provider_api_key");
+    assert_eq!(vault_fail_err.code(), "storage_error");
+    let after_vault_fail = svc3.capabilities_live().await;
+    let openai_reverted = after_vault_fail
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .unwrap();
+    assert!(
+        !openai_reverted.enabled,
+        "provider must be rolled back to OFF when vault mutation fails"
+    );
+
+    // 4. Prefs write failure (read-only media-gen dir on Unix) aborts BEFORE touching vault.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_tmp4, assets4, data_dir4) = make_assets_and_dir();
+        let svc4 = MediaGenService::with_byos_runtime(
+            assets4,
+            data_dir4.clone(),
+            ProviderEndpoints::default(),
+            false,
+            ByosRuntime::disabled_for_tests(),
+        );
+        svc4.set_provider_api_key("openai", "sk-before-ro")
+            .await
+            .unwrap();
+        svc4.set_provider_enabled("openai", false).await.unwrap();
+        let media_gen_dir = data_dir4.join("media-gen");
+        std::fs::set_permissions(&media_gen_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_err = svc4.set_provider_api_key("openai", "sk-after-ro").await;
+        std::fs::set_permissions(&media_gen_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // When running as non-root, write fails before touching vault; secret stays "sk-before-ro".
+        if ro_err.is_err() {
+            let vault4 = goat2_host_secrets::ManagedSecretsVault::open(
+                data_dir4.join("secrets"),
+                goat2_host_secrets::system_clock(),
+            )
+            .unwrap();
+            let current = vault4
+                .read_secret_value_by_name("OPENAI_API_KEY")
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.as_str(), "sk-before-ro");
+        }
+    }
 }

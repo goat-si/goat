@@ -76,7 +76,10 @@ Add 100% ToS-safe media generation routes alongside existing BYOK Vault APIs:
   - P1 #1 (Pin implicit default across ALL capabilities updates including key save & remote refresh): Added `onBeforeMediaCapabilitiesUpdate` hook in Web `capabilitiesStore.ts` + `studio.ts` and pre-swap pinning in Mobile `capabilitiesStore.ts` so saving a BYOK key or refreshing capabilities while implicitly on `codex_cli` pins `codex_cli` instead of jumping to higher-precedence paid BYOK; covered in Web `MediaStudio.test.tsx` and Mobile `capabilitiesStore.test.ts`.
   - P1 #2 (Transactional vault key save with preflight & rollback): Added `update_prefs_transactional` in `provider_prefs.rs` and wired `service.rs::set_provider_api_key` to acquire the per-dir lock and validate `provider-prefs.json` strictly BEFORE touching `ManagedSecretsVault`, rolling back on save failure; asserted prior secret unchanged on failure in `byos_tests.rs`.
   - P2 (Structured provider-to-model pairing in `tools/list`): Added `x-availableModels` and active `provider:model` route listing to `filter_listed_schema` in `mcp/media_gen.rs`; covered colliding model IDs in `describe/tests.rs`.
-- **C-Gate Final Confirmation**: Verifying Round 2 fixes (`683a4d497f3..HEAD`).
+- **C-Gate Final Check (`thr_8dbfc7996fb0025bfb431c63854442d6`, `gpt-6.1-terra` high, head `caa8e92b299`)**: `CHANGES_REQUESTED` — 2 P1s (`x-availableModels` verified fixed):
+  - P1 #1 (Zero partial vault mutation on prefs failure): Switched `provider_prefs.rs` + `service.rs::set_provider_api_key` to `update_prefs_before_vault` — validates & writes `provider-prefs.json` BEFORE mutating `ManagedSecretsVault` (and skips prefs write when already enabled), rolling back prefs with distinct error reporting if vault mutation fails; tested corrupt prefs, vault failure rollback to OFF, and read-only `media-gen/` dir aborting before vault write in `byos_tests.rs`.
+  - P1 #2 (Pin implicit default across refresh error): Invoked pre-snapshot pinning hook before clearing `data: null` on error in both Web and Mobile `capabilitiesStore.ts`; tested `ready CLI -> refresh error -> ready BYOK+CLI` in Web `MediaStudio.test.tsx` and Mobile `capabilitiesStore.test.ts`.
+- **C-Gate Final Sign-off**: Confirming `caa8e92b299..HEAD`.
 
 ## Verification Proofs (Targeted — Local Mac)
 

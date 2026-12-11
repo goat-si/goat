@@ -125,32 +125,49 @@ pub fn update_prefs(
     data_dir: &Path,
     mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,
 ) -> Result<MediaProviderPrefs, MediaGenError> {
-    update_prefs_transactional(data_dir, mutate, || Ok(()), |_| {})
+    update_prefs_before_vault(
+        data_dir,
+        |prefs| {
+            mutate(prefs)?;
+            Ok(true)
+        },
+        || Ok(()),
+    )
 }
 
-/// Atomically serialize a read-modify-write preference update together with an external side effect
-/// (such as mutating `ManagedSecretsVault`):
+/// Atomically serialize a provider preference enable + vault mutation under the per-dir lock.
+///
+/// Write-ordering guarantee (zero partial vault mutation on prefs failure):
 /// 1. Acquires the per-`data_dir` mutex.
-/// 2. Strictly reads and validates existing `provider-prefs.json` BEFORE invoking `apply_side_effect`
-///    (so corrupt or unreadable prefs fail closed with zero vault mutation).
-/// 3. Applies `mutate` in memory, runs `apply_side_effect`, and persists `provider-prefs.json`.
-/// 4. If persisting `provider-prefs.json` fails, runs `rollback_side_effect` to restore prior state.
-pub fn update_prefs_transactional<T>(
+/// 2. Strictly validates existing `provider-prefs.json` BEFORE touching the vault (corrupt or
+///    unreadable prefs fail closed immediately with zero vault mutation).
+/// 3. If preferences actually change (`changed == true`), writes the updated `provider-prefs.json`
+///    BEFORE invoking `apply_vault` so any prefs disk/permission failure aborts BEFORE mutating
+///    vault credentials.
+/// 4. Invokes `apply_vault`. If it fails and preferences were modified, restores `prior_prefs`
+///    and reports any rollback failure explicitly (never swallowed).
+pub fn update_prefs_before_vault(
     data_dir: &Path,
-    mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<(), MediaGenError>,
-    apply_side_effect: impl FnOnce() -> Result<T, MediaGenError>,
-    rollback_side_effect: impl FnOnce(T),
+    mutate: impl FnOnce(&mut MediaProviderPrefs) -> Result<bool, MediaGenError>,
+    apply_vault: impl FnOnce() -> Result<(), MediaGenError>,
 ) -> Result<MediaProviderPrefs, MediaGenError> {
     let lock = prefs_dir_lock(data_dir);
     let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut prefs = read_prefs_strict(data_dir)?;
-    mutate(&mut prefs)?;
-    let token = apply_side_effect()?;
-    if let Err(err) = save_prefs_unlocked(data_dir, &prefs) {
-        rollback_side_effect(token);
-        return Err(err);
+    let prior_prefs = read_prefs_strict(data_dir)?;
+    let mut next_prefs = prior_prefs.clone();
+    let changed = mutate(&mut next_prefs)?;
+    if changed {
+        save_prefs_unlocked(data_dir, &next_prefs)?;
     }
-    Ok(prefs)
+    if let Err(vault_err) = apply_vault() {
+        if changed && let Err(rollback_err) = save_prefs_unlocked(data_dir, &prior_prefs) {
+            return Err(MediaGenError::Storage(format!(
+                "{vault_err} Additionally failed to restore previous provider preferences ({rollback_err})."
+            )));
+        }
+        return Err(vault_err);
+    }
+    Ok(next_prefs)
 }
 
 fn save_prefs_unlocked(data_dir: &Path, prefs: &MediaProviderPrefs) -> Result<(), MediaGenError> {
