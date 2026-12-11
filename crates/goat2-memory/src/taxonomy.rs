@@ -293,8 +293,7 @@ impl TaxonomyIndex {
     fn page_named(&self, category: TaxonomyCategory, subject: &str) -> Option<&IndexEntry> {
         let wanted = nfc_lower(subject);
         self.entries.iter().find(|e| {
-            e.category == category
-                && (e.names.iter().any(|n| *n == wanted) || nfc_lower(&e.title) == wanted)
+            e.category == category && (e.names.contains(&wanted) || nfc_lower(&e.title) == wanted)
         })
     }
 }
@@ -419,6 +418,11 @@ pub fn text_mentions(text: &str, term: &str) -> bool {
     Normalized::new(text).contains_term(&nfc_lower(term))
 }
 
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static ISO_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{4}-\d{2}-\d{2})").expect("valid date regex"));
 
@@ -548,16 +552,31 @@ fn playbook_subject(text: &str) -> Option<String> {
     None
 }
 
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static EN_ENTITY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(?:The\s+)?((?:[A-Z][A-Za-z0-9'&.\-]*)(?:\s+(?:[A-Z][A-Za-z0-9'&.\-]*|of|and|&|de|van|von)){0,4})\s+(?:is|was|works|teaches|runs|handles|manages|leads|owns|offers|provides|charges|helps|answers|coaches|tutors)\b(.*)$",
     )
     .expect("valid entity regex")
 });
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static KO_PERSON: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|\s)([가-힣A-Za-z]{2,10})\s?(?:교수님|교수|선생님|박사님|원장님|대표님|팀장님|과장님|부장님|변호사님|세무사님|님|씨)(?:[^가-힣]|은|는|이|가|께|에게|과|와|의|$)")
         .expect("valid korean person regex")
 });
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static KO_ORG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|\s)([가-힣A-Za-z0-9]{1,12}(?:대학교|대학|학교|학원|병원|은행|회사|재단|연구소|센터|보험))")
         .expect("valid korean org regex")
@@ -801,12 +820,22 @@ fn korean_entity(text: &str) -> Option<(String, &'static str)> {
     None
 }
 
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static EN_WORK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"\b((?:[A-Z][A-Za-z0-9'&\-]*\s+){1,4})(?:project|contract|application|thesis|grant|renovation|proposal)\b",
     )
     .expect("valid work regex")
 });
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static KO_WORK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"([가-힣A-Za-z0-9]{2,12}\s?(?:프로젝트|계약|논문|과제|공모전|신청서|리모델링|이사))",
@@ -828,6 +857,11 @@ fn work_subject(text: &str) -> Option<String> {
     None
 }
 
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static EN_NAME_RUN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[A-Z][A-Za-z0-9'&\-]+(?:\s+[A-Z][A-Za-z0-9'&\-]+){0,3}")
         .expect("valid name run regex")
@@ -1020,6 +1054,11 @@ pub fn format_task_text(text: &str, due: Option<&str>, status: TaskState, today:
     }
 }
 
+// discipline-allow: suppression-reason literal pattern; the taxonomy tests force it to compile
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; the taxonomy tests force it to compile"
+)]
 static TASK_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\s*\((?:due|done)\s+\d{4}-\d{2}-\d{2}\)\s*$").expect("valid task suffix regex")
 });

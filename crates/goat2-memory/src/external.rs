@@ -1256,8 +1256,12 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            pass.read("external/src-race/people.md", &[src.id.clone()], &[])
-                .unwrap(),
+            pass.read(
+                "external/src-race/people.md",
+                std::slice::from_ref(&src.id),
+                &[]
+            )
+            .unwrap(),
             None
         );
         assert_eq!(pass.search("passport", &sources, 10, &[]).unwrap().len(), 1);

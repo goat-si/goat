@@ -28,18 +28,11 @@ import { MemoryExternalSources } from "./memory/MemoryExternalSources.tsx";
 import { MemoryOverviewTab } from "./memory/MemoryOverviewTab.tsx";
 import { MemorySettingsHeader, type MemorySettingsTab } from "./memory/MemorySettingsHeader.tsx";
 import {
-  chooseInitialFile,
-  deriveBotsList,
-  fetchEffectivePromptWithFallback,
-  folderPrefixForPath,
-  mergeDetailWithOverrides,
-  type LocalDetailOverrides,
+  chooseInitialFile, deriveBotsList, fetchEffectivePromptWithFallback, folderPrefixForPath,
+  mergeDetailWithOverrides, type LocalDetailOverrides,
 } from "./memory/memoryPageHelpers.ts";
 import {
-  estimateForgetPurgeScope,
-  filterFilesByOverviewScope,
-  formatMemoryBytes,
-  type MemoryOverviewScopeFilter,
+  estimateForgetPurgeScope, filterFilesByOverviewScope, formatMemoryBytes, type MemoryOverviewScopeFilter,
 } from "./memory/memoryViewModel.ts";
 import "./memory/memoryStyles.css";
 import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";

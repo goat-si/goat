@@ -13388,6 +13388,13 @@
     "MemoryForgetResult": {
       "description": "Result of forgetting a memory target and emitting a tombstone.",
       "properties": {
+        "externalUntouched": {
+          "description": "External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the\nfiles themselves are never changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "noop": {
           "type": "boolean"
         },

@@ -164,13 +164,13 @@ fn validation_refuses_unsafe_roots() {
     );
     let existing = source(&f);
     assert_eq!(
-        code(f.vault.to_str().unwrap(), &[existing.clone()]),
+        code(f.vault.to_str().unwrap(), std::slice::from_ref(&existing)),
         "external_source_duplicate"
     );
     assert_eq!(
         code(
             f.vault.join("travel").to_str().unwrap(),
-            &[existing.clone()]
+            std::slice::from_ref(&existing)
         ),
         "external_source_duplicate"
     );

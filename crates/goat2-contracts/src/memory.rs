@@ -353,7 +353,8 @@ pub struct MemoryForgetResult {
     pub noop: bool,
     /// External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the
     /// files themselves are never changed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
     pub external_untouched: Vec<String>,
 }
 

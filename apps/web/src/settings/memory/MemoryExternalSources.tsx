@@ -70,20 +70,21 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
   const run = async (operation: Promise<Outcome>): Promise<boolean> => {
     setBusy(true);
     setError(null);
+    let outcome: Outcome;
     try {
-      const outcome = await operation;
-      if (outcome.ok) {
-        setResult(outcome.value);
-        return true;
-      }
-      setError(outcome.reason ?? "unknown");
-      return false;
+      outcome = await operation;
     } catch {
+      setBusy(false);
       setError("unknown");
       return false;
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
+    if (outcome.ok) {
+      setResult(outcome.value);
+      return true;
+    }
+    setError(outcome.reason ?? "unknown");
+    return false;
   };
 
   const add = async (event: FormEvent) => {

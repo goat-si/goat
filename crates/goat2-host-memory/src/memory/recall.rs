@@ -531,7 +531,12 @@ pub async fn recall_for_turn_with_backend(
     })
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+// discipline-allow: suppression-reason the per-turn fetch keeps every probe input and result explicit
+#[allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "the per-turn fetch keeps every probe input and result explicit"
+)]
 async fn fetch_candidates_with_fallback(
     backend: &dyn TurnRecallBackend,
     query: &str,
