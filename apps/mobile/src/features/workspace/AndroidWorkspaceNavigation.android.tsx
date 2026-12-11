@@ -33,6 +33,7 @@ export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
 
 interface NativeNavigationProps extends ViewProps {
   readonly rail: boolean;
+  readonly compactRail?: boolean;
   readonly tabs: readonly string[];
   readonly selectedTab: AndroidWorkspaceNavigationTab;
   readonly dark: boolean;
@@ -62,13 +63,18 @@ function nativeColor(value: string) {
   return typeof color === "number" ? color : 0;
 }
 
-export function AndroidWorkspaceNavigation(props: {
+type AndroidWorkspaceNavigationProps = {
   readonly onNewThread: () => void;
   readonly rail?: boolean;
+  readonly compactRail?: boolean;
   readonly onSelect?: () => void;
   /** The rail needs the whole workspace while it widens over the list. */
   readonly onOverlayChange?: (overlay: boolean) => void;
-}) {
+};
+
+function AndroidWorkspaceNavigationContent(
+  props: AndroidWorkspaceNavigationProps & { readonly rail: boolean },
+) {
   const workspace = useWorkspaceTabs()!;
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
@@ -84,10 +90,9 @@ export function AndroidWorkspaceNavigation(props: {
     demoCount: demo.inbox.length,
     summaryCount: summary.count,
   });
-  const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
   const { scale } = useAndroidControlSizing();
-  const rail = Boolean(props.rail);
+  const rail = props.rail;
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail);
   const selectedTab = selectedNavigationTab(
@@ -97,7 +102,6 @@ export function AndroidWorkspaceNavigation(props: {
     hidden,
     rail ? 5 : 4,
   );
-  if (!rail && keyboardVisible) return null;
 
   return (
     <View
@@ -109,6 +113,7 @@ export function AndroidWorkspaceNavigation(props: {
     >
       <NativeNavigation
         rail={rail}
+        compactRail={rail && Boolean(props.compactRail)}
         tabs={[...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings"]}
         selectedTab={selectedTab}
         dark={themeAppearance === "dark"}
@@ -146,4 +151,17 @@ export function AndroidWorkspaceNavigation(props: {
       />
     </View>
   );
+}
+
+function AndroidWorkspaceBottomBar(props: AndroidWorkspaceNavigationProps) {
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  if (keyboardVisible) return null;
+  return <AndroidWorkspaceNavigationContent {...props} rail={false} />;
+}
+
+export function AndroidWorkspaceNavigation(props: AndroidWorkspaceNavigationProps) {
+  if (props.rail) {
+    return <AndroidWorkspaceNavigationContent {...props} rail />;
+  }
+  return <AndroidWorkspaceBottomBar {...props} />;
 }

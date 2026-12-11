@@ -857,11 +857,11 @@ function ThreadNavigationSidebarPane(
           Platform.OS === "android"
             ? {
                 marginTop: stickyHeaderHeight,
-                marginHorizontal: 4,
+                marginHorizontal: props.width < 240 ? 2 : 4,
                 paddingBottom: insets.bottom,
                 backgroundColor: drawerColor,
-                borderTopLeftRadius: 28,
-                borderTopRightRadius: 28,
+                borderTopLeftRadius: props.width < 240 ? 20 : 28,
+                borderTopRightRadius: props.width < 240 ? 20 : 28,
                 overflow: "hidden",
               }
             : { paddingBottom: insets.bottom }
@@ -918,6 +918,7 @@ function ThreadNavigationSidebarPane(
       {Platform.OS === "android" ? (
         <ThreadListToolbar
           sidebar
+          compact={props.width < 240}
           onLayout={handleStickyHeaderLayout}
           searchQuery={props.searchQuery}
           onSearchQueryChange={props.onSearchQueryChange}

@@ -1,4 +1,33 @@
-const { withMainActivity } = require("expo/config-plugins");
+const { AndroidConfig, withAndroidManifest, withMainActivity } = require("expo/config-plugins");
+
+const EXTRA_CONFIG_CHANGES = [
+  "density",
+  "fontScale",
+  "fontWeightAdjustment",
+  "layoutDirection",
+];
+
+function mergeConfigChanges(existing) {
+  const tokens = (existing ?? "")
+    .split("|")
+    .map((token) => token.trim())
+    .filter(Boolean);
+  for (const token of EXTRA_CONFIG_CHANGES) {
+    if (!tokens.includes(token)) tokens.push(token);
+  }
+  return tokens.join("|");
+}
+
+function withFoldableConfigChanges(config) {
+  return withAndroidManifest(config, (nextConfig) => {
+    const mainActivity = AndroidConfig.Manifest.getMainActivityOrThrow(nextConfig.modResults);
+    mainActivity.$["android:configChanges"] = mergeConfigChanges(
+      mainActivity.$["android:configChanges"],
+    );
+    mainActivity.$["android:resizeableActivity"] = "true";
+    return nextConfig;
+  });
+}
 
 // React Native measures text with application-display density, which differs
 // from the activity on external displays. Expo constructs its root after
@@ -36,6 +65,7 @@ function addImport(contents, importLine) {
 }
 
 module.exports = function withAndroidWindowDisplayMetrics(config) {
+  config = withFoldableConfigChanges(config);
   return withMainActivity(config, (nextConfig) => {
     let contents = nextConfig.modResults.contents;
     if (nextConfig.modResults.language !== "kt") {

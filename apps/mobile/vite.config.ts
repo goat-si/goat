@@ -20,6 +20,7 @@ const reactTests = [
   "src/features/usage/UsageLimitDetails.test.tsx",
   "src/features/usage/UsageRouteScreen.test.tsx",
   "src/features/usage/UsageDailyChart.test.tsx",
+  "src/features/usage/UsageTokenHeatmap.test.tsx",
   "src/features/usage/UsageLimitsPooled.test.tsx",
   "src/features/keyboard/keyboardControllerState.test.tsx",
   "src/features/settings/ClaudeAccountControls.test.tsx",

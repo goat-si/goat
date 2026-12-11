@@ -17,6 +17,7 @@ import { SymbolView } from "./AppSymbol";
 export function IconButton(props: IconButtonProps) {
   const { colors } = useControlTheme();
   const { iconSize, buttonSize } = useAndroidControlSizing();
+  const buttonWidth = props.compact ? Math.min(buttonSize, 40) : buttonSize;
   const variant = props.variant ?? "standard";
   const Component =
     variant === "standard"
@@ -45,7 +46,7 @@ export function IconButton(props: IconButtonProps) {
   // not remove it, so that node is the one accessible control and carries the label. An icon
   // button with a selected state is a Compose toggle button, whose node also carries that state.
   const modifiers = [
-    size(buttonSize, buttonSize),
+    size(buttonWidth, buttonSize),
     semantics({ contentDescription: props.accessibilityLabel }),
   ];
   const containerColors =
@@ -53,11 +54,11 @@ export function IconButton(props: IconButtonProps) {
       ? undefined
       : { containerColor, disabledContainerColor: colors["--color-subtle-strong"] };
   return (
-    <View style={{ width: buttonSize, height: buttonSize }}>
+    <View style={{ width: buttonWidth, height: buttonSize }}>
       <View>
         <NativeThemeHost
           ignoreSafeAreaKeyboardInsets
-          style={{ width: buttonSize, height: buttonSize }}
+          style={{ width: buttonWidth, height: buttonSize }}
         >
           {props.selected === undefined ? (
             <Component

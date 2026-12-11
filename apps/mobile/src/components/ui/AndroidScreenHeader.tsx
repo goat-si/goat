@@ -2,7 +2,7 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Row, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 import { weight } from "@expo/ui/jetpack-compose/modifiers";
 import { use, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 import type { AppSymbolName } from "./AppSymbol";
 import { NativeAppBar } from "./NativeAppBar.android";
@@ -10,6 +10,7 @@ import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
 import { splitAndroidHeaderActions } from "./headerMenu.android";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
+import { WorkspaceSettledContentWidthContext } from "../../features/layout/workspace-content-width";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
@@ -34,6 +35,7 @@ export function AndroidHeaderIconButton(props: {
   readonly disabled?: boolean;
   readonly selected?: boolean;
   readonly iconScale?: number;
+  readonly compact?: boolean;
 }) {
   return <IconButton {...props} tintColorClassName="accent-header-foreground" />;
 }
@@ -55,16 +57,26 @@ export function AndroidScreenHeader(props: {
   const titleTypography = useScaledTextRole("title");
   const subtitleTypography = useScaledTextRole("label");
   const inFormSheet = use(RoutedFormSheetContext);
+  const settledContentWidth = use(WorkspaceSettledContentWidthContext);
+  const { width: windowWidth } = useWindowDimensions();
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
-  const [headerWidth, setHeaderWidth] = useState(0);
+  const [isWide, setIsWide] = useState(
+    () =>
+      settledContentWidth !== null
+        ? settledContentWidth >= 600
+        : !props.embedded && !inFormSheet && windowWidth >= 600,
+  );
   const { visibleActions, overflowActions } = splitAndroidHeaderActions(
     props.actions ?? [],
-    headerWidth >= 600,
+    isWide,
   );
 
   return (
     <View
-      onLayout={(event) => setHeaderWidth(event.nativeEvent.layout.width)}
+      onLayout={(event) => {
+        const nextWide = event.nativeEvent.layout.width >= 600;
+        setIsWide((previous) => (previous === nextWide ? previous : nextWide));
+      }}
       className="border-b border-header-border bg-header"
       style={{
         paddingTop,

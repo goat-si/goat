@@ -5,8 +5,23 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
-  View: ({ children, style }: { children?: ReactNode; style?: Record<string, unknown> }) => (
-    <div style={style}>{children}</div>
+  View: ({
+    children,
+    style,
+    onLayout,
+  }: {
+    children?: ReactNode;
+    style?: Record<string, unknown>;
+    onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+  }) => (
+    <div
+      style={style}
+      ref={(node) => {
+        if (node && onLayout) onLayout({ nativeEvent: { layout: { width: 240, height: 180 } } });
+      }}
+    >
+      {children}
+    </div>
   ),
   Pressable: ({
     children,
@@ -20,6 +35,12 @@ vi.mock("react-native", () => ({
     <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
       {children}
     </button>
+  ),
+}));
+vi.mock("react-native-svg", () => ({
+  default: ({ children }: { children?: ReactNode }) => <svg>{children}</svg>,
+  Path: (props: { d: string; fill?: string; stroke?: string }) => (
+    <path d={props.d} data-fill={props.fill} data-stroke={props.stroke} />
   ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -65,6 +86,44 @@ describe("UsageDailyChart (mobile)", () => {
       expect(container.textContent).toContain("Codex");
       expect(container.textContent).toContain("Claude Code");
       expect(container.textContent).toContain("1.20M");
+    } finally {
+      await act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("draws Line as stacked provider bands whose top edge is each day's total", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const day = (date: string, codex: number, claude: number): DailyTotals => ({
+      day: date,
+      totalTokens: codex + claude,
+      costUsd: 0,
+      byProvider: new Map<UsageProviderKind, { costUsd: number; totalTokens: number }>([
+        ["codex", { totalTokens: codex, costUsd: 0 }],
+        ["claude", { totalTokens: claude, costUsd: 0 }],
+      ]),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(() =>
+        root.render(
+          <UsageDailyChart
+            days={["2026-12-09", "2026-12-10"]}
+            daily={[day("2026-12-09", 600, 400), day("2026-12-10", 200, 0)]}
+            metric="tokens"
+            height={100}
+            kind="line"
+          />,
+        ),
+      );
+      const lines = Array.from(container.querySelectorAll("path")).filter((path) => path.getAttribute("data-stroke"));
+      expect(lines.map((path) => path.getAttribute("data-stroke"))).toEqual(["#111111", "#d97757"]);
+      // Scale max 1000 over 100 px; columns centred at 60 and 180 of a 240 px plot. Claude's edge sits on the
+      // day's total (1000, then 200), not on a running sum of days.
+      expect(lines[0]?.getAttribute("d")).toBe("M60,40 L180,80");
+      expect(lines[1]?.getAttribute("d")).toBe("M60,0 L180,80");
+      expect(container.querySelectorAll("button")).toHaveLength(2);
     } finally {
       await act(() => root.unmount());
       vi.unstubAllGlobals();
