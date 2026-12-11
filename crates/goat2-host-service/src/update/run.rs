@@ -13,8 +13,9 @@ pub fn run(options: &Options) -> Result<String, String> {
     #[cfg(not(unix))]
     let bin = options.prefix.join("bin");
     // An update that died part way through a launcher switch is settled first (#4768).
-    let recovered = activation::recover(
+    let recovered = activation::recover_for_bin(
         &options.prefix,
+        &bin,
         now_unix_ms(),
         |pid| crate::host_process::process_gone(pid) != Some(true),
         |target| switch_launchers(&options.prefix, &bin, target),

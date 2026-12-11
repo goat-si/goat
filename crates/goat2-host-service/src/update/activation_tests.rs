@@ -103,6 +103,27 @@ fn prefix_with(versions: &[&str]) -> Prefix {
 
 #[test]
 fn update_refuses_a_locked_prefix_before_recovery() {
+    if std::env::var_os("GOAT_PREFIX_LOCK_TEST").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("GOAT_PREFIX_LOCK_TEST", "1")
+            .args([
+                "--exact",
+                "update::activation::tests::update_refuses_a_locked_prefix_before_recovery",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
     let p = prefix_with(&["v1"]);
     let journal = Journal {
         pid: std::process::id(),
@@ -156,6 +177,26 @@ fn update_refuses_a_locked_prefix_before_recovery() {
 #[test]
 fn commit_never_deletes_another_activations_journal() {
     completion_preserves_foreign_journal(false);
+}
+
+#[test]
+fn recovery_refuses_a_journal_for_an_unlocked_bin() {
+    let p = prefix_with(&["v1"]);
+    let other = p.prefix.join("other-bin");
+    fs::create_dir_all(&other).unwrap();
+    let journal = Journal {
+        pid: std::process::id(),
+        started_ms: now_ms(),
+        target: p.prefix.join("versions/v1"),
+        previous: snapshot_launchers(&p.bin).unwrap(),
+        on_crash: OnCrash::Restore,
+    };
+    let path = p.prefix.join("versions").join(JOURNAL);
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let error = recover_for_bin(&p.prefix, &other, now_ms(), |_| false, |_| Ok(())).unwrap_err();
+    assert!(error.contains("different launcher directory"), "{error}");
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[test]

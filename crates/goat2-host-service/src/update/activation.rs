@@ -26,20 +26,34 @@ pub const STAGING_STALE: std::time::Duration = std::time::Duration::from_secs(6 
 /// Published versions kept besides every protected one ([collect_garbage]).
 pub const KEEP_NEWEST: usize = 3;
 
-/// Holds exclusive update access until the returned file is dropped.
-pub fn lock_update(prefix: &Path) -> Result<fs::File, String> {
-    fs::create_dir_all(prefix)
-        .map_err(|e| format!("cannot create update prefix {}: {e}", prefix.display()))?;
-    let path = prefix.join("update.lock");
-    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
+/// Holds the launcher and prefix locks until dropped, in that order.
+#[derive(Debug)]
+pub struct UpdateLock {
+    _launcher: fs::File,
+    _prefix: fs::File,
+}
+
+fn lock_file(path: &Path) -> Result<fs::File, String> {
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
         return Err("the update lock is not a regular file".into());
     }
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
         .map_err(|e| format!("cannot open update lock: {e}"))?;
+    if !file
+        .metadata()
+        .map_err(|e| format!("cannot inspect update lock: {e}"))?
+        .is_file()
+    {
+        return Err("the update lock is not a regular file".into());
+    }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => {
@@ -47,6 +61,39 @@ pub fn lock_update(prefix: &Path) -> Result<fs::File, String> {
         }
         Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock update: {e}")),
     }
+}
+
+/// Locks the shared launcher identity first, then the installation prefix.
+pub fn lock_update(prefix: &Path) -> Result<UpdateLock, String> {
+    #[cfg(unix)]
+    let bin = crate::config::home_dir()
+        .ok_or("no HOME for launchers")?
+        .join(".local/bin");
+    #[cfg(not(unix))]
+    let bin = prefix.join("bin");
+    fs::create_dir_all(&bin).map_err(|e| format!("cannot create launcher directory: {e}"))?;
+    let bin =
+        fs::canonicalize(&bin).map_err(|e| format!("cannot resolve launcher directory: {e}"))?;
+    let home = crate::config::home_dir().ok_or("no HOME for update locks")?;
+    let locks = home.join(".goat2/update-locks");
+    fs::create_dir_all(&locks).map_err(|e| format!("cannot create update lock directory: {e}"))?;
+    use sha2::{Digest, Sha256};
+    #[cfg(unix)]
+    let key = {
+        use std::os::unix::ffi::OsStrExt;
+        Sha256::digest(bin.as_os_str().as_bytes())
+    };
+    #[cfg(not(unix))]
+    let key = Sha256::digest(bin.to_string_lossy().as_bytes());
+    let name: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let launcher = lock_file(&locks.join(name))?;
+    fs::create_dir_all(prefix)
+        .map_err(|e| format!("cannot create update prefix {}: {e}", prefix.display()))?;
+    let prefix = lock_file(&prefix.join("update.lock"))?;
+    Ok(UpdateLock {
+        _launcher: launcher,
+        _prefix: prefix,
+    })
 }
 
 /// One launcher file before a switch.
@@ -305,6 +352,27 @@ pub fn recover(
     alive: impl Fn(u32) -> bool,
     complete: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
+    recover_inner(prefix, None, now_ms, alive, complete)
+}
+
+/// Settle only a journal for the launcher directory whose lock the caller holds.
+pub fn recover_for_bin(
+    prefix: &Path,
+    bin: &Path,
+    now_ms: u64,
+    alive: impl Fn(u32) -> bool,
+    complete: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    recover_inner(prefix, Some(bin), now_ms, alive, complete)
+}
+
+fn recover_inner(
+    prefix: &Path,
+    bin: Option<&Path>,
+    now_ms: u64,
+    alive: impl Fn(u32) -> bool,
+    complete: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let path = journal_path(prefix);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -316,6 +384,17 @@ pub fn recover(
         let _ = fs::remove_file(&path);
         return Ok(Some("removed an unreadable activation journal".to_owned()));
     };
+    if let Some(bin) = bin {
+        let expected =
+            fs::canonicalize(bin).map_err(|e| format!("cannot resolve launcher directory: {e}"))?;
+        let recorded = fs::canonicalize(&journal.previous.bin)
+            .map_err(|e| format!("cannot resolve journal launcher directory: {e}"))?;
+        if expected != recorded {
+            return Err(
+                "activation journal names a different launcher directory; refusing recovery".into(),
+            );
+        }
+    }
     let young = now_ms.saturating_sub(journal.started_ms)
         < u64::try_from(JOURNAL_STALE.as_millis()).unwrap_or(u64::MAX);
     if journal.pid != std::process::id() && young && alive(journal.pid) {

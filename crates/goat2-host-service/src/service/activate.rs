@@ -211,6 +211,10 @@ pub fn run(dir: &Path, version: &str) -> Result<Value, (i32, String)> {
         let exe = std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .map_err(|e| (1, e.to_string()))?;
+        let _update_lock = super::stable_install::managed_source(&exe)
+            .map(|source| crate::update::activation::lock_update(&source.prefix))
+            .transpose()
+            .map_err(|error| (1, error))?;
         let report = super::dispatch(ServiceCommand::Status, dir)?;
         let bin = super::home().map(|home| home.join(".local/bin"));
         let restored = |prefix: &Path, old: &str| -> String {
