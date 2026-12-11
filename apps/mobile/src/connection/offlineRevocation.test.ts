@@ -21,10 +21,10 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
     const reinstate = vi.fn(async (_environmentId: string) => {});
     const revocation = createOfflineRevocation({ wipeRevoked, reinstate });
 
-    await revocation.refused("env-1");
+    await revocation.refused("env-1", "key-a");
     // Every redial after a removal gets the same answer: the data is wiped once, not on every dial.
-    await revocation.refused("env-1");
-    await revocation.refused("env-1");
+    await revocation.refused("env-1", "key-a");
+    await revocation.refused("env-1", "key-a");
 
     expect(wipeRevoked.mock.calls).toEqual([["env-1"]]);
     expect(reinstate).not.toHaveBeenCalled();
@@ -33,8 +33,8 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
   it("ignores a refusal for a machine whose environment is not known yet", async () => {
     const wipeRevoked = vi.fn(async (_environmentId: string) => {});
     const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
-    await revocation.refused(undefined);
-    await revocation.refused("");
+    await revocation.refused(undefined, "key-a");
+    await revocation.refused("", "key-a");
     expect(wipeRevoked).not.toHaveBeenCalled();
   });
 
@@ -52,8 +52,8 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
       },
     });
 
-    const refused = revocation.refused("env-1");
-    const admitted = revocation.admitted("env-1");
+    const refused = revocation.refused("env-1", "key-a");
+    const admitted = revocation.admitted("env-1", "key-a");
     await settle();
     expect(order).toEqual(["wipe:start:env-1"]);
     wipeGate.resolve();
@@ -66,9 +66,9 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
     const reinstate = vi.fn(async (_environmentId: string) => {});
     const revocation = createOfflineRevocation({ wipeRevoked, reinstate });
 
-    await revocation.refused("env-1");
-    await revocation.admitted("env-1");
-    await revocation.refused("env-1");
+    await revocation.refused("env-1", "key-a");
+    await revocation.admitted("env-1", "key-a");
+    await revocation.refused("env-1", "key-a");
 
     expect(wipeRevoked).toHaveBeenCalledTimes(2);
     expect(reinstate).toHaveBeenCalledTimes(1);
@@ -77,8 +77,8 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
   it("keeps machines apart", async () => {
     const wipeRevoked = vi.fn(async (_environmentId: string) => {});
     const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
-    await revocation.refused("env-1");
-    await revocation.refused("env-2");
+    await revocation.refused("env-1", "key-a");
+    await revocation.refused("env-2", "key-a");
     expect(wipeRevoked.mock.calls).toEqual([["env-1"], ["env-2"]]);
   });
 
@@ -94,10 +94,24 @@ describe("offline revocation (P9-2 wired to the Pen refusal answers)", () => {
       onError: (operation, error) => errors.push([operation, error]),
     });
 
-    await expect(revocation.refused("env-1")).resolves.toBeUndefined();
+    await expect(revocation.refused("env-1", "key-a")).resolves.toBeUndefined();
     expect(errors.map(([operation]) => operation)).toEqual(["wipe"]);
     fail = false;
-    await revocation.refused("env-1");
+    await revocation.refused("env-1", "key-a");
     expect(wipeRevoked).toHaveBeenCalledTimes(2);
+  });
+  it("ignores a late refusal from a key the machine no longer uses", async () => {
+    const wipeRevoked = vi.fn(async (_environmentId: string) => {});
+    const reinstate = vi.fn(async (_environmentId: string) => {});
+    const revocation = createOfflineRevocation({ wipeRevoked, reinstate });
+
+    // Re-paired with key B while a socket dialled with the old key A was still out.
+    await revocation.admitted("env-1", "key-b");
+    await revocation.refused("env-1", "key-a");
+    expect(wipeRevoked).not.toHaveBeenCalled();
+
+    // The machine refusing the key it holds now still fails closed.
+    await revocation.refused("env-1", "key-b");
+    expect(wipeRevoked.mock.calls).toEqual([["env-1"]]);
   });
 });

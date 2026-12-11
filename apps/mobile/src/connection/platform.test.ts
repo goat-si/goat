@@ -709,7 +709,7 @@ describe("mobile Pen socket and the offline approval data (P9-2)", () => {
   });
 
   it("fails the machine's offline data closed only when the machine no longer lists this phone", async () => {
-    const refused = vi.fn(async (_environmentId: string | undefined) => {});
+    const refused = vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {});
     const target = {
       nodeId: "node-offline-revocation",
       noisePub: "pub",
@@ -731,6 +731,6 @@ describe("mobile Pen socket and the offline approval data (P9-2)", () => {
     });
     const unlisted = createMobilePenSocket(target, options);
     await vi.waitFor(() => expect(unlisted.readyState).toBe(3));
-    expect(refused.mock.calls).toEqual([["env-offline-revocation"]]);
+    expect(refused.mock.calls).toEqual([["env-offline-revocation", "key-1"]]);
   });
 });

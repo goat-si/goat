@@ -94,7 +94,7 @@ export function createPenMachines(
       await items.set(nodeId, JSON.stringify(next));
       return next;
     });
-    await offline.admitted(environmentId);
+    await offline.admitted(environmentId, completed.phoneKeyRef);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -146,7 +146,7 @@ export function createPenMachines(
       });
       return undefined;
     }
-    await offline.admitted(environmentId);
+    await offline.admitted(environmentId, completed.phoneKeyRef);
     await register(targetOf(completed, environmentId, identity.label));
     return completed;
   };
@@ -176,15 +176,18 @@ export function createPenMachines(
     if (saved.environmentId && saved.label) await register(targetOf(saved, saved.environmentId, saved.label));
     return saved;
   };
-  const markRefused = async (nodeId: string, at: number) => {
-    const environmentId = await write(async () => {
+  /** `phoneKeyRef` is the key the machine refused; when a re-pairing replaced it meanwhile, the offline data stays. */
+  const markRefused = async (nodeId: string, at: number, phoneKeyRef?: string) => {
+    const refused = await write(async () => {
       const machine = await read(nodeId);
       if (!machine) throw new Error("Pen machine is unavailable");
       await items.set(nodeId, JSON.stringify({ ...machine, refusedAt: at }));
-      return machine.environmentId;
+      return machine;
     });
     // A machine refused before its identity was read never had offline data saved under an environment.
-    if (environmentId !== undefined) await offline.refused(environmentId);
+    if (refused.environmentId !== undefined) {
+      await offline.refused(refused.environmentId, phoneKeyRef ?? refused.phoneKeyRef);
+    }
   };
   return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect };
 }

@@ -406,7 +406,7 @@ export function createPenPairing(options: PenPairingOptions) {
         outcome = "completed";
       } catch (error) {
         if (unlistedByNode(error)) {
-          try { await machines.markRefused(target.nodeId, options.clock.now()); outcome = "refused"; } catch { /* stays pending */ }
+          try { await machines.markRefused(target.nodeId, options.clock.now(), target.phoneKeyRef); outcome = "refused"; } catch { /* stays pending */ }
         }
       }
     }

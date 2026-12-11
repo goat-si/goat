@@ -106,7 +106,7 @@ export function createMobilePenSocket(
       : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
     ...(target.environmentId !== undefined
-      ? { onNotListed: () => void revocation.refused(target.environmentId) }
+      ? { onNotListed: () => void revocation.refused(target.environmentId, target.phoneKeyRef) }
       : {}),
   });
 }

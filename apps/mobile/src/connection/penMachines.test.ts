@@ -47,8 +47,8 @@ describe("Pen machines", () => {
   it("tells the offline data when a machine lists this phone again and when it refuses it", async () => {
     const s = gatedStorage();
     const offline = {
-      refused: vi.fn(async (_environmentId: string | undefined) => {}),
-      admitted: vi.fn(async (_environmentId: string | undefined) => {}),
+      refused: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
+      admitted: vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {}),
     };
     const machines = createPenMachines(s.storage, async () => {}, async (relays) => [...relays], offline);
     await machines.put(machine);
@@ -57,17 +57,26 @@ describe("Pen machines", () => {
     expect(offline.refused).not.toHaveBeenCalled();
 
     await machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
-    expect(offline.admitted.mock.calls).toEqual([["env-1"]]);
+    expect(offline.admitted.mock.calls).toEqual([["env-1", "goat.pen.key.old"]]);
 
     await machines.markRefused(nodeId, 6);
-    expect(offline.refused.mock.calls).toEqual([["env-1"]]);
+    expect(offline.refused.mock.calls).toEqual([["env-1", "goat.pen.key.old"]]);
+    // The refusal names the key it was about; the offline module decides whether it is stale.
+    await machines.markRefused(nodeId, 7, "goat.pen.key.replaced");
+    expect(offline.refused.mock.calls.at(-1)).toEqual(["env-1", "goat.pen.key.replaced"]);
 
     // Editing routes registers the machine again but is no answer from it.
     await machines.setManualDirect(nodeId, []);
     expect(offline.admitted).toHaveBeenCalledTimes(1);
 
     const other = "bbbbbbbbbbbbbbbbbbbbbbbbba";
-    await machines.putCompletedMachine({ ...machine, nodeId: other }, { environmentId: "env-2", label: "Studio" });
-    expect(offline.admitted.mock.calls).toEqual([["env-1"], ["env-2"]]);
+    await machines.putCompletedMachine(
+      { ...machine, nodeId: other, phoneKeyRef: "goat.pen.key.studio" },
+      { environmentId: "env-2", label: "Studio" },
+    );
+    expect(offline.admitted.mock.calls).toEqual([
+      ["env-1", "goat.pen.key.old"],
+      ["env-2", "goat.pen.key.studio"],
+    ]);
   });
 });
