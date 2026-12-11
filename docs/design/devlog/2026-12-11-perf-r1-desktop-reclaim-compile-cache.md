@@ -62,7 +62,7 @@ Pure TypeScript/Electron: no Rust, no new dependency.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/87671ae6 | Perf-R1 lead (Opus 5.5) | code: cc19e79c8c, c971e3de9d, b9199b75da, 472c7ef131; devlog on top | open PR (2026-12-11) |
+| goat/87671ae6 | Perf-R1 lead (Opus 5.5) | code: cc19e79c8c, c971e3de9d, b9199b75da, 472c7ef131, 3de984d14b; devlog | open PR (2026-12-11) |
 
 ## Verification Proofs
 
@@ -76,8 +76,10 @@ All on 472c7ef131 unless noted (lidge, Linux x64, Node 26.12.1, Electron 45.5.0 
   kill switch, main-frame-only / trusted-only / same-window IPC, probe timeout, mid-sample interruption, failed GC,
   7-day pruning (current kept and touched, links/files/odd names left alone), NODE_COMPILE_CACHE pass-through,
   AppImage skip, warm .ready rules and the 60 s cap. All use fake clocks; no wall clock or sleeps.
-- Desktop suite (pnpm test in apps/desktop): 1525 tests, 1515 pass, 5 fail, 5 skipped at b9199b75da; the 5 failures
-  are the baseline applyVerifiedUpdate.test.ts ones above.
+- Desktop suite (pnpm test in apps/desktop) at 3de984d14b: 1529 tests, 1520 pass, 5 fail, 4 skipped; the 5 failures are
+  the baseline applyVerifiedUpdate.test.ts ones above. One earlier full run also failed ScreenTabOps.test.ts "golden
+  end-to-end" (refused instead of ok) under suite load; alone it passed 5 of 5 (with and without dist/), and the next
+  full run passed it. It is untouched by this change and is recorded as a load flake.
 - Web: pnpm exec vitest run --project unit src/host/desktopIdleReclaim.test.ts -> 3 passed.
 - Gates: pnpm -r typecheck, pnpm check:ratchets, pnpm check:parity, pnpm check:i18n, python3 scripts/v1-lift.py --check,
   node scripts/check-discipline.ts (0 findings): final-head results are in the PR description.
