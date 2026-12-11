@@ -1,0 +1,13 @@
+{
+  "type": "proactive_changed",
+  "subId": "cards-1",
+  "status": {
+    "enabled": true,
+    "paused": false,
+    "unreadBriefings": 1,
+    "pendingDrafts": 0,
+    "dailyTokensUsed": 600,
+    "dailyTokenBudget": 50000,
+    "discordTokenConfigured": false
+  }
+}

@@ -685,7 +685,7 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    // Every person-only key above (finalConfirm made 29, #5290), and nothing else.
+    // Every person-only key above (finalConfirm made 29, #5290; proactiveBot made 30, #5428), and nothing else.
     assert_eq!(person_only["value"]["total"], PERSON_ONLY_SETTINGS.len());
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
     assert_eq!(

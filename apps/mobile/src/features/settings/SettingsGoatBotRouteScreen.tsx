@@ -37,6 +37,41 @@ import {
   confirmResetMobileBotMemory,
   resetMobileBotMemory,
 } from "../../lib/goat2SessionActions";
+function resolveProactiveTarget(
+  home: Pick<
+    ReturnType<typeof useMobileGoatBotHomeSettings>,
+    "supported" | "resolution" | "environments" | "botRef" | "pickedEnvironmentId"
+  >,
+): { environmentId: EnvironmentId; connected: boolean } | null {
+  if (home.supported) {
+    if (home.resolution.state === "claimed" && home.resolution.homeKnown) {
+      return {
+        environmentId: home.resolution.claim.environmentId,
+        connected: home.resolution.homeConnected,
+      };
+    }
+    return null;
+  }
+  let fallbackEnv = pickMobileGoatBotEnvironment(
+    home.environments,
+    home.botRef ?? null,
+    home.pickedEnvironmentId ?? null,
+  );
+  if (!fallbackEnv) {
+    fallbackEnv = home.environments.find((entry) => entry.connected) ?? null;
+  }
+  if (!fallbackEnv) {
+    fallbackEnv = home.environments[0] ?? null;
+  }
+  if (!fallbackEnv) {
+    return null;
+  }
+  return {
+    environmentId: fallbackEnv.environmentId,
+    connected: fallbackEnv.connected,
+  };
+}
+
 /** The home belongs to the cluster, independent of the Settings environment filter. */
 export function SettingsGoatBotRouteScreen() {
   const gt = useSafeGT();
@@ -53,24 +88,13 @@ export function SettingsGoatBotRouteScreen() {
     pickedEnvironmentId,
   } = useMobileGoatBotHomeSettings();
   const claim = resolution.state === "claimed" ? resolution.claim : null;
-  const fallbackProactiveEnv = supported
-    ? null
-    : (pickMobileGoatBotEnvironment(environments, botRef ?? null, pickedEnvironmentId ?? null) ??
-      environments.find((entry) => entry.connected) ??
-      environments[0] ??
-      null);
-  const proactiveTarget =
-    supported && resolution.state === "claimed" && resolution.homeKnown
-      ? {
-          environmentId: resolution.claim.environmentId,
-          connected: resolution.homeConnected,
-        }
-      : fallbackProactiveEnv !== null
-        ? {
-            environmentId: fallbackProactiveEnv.environmentId,
-            connected: fallbackProactiveEnv.connected,
-          }
-        : null;
+  const proactiveTarget = resolveProactiveTarget({
+    supported,
+    resolution,
+    environments,
+    botRef,
+    pickedEnvironmentId,
+  });
   const label = (environmentId: EnvironmentId) =>
     environments.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
   const status =
