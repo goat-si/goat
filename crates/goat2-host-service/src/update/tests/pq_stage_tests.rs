@@ -37,6 +37,38 @@ fn update_mldsa_key_path_environment_is_used_and_release_builds_refuse_it() {
     assert!(status.success());
 }
 
+/// A key path that is not valid Unicode is still a key path: it is read (and fails) or refused,
+/// never treated as unset, which would let the update go ahead without the ML-DSA-65 key.
+#[cfg(unix)]
+#[test]
+fn update_mldsa_key_path_environment_that_is_not_unicode_is_never_ignored() {
+    use std::os::unix::ffi::OsStringExt;
+    const CHILD: &str = "GOAT2_TEST_MLDSA_KEY_NON_UNICODE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let release = release();
+        let opts = release.options();
+        for channel in [None, Some(Channel::Nightly)] {
+            if stage_and_publish_trusting(&opts, channel, None).is_ok() {
+                panic!("a non-Unicode key path was ignored on {channel:?}");
+            }
+        }
+        assert!(!release.sentinel.exists(), "the staged goat2-host ran");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = dir.path().as_os_str().to_os_string().into_vec();
+    raw.extend_from_slice(b"/key-\xff.pem");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    goat2_engine_api::process::scrub_host_runtime_env(&mut child);
+    let status = child
+        .arg("update_mldsa_key_path_environment_that_is_not_unicode_is_never_ignored")
+        .env(CHILD, "1")
+        .env(pq::PUBLIC_KEY_PATH_ENV, std::ffi::OsString::from_vec(raw))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 struct Release {
     dir: tempfile::TempDir,
     archive: PathBuf,
