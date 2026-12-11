@@ -875,12 +875,15 @@ fn rfc3339_parser_accepts_offsets_and_fractions_and_rejects_the_rest() {
         parse_rfc3339("2024-02-29T23:59:59+09:00"),
         Some(at(1_709_218_799))
     );
-    assert_eq!(parse_rfc3339("1969-12-31T23:59:59.999z"), Some(at(-1)));
+    assert_eq!(
+        parse_rfc3339("1969-12-31T23:59:59.999z"),
+        Some(at(-1) + Duration::from_millis(999))
+    );
     assert_eq!(parse_rfc3339("2027-01-31T12:00:00Z"), Some(now()));
     assert_eq!(parse_rfc3339(AT_THRESHOLD), Some(days_ago(30)));
     assert_eq!(
         parse_rfc3339("2026-10-01T08:30:00.123456Z"),
-        Some(at(1_790_843_400))
+        Some(at(1_790_843_400) + Duration::from_micros(123_456))
     );
     for bad in [
         "",
@@ -980,4 +983,231 @@ async fn device_service_runs_the_injected_cleaner_and_never_real_tools_by_defaul
         .await;
     assert_eq!(preview.ids_with(CleanupAction::WouldRemove), vec![SIM_OLD]);
     assert!(runner.deletes().is_empty());
+}
+
+// ---- Strict adb listing for the cleaner (review P1) ----
+
+/// Every adb listing here fails to prove which emulators run; Android must be skipped whole.
+const UNPROVEN_ADB_LISTINGS: [(&str, &str); 9] = [
+    (
+        "truncated line",
+        "List of devices attached\nemulator-5554\n",
+    ),
+    ("missing header", "emulator-5554\tdevice\n"),
+    ("empty output", ""),
+    (
+        "unknown state",
+        "List of devices attached\nemulator-5554\tzombie\n",
+    ),
+    (
+        "adb unknown state",
+        "List of devices attached\nemulator-5554\tunknown\n",
+    ),
+    (
+        "garbage line",
+        "List of devices attached\n%%% not a device line %%%\n",
+    ),
+    (
+        "garbage field",
+        "List of devices attached\nemulator-5554\tdevice\tbogus\n",
+    ),
+    (
+        "text before header",
+        "adb server version (41) doesn't match this client\nList of devices attached\n\n",
+    ),
+    (
+        "second header",
+        "List of devices attached\n\nList of devices attached\nemulator-5554\n",
+    ),
+];
+
+#[tokio::test]
+async fn unproven_adb_listing_skips_all_of_android() {
+    for (case, listing) in UNPROVEN_ADB_LISTINGS {
+        let runner = Arc::new(android_runner(&["old_avd"], listing));
+        let folders = Arc::new(FakeFolders::default().folder("old_avd", vec![idle_since(90)]));
+        let report = cleaner(&runner, &folders)
+            .run(UnusedDeviceCleanupRequest::delete_unused())
+            .await;
+        let platform = report.platform(CleanupPlatform::AndroidEmulator).unwrap();
+        assert!(
+            matches!(
+                &platform.skipped,
+                Some(PlatformSkipReason::DiscoveryFailed { step, .. })
+                    if *step == "listing running emulators"
+            ),
+            "{case} -> {platform:?}"
+        );
+        assert!(runner.deletes().is_empty(), "{case}");
+        assert!(
+            report
+                .entry(CleanupPlatform::AndroidEmulator, "old_avd")
+                .is_none(),
+            "{case}"
+        );
+        assert_eq!(folders.reads(), 0, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn unproven_adb_listing_at_the_final_check_stops_android_deletes() {
+    for (case, listing) in UNPROVEN_ADB_LISTINGS {
+        let runner = Arc::new(
+            android_runner(&["old_avd"], "List of devices attached\n\n").reply(
+                ADB_DEVICES,
+                vec![ok("List of devices attached\n\n"), ok(listing)],
+            ),
+        );
+        let folders = Arc::new(FakeFolders::default().folder("old_avd", vec![idle_since(90)]));
+        let report = cleaner(&runner, &folders)
+            .run(UnusedDeviceCleanupRequest::delete_unused())
+            .await;
+        let (action, reason) = avd_reason(&report, "old_avd");
+        assert_eq!(action, CleanupAction::Skipped, "{case}");
+        assert!(
+            matches!(reason, CleanupReason::RecheckFailed { .. }),
+            "{case} -> {reason:?}"
+        );
+        assert!(runner.deletes().is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn valid_adb_listings_still_resolve_running_emulators() {
+    for listing in [
+        "List of devices attached\nemulator-5554\tdevice\n\n",
+        "* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nemulator-5554\tdevice\n\n",
+        "List of devices attached\r\nemulator-5554\tdevice\r\nR5CT0000000\tunauthorized\r\n\r\n",
+        "List of devices attached\nemulator-5554          device product:sdk model:sdk device:emu64a transport_id:1\n",
+        "List of devices attached\nemulator-5554\tdevice\nR5CT0000000\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n",
+    ] {
+        let runner = Arc::new(
+            android_runner(&["running_avd", "old_avd"], listing)
+                .reply(
+                    "adb -s emulator-5554 emu avd name",
+                    vec![ok("running_avd\nOK\n")],
+                )
+                .reply(
+                    "avdmanager delete avd -n old_avd",
+                    vec![ok("AVD 'old_avd' deleted.\n")],
+                ),
+        );
+        let folders = Arc::new(
+            FakeFolders::default()
+                .folder("running_avd", vec![idle_since(90)])
+                .folder("old_avd", vec![idle_since(90)]),
+        );
+        let report = cleaner(&runner, &folders)
+            .run(UnusedDeviceCleanupRequest::delete_unused())
+            .await;
+        assert_eq!(
+            report
+                .platform(CleanupPlatform::AndroidEmulator)
+                .unwrap()
+                .skipped,
+            None,
+            "{listing:?}"
+        );
+        assert_eq!(
+            avd_reason(&report, "running_avd"),
+            (
+                CleanupAction::Kept,
+                CleanupReason::RunningEmulator {
+                    serial: "emulator-5554".to_owned()
+                }
+            ),
+            "{listing:?}"
+        );
+        assert_eq!(
+            runner.deletes(),
+            vec!["avdmanager delete avd -n old_avd"],
+            "{listing:?}"
+        );
+    }
+}
+
+// ---- Sub-second last boot times (review P1) ----
+
+async fn simulator_preview_at(
+    clock: SystemTime,
+    last_booted: &str,
+) -> (CleanupAction, CleanupReason) {
+    let list = sim_list(vec![sim(SIM_OLD, "Phone", "Shutdown", Some(last_booted))]);
+    let runner = Arc::new(no_android().reply(SIMCTL_LIST, vec![ok(&list)]));
+    let folders = Arc::new(FakeFolders::default());
+    let report = UnusedDeviceCleaner::new(runner, folders, Arc::new(move || clock))
+        .run(UnusedDeviceCleanupRequest::preview())
+        .await;
+    sim_reason(&report, SIM_OLD)
+}
+
+#[tokio::test]
+async fn simulator_threshold_compares_fractions_of_a_second_exactly() {
+    let kept = (
+        CleanupAction::Kept,
+        CleanupReason::RecentlyUsed { days: 29 },
+    );
+    let eligible = (
+        CleanupAction::WouldRemove,
+        CleanupReason::UnusedFor { days: 30 },
+    );
+    let ms = Duration::from_millis;
+    // NOW is exactly 30 days after 2027-01-01T12:00:00.000Z.
+    let cases: [(SystemTime, &str, &(CleanupAction, CleanupReason)); 9] = [
+        (now(), "2027-01-01T12:00:00.900Z", &kept),
+        (now(), "2027-01-01T12:00:00.000000001Z", &kept),
+        (now(), "2027-01-01T12:00:00.0000000001Z", &kept),
+        (now(), "2027-01-01T12:00:00.000Z", &eligible),
+        (now() + ms(900), "2027-01-01T12:00:00.900Z", &eligible),
+        (now() + ms(899), "2027-01-01T12:00:00.900Z", &kept),
+        (now(), "2027-01-01T21:00:00.5+09:00", &kept),
+        (now() + ms(500), "2027-01-01T21:00:00.5+09:00", &eligible),
+        (now(), "2027-01-01T03:00:00.25-09:00", &kept),
+    ];
+    for (clock, at, expected) in cases {
+        assert_eq!(
+            &simulator_preview_at(clock, at).await,
+            expected,
+            "{at} at {clock:?}"
+        );
+    }
+}
+
+#[test]
+fn rfc3339_parser_keeps_sub_second_precision_and_rejects_malformed_fractions() {
+    let base = || parse_rfc3339("2027-01-01T12:00:00Z").unwrap();
+    for (text, nanos) in [
+        ("2027-01-01T12:00:00.5Z", 500_000_000),
+        ("2027-01-01T12:00:00.900Z", 900_000_000),
+        ("2027-01-01T12:00:00.123456789Z", 123_456_789),
+        ("2027-01-01T21:00:00.000000001+09:00", 1),
+        // Digits past nanoseconds round up, toward "used more recently" (keep).
+        ("2027-01-01T12:00:00.0000000001Z", 1),
+        ("2027-01-01T12:00:00.1234567891Z", 123_456_790),
+        ("2027-01-01T12:00:00.9999999999Z", 1_000_000_000),
+        ("2027-01-01T12:00:00.1000000000Z", 100_000_000),
+    ] {
+        assert_eq!(
+            parse_rfc3339(text),
+            Some(base() + Duration::from_nanos(nanos)),
+            "{text}"
+        );
+    }
+    // A leap second counts as the start of the next minute: never earlier than the real moment.
+    assert_eq!(
+        parse_rfc3339("2016-12-31T23:59:60.5Z"),
+        parse_rfc3339("2017-01-01T00:00:00Z")
+    );
+    for bad in [
+        "2027-01-01T12:00:00.Z",
+        "2027-01-01T12:00:00,5Z",
+        "2027-01-01T12:00:00..5Z",
+        "2027-01-01T12:00:00.-5Z",
+        "2027-01-01T12:00:00.5x",
+        "2027-01-01T12:00:00.5",
+        "2027-01-01T12:00:00.5 Z",
+        "2027-01-01T12:00:00.５Z",
+    ] {
+        assert_eq!(parse_rfc3339(bad), None, "{bad}");
+    }
 }
