@@ -718,4 +718,157 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     assert.equal(r2.accepted, false, "concurrent retry must be rejected while action is reserved");
     assert.equal(prepareCalls, 2, "prepareUpdate must run only once across concurrent retries");
   });
+
+  it("R2-P0: detached POSIX relaunch helper recovers via APPIMAGE_EXTRACT_AND_RUN=1 and fallback executable when primary launch fails", async () => {
+    if (process.platform === "win32") return;
+    const root = await tempDir("goat2-r2-p0-");
+
+    // Case 1: AppImage fails on first run (simulating missing FUSE2) and succeeds on APPIMAGE_EXTRACT_AND_RUN=1 retry.
+    const fuseRecovered = join(root, "fuse-recovered.txt");
+    const appImageFuse = join(root, "GOAT2-fuse.AppImage");
+    await writeFile(
+      appImageFuse,
+      `#!/bin/sh\nif [ "$APPIMAGE_EXTRACT_AND_RUN" != "1" ]; then exit 127; fi\nprintf 'ok' > "${fuseRecovered}.tmp" && mv "${fuseRecovered}.tmp" "${fuseRecovered}"\nsleep 1\n`,
+      { mode: 0o755 },
+    );
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: join(root, "unused-exec"),
+      processId: 99999999,
+      env: { APPIMAGE: appImageFuse, PATH: "/usr/bin:/bin" },
+      relaunchLogPath: join(root, "fuse.log"),
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    let fuseResult = "";
+    for (let i = 0; i < 400; i += 1) {
+      fuseResult = await readFile(fuseRecovered, "utf8").catch(() => "");
+      if (fuseResult.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached relaunch helper FUSE fallback
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(fuseResult, "ok", "Linux helper must retry with APPIMAGE_EXTRACT_AND_RUN=1 when initial AppImage launch fails");
+
+    // Case 2: AppImage fails even with APPIMAGE_EXTRACT_AND_RUN=1; helper launches executable fallback ($FALLBACK).
+    const fallbackRan = join(root, "fallback-ran.txt");
+    const brokenAppImage = join(root, "GOAT2-broken.AppImage");
+    const fallbackBin = join(root, "goat2-fallback-bin");
+    await writeFile(brokenAppImage, "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+    await writeFile(
+      fallbackBin,
+      `#!/bin/sh\nprintf 'fallback-ok' > "${fallbackRan}.tmp" && mv "${fallbackRan}.tmp" "${fallbackRan}"\nsleep 1\n`,
+      { mode: 0o755 },
+    );
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: fallbackBin,
+      processId: 99999999,
+      env: { APPIMAGE: brokenAppImage, PATH: "/usr/bin:/bin" },
+      relaunchLogPath: join(root, "fallback.log"),
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    let fbResult = "";
+    for (let i = 0; i < 400; i += 1) {
+      fbResult = await readFile(fallbackRan, "utf8").catch(() => "");
+      if (fbResult.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached relaunch helper fallback binary
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(fbResult, "fallback-ok", "helper must launch fallback executable when primary AppImage fails");
+  });
+
+  it("R2-P1: markBundleUnlinked during downloadedFileExists or prepareUpdate is never overwritten by retry staging", async () => {
+    const feed = new FakeUpdateFeed();
+    feed.check = async () => { feed.emit("update-available", { version: "2.0.0" }); };
+    feed.download = async () => { feed.emit("update-downloaded", { version: "2.0.0", downloadedFile: "/cache/GOAT-2-2.0.0.dmg" }); };
+    let prepareCalls = 0;
+    let resolveExists: ((value: boolean) => void) | undefined;
+    let notifyExistsEntered: (() => void) | undefined;
+    const existsEntered = new Promise<void>((resolve) => { notifyExistsEntered = resolve; });
+    let resolveStage: ((value: { preStaged: boolean }) => void) | undefined;
+    let notifyStageEntered: (() => void) | undefined;
+    const stageEntered = new Promise<void>((resolve) => { notifyStageEntered = resolve; });
+    const updater = Object.assign(feed, {
+      async prepareUpdate() {
+        prepareCalls += 1;
+        if (prepareCalls === 1) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        }
+        return { preStaged: true };
+      },
+    });
+    const storage = new FakeUpdateStorage();
+    storage.files.add("/cache/GOAT-2-2.0.0.dmg");
+    let existsCalls = 0;
+    storage.downloadedFileExists = async () => {
+      existsCalls += 1;
+      if (existsCalls === 1) {
+        notifyExistsEntered?.();
+        return new Promise<boolean>((resolve) => { resolveExists = resolve; });
+      }
+      return true;
+    };
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "paused",
+      updater,
+      runningWork: makeRunningWork(0),
+      storage,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    cleanups.push(() => updates.dispose());
+    updates.configure();
+
+    await updates.check("manual/ipc");
+    await updates.download();
+    assert.equal(updates.getState().status, "error_disk_space");
+
+    // Case A: markBundleUnlinked() fires while downloadedFileExists() is pending.
+    const retryPromise = updates.download();
+    await existsEntered;
+    updates.markBundleUnlinked();
+    assert.equal(updates.getState().status, "unlinked_bundle_restart_required");
+    resolveExists?.(true);
+    const retryRes = await retryPromise;
+    assert.equal(retryRes.accepted, false, "retry must abort when bundle became unlinked during downloadedFileExists");
+    assert.equal(updates.getState().status, "unlinked_bundle_restart_required");
+    assert.equal(prepareCalls, 1, "prepareUpdate must not run after bundle became unlinked");
+
+    // Case B: markBundleUnlinked() fires mid-prepareUpdate().
+    const feed2 = new FakeUpdateFeed();
+    feed2.check = async () => { feed2.emit("update-available", { version: "2.0.0" }); };
+    feed2.download = async () => { feed2.emit("update-downloaded", { version: "2.0.0", downloadedFile: "/cache/GOAT-2-2.0.0.dmg" }); };
+    const updater2 = Object.assign(feed2, {
+      async prepareUpdate() {
+        notifyStageEntered?.();
+        return new Promise<{ preStaged: boolean }>((resolve) => { resolveStage = resolve; });
+      },
+    });
+    const storage2 = new FakeUpdateStorage();
+    storage2.files.add("/cache/GOAT-2-2.0.0.dmg");
+    const updates2 = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "paused",
+      updater: updater2,
+      runningWork: makeRunningWork(0),
+      storage: storage2,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    cleanups.push(() => updates2.dispose());
+    updates2.configure();
+    await updates2.check("manual/ipc");
+    const dlPromise = updates2.download();
+    await stageEntered;
+    updates2.markBundleUnlinked();
+    resolveStage?.({ preStaged: true });
+    await dlPromise;
+    assert.equal(updates2.getState().status, "unlinked_bundle_restart_required", "staging completion must preserve unlinked_bundle_restart_required");
+  });
 });

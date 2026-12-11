@@ -523,12 +523,12 @@ export class DesktopUpdates {
     // Retry pre-staging directly when the verified artifact is already on disk instead of re-downloading.
     const cachedFile = retryableError && typeof this.options.updater.prepareUpdate === "function" ? this.downloadedFile : null;
     if (cachedFile) {
-      const channel = this.state.channel;
+      const channel = this.state.channel, retryStatus = this.state.status;
       this.action = "stage";
       let releaseAction = true;
       try {
         const exists = await this.options.storage.downloadedFileExists(cachedFile);
-        if (this.disposed || !this.configured || this.state.channel !== channel || this.state.availableVersion !== version || this.downloadedFile !== cachedFile) {
+        if (this.disposed || !this.configured || this.state.status !== retryStatus || this.state.channel !== channel || this.state.availableVersion !== version || this.downloadedFile !== cachedFile) {
           return this.result(false);
         }
         if (exists) {
@@ -565,10 +565,11 @@ export class DesktopUpdates {
       const prepared = await prepareUpdate(file, version, (phase: StagingSubPhase) => {
         if (!this.disposed && this.state.status === "staging") this.set({ ...this.state, stagingPhase: phase });
       });
-      if (this.disposed) return this.result(true, false);
+      if (this.disposed || this.state.status === "unlinked_bundle_restart_required") return this.result(true, false);
       this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "ready", version, preStaged: prepared.preStaged, pending, pendingRestartReason }) });
       return this.result(true, true);
     } catch (stageError) {
+      if (this.disposed || this.state.status === "unlinked_bundle_restart_required") return this.result(true, false);
       const msg = this.failureMessage(stageError, () => installFailureMessage(stageError, describeUpdateErrorCause(stageError)));
       const typed = classifyTypedUpdateError(stageError, "stage", msg, {
         ...(this.options.updateLogPath ? { logPath: this.options.updateLogPath } : {}),
@@ -593,6 +594,7 @@ export class DesktopUpdates {
       const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
       await this.options.storage.writePendingUpdate(pending);
       this.downloadedFile = attempt.file;
+      if (this.disposed || this.state.status === "unlinked_bundle_restart_required") return this.result(true, false);
       const pendingRestartReason = this.deferredVersion ? "running-work" : this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason;
       if (typeof this.options.updater.prepareUpdate === "function") {
         return await this.stageDownloaded(version, attempt.file, pending, pendingRestartReason);
@@ -600,6 +602,7 @@ export class DesktopUpdates {
       this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "downloaded", version, preStaged: false, pending, pendingRestartReason }) });
       return this.result(true, true);
     } catch (error) {
+      if (this.disposed || this.state.status === "unlinked_bundle_restart_required") return this.result(true, false);
       this.set(downloadFailure(this.state, this.failureMessage(error, () => downloadFailureMessage(error))));
       return this.result(true);
     } finally {

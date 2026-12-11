@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { resolveMacAppBundlePath } from "./detectUpdateEnvironment.ts";
 import { helperEnvironment } from "./swapHelperScript.ts";
 
@@ -28,12 +28,33 @@ const DEFAULT_SPAWN_WAIT_TIMEOUT_MS = 2_000;
 /**
  * Constant POSIX sh relauncher: waits briefly for the old process PID to exit (so SingletonLock
  * is released) and then reopens the macOS `.app` bundle via LaunchServices (`open -n`, falling
- * back to `open`) or re-executes a Linux `$APPIMAGE` directly (avoiding the unmounting FUSE
- * `$APPDIR`), recording any launch failure to `$LOG` when provided.
+ * back to `open`, then direct bundle executable launch) or re-executes a Linux `$APPIMAGE`
+ * directly (retrying with `APPIMAGE_EXTRACT_AND_RUN=1` if FUSE fails, then `$FALLBACK`),
+ * recording any failure to `$LOG` when provided.
  */
 const POSIX_RELAUNCH_SCRIPT = [
-  'PID=$1; KIND=$2; TARGET=$3; LOG=$4',
+  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5',
   'log_err() { if [ -n "$LOG" ]; then mkdir -p "$(dirname "$LOG")" 2>/dev/null || true; printf "%s %s\\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo now)" "$1" >> "$LOG" 2>/dev/null; fi; }',
+  'try_exec() {',
+  '  bin=$1; extract=$2',
+  '  [ -n "$bin" ] && [ -x "$bin" ] || return 126',
+  '  if [ "$extract" = "1" ]; then env APPIMAGE_EXTRACT_AND_RUN=1 nohup "$bin" >/dev/null 2>&1 </dev/null &',
+  '  else nohup "$bin" >/dev/null 2>&1 </dev/null & fi',
+  '  child_pid=$!',
+  "  k=0",
+  '  while [ "$k" -lt 6 ]; do',
+  "    sleep 0.1",
+  '    if command -v ps >/dev/null 2>&1; then',
+  '      st=$(ps -o state= -p "$child_pid" 2>/dev/null | tr -d " \\t")',
+  '      case "$st" in ""|Z*) wait "$child_pid" 2>/dev/null; return $? ;; esac',
+  '    elif ! kill -0 "$child_pid" 2>/dev/null; then',
+  '      wait "$child_pid" 2>/dev/null',
+  "      return $?",
+  "    fi",
+  "    k=$((k + 1))",
+  "  done",
+  "  return 0",
+  "}",
   "i=0",
   'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done',
   'if [ "$KIND" = open ]; then',
@@ -42,22 +63,29 @@ const POSIX_RELAUNCH_SCRIPT = [
   '  log_err "relaunch open -n failed (code $rc), retrying open"',
   '  open "$TARGET" >/dev/null 2>&1 && exit 0',
   '  rc=$?',
-  '  log_err "relaunch open failed (code $rc)"',
+  '  log_err "relaunch open failed (code $rc), trying direct executable fallback"',
+  '  try_exec "$FALLBACK" 0 && exit 0',
+  '  rc=$?',
+  '  log_err "relaunch direct fallback failed (code $rc)"',
   '  exit "$rc"',
   "else",
   '  if [ ! -x "$TARGET" ]; then',
   '    log_err "relaunch exec failed: target not executable"',
+  '    try_exec "$FALLBACK" 0 && exit 0',
   "    exit 126",
   "  fi",
-  '  nohup "$TARGET" >/dev/null 2>&1 </dev/null &',
-  '  child_pid=$!',
-  "  sleep 0.1",
-  '  if ! kill -0 "$child_pid" 2>/dev/null; then',
-  '    wait "$child_pid" 2>/dev/null',
+  '  try_exec "$TARGET" 0 && exit 0',
+  '  rc=$?',
+  '  log_err "relaunch exec failed (code $rc), retrying with APPIMAGE_EXTRACT_AND_RUN=1"',
+  '  try_exec "$TARGET" 1 && exit 0',
+  '  rc=$?',
+  '  log_err "relaunch AppImage extract-and-run failed (code $rc), trying fallback executable"',
+  '  if [ -n "$FALLBACK" ] && [ "$FALLBACK" != "$TARGET" ]; then',
+  '    try_exec "$FALLBACK" 0 && exit 0',
   '    rc=$?',
-  '    [ "$rc" -ne 0 ] && log_err "relaunch exec failed (code $rc)"',
-  '    exit "$rc"',
+  '    log_err "relaunch fallback executable failed (code $rc)"',
   "  fi",
+  '  exit "$rc"',
   "fi",
 ].join("\n");
 
@@ -101,9 +129,10 @@ function defaultSpawnDetached(file: string, args: readonly string[], env: NodeJS
  * Escape-hatch & unlinked-bundle quit/relaunch across macOS, Windows, and Linux:
  * 1. Best-effort bounded stop of owned host (never hangs the escape hatch past 2 s).
  * 2. macOS packaged `.app`: verifies target exists, awaits detached wait-for-exit + `open -n <bundle>`
- *    helper spawn (falling back to `app.relaunch()` on target/spawn error).
+ *    helper spawn (with `open` and direct bundle binary fallbacks; falls back to `app.relaunch()`
+ *    on target/spawn error).
  * 3. Linux AppImage: verifies `$APPIMAGE` is executable, awaits detached wait-for-exit + scrubbed env
- *    helper spawn (avoiding unmounting FUSE `$APPDIR`).
+ *    helper spawn (with `APPIMAGE_EXTRACT_AND_RUN=1` and `execPath` fallbacks).
  * 4. Windows and unpackaged builds: `app.relaunch()`.
  * 5. Immediate `app.exit(0)`.
  */
@@ -137,10 +166,11 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   if (platform === "darwin" && deps.isPackaged) {
     const bundlePath = resolveMacAppBundlePath(deps.execPath);
     if (bundlePath !== null && (await isTargetLaunchable(bundlePath, "open"))) {
+      const macFallbackExec = join(bundlePath, "Contents", "MacOS", basename(deps.execPath));
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath, macFallbackExec],
           helperEnvironment(env),
         );
         launchedViaHelper = true;
@@ -154,7 +184,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath, deps.execPath],
           helperEnvironment(env),
         );
         launchedViaHelper = true;
