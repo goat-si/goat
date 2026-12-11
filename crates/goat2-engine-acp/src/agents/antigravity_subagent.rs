@@ -39,6 +39,16 @@ const SUBAGENT_TITLES: [&str; 9] = [
 
 const SUBAGENT_TOOL_NAMES: [&str; 2] = ["invoke_subagent", "start_subagent"];
 
+/// agy 1.5 `send_message` (`struct { Recipient string; Message string }` in the 1.5.28 binary):
+/// how a native subagent reports to its caller before it goes idle.
+const SEND_MESSAGE_TITLES: [&str; 5] = [
+    "send_message",
+    "Run send_message",
+    "Running send_message",
+    "Ran send_message",
+    "Run send_message?",
+];
+
 const SWARM_TOOLS: [&str; 4] = ["swarm", "post_message", "read_board", "swarm_wait"];
 
 /// v1 `LEGACY_SWARM_TITLE_TO_TOOL` (AntigravitySwarmProtocol.ts:14-27).
@@ -411,6 +421,58 @@ fn subagent_output(tool: &ToolState) -> Option<String> {
     }
 }
 
+/// A child's finished `send_message` to `caller` (the root session; agy's subagent instructions
+/// say "Always use the caller's id as the Recipient"): its message, the head kept. A message to
+/// anyone else (a peer, a named swarm member) or an MCP tool with the same name is not a report.
+pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
+    if tool.status.as_deref() != Some("completed")
+        || tool
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("is_mcp_tool_call"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return None;
+    }
+    let named = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .is_some_and(|v| SEND_MESSAGE_TITLES.contains(&v))
+    };
+    if !named(tool.title.as_deref()) && !named(tool.name.as_deref()) {
+        return None;
+    }
+    let input = tool.raw_input.as_ref()?;
+    let caller = caller.trim();
+    let to_caller = [
+        "Recipient",
+        "recipient",
+        "Recipients",
+        "recipients",
+        "recipient_id",
+    ]
+    .into_iter()
+    .filter_map(|key| input.get(key))
+    .any(|value| match value {
+        Value::String(id) => id.trim().eq_ignore_ascii_case(caller),
+        Value::Array(ids) => ids
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|id| id.trim().eq_ignore_ascii_case(caller)),
+        _ => false,
+    });
+    if caller.is_empty() || !to_caller {
+        return None;
+    }
+    let message = trimmed_nonempty(input.get("Message"))
+        .or_else(|| trimmed_nonempty(input.get("message")))?;
+    Some(super::antigravity_transcript::bounded(
+        &message,
+        TOOL_TEXT_LIMIT,
+    ))
+}
+
 /// v1 `extractAntigravitySubagentUpdate` (AntigravityAdapterV2.ts:113-141): native subagent tools
 /// report no child session ids except `swarm` adds, so children stay read-only.
 pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
@@ -702,5 +764,79 @@ mod tests {
         let parsed_name = subagent_update(&by_name).expect("recognized by tool name");
         assert_eq!(parsed_name.child_session_id.as_deref(), Some(uuid));
         assert_eq!(parsed_name.model, None);
+    }
+    #[test]
+    fn a_finished_send_message_to_the_caller_is_the_report() {
+        const CALLER: &str = "7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f";
+        let send = |title: &str, status: &str, input: Value| ToolState {
+            tool_call_id: "child:call_send".into(),
+            title: Some(title.into()),
+            status: Some(status.into()),
+            raw_input: Some(input),
+            ..Default::default()
+        };
+        let report =
+            json!({"Recipient": CALLER.to_ascii_uppercase(), "Message": "  Audit complete.  "});
+        assert_eq!(
+            subagent_report(
+                &send("Run send_message", "completed", report.clone()),
+                CALLER
+            )
+            .as_deref(),
+            Some("Audit complete.")
+        );
+        // A recipient list naming the caller counts; the tool may be named instead of titled.
+        let mut named = send(
+            "Tool",
+            "completed",
+            json!({"Recipients": ["peer", CALLER], "Message": "done"}),
+        );
+        named.name = Some("send_message".into());
+        assert_eq!(subagent_report(&named, CALLER).as_deref(), Some("done"));
+        // Still sending, sent to a peer, no recipient, an MCP tool of the same name, another tool.
+        assert_eq!(
+            subagent_report(
+                &send("Run send_message", "in_progress", report.clone()),
+                CALLER
+            ),
+            None
+        );
+        assert_eq!(
+            subagent_report(
+                &send(
+                    "Run send_message",
+                    "completed",
+                    json!({"Recipient": "@reviewer", "Message": "hi"})
+                ),
+                CALLER
+            ),
+            None
+        );
+        assert_eq!(
+            subagent_report(
+                &send("Run send_message", "completed", json!({"Message": "hi"})),
+                CALLER
+            ),
+            None
+        );
+        let mut mcp = send("Run send_message", "completed", report.clone());
+        mcp.meta = Some(json!({"is_mcp_tool_call": true}));
+        assert_eq!(subagent_report(&mcp, CALLER), None);
+        assert_eq!(
+            subagent_report(&send("Run post_message", "completed", report), CALLER),
+            None
+        );
+        // A long report keeps its head, bounded.
+        let long = subagent_report(
+            &send(
+                "Run send_message",
+                "completed",
+                json!({"Recipient": CALLER, "Message": format!("HEAD {}", "x".repeat(20_000))}),
+            ),
+            CALLER,
+        )
+        .unwrap();
+        assert!(long.starts_with("HEAD "));
+        assert!(long.encode_utf16().count() <= TOOL_TEXT_LIMIT);
     }
 }

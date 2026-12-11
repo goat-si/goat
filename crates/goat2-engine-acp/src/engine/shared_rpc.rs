@@ -154,6 +154,7 @@ impl Shared {
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
+                self.ensure_subagent_idle_watch();
             }
             "elicitation/complete" | "session/elicitation/complete" => {
                 if let Some(id) = text_field(&params, "elicitationId") {

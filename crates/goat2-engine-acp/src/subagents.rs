@@ -247,6 +247,9 @@ struct Subagent {
     assistant_text: String,
     /// Latest live progress line (the child's newest reply text or tool label).
     live_progress: Option<String>,
+    /// The child's last report to its caller ([AcpFlavor::subagent_report]); its result when it
+    /// goes idle.
+    report: Option<String>,
     child_tools: HashMap<String, ToolState>,
     /// Bounded live activity steps for fallback `read_subagent_detail` across all ACP drivers.
     live_steps: Vec<LiveStep>,
@@ -575,6 +578,7 @@ impl SubagentTracker {
                     messages: HashMap::new(),
                     assistant_text: String::new(),
                     live_progress: None,
+                    report: None,
                     child_tools: HashMap::new(),
                     live_steps,
                     live_truncated,
@@ -818,6 +822,7 @@ impl SubagentTracker {
         update: &Value,
     ) -> Option<String> {
         let id = text_field(update, "toolCallId")?;
+        let caller = self.session_id.clone();
         let subagent = &mut self.subagents[index];
         let is_new = !subagent.child_tools.contains_key(&id);
         let prev_label = subagent.child_tools.get(&id).map(child_tool_label);
@@ -831,6 +836,9 @@ impl SubagentTracker {
             });
         tool.merge(update);
         let normalized = flavor.normalize_tool_call(tool.clone());
+        if let Some(report) = flavor.subagent_report(&normalized, &caller) {
+            subagent.report = Some(report);
+        }
         let label = child_tool_label(&normalized);
         let failed = matches!(normalized.status.as_deref(), Some("failed" | "error"));
         let at_ms = now_ms();
@@ -1115,6 +1123,9 @@ impl SubagentTracker {
                 tool.merge(update);
                 let normalized = flavor.normalize_tool_call(tool.clone());
                 let native = subagent.native_task_id.clone();
+                if let Some(report) = flavor.subagent_report(&normalized, &self.session_id) {
+                    subagent.report = Some(report);
+                }
                 if !normalized.is_screen
                     && !normalized.is_unresolved_goat_call
                     && !normalized.is_code_run
@@ -1334,6 +1345,63 @@ impl SubagentTracker {
         self.subagents
             .iter()
             .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status.clone()))
+    }
+
+    /// The child sessions an idle watch ([crate::flavor::SubagentIdleWatch]) checks now: running
+    /// subagents of `turn_id` with a known child session whose own wire activity was quiet for
+    /// `quiet_ms`. None when the turn has no running subagent with a known child (the watch ends).
+    pub fn idle_watch_due(&self, turn_id: &str, now_ms: i64, quiet_ms: i64) -> Option<Vec<String>> {
+        let mut watched = false;
+        let due = self
+            .subagents
+            .iter()
+            .filter(|s| {
+                s.owner_turn_id == turn_id && !s.quiet && blocks_settlement(s.status.clone())
+            })
+            .filter_map(|s| {
+                let child = s.child_session_id.as_ref()?;
+                watched = true;
+                (now_ms.saturating_sub(s.last_ms) >= quiet_ms).then(|| child.clone())
+            })
+            .collect();
+        watched.then_some(due)
+    }
+
+    /// The child's own record shows it idle (agy 1.5 leaves a finished subagent alive and idle and
+    /// never says so on the wire): its running subagent completes, with the child's report to its
+    /// caller as the result, else the record's last answer. `scrub` takes the session's own
+    /// secrets out of the report (the record's answer comes scrubbed).
+    pub fn child_idle(
+        &mut self,
+        flavor: &dyn AcpFlavor,
+        child: &str,
+        final_response: Option<String>,
+        scrub: &dyn Fn(&str) -> String,
+        turn: &mut Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let Some(index) = self.by_child(child) else {
+            return;
+        };
+        let subagent = &self.subagents[index];
+        if subagent.quiet || !blocks_settlement(subagent.status.clone()) {
+            return;
+        }
+        let result = subagent
+            .report
+            .as_deref()
+            .map(|report| scrub(&goat2_secret_redaction::redact_text(report)))
+            .or(final_response);
+        let update = SubagentUpdate {
+            native_task_id: subagent.native_task_id.clone(),
+            child_session_id: Some(child.to_owned()),
+            prompt: subagent.prompt.clone(),
+            title: subagent.title.clone(),
+            model: subagent.model.clone(),
+            status: TurnItemStatus::Completed,
+            result,
+        };
+        self.apply(flavor, update, turn, out);
     }
 
     /// Before the turn's projector finishes: held tools that never became subagents are tools.

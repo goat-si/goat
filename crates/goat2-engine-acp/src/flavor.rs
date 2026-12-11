@@ -547,6 +547,25 @@ pub struct TranscriptSettlementPolicy {
     pub ceiling: std::time::Duration,
 }
 
+/// How the driver watches agent-native subagents that end by going idle without any terminal
+/// wire frame (agy 1.5: a child reports with `send_message` and idles; its `SubagentState` has
+/// no completed value, so `invoke_subagent` never reports the child's end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentIdleWatch {
+    /// How often the running children of the active turn are checked.
+    pub poll_interval: std::time::Duration,
+    /// A child is checked only once its own wire activity has been quiet this long.
+    pub quiet: std::time::Duration,
+}
+
+/// A child session the agent's own record shows idle (its latest step is a finished model
+/// response without tool calls).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildIdle {
+    /// That last response's text, scrubbed and bounded.
+    pub final_response: Option<String>,
+}
+
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
 pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 driver kind: `grok`, `fx`, `antigravity` or `acpRegistry`.
@@ -879,6 +898,25 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// `sessionId`, the driver routes the update to `SubagentTracker::child_update` instead of
     /// projecting it on the parent timeline.
     fn subagent_tool_session(&self, _update: &Value) -> Option<String> {
+        None
+    }
+    /// Watch the active turn's running subagents for an idle end the agent never reports on the
+    /// wire (see [SubagentIdleWatch]); None: their end comes from the agent or the turn.
+    fn subagent_idle_watch(&self) -> Option<SubagentIdleWatch> {
+        None
+    }
+    /// Off the async runtime: Some when the child session's own record shows it idle. None when
+    /// it still works or its state cannot be read (the subagent then stays running).
+    fn subagent_child_idle(
+        &self,
+        _child_session: &str,
+        _scrub: &dyn Fn(&str) -> String,
+    ) -> Option<ChildIdle> {
+        None
+    }
+    /// A child's finished tool call that delivers its report to its caller (`caller_session`,
+    /// the root session): the report's text, which becomes the subagent's result.
+    fn subagent_report(&self, _tool: &ToolState, _caller_session: &str) -> Option<String> {
         None
     }
     /// v1 `extractElicitationForm`: the agent's own question form; None uses the generic mapping.

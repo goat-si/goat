@@ -4164,3 +4164,167 @@ async fn steering_declines_while_permission_request_is_open() {
     assert_eq!(outcome, TurnOutcome::Done);
     run.handle.session.shutdown().await;
 }
+
+/// Owner report 2026-12-11: an agy 1.5 native subagent answered its parent (`send_message`) and
+/// went idle, yet its card stayed "Working for 49m" with a live "Thinking" row, because agy never
+/// reports a subagent's end on the wire (`invoke_subagent` answers at dispatch; `SubagentState`
+/// has no completed value) and GOAT completed Antigravity subagents only when the parent's whole
+/// turn ended. While the parent prompt stays open, a child whose own transcript shows it idle now
+/// completes in the turn with its report as the result; a child still in a tool call keeps running.
+#[tokio::test]
+async fn an_idle_native_subagent_completes_while_its_parent_turn_keeps_working() {
+    const SESSION_ID: &str = "7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f";
+    const CHILD_DONE: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    const CHILD_BUSY: &str = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let transcript_of = |child: &str| {
+        let logs = profile_dir.join(format!(
+            "antigravity-acp/brain/{child}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        logs.join("transcript.jsonl")
+    };
+    let done_transcript = transcript_of(CHILD_DONE);
+    let busy_transcript = transcript_of(CHILD_BUSY);
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_done", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "security-auditor", "Prompt": "Audit the diff"}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_busy", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "test-runner", "Prompt": "Run the slow suite"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_done", "status": "completed",
+                "rawOutput": format!("Created the following subagent:\n{{\"conversationId\": \"{CHILD_DONE}\"}}")}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_busy", "status": "completed",
+                "rawOutput": format!("Created the following subagent:\n{{\"conversationId\": \"{CHILD_BUSY}\"}}")}}),
+            // The busy child is inside a long command.
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{CHILD_BUSY}:call_suite"), "title": "Running run_command", "kind": "execute", "status": "in_progress",
+                "rawInput": {"CommandLine": "cargo test --workspace"}}}),
+            json!({"appendFile": busy_transcript.to_str().unwrap(), "lines": [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Run the slow suite"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Running it.", "tool_calls": [{"name": "run_command", "args": {}}]}
+            ]}),
+            // The finished child reports to its caller, then answers once more and goes idle.
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": format!("{CHILD_DONE}:call_send"), "title": "Run send_message", "kind": "other", "status": "in_progress",
+                "rawInput": {"Recipient": SESSION_ID, "Message": "Audit complete: 3 findings (1 P1)."}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": format!("{CHILD_DONE}:call_send"), "status": "completed"}}),
+            json!({"appendFile": done_transcript.to_str().unwrap(), "lines": [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Audit the diff"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Sending the report.", "tool_calls": [{"name": "send_message", "args": {}}]},
+                {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "sent"},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Audit complete. The full findings table has been sent to the parent agent.", "tool_calls": []}
+            ]}),
+            // The parent keeps working: its prompt never answers.
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still compiling while the auditor works."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_idle_turn_settlement(Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_secs(600),
+            after_silence: Duration::from_secs(600),
+        }))
+        .with_transcript_settlement(None);
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(
+            input("audit and test"),
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    // The fake agent proved it ran the script: the parent's later text arrived.
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = handle.events.recv().await.expect("event");
+            let parent_text = matches!(&event, EngineEvent::TextDelta { .. });
+            events.push(event);
+            if parent_text {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the parent's text arrived");
+
+    let finished_subagent = |event: &EngineEvent| match event {
+        EngineEvent::ItemCompleted { turn_id, item, .. } => match &item.body {
+            TurnItemBody::Subagent {
+                subagent_id,
+                result,
+                ..
+            } => Some((
+                turn_id.clone(),
+                subagent_id.clone(),
+                item.status.clone(),
+                result.clone(),
+                item.completed_at.is_some(),
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let done = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let event = handle.events.recv().await.expect("event");
+            assert!(
+                !matches!(event, EngineEvent::TurnFinished { .. }),
+                "the parent's turn must still be open: {events:?}"
+            );
+            let finished = finished_subagent(&event);
+            events.push(event);
+            if let Some(finished) = finished {
+                break finished;
+            }
+        }
+    })
+    .await
+    .expect("the idle subagent completes while the parent turn is still open");
+    assert_eq!(
+        done,
+        (
+            turn_id.clone(),
+            "call_inv_done".to_owned(),
+            TurnItemStatus::Completed,
+            Some("Audit complete: 3 findings (1 P1).".to_owned()),
+            true,
+        )
+    );
+    // Both children were checked together: the one still in its command did not complete.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(
+            finished_subagent(&event).is_none_or(|(_, id, ..)| id != "call_inv_busy"),
+            "a child inside a tool call keeps running: {event:?}"
+        );
+        assert!(!matches!(event, EngineEvent::TurnFinished { .. }));
+    }
+    handle.session.shutdown().await;
+}

@@ -39,8 +39,9 @@ pub use engine::{
     GOAT_ACP_TOOL_FALLBACK, StartedAcp, UrlAuthHandler, WriteHook, prompt_id_of,
 };
 pub use flavor::{
-    AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,
-    ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck, ResumeMethod, StdoutLine,
-    SubagentSessionEvent, SubagentUpdate, TranscriptSettlementPolicy,
+    AcpFlavor, AgentEnv, AuthPolicy, ChildIdle, ClientCaps, FlavorEvent, IdleTurnSettlement,
+    LaunchCommand, ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck,
+    ResumeMethod, StdoutLine, SubagentIdleWatch, SubagentSessionEvent, SubagentUpdate,
+    TranscriptSettlementPolicy,
 };
 pub use mcp::McpBridgeCommand;

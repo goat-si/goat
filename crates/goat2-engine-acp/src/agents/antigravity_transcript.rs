@@ -152,7 +152,7 @@ pub fn read_transcript_with(path: &Path, scrub: Scrub<'_>) -> std::io::Result<Su
 }
 
 /// `text` cut to at most `max` UTF-16 units, the marker included when it is cut.
-fn bounded(text: &str, max: usize) -> String {
+pub(crate) fn bounded(text: &str, max: usize) -> String {
     if text.encode_utf16().count() <= max {
         return text.to_owned();
     }
@@ -536,6 +536,64 @@ pub fn read_session_turn(
     Ok(parse_session_turn_with_meta(
         &bytes, file_len, truncated, baseline,
     ))
+}
+
+/// The most of a child's transcript read to find its latest step.
+pub const CHILD_IDLE_TAIL_BYTES: u64 = 1024 * 1024;
+/// How often the running native subagents of a turn are checked for an idle end.
+pub const CHILD_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// A child is checked only after its own wire activity was quiet this long.
+pub const CHILD_IDLE_QUIET: Duration = Duration::from_secs(3);
+
+/// Whether child session `child` in `profile` is idle: its transcript's latest step is a
+/// `PLANNER_RESPONSE` with `status == "DONE"` and no tool calls, which is how agy 1.5 leaves a
+/// subagent that finished (it stays alive and waits for a message; there is no completed state).
+/// Reads only the file's tail; None while the child works, when the last line is still being
+/// written or longer than the tail, or when the transcript cannot be read.
+pub fn child_idle(
+    profile: &Path,
+    child: &str,
+    scrub: Scrub<'_>,
+) -> Option<crate::flavor::ChildIdle> {
+    let path = transcript_path(profile, child)?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(CHILD_IDLE_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(CHILD_IDLE_TAIL_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse_child_idle(&bytes, start > 0, scrub)
+}
+
+/// [child_idle] on the bytes of a transcript tail; `cut`: the tail starts inside the file.
+pub fn parse_child_idle(
+    bytes: &[u8],
+    cut: bool,
+    scrub: Scrub<'_>,
+) -> Option<crate::flavor::ChildIdle> {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_end();
+    let last = match text.rfind('\n') {
+        Some(at) => &text[at + 1..],
+        // One line that may have begun before the tail.
+        None if cut => return None,
+        None => text,
+    };
+    let Ok(Value::Object(step)) = serde_json::from_str::<Value>(last.trim()) else {
+        return None;
+    };
+    let done = step.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
+        && step.get("status").and_then(Value::as_str) == Some("DONE")
+        && match step.get("tool_calls") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(calls)) => calls.is_empty(),
+            Some(_) => false,
+        };
+    done.then(|| crate::flavor::ChildIdle {
+        final_response: kept_text(step.get("content"), scrub, false),
+    })
 }
 
 /// Parse session transcript lines relative to `baseline`, detecting terminal `PLANNER_RESPONSE`
@@ -1218,5 +1276,85 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink(&outside, subagents_dir.join("escape.json")).unwrap();
         assert_eq!(find_child_session_by_role(&profile, parent, "Other"), None);
+    }
+    #[test]
+    fn a_child_is_idle_only_when_its_last_complete_step_is_a_done_answer_without_tools() {
+        let scrub = |text: &str| text.replace("tok-secret", "[token]");
+        let lines = |steps: &[Value]| {
+            steps
+                .iter()
+                .map(|s| format!("{s}\n"))
+                .collect::<String>()
+                .into_bytes()
+        };
+        let input =
+            json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "audit"});
+        let answer = json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Report sent (tok-secret).", "tool_calls": []});
+        let calling = json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Reading.", "tool_calls": [{"name": "view_file"}]});
+        let output =
+            json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "file"});
+        let idle = parse_child_idle(
+            &lines(&[
+                input.clone(),
+                calling.clone(),
+                output.clone(),
+                answer.clone(),
+            ]),
+            false,
+            &scrub,
+        )
+        .expect("idle");
+        assert_eq!(
+            idle.final_response.as_deref(),
+            Some("Report sent ([token]).")
+        );
+        // tool_calls absent counts as none.
+        let mut bare = answer.clone();
+        bare.as_object_mut().unwrap().remove("tool_calls");
+        assert!(parse_child_idle(&lines(&[bare]), false, &scrub).is_some());
+        // Still working: a response that calls tools, a tool's output, a response still streaming.
+        assert_eq!(
+            parse_child_idle(&lines(&[input.clone(), calling]), false, &scrub),
+            None
+        );
+        assert_eq!(
+            parse_child_idle(&lines(&[input.clone(), output]), false, &scrub),
+            None
+        );
+        let mut running = answer.clone();
+        running["status"] = json!("RUNNING");
+        assert_eq!(parse_child_idle(&lines(&[running]), false, &scrub), None);
+        // A last line still being written is not read as the previous one.
+        let mut partial = lines(&[input.clone(), answer.clone()]);
+        partial.extend_from_slice(br#"{"step_index": 4, "type": "USER_IN"#);
+        assert_eq!(parse_child_idle(&partial, false, &scrub), None);
+        // A tail that is one line which began before it cannot be trusted.
+        assert_eq!(
+            parse_child_idle(&lines(std::slice::from_ref(&answer)), true, &scrub),
+            None
+        );
+        assert!(parse_child_idle(&lines(&[input, answer]), true, &scrub).is_some());
+        assert_eq!(parse_child_idle(b"", false, &scrub), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_idle_reads_only_a_uuid_transcript_inside_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let logs = profile.join(format!(
+            "antigravity-acp/brain/{CHILD}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        let done = json!({"type": "PLANNER_RESPONSE", "status": "DONE", "content": "done", "tool_calls": []});
+        std::fs::write(logs.join("transcript.jsonl"), format!("{done}\n")).unwrap();
+        let keep = |text: &str| text.to_owned();
+        assert!(child_idle(&profile, CHILD, &keep).is_some());
+        assert!(child_idle(&profile, &CHILD.to_ascii_uppercase(), &keep).is_some());
+        assert_eq!(child_idle(&profile, "../escape", &keep), None);
+        assert_eq!(
+            child_idle(&profile, "1bd56ad6-8454-440f-8cd8-000000000000", &keep),
+            None
+        );
     }
 }
