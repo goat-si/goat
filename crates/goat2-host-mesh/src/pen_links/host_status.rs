@@ -155,7 +155,9 @@ impl PenLinks {
         }
         let Ok(slot) = tokio::time::timeout(
             HOST_STATUS_RPC_TIMEOUT,
-            self.links.gate().admit(DialRank::Direct),
+            self.links
+                .gate()
+                .admit(self.dial_rank_for_node(pen_node_id)),
         )
         .await
         else {

@@ -195,7 +195,11 @@ impl PenLinks {
                 noise_pub: m.info.noise_pub.clone(),
             }
         };
-        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let _slot = self
+            .links
+            .gate()
+            .admit(self.dial_rank_for_node(pen_node_id))
+            .await;
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return Err("machine changed before the pull".into());
         }

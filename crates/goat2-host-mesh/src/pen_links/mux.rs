@@ -111,7 +111,11 @@ impl PenLinks {
             gen_now
         };
 
-        let _slot = self.links.gate().admit(DialRank::Direct).await;
+        let _slot = self
+            .links
+            .gate()
+            .admit(self.dial_rank_for_node(pen_node_id))
+            .await;
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
         }
@@ -348,7 +352,11 @@ impl PenLinks {
         target: &ServiceTarget,
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        let slot = self.links.gate().admit(DialRank::Direct).await;
+        let slot = self
+            .links
+            .gate()
+            .admit(self.dial_rank_for_node(pen_node_id))
+            .await;
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return Err(PeerStatusError::NotFound);
         }
