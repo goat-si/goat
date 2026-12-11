@@ -345,9 +345,10 @@ where
     typed_probe(answer, PROBE_DEADLINES, through_helper)
 }
 
-/// Runs (or joins) the check in `slot` and turns a check that has not answered into a typed
-/// [Probe]: [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a
-/// grant.
+/// Runs (or joins) the check in `slot` with an explicit wait (tests and the hold seam; the host
+/// goes through [driver_check]) and turns a check that has not answered into a typed [Probe]:
+/// [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a grant.
+#[cfg(test)]
 async fn bounded_driver_probe<F, Fut>(
     slot: &ProbeSlot<Probe>,
     deadlines: Deadlines,
