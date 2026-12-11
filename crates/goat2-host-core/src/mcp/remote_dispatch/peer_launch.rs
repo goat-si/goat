@@ -29,6 +29,7 @@ pub(super) async fn handle_remote_launch(
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
+    personal_origin: bool,
     files: AgentFiles,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
@@ -126,6 +127,12 @@ pub(super) async fn handle_remote_launch(
     let fingerprint = match incoming_bot_work_kind {
         Some(kind) => format!("{fingerprint}|botWorkKind={}", json!(kind)),
         None => fingerprint,
+    };
+    // Likewise a key reused with another launch provenance is a mismatch (added only when set).
+    let fingerprint = if personal_origin {
+        format!("{fingerprint}|personalOrigin=true")
+    } else {
+        fingerprint
     };
 
     /// RAII guard that removes a keyed launch from `in_flight_launches` even if its detached task
@@ -274,6 +281,7 @@ pub(super) async fn handle_remote_launch(
                     caller_thread_title,
                     incoming_launched_by,
                     incoming_bot_work_kind,
+                    personal_origin,
                     Some(&key_bg),
                     &fp_bg,
                     files,
@@ -340,6 +348,7 @@ pub(super) async fn handle_remote_launch(
         caller_thread_title,
         incoming_launched_by,
         incoming_bot_work_kind,
+        personal_origin,
         None,
         &fingerprint,
         files,
@@ -440,6 +449,7 @@ pub(super) async fn execute_remote_launch(
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
+    personal_origin: bool,
     dedupe_key: Option<&str>,
     fingerprint: &str,
     files: AgentFiles,
@@ -737,6 +747,7 @@ pub(super) async fn execute_remote_launch(
         report_receipts: HashMap::new(),
         created_at: now_rfc3339(),
         completion_seq: None,
+        personal_origin,
     };
     if kept.is_none() {
         {

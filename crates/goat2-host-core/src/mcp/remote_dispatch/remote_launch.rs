@@ -292,6 +292,12 @@ pub(super) async fn launch_on_remote_peer(
         None
     };
     let target_title = title.clone();
+    // Vouch for a person's own unrestricted thread only (requires_remote_session_capabilities
+    // refuses bots, workers, side chats, forks, launched threads and any capability below
+    // personal); an outside MCP client has no caller card. An older peer gets no field and
+    // records no personal origin.
+    let personal_origin =
+        client.supports_personal_origin && caller_card.is_some() && !requires_session_caps;
     let fallback_model_selection = caller_card
         .map(|card| card.engine.model_selection.clone())
         .or_else(|| resolve_outside_client_model_selection(host, None));
@@ -316,6 +322,7 @@ pub(super) async fn launch_on_remote_peer(
         caller_thread_title,
         launched_by: outbound_launched_by,
         bot_work_kind: outbound_bot_work_kind,
+        personal_origin,
         grant: files.grant,
         attachments: files.attachments,
     };

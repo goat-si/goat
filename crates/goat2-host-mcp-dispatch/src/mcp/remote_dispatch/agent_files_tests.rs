@@ -102,6 +102,7 @@ fn launch(
         caller_thread_title: None,
         launched_by: None,
         bot_work_kind: None,
+        personal_origin: false,
         interaction_mode: None,
         grant: files.grant,
         attachments: files.attachments,

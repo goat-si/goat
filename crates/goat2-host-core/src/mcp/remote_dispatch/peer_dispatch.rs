@@ -471,6 +471,7 @@ pub async fn handle_peer_rpc_body(
             caller_thread_title,
             launched_by,
             bot_work_kind,
+            personal_origin,
             grant,
             attachments,
         } => {
@@ -499,6 +500,7 @@ pub async fn handle_peer_rpc_body(
                 caller_thread_title,
                 launched_by,
                 bot_work_kind,
+                personal_origin,
                 AgentFiles { grant, attachments },
             ))
             .await

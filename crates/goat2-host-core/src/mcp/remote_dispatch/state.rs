@@ -30,6 +30,13 @@ pub struct RemoteOriginBinding {
     /// never received is delivered again (the origin dedupes on `remote-complete:{corr}:{run}`).
     #[serde(default)]
     pub completion_seq: Option<u64>,
+    /// The launching peer vouched that the launch came from its person's own unrestricted
+    /// thread (`launch_thread.personalOrigin`, [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN]).
+    /// Absent (older peers, bindings written before it existed) = false: the person's composer
+    /// `@mention`s never reach the thread
+    /// ([crate::bot::capabilities::remote_launch_is_the_only_context_boundary]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub personal_origin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

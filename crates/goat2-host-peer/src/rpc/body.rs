@@ -281,6 +281,13 @@ pub enum PeerRpcBody {
         /// card. Sent only to a peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_work_kind: Option<BotWorkKindKnown>,
+        /// The sender launched this from one of its person's own threads with every personal
+        /// capability and no requested restriction (not a bot, worker, side chat, fork, launched
+        /// thread or outside MCP client). The receiver records it with the origin binding; only
+        /// then may the person's own composer `@mention`s reach the launched thread. Sent only to a
+        /// peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN]; absent = false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        personal_origin: bool,
         /// The grant the first input's files were staged under (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<String>,

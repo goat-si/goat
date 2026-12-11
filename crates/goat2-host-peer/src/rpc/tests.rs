@@ -127,6 +127,48 @@ fn launch_thread_bot_work_kind_is_optional_closed_and_advertised() {
     );
 }
 
+/// `launch_thread` carries `personalOrigin` only when true (an older peer decodes the frame with
+/// `deny_unknown_fields`), reads a frame without it as false, and this host advertises the
+/// capability the sender checks.
+#[test]
+fn launch_thread_personal_origin_is_optional_false_by_default_and_advertised() {
+    let frame = |personal: Option<Value>| {
+        let mut body = json!({"op":"launch_thread", "callerThreadId":"thr_a",
+                "callerRuntimeMode":"auto", "correlationId":"corr", "workKind":"launch",
+                "title":"Work"});
+        if let Some(personal) = personal {
+            body["personalOrigin"] = personal;
+        }
+        json!({"reqId":"r", "body": body})
+    };
+    let origin = |request: &PeerRpcRequest| match &request.body {
+        PeerRpcBody::LaunchThread {
+            personal_origin, ..
+        } => *personal_origin,
+        other => panic!("expected launch_thread, got {other:?}"),
+    };
+    for absent in [frame(None), frame(Some(json!(false)))] {
+        let request: PeerRpcRequest = serde_json::from_value(absent).unwrap();
+        assert!(!origin(&request));
+        assert!(
+            serde_json::to_value(&request).unwrap()["body"]
+                .get("personalOrigin")
+                .is_none()
+        );
+    }
+    let personal: PeerRpcRequest = serde_json::from_value(frame(Some(json!(true)))).unwrap();
+    assert!(origin(&personal));
+    assert_eq!(
+        serde_json::to_value(&personal).unwrap()["body"]["personalOrigin"],
+        json!(true)
+    );
+    assert!(serde_json::from_value::<PeerRpcRequest>(frame(Some(json!("yes")))).is_err());
+    assert!(
+        crate::peer::MESH_CAPABILITIES
+            .contains(&crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN)
+    );
+}
+
 /// S1 reply wait: `wait_thread` round-trips with the reply arguments, refuses unknown fields,
 /// and is advertised under its own capability (older peers never receive it).
 #[test]

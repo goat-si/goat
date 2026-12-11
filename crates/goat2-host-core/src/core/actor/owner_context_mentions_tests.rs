@@ -1,8 +1,10 @@
-//! A person's own composer @mention (contextRecords) on a thread another of their machines launched.
-//! That launch is the only reason such a thread lacks context awareness, so the person's own
-//! records are admitted and delivered (follow-up prompt, steer, screen hints), while agent, MCP
-//! and peer input, untrusted or restricted bots, unlinked Slack threads and threads with their
-//! own restricting ceiling still refuse them with "This thread cannot receive personal context."
+//! A person's own composer @mention (contextRecords) on a thread another of their machines launched
+//! from one of the person's own unrestricted threads (origin binding `personalOrigin`). That
+//! launch is the only reason such a thread lacks context awareness, so the person's own records
+//! are admitted and delivered (follow-up prompt, steer, screen hints), while agent, MCP and peer
+//! input, launches the peer did not vouch for (restricted launcher, older peer, legacy binding),
+//! untrusted or restricted bots, unlinked Slack threads and threads with their own restricting
+//! ceiling still refuse them with "This thread cannot receive personal context."
 
 use std::time::{Duration, Instant};
 
@@ -102,6 +104,49 @@ fn launched(
     .id
 }
 
+/// The origin binding peer_launch.rs records for a remote launch; `None` = no binding.
+fn bind_origin(host: &Host, id: &ThreadId, personal_origin: Option<bool>) {
+    let Some(personal_origin) = personal_origin else {
+        return;
+    };
+    use crate::mcp::remote_dispatch::{RemoteOriginBinding, RemoteWorkKind};
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .origin_bindings
+        .insert(
+            id.as_str().to_owned(),
+            RemoteOriginBinding {
+                thread_id: id.clone(),
+                origin_peer_node_id: "home-mac".into(),
+                origin_peer_name: "Home Mac".into(),
+                origin_thread_id: ThreadId::new("thr_origin_on_home_mac"),
+                origin_thread_title: None,
+                correlation_id: format!("corr-{id}"),
+                notify_on_completion: false,
+                report_delivery: Default::default(),
+                work_kind: RemoteWorkKind::Launch,
+                runtime_mode_ceiling: RuntimeMode::FullAccess,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: "2026-12-11T00:00:00Z".into(),
+                completion_seq: None,
+                personal_origin,
+            },
+        );
+}
+
+/// A remote launch from the person's own unrestricted thread, as the receiver records it.
+fn personal_launch(host: &Host, id: &str, bot_id: Option<goat2_contracts::BotId>) -> ThreadId {
+    let id = launched(host, id, Some(remote_launch()), None, bot_id);
+    bind_origin(host, &id, Some(true));
+    id
+}
+
 async fn setup() -> (Host, tempfile::TempDir, FakeEngine) {
     make_host_with(
         |_| {},
@@ -178,13 +223,7 @@ async fn admit(host: &Host, id: &ThreadId, input: NewInput) -> Result<(), String
 #[tokio::test]
 async fn a_person_mention_reaches_a_remote_launched_thread_as_a_followup() {
     let (host, _dir, fake) = setup().await;
-    let id = launched(
-        &host,
-        "thr_remote_followup",
-        Some(remote_launch()),
-        None,
-        None,
-    );
+    let id = personal_launch(&host, "thr_remote_followup", None);
     assert!(
         !crate::bot::capabilities::effective_thread_capabilities(&host, &id).context_awareness,
         "the remote launch keeps the agent-facing capability off"
@@ -209,7 +248,7 @@ async fn a_person_mention_reaches_a_remote_launched_thread_as_a_followup() {
 #[tokio::test]
 async fn a_person_mention_steers_into_a_remote_launched_threads_running_turn() {
     let (host, _dir, fake) = setup().await;
-    let id = launched(&host, "thr_remote_steer", Some(remote_launch()), None, None);
+    let id = personal_launch(&host, "thr_remote_steer", None);
     person_send(&host, &id, "first", "start", InputMode::Followup, None)
         .await
         .unwrap();
@@ -247,7 +286,7 @@ async fn a_person_mention_steers_into_a_remote_launched_threads_running_turn() {
 #[tokio::test]
 async fn non_person_input_still_cannot_bring_context_to_a_remote_launched_thread() {
     let (host, _dir, _fake) = setup().await;
-    let id = launched(&host, "thr_remote_agent", Some(remote_launch()), None, None);
+    let id = personal_launch(&host, "thr_remote_agent", None);
     let agent = |from| {
         let mut i = input(from, Some(goat2_contracts::Actor::Agent));
         i.creation_source = Some(goat2_contracts::CreationSource::Mcp);
@@ -317,47 +356,36 @@ async fn restricted_lineages_still_refuse_the_persons_mention() {
         });
     })
     .unwrap();
-    let remote_root = launched(&host, "thr_remote_root", Some(remote_launch()), None, None);
+    let remote_root = personal_launch(&host, "thr_remote_root", None);
+    let unvouched = |id: &str, personal_origin: Option<bool>| {
+        let id = launched(&host, id, Some(remote_launch()), None, None);
+        bind_origin(&host, &id, personal_origin);
+        id
+    };
     let cases = [
         (
+            "remote launch the peer did not vouch for (restricted launcher)",
+            unvouched("thr_remote_restricted_launcher", Some(false)),
+        ),
+        (
+            "remote launch without a binding flag (older peer or legacy binding)",
+            unvouched("thr_remote_no_binding", None),
+        ),
+        (
             "remote launch bound to an organization bot",
-            launched(
-                &host,
-                "thr_remote_org",
-                Some(remote_launch()),
-                None,
-                Some(org),
-            ),
+            personal_launch(&host, "thr_remote_org", Some(org)),
         ),
         (
             "remote launch bound to an installed template bot",
-            launched(
-                &host,
-                "thr_remote_template",
-                Some(remote_launch()),
-                None,
-                Some(template),
-            ),
+            personal_launch(&host, "thr_remote_template", Some(template)),
         ),
         (
             "remote launch bound to a bot without context awareness",
-            launched(
-                &host,
-                "thr_remote_no_context",
-                Some(remote_launch()),
-                None,
-                Some(no_context),
-            ),
+            personal_launch(&host, "thr_remote_no_context", Some(no_context)),
         ),
         (
             "unlinked slack thread launched remotely",
-            launched(
-                &host,
-                "thr_slack_unlinked_remote",
-                Some(remote_launch()),
-                None,
-                None,
-            ),
+            personal_launch(&host, "thr_slack_unlinked_remote", None),
         ),
         (
             "local worker under a remote-launched thread (inherited ceiling)",

@@ -143,17 +143,23 @@ pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSe
 
 /// Whether a person's own composer context records (`@mention` pills) may reach `thread_id`
 /// although its context awareness is off, because the ONLY reason it is off is that another of
-/// the owner's linked machines launched this very thread.
+/// the owner's linked machines launched this very thread from one of the person's own
+/// unrestricted threads.
 ///
 /// Invariant: a remote launch always records a `NO_PERSONAL_CAPABILITIES` creation ceiling
 /// ([spawn_ceiling] overwrites any request, and a remote launch names no parent, side chat or
-/// bot), so that ceiling and the launch edge carry nothing beyond "launched remotely". The live
-/// walk skips exactly those two on the thread itself and keeps every other check: Slack
-/// prefixes and unlinked Slack senders, the bot's trust origin and capabilities, missing cards,
-/// every other ancestor and every other ceiling (a worker or side chat under a remote-launched
-/// thread keeps its inherited ceiling and still refuses). The agent-facing capabilities
-/// ([effective_thread_capabilities]: memory, history, skills, vaults, context awareness) are
-/// unchanged; callers pair this with a person-composed input check.
+/// bot), so that ceiling and the launch edge say nothing about the launcher. What the launcher
+/// was comes from the launch's origin binding: the launching peer must have vouched
+/// `personalOrigin` (a top-level person's thread with every personal capability and no requested
+/// restriction: `requires_remote_session_capabilities` false on the sender). A launch by a bot,
+/// worker, launched thread or outside MCP client, a request below personal capabilities, an
+/// older peer, or a binding written before the flag existed never qualifies. The live walk then
+/// skips exactly that launch edge and its ceiling on the thread itself and keeps every other
+/// check: Slack prefixes and unlinked Slack senders, the bot's trust origin and capabilities,
+/// missing cards, every other ancestor and every other ceiling (a worker or side chat under a
+/// remote-launched thread keeps its inherited ceiling and still refuses). The agent-facing
+/// capabilities ([effective_thread_capabilities]: memory, history, skills, vaults, context
+/// awareness) are unchanged; callers pair this with a person-composed input check.
 pub(crate) fn remote_launch_is_the_only_context_boundary(
     host: &Host,
     thread_id: &ThreadId,
@@ -161,11 +167,25 @@ pub(crate) fn remote_launch_is_the_only_context_boundary(
     let Some(card) = host.inner.store.card(thread_id) else {
         return false;
     };
-    if !card
+    if card
         .launched_by
         .as_ref()
-        .is_some_and(|launch| launch.environment_id.is_some())
+        .is_none_or(|launch| launch.environment_id.is_none())
     {
+        return false;
+    }
+    let personal_origin = host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .persisted
+        .origin_bindings
+        .get(thread_id.as_str())
+        .is_some_and(|binding| binding.personal_origin);
+    if !personal_origin {
         return false;
     }
     let (caps, external_boundary) = walk_capabilities(host, thread_id, true);
