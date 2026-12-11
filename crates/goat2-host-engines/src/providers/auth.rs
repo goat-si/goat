@@ -483,7 +483,28 @@ impl Providers {
             != Some(false)
     }
 
+    /// `provider_auth_logout`. The sign-out runs in a task of its own that finishes even when the
+    /// caller goes away, so the Antigravity barrier it holds is always released.
     pub async fn auth_logout(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let owned = host.clone_host();
+        let id = instance_id.to_owned();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = answer.send(owned.providers().run_logout(&*owned, &id).await);
+        });
+        host.track(&task);
+        answered.await.unwrap_or_else(|_| {
+            Err(ProviderRefusal::Internal(
+                "The sign-out stopped before it answered.".into(),
+            ))
+        })
+    }
+
+    async fn run_logout(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
