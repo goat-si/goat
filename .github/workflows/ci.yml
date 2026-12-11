@@ -767,6 +767,15 @@ jobs:
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs
 
+      # File-level mirror of crates/goat2-host-testkit/tests/links.rs (#4118; dropped in #4321): an integration test in a
+      # crate that dev-depends on goat2-host-testkit must name it, or its git runs with the user's global config. Without
+      # this the gap surfaced only in full CI after landing (#5178 forge_native_default.rs, #5209 wire_budget.rs).
+      - name: Check integration testkit links
+        shell: bash
+        run: |
+          node --test scripts/check-testkit-links.test.mjs
+          node scripts/check-testkit-links.mjs
+
       # Part 4 bench tooling (Node built-ins only, no pnpm install): the ademark schema, diff and host-boot harness,
       # which boots scripts/bench/ademark/fake-host.ts so no goat2-host build or packaged app is needed, and the
       # build-info.json writer that stamps hostVersion for every desktop packager.

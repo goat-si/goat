@@ -16,6 +16,7 @@ interface Entry<A> {
   /** The task question this answers, from its card; every attempt sends it the same way. */
   readonly questionId?: ChannelQuestionId;
   state: EntryState;
+  queuedOrder: number;
   requestKey: string | null;
   rejectionReason: string | null;
 }
@@ -64,7 +65,7 @@ export interface GoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAtta
 }
 
 /**
- * Sends queued messages one at a time. Failed messages do not hold later ones;
+ * Sends queued messages one at a time per bot. Failed messages do not hold later ones;
  * a retry lands at its retry time. Each message keeps one key for all attempts.
  */
 export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel>(
@@ -73,7 +74,9 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   const makeKey = options.makeKey;
   const now = options.now ?? (() => DateTime.formatIso(DateTime.nowUnsafe()));
   let entries: Entry<A>[] = [];
-  let busy = false;
+  const busy = new Set<string>();
+  let pumping = false;
+  let queuedOrder = 0;
   let disposed = false;
   let projectedKeys: ReadonlySet<string> = new Set();
   let snapshot: ReadonlyArray<GoatBotPendingInput> = [];
@@ -97,64 +100,85 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   };
 
   const pump = () => {
-    if (busy || disposed) return;
-    const next = entries.find((entry) => entry.state === "queued");
-    if (next === undefined) return;
-    if (!options.canDispatch(next.bot)) {
-      // Only this bot's messages wait for a retry; another bot's queue keeps going.
-      const target = next.bot;
-      for (const entry of entries) {
-        if (
-          entry.state === "queued" &&
-          entry.bot.environmentId === target.environmentId &&
-          entry.bot.threadId === target.threadId
-        )
-          entry.state = "failed";
-      }
-      changed();
-      pump();
-      return;
-    }
-    busy = true;
-    next.state = "sending";
-    changed();
-    (async () =>
-      options.send({
-        clientKey: next.clientKey,
-        text: next.text,
-        attachments: next.attachments,
-        receivedAt: next.createdAt,
-        bot: next.bot,
-        ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
-        ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
-      }))()
-      .then(
-        (result) => {
-          next.state = result.rejected === undefined ? "accepted" : "failed";
-          next.rejectionReason = result.rejected ?? null;
-          next.requestKey = result.requestKey;
-          if (projectedKeys.has(result.requestKey) || projectedKeys.has(next.clientKey)) {
-            if (entries.includes(next)) options.onForget?.(next.clientKey, next.attachments);
-            entries = entries.filter((entry) => entry !== next);
+    if (pumping || disposed) return;
+    pumping = true;
+    try {
+      while (!disposed) {
+        const next = entries
+          .filter(
+            (entry) =>
+              entry.state === "queued" &&
+              !busy.has(JSON.stringify([entry.bot.environmentId, entry.bot.threadId])),
+          )
+          .reduce<Entry<A> | undefined>(
+            (first, entry) =>
+              first === undefined || entry.queuedOrder < first.queuedOrder ? entry : first,
+            undefined,
+          );
+        if (next === undefined) break;
+        const botKey = JSON.stringify([next.bot.environmentId, next.bot.threadId]);
+        if (!options.canDispatch(next.bot)) {
+          // Only this bot's messages wait for a retry; another bot's queue keeps going.
+          const target = next.bot;
+          for (const entry of entries) {
+            if (
+              entry.state === "queued" &&
+              entry.bot.environmentId === target.environmentId &&
+              entry.bot.threadId === target.threadId
+            )
+              entry.state = "failed";
           }
-        },
-        (error: unknown) => {
-          next.state = "failed";
-          if (
-            typeof error === "object" &&
-            error !== null &&
-            "attachmentProblem" in error &&
-            error.attachmentProblem === "expired"
-          ) {
-            next.rejectionReason = "Attachment expired. Please re-attach the file.";
-          }
-        },
-      )
-      .finally(() => {
-        busy = false;
+          changed();
+          continue;
+        }
+        busy.add(botKey);
+        next.state = "sending";
         changed();
-        pump();
-      });
+        if (disposed) {
+          busy.delete(botKey);
+          break;
+        }
+        (async () =>
+          options.send({
+            clientKey: next.clientKey,
+            text: next.text,
+            attachments: next.attachments,
+            receivedAt: next.createdAt,
+            bot: next.bot,
+            ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
+            ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
+          }))()
+          .then(
+            (result) => {
+              next.state = result.rejected === undefined ? "accepted" : "failed";
+              next.rejectionReason = result.rejected ?? null;
+              next.requestKey = result.requestKey;
+              if (projectedKeys.has(result.requestKey) || projectedKeys.has(next.clientKey)) {
+                if (entries.includes(next)) options.onForget?.(next.clientKey, next.attachments);
+                entries = entries.filter((entry) => entry !== next);
+              }
+            },
+            (error: unknown) => {
+              next.state = "failed";
+              if (
+                typeof error === "object" &&
+                error !== null &&
+                "attachmentProblem" in error &&
+                error.attachmentProblem === "expired"
+              ) {
+                next.rejectionReason = "Attachment expired. Please re-attach the file.";
+              }
+            },
+          )
+          .finally(() => {
+            busy.delete(botKey);
+            changed();
+            pump();
+          });
+      }
+    } finally {
+      pumping = false;
+    }
   };
 
   return {
@@ -172,6 +196,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           ...(taskId === undefined ? {} : { taskId }),
           ...(taskId === undefined || questionId === undefined ? {} : { questionId }),
           state: "queued",
+          queuedOrder: queuedOrder++,
           requestKey: null,
           rejectionReason: null,
         },
@@ -185,6 +210,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       const entry = entries.find((candidate) => candidate.clientKey === clientKey);
       if (entry?.state !== "failed" || entry.rejectionReason !== null) return;
       entry.state = "queued";
+      entry.queuedOrder = queuedOrder++;
       changed();
       pump();
     },
