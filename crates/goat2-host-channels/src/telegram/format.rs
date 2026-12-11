@@ -642,7 +642,9 @@ fn inline_markdown_to_html(line: &str) -> String {
             continue;
         }
 
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),

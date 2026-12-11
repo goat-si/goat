@@ -135,7 +135,7 @@ impl Host {
         self.inner
             .forge
             .lock_pr_watch_cache()
-            .expect("pr watch cache")
+            .unwrap_or_else(|e| e.into_inner())
             .get(thread)
             .map_or(0, Vec::len)
     }

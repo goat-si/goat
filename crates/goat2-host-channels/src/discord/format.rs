@@ -19,12 +19,12 @@ pub const REACTION_ERROR: &str = "❌";
 /// Reaction emoji added when a turn is cancelled/stopped.
 pub const REACTION_STOPPED: &str = "⏹️";
 
-static FENCE_LINE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\n`]*)$").expect("fence regex"));
-static ROLE_MENTION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<@&(\d+)>").expect("role mention regex"));
-static EVERYONE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)@(everyone|here)\b").expect("everyone/here regex"));
+static FENCE_LINE_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\n`]*)$").ok());
+static ROLE_MENTION_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"<@&(\d+)>").ok());
+static EVERYONE_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)@(everyone|here)\b").ok());
 
 /// Typed Discord `allowed_mentions` payload defaulting to zero parsed mentions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,10 +55,14 @@ pub fn encode_reaction_emoji(emoji: &str) -> String {
 /// Neutralizes `@everyone`, `@here`, and raw `<@&role>` mentions by inserting a zero-width space
 /// so Discord never triggers mass/role pings even if a message is copied or re-posted.
 pub fn sanitize_discord_mentions(text: &str) -> String {
-    let step1 = EVERYONE_RE.replace_all(text, "@\u{200B}$1");
-    ROLE_MENTION_RE
-        .replace_all(&step1, "<@\u{200B}&$1>")
-        .into_owned()
+    let step1 = match EVERYONE_RE.as_ref() {
+        Some(re) => re.replace_all(text, "@\u{200B}$1"),
+        None => std::borrow::Cow::Borrowed(text),
+    };
+    match ROLE_MENTION_RE.as_ref() {
+        Some(re) => re.replace_all(&step1, "<@\u{200B}&$1>").into_owned(),
+        None => step1.into_owned(),
+    }
 }
 
 /// Converts GitHub-Flavored Markdown tables into CJK-safe bullet lists while preserving fenced
@@ -250,7 +254,7 @@ impl Fence {
 }
 
 fn step_fence(line: &str, current: Option<&Fence>) -> Option<Option<Fence>> {
-    let caps = FENCE_LINE_RE.captures(line)?;
+    let caps = FENCE_LINE_RE.as_ref()?.captures(line)?;
     let marker = caps.get(1)?.as_str();
     let info = caps.get(2).map_or("", |m| m.as_str()).trim();
     match current {

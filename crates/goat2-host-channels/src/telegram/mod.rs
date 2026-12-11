@@ -73,11 +73,11 @@ pub fn telegram_bot_token_secret_name(connection_id: &str) -> String {
 }
 
 /// Matches Telegram Bot API tokens (`<digits>:<secret>`), including URL-embedded `/bot<id>:<tok>`.
-static TELEGRAM_BOT_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+static TELEGRAM_BOT_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:bot)?\d{5,16}:(?:[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]{2,}|[A-Za-z0-9_-]{15,})\b",
     )
-    .expect("telegram bot token regex compiles")
+    .ok()
 });
 
 /// Redacts Telegram `<digits>:<token>` credentials, explicit connection secrets, and generic
@@ -86,7 +86,10 @@ pub fn redact_telegram_error(raw: &str, extra_secrets: &[&str]) -> String {
     let replacement = goat2_secret_redaction::replacement();
     let without_exact =
         goat2_secret_redaction::redact_exact_needles(raw, extra_secrets, replacement);
-    let without_tokens = TELEGRAM_BOT_TOKEN_RE.replace_all(&without_exact, replacement);
+    let without_tokens = match TELEGRAM_BOT_TOKEN_RE.as_ref() {
+        Some(re) => re.replace_all(&without_exact, replacement),
+        None => std::borrow::Cow::Borrowed(without_exact.as_str()),
+    };
     goat2_secret_redaction::redact_text(&without_tokens)
 }
 

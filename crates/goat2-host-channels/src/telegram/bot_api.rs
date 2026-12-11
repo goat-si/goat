@@ -98,7 +98,7 @@ impl TelegramBotApiClient {
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .no_proxy()
             .build()
-            .expect("telegram reqwest client builds");
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             client,

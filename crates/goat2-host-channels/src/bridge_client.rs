@@ -343,7 +343,7 @@ impl PendingChannelOAuthStore {
             return Err(BridgeError::OAuthPlatformMismatch);
         }
         let mut next = g.clone();
-        let item = next.remove(i).expect("checked");
+        let item = next.remove(i).ok_or(BridgeError::OAuthStateNotFound)?;
         self.persist_locked(&next)?;
         *g = next;
         Ok(item)

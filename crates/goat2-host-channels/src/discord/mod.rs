@@ -129,12 +129,11 @@ pub fn attachment_capability_for_mode(mode: ChannelConnectionMode) -> ChannelAtt
     }
 }
 
-static DISCORD_BOT_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[MN][A-Za-z0-9_-]{20,28}\.[A-Za-z0-9_-]{4,8}\.[A-Za-z0-9_-]{20,}")
-        .expect("discord bot token regex")
+static DISCORD_BOT_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"[MN][A-Za-z0-9_-]{20,28}\.[A-Za-z0-9_-]{4,8}\.[A-Za-z0-9_-]{20,}").ok()
 });
-static DISCORD_BOT_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bBot[ \t]+[A-Za-z0-9_.\-]{16,}").expect("discord Bot header regex")
+static DISCORD_BOT_HEADER_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bBot[ \t]+[A-Za-z0-9_.\-]{16,}").ok()
 });
 
 /// Redacts Discord bot tokens, `Bot <token>` headers, explicit extra secret needles, and generic
@@ -143,9 +142,14 @@ pub fn redact_discord_error(raw: &str, extra_secrets: &[&str]) -> String {
     let replacement = goat2_secret_redaction::replacement();
     let without_exact =
         goat2_secret_redaction::redact_exact_needles(raw, extra_secrets, replacement);
-    let without_header =
-        DISCORD_BOT_HEADER_RE.replace_all(&without_exact, format!("Bot {replacement}"));
-    let without_token = DISCORD_BOT_TOKEN_RE.replace_all(&without_header, replacement);
+    let without_header = match DISCORD_BOT_HEADER_RE.as_ref() {
+        Some(re) => re.replace_all(&without_exact, format!("Bot {replacement}")),
+        None => std::borrow::Cow::Borrowed(without_exact.as_str()),
+    };
+    let without_token = match DISCORD_BOT_TOKEN_RE.as_ref() {
+        Some(re) => re.replace_all(&without_header, replacement),
+        None => std::borrow::Cow::Borrowed(without_header.as_ref()),
+    };
     goat2_secret_redaction::redact_text(&without_token)
 }
 

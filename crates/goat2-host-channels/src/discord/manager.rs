@@ -854,6 +854,6 @@ pub(super) fn format_epoch_ms_rfc3339(ms: u64) -> String {
     let secs = (ms / 1_000) as i64;
     let nanos = ((ms % 1_000) * 1_000_000) as u32;
     DateTime::<Utc>::from_timestamp(secs, nanos)
-        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).expect("unix epoch"))
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         .to_rfc3339()
 }
