@@ -213,3 +213,33 @@ it('opens a native agent in the main column and returns to its parent', async ()
     expect(scroller.scrollTop).toBe(150)
   } finally { unbind(); root.unmount(); client.close(); el.remove() }
 })
+
+// Owner report 2026-12-11: an Antigravity native subagent that had answered its parent stayed "Working for 49m" with
+// a live "Thinking" row under its final reply. The transcript draws live rows only while the agent's lifecycle runs:
+// once the engine completes the subagent, the same transcript settles and keeps its reply.
+it('a native subagent transcript shows live Working and Thinking rows only while the agent runs', async () => {
+  await page.viewport(900, 700)
+  const el = document.createElement('div'); document.body.append(el)
+  const root = createRoot(el)
+  const reply = 'Audit complete. The full findings table has been sent to the parent agent.'
+  const running: AgentEntry = { ...agent, key: 'native:call_inv_done', origin: 'provider_native', driver: 'antigravity', childThreadId: null, itemId: 'item', lifecycle: 'running', canOpen: false, createdAt: Date.now() - 60_000 }
+  const load = async (): Promise<AgentDetailData> => ({
+    kind: 'available', activity: null, task: 'Audit the diff', finalResponse: null,
+    subagentActivity: { truncated: false, steps: [
+      { kind: 'input', at, text: 'Audit the diff' },
+      { kind: 'model', at, text: 'Sending the report.', tools: ['send_message'] },
+      { kind: 'tool_output', at, tools: ['send_message'], text: 'sent' },
+      { kind: 'model', at, text: reply },
+    ] },
+  })
+  const render = (entry: AgentEntry) => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 750, height: 650, display: 'flex' }}><AgentDetail agent={entry} visible loadDetail={load} onBack={() => {}} onOpenThread={() => {}} /></V1Boundary></HostProvider>)
+  const live = () => /Thinking|Working for/u.test(el.querySelector('[data-goat2-timeline-root]')?.textContent ?? '')
+  try {
+    flushSync(() => render(running))
+    await expect.element(page.getByText(reply)).toBeVisible()
+    await vi.waitFor(() => expect(live()).toBe(true))
+    flushSync(() => render({ ...running, lifecycle: 'done' }))
+    await vi.waitFor(() => expect(live()).toBe(false))
+    await expect.element(page.getByText(reply)).toBeVisible()
+  } finally { root.unmount(); el.remove() }
+})

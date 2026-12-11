@@ -65,6 +65,7 @@ pub(super) fn test_shared_with(
         background_command_hold: BACKGROUND_COMMAND_HOLD,
         idle_turn_settlement: None,
         transcript_settlement: None,
+        subagent_idle_watch: None,
         cwd: String::new(),
         workspace_root: None,
         program: PathBuf::new(),
