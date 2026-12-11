@@ -1,6 +1,6 @@
 // The session's memory commands and feed; the method names and the status decode are @goat2/client/memory.
 import type { CommandValue } from "@goat2/contracts-rs";
-import { GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
+import { GOAT2_MEMORY_METHODS, GOAT2_SESSION_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import type { CommandBody } from "./frames.ts";
@@ -51,6 +51,12 @@ export function removeGoat2MemoryFile(wire: Wire, input: Input<"memory_remove_fi
 export function forgetGoat2Memory(wire: Wire, input: Input<"memory_forget">) {
   return command(wire, { ...input, type: "memory_forget" }, "memoryForget");
 }
+export function resetGoat2BotMemory(wire: Wire, input: Input<"reset_bot_memory">) {
+  return command(wire, { ...input, type: "reset_bot_memory" }, "botMemoryReset");
+}
+export function clearGoat2Session(wire: Wire, input: Input<"clear_session">) {
+  return command(wire, { ...input, type: "clear_session" }, "sessionCleared");
+}
 
 export interface Goat2MemoryClient {
   [GOAT2_MEMORY_METHODS.status](): ReturnType<typeof subscribeGoat2Memory>;
@@ -62,6 +68,11 @@ export interface Goat2MemoryClient {
   [GOAT2_MEMORY_METHODS.effectivePrompt](input?: Input<"memory_effective_prompt">): ReturnType<typeof getGoat2MemoryEffectivePrompt>;
   [GOAT2_MEMORY_METHODS.removeFile](input: Input<"memory_remove_file">): ReturnType<typeof removeGoat2MemoryFile>;
   [GOAT2_MEMORY_METHODS.forget](input: Input<"memory_forget">): ReturnType<typeof forgetGoat2Memory>;
+  [GOAT2_MEMORY_METHODS.resetBotMemory](input: Input<"reset_bot_memory">): ReturnType<typeof resetGoat2BotMemory>;
+}
+
+export interface Goat2SessionClient {
+  [GOAT2_SESSION_METHODS.clearSession](input: Input<"clear_session">): ReturnType<typeof clearGoat2Session>;
 }
 
 export const registerGoat2MemoryMethods = () => ({
@@ -74,4 +85,9 @@ export const registerGoat2MemoryMethods = () => ({
   [GOAT2_MEMORY_METHODS.effectivePrompt]: (wire: Wire, input: unknown) => getGoat2MemoryEffectivePrompt(wire, input as Input<"memory_effective_prompt"> | undefined),
   [GOAT2_MEMORY_METHODS.removeFile]: (wire: Wire, input: unknown) => removeGoat2MemoryFile(wire, input as Input<"memory_remove_file">),
   [GOAT2_MEMORY_METHODS.forget]: (wire: Wire, input: unknown) => forgetGoat2Memory(wire, input as Input<"memory_forget">),
+  [GOAT2_MEMORY_METHODS.resetBotMemory]: (wire: Wire, input: unknown) => resetGoat2BotMemory(wire, input as Input<"reset_bot_memory">),
+});
+
+export const registerGoat2SessionMethods = () => ({
+  [GOAT2_SESSION_METHODS.clearSession]: (wire: Wire, input: unknown) => clearGoat2Session(wire, input as Input<"clear_session">),
 });

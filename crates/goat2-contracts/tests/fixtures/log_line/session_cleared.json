@@ -1,0 +1,8 @@
+{
+  "v": 4,
+  "seq": 22,
+  "at": "2026-12-11T00:00:00Z",
+  "type": "session.cleared",
+  "reason": "user_clear",
+  "clearedBy": "human"
+}

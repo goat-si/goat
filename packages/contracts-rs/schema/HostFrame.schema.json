@@ -1241,6 +1241,46 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotMemoryResetResult": {
+      "description": "Result of resetting a single bot's durable memory (`bots/<botId>/*`).",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "removedCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removedFiles": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scrubbedHistoryEntries": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionsInvalidated": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "botId",
+        "removedCount",
+        "scrubbedHistoryEntries",
+        "sessionsInvalidated"
+      ],
+      "type": "object"
+    },
     "BotProfile": {
       "description": "`bots/<botId>.json` and the `bot_changed` payload.",
       "properties": {
@@ -2810,6 +2850,17 @@
             }
           ]
         },
+        "botMemoryReset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotMemoryResetResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `reset_bot_memory`."
+        },
         "botProposals": {
           "items": {
             "$ref": "#/$defs/BotProposal"
@@ -3574,6 +3625,17 @@
             "$ref": "#/$defs/ManagedSecretEntry"
           },
           "type": "array"
+        },
+        "sessionCleared": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionClearedResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `clear_session`."
         },
         "slackChannel": {
           "$ref": "#/$defs/SlackChannelResult",
@@ -11531,6 +11593,19 @@
           "properties": {
             "type": {
               "const": "provider.switched",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionCleared",
+          "properties": {
+            "type": {
+              "const": "session.cleared",
               "type": "string"
             }
           },
@@ -24434,6 +24509,57 @@
         "supportsProviderSwitchingViaHandoff",
         "supportsRuntimeModeSwitchInSession",
         "pendingRequestsSurviveRestart"
+      ],
+      "type": "object"
+    },
+    "SessionClearReason": {
+      "description": "Why a thread or bot conversation cleared its active provider context window.",
+      "oneOf": [
+        {
+          "const": "user_clear",
+          "description": "User invoked `/clear` or the thread clear-session action.",
+          "type": "string"
+        },
+        {
+          "const": "bot_session_reset",
+          "description": "User explicitly reset a bot's active session.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionCleared": {
+      "description": "`session.cleared`: resets the active provider session context without removing prior\ntranscript lines. Written at [crate::limits::SESSION_CLEARED_LINE_VERSION].",
+      "properties": {
+        "clearedBy": {
+          "$ref": "#/$defs/Actor"
+        },
+        "reason": {
+          "$ref": "#/$defs/SessionClearReason",
+          "default": "user_clear"
+        }
+      },
+      "type": "object"
+    },
+    "SessionClearedResult": {
+      "description": "Result of `clear_session`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/SessionClearReason"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "reason"
       ],
       "type": "object"
     },

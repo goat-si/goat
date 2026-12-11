@@ -10,6 +10,46 @@ pub struct GoalUpdated {
     pub goal: Option<crate::ProviderGoal>,
 }
 
+/// Why a thread or bot conversation cleared its active provider context window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionClearReason {
+    /// User invoked `/clear` or the thread clear-session action.
+    #[default]
+    UserClear,
+    /// User explicitly reset a bot's active session.
+    BotSessionReset,
+}
+
+/// `session.cleared`: resets the active provider session context without removing prior
+/// transcript lines. Written at [crate::limits::SESSION_CLEARED_LINE_VERSION].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCleared {
+    #[serde(default)]
+    pub reason: SessionClearReason,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Actor")]
+    pub cleared_by: Option<Actor>,
+}
+
+/// Result of `clear_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionClearedResult {
+    pub thread_id: ThreadId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub seq: u64,
+    pub reason: SessionClearReason,
+}
+
 /// `thread.created`: kind, title, parent, engine settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

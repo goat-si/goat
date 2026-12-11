@@ -607,6 +607,12 @@ export class FakeMemory {
     return true;
   }
 
+  resetBotMemory(botId: string): string[] {
+    const removed = [...this.files.keys()].filter((k) => k.startsWith(`bots/${botId}/`) && this.removeFileWithOverhead(k));
+    if (removed.length > 0) this.broadcastStatus();
+    return removed;
+  }
+
   private handleForget(
     frame: FrameOf<ClientFrame, "memory_forget">,
   ): Omit<CommandResult, "reqId"> {

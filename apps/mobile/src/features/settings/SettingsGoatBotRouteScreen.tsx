@@ -28,6 +28,11 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import {
+  clearMobileSession,
+  confirmResetMobileBotMemory,
+  resetMobileBotMemory,
+} from "../../lib/goat2SessionActions";
 /** The home belongs to the cluster, independent of the Settings environment filter. */
 export function SettingsGoatBotRouteScreen() {
   const gt = useSafeGT();
@@ -350,6 +355,13 @@ function GoatBotProfileSection({
           }
         />
       ) : null}
+      {readable && (main !== undefined || activeMembers.length > 0) ? (
+        <BotResetSection
+          environmentId={environmentId}
+          bots={[...(main === undefined ? [] : [main]), ...activeMembers]}
+          connected={connected}
+        />
+      ) : null}
       {activeMembers.length > 0 ? (
         <SettingsSection title={gt("Member bots")}>
           {activeMembers.map((bot) => (
@@ -400,6 +412,102 @@ function GoatBotProfileSection({
 
 function botLabel(bot: BotProfile) {
   return [bot.avatar, bot.name].filter(Boolean).join(" ");
+}
+
+function BotResetSection({
+  environmentId,
+  bots,
+  connected,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly bots: ReadonlyArray<BotProfile>;
+  readonly connected: boolean;
+}) {
+  const gt = useSafeGT();
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
+  const single = bots.length === 1;
+
+  const runSessionReset = async (bot: BotProfile) => {
+    const key = `session:${bot.botId}`;
+    setBusyKey(key);
+    setFeedback(null);
+    const res = await clearMobileSession({
+      environmentId,
+      threadId: String(bot.sessionThreadId),
+      reason: "bot_session_reset",
+    });
+    setBusyKey(null);
+    setFeedback(
+      res.ok
+        ? { kind: "ok", text: gt("Session reset. The next message starts a fresh context.") }
+        : { kind: "error", text: res.message },
+    );
+  };
+
+  const runMemoryReset = (bot: BotProfile) => {
+    confirmResetMobileBotMemory(gt, {
+      botName: bot.name,
+      onConfirm: () => {
+        const key = `memory:${bot.botId}`;
+        setBusyKey(key);
+        setFeedback(null);
+        void resetMobileBotMemory({ environmentId, botId: String(bot.botId) }).then((res) => {
+          setBusyKey(null);
+          setFeedback(
+            res.ok
+              ? { kind: "ok", text: gt("Bot memory reset. Active sessions will start fresh without prior memory.") }
+              : { kind: "error", text: res.message },
+          );
+        });
+      },
+    });
+  };
+
+  return (
+    <SettingsSection title={gt("Session and memory")}>
+      {bots.map((bot) => (
+        <SettingsRow
+          key={`reset-session:${bot.botId}`}
+          icon="arrow.clockwise"
+          label={single ? gt("Reset session") : gt("Reset {name}'s session", { name: bot.name })}
+          value={
+            busyKey === `session:${bot.botId}`
+              ? gt("Resetting…")
+              : !connected
+                ? gt("Offline")
+                : undefined
+          }
+          disabled={!connected || busyKey !== null}
+          onPress={() => void runSessionReset(bot)}
+        />
+      ))}
+      {bots.map((bot) => (
+        <SettingsRow
+          key={`reset-memory:${bot.botId}`}
+          icon="trash"
+          label={single ? gt("Reset bot memory") : gt("Reset {name}'s memory", { name: bot.name })}
+          value={
+            busyKey === `memory:${bot.botId}`
+              ? gt("Resetting…")
+              : !connected
+                ? gt("Offline")
+                : undefined
+          }
+          disabled={!connected || busyKey !== null}
+          onPress={() => runMemoryReset(bot)}
+        />
+      ))}
+      {feedback ? (
+        <Text
+          accessibilityRole={feedback.kind === "error" ? "alert" : "text"}
+          className={feedback.kind === "error" ? "px-4 py-2 text-danger-foreground" : "px-4 py-2 text-foreground-muted"}
+        >
+          {feedback.text}
+        </Text>
+      ) : null}
+    </SettingsSection>
+  );
 }
 
 /**

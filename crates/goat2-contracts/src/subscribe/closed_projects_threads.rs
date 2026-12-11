@@ -206,6 +206,15 @@ closed_frame!(closed_delete_bot, (String, String, BotId, Option<crate::MachineRe
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.bot_id, r.machine));
+closed_frame!(closed_reset_bot_memory, (String, String, BotId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, bot_id: BotId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.bot_id, r.machine));
+closed_frame!(closed_clear_session, (String, String, ThreadId, Option<crate::SessionClearReason>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] reason: Option<crate::SessionClearReason>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.reason, r.machine));
 closed_frame!(closed_list_bots, (String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>

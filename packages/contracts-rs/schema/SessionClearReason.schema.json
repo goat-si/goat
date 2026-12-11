@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Why a thread or bot conversation cleared its active provider context window.",
+  "oneOf": [
+    {
+      "const": "user_clear",
+      "description": "User invoked `/clear` or the thread clear-session action.",
+      "type": "string"
+    },
+    {
+      "const": "bot_session_reset",
+      "description": "User explicitly reset a bot's active session.",
+      "type": "string"
+    }
+  ],
+  "title": "SessionClearReason"
+}

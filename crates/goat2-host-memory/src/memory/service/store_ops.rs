@@ -89,6 +89,33 @@ impl MemoryService {
         Ok(run)
     }
 
+    /// Atomically wipes all durable memory scoped to `bot_id` (`bots/<botId>/**`), updates
+    /// watcher/index/sync state, and broadcasts a fresh memory status snapshot.
+    pub async fn reset_bot_memory(
+        &self,
+        bot_id: String,
+    ) -> Result<goat2_contracts::BotMemoryResetResult, MemoryError> {
+        let watcher = self.watcher_handle();
+        let res = self
+            .run_blocking(move |s| {
+                let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
+                let res = s.reset_bot_memory(&bot_id)?;
+                if let Some(guard) = mutation.as_ref() {
+                    for path in &res.removed_files {
+                        guard.record_remove(path);
+                    }
+                }
+                Ok(res)
+            })
+            .await?;
+        if res.removed_count > 0 {
+            self.model_manager.mark_files_stale(res.removed_count);
+        }
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(res)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_after_blocking_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
         *self

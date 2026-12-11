@@ -113,6 +113,38 @@ macro_rules! client_frame_thread_lifecycle {
                 #[schemars(length(min = 64, max = 64), regex(pattern = r"^[0-9a-f]{64}$"))]
                 expected_digest: String,
             },
+            /// Reset the thread or bot conversation's active provider context window (`/clear` or
+            /// Bot Session Reset). Stops any live run/session, clears the persisted `engineRef` and
+            /// pending handoff, and appends a durable `session.cleared` divider without erasing prior
+            /// transcript history.
+            #[serde(deserialize_with = "closed_clear_session")]
+            #[schemars(extend("additionalProperties" = false))]
+            ClearSession {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::SessionClearReason")]
+                reason: Option<crate::SessionClearReason>,
+                /// The thread's machine when it runs on another one: this host forwards the command there.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Thread actions are answered by command_result; their effects arrive as thread.changed.
             #[serde(deserialize_with = "closed_settle_thread")]
             #[schemars(extend("additionalProperties" = false))]

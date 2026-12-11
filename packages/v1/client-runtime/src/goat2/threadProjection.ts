@@ -442,6 +442,9 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
       meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
       break;
+    case "session.cleared":
+      meta.goal = null;
+      break;
     case "item.completed":
       if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
       break;
@@ -528,6 +531,7 @@ export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
       l.type === "item.completed" ||
       l.type === "input.accepted" ||
       l.type === "user.notified" ||
+      l.type === "session.cleared" ||
       l.type === "request.opened" ||
       l.type === "child.started" ||
       l.type === "child.reported",
@@ -924,6 +928,7 @@ export function projectGoat2Thread(
     return localCard !== undefined && !localCard.machine ? localCard : undefined;
   };
   const interruptedRuns: Array<{ readonly seq: number; readonly runId: string; readonly at: DateTime.Utc }> = [];
+  const clearedSessions: Array<{ readonly seq: number; readonly reason: "user_clear" | "bot_session_reset"; readonly at: DateTime.Utc }> = [];
   const userNotifiedLines: Array<Goat2UserNotifiedDraft> = [];
   const childDrafts = new Map<string, ChildSubagentDraft>();
   const childReportStatusById = new Map<string, string>();
@@ -1185,6 +1190,15 @@ export function projectGoat2Thread(
         }
         break;
       }
+      case "session.cleared": {
+        clearedSessions.push({
+          seq: line.seq,
+          reason: line.reason === "bot_session_reset" ? "bot_session_reset" : "user_clear",
+          at,
+        });
+        latestUsage = undefined;
+        break;
+      }
     }
     applyQueueTrackerLine(
       queueTracker,
@@ -1382,7 +1396,8 @@ export function projectGoat2Thread(
     | { readonly kind: "input"; readonly seq: number; readonly input: Goat2InputDraft }
     | { readonly kind: "user_notified"; readonly seq: number; readonly notified: Goat2UserNotifiedDraft }
     | { readonly kind: "child"; readonly seq: number; readonly draft: ChildSubagentDraft }
-    | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc };
+    | { readonly kind: "interrupt_result"; readonly seq: number; readonly runId: string; readonly at: DateTime.Utc }
+    | { readonly kind: "session_cleared"; readonly seq: number; readonly reason: "user_clear" | "bot_session_reset"; readonly at: DateTime.Utc };
   const timeline: Array<SeqEntry> = [
     ...[...completedByKey]
       .filter(([key]) => !hiddenAfterResult(key))
@@ -1403,10 +1418,22 @@ export function projectGoat2Thread(
     ...[...childDrafts.values()].map((draft) => ({ kind: "child" as const, seq: draft.seq, draft })),
     ...interruptedRuns
       .map((entry) => ({ kind: "interrupt_result" as const, ...entry })),
+    ...clearedSessions
+      .map((entry) => ({ kind: "session_cleared" as const, ...entry })),
   ].sort((a, b) => a.seq - b.seq);
 
   for (const entry of timeline) {
-    if (entry.kind === "interrupt_result") {
+    if (entry.kind === "session_cleared") {
+      const itemId = allocId(`session_cleared:${entry.reason}:${entry.seq}`, null);
+      maxOrdinal += 1;
+      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+        ...makeBaseItem(itemId, threadId, null, maxOrdinal, "completed", entry.at, entry.at, entry.at, null),
+        type: "system_notice",
+        message: entry.reason === "bot_session_reset" ? "Bot session reset" : "Context cleared",
+        severity: "info",
+      });
+      if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: true });
+    } else if (entry.kind === "interrupt_result") {
       const heldBackgroundStop =
         !fenced &&
         !cardFenced &&

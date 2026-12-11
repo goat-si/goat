@@ -25,6 +25,7 @@ const REMOTE_MEMORY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "memory_remove_file",
   "memory_semantic_action",
   "memory_effective_prompt",
+  "reset_bot_memory",
   "update_settings",
 ]);
 

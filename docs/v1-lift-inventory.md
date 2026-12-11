@@ -2015,6 +2015,7 @@ Lifted files: 1375. Bridges: 244. Externals: 57.
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../state/entities | BRIDGE | apps/web/src/state/entities.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./MessagesTimeline.logic | LIFT | apps/web/src/components/chat/MessagesTimeline.logic.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
+| apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../seam/goat2/timeline/SessionClearedDivider | SEAM | apps/web/src/v1/seam/goat2/timeline/SessionClearedDivider.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ../../timestampFormat | LIFT | apps/web/src/timestampFormat.ts |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./V2ItemInspector | LIFT | apps/web/src/components/chat/V2ItemInspector.tsx |
 | apps/web/src/components/chat/TimelineWorkEntryRow.tsx | ./FileChangeInlineDiff | BRIDGE | apps/web/src/components/chat/FileChangeInlineDiff.tsx |

@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "에이전트 활동을 볼 수 없어요",
   "thread.cancel": "취소",
   "thread.cancelEditing": "수정 취소",
+  "thread.clearSessionFailed": "세션을 초기화하지 못했습니다.",
   "thread.composerAria": "메시지",
   "thread.composerPlaceholder": "무엇이든 물어보세요. @ 파일, $ 스킬, / 명령어",
   "thread.dismiss": "닫기",

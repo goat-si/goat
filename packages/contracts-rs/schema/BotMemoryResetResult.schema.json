@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of resetting a single bot's durable memory (`bots/<botId>/*`).",
+  "properties": {
+    "botId": {
+      "$ref": "#/$defs/BotId"
+    },
+    "removedCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removedFiles": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "scrubbedHistoryEntries": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessionsInvalidated": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "botId",
+    "removedCount",
+    "scrubbedHistoryEntries",
+    "sessionsInvalidated"
+  ],
+  "title": "BotMemoryResetResult",
+  "type": "object"
+}

@@ -47,6 +47,7 @@ export interface MemoryFileViewProps {
   readonly onRemoveFile?: (() => void) | undefined;
   readonly onOpenEffectivePrompt?: (() => void) | undefined;
   readonly onForgetFile: () => void;
+  readonly onResetBotMemory?: (() => void) | undefined;
   readonly onForgetHistoryLine: (sentence: string) => void;
   readonly onSelectFile?: ((path: string) => void) | undefined;
 }
@@ -402,6 +403,7 @@ export function MemoryFileView({
   onRemoveFile,
   onOpenEffectivePrompt,
   onForgetFile,
+  onResetBotMemory,
   onForgetHistoryLine,
   onSelectFile,
 }: MemoryFileViewProps) {
@@ -597,6 +599,30 @@ export function MemoryFileView({
               {webT("settings.memory.file.forgetFile")}
             </span>
           </button>
+          {onResetBotMemory ? (
+            <button
+              type="button"
+              className="memory-danger-btn"
+              data-memory-reset-bot=""
+              onClick={onResetBotMemory}
+              style={{
+                ...ACTION_CHIP_STYLE,
+                color: "var(--signal-danger-text)",
+                boxShadow: "var(--border-subtle) 0px 0px 0px 1px inset",
+              }}
+            >
+              <TrashIcon size={13} />
+              <span
+                style={{
+                  ...text(12, "var(--signal-danger-text)", 500),
+                  lineHeight: "16px",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {webT("settings.bot.memory.reset")}
+              </span>
+            </button>
+          ) : null}
         </div>
       </header>
 

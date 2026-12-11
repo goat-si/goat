@@ -91,6 +91,8 @@ export interface GoatBotComposerPaneProps {
   ) => boolean;
   readonly onSent: () => void;
   readonly onClearUnread: () => void;
+  readonly onClearSession?: (() => void) | undefined;
+  readonly onResetBotMemory?: (() => void) | undefined;
   readonly onFocusRequested: () => void;
   readonly children?: ReactNode;
 }
@@ -134,6 +136,8 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     onAnswer,
     onSent,
     onClearUnread,
+    onClearSession,
+    onResetBotMemory,
     onFocusRequested,
     children,
   } = props;
@@ -261,6 +265,17 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       return;
     }
     if (intake > 0) return;
+    if (
+      taskId === undefined &&
+      onClearSession !== undefined &&
+      attachments.length === 0 &&
+      text.trim().toLowerCase() === "/clear"
+    ) {
+      clearSent();
+      triggerGoatBotSelectionHaptic();
+      onClearSession();
+      return;
+    }
     const outgoing = composeTaggedBotMessage(text, taggedBot, attachments.length > 0);
     if (onSend(outgoing, attachments)) {
       onClearUnread();
@@ -310,6 +325,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       onSend={send}
       modelMenu={modelMenu}
       onOpenModelSettings={openModelSettings}
+      onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
       onSelectBotSuggestion={onTagBotById}
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
@@ -337,6 +353,8 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
             disabled={!canSend}
             attach={attachmentSupport ? files.target(attachmentSupport.maxUploadBytes) : null}
             onNewRoutine={canSend ? () => draft(GOAT_BOT_NEW_ROUTINE_DRAFT) : undefined}
+            onResetSession={canSend ? onClearSession : undefined}
+            onResetBotMemory={canSend ? onResetBotMemory : undefined}
           />
         ) : attachmentSupport ? (
           <GoatBotAttachButton

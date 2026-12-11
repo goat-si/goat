@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "A atividade do agente não está disponível",
   "thread.cancel": "Cancelar",
   "thread.cancelEditing": "Cancelar edição",
+  "thread.clearSessionFailed": "Não foi possível limpar a sessão.",
   "thread.composerAria": "Mensagem",
   "thread.composerPlaceholder": "Pergunte o que quiser. @ arquivos, $ habilidades, / comandos",
   "thread.dismiss": "Dispensar",

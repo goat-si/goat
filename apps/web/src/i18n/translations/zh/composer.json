@@ -144,6 +144,7 @@
   "composer.searchMentions": "输入内容以搜索文件、标签页、线程或模型",
   "composer.sessionStatus": "会话状态",
   "composer.slashBuild": "切换到构建模式",
+  "composer.slashClear": "清除上下文并开始新会话",
   "composer.slashCommands": "斜杠命令",
   "composer.slashFork": "将此线程分叉为新对话",
   "composer.slashModel": "切换模型、推理强度或速度",

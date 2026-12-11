@@ -34,6 +34,8 @@ mod host_maintenance;
 pub mod host_mcp;
 pub mod host_mesh;
 pub use host_mesh::PenServiceTask;
+#[cfg(test)]
+mod clear_session_tests;
 mod host_open;
 mod host_options;
 mod host_pressure;

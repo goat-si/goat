@@ -29,7 +29,7 @@ export type ThreadCommandType =
   | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "stop_agents" | "resume_queue"
   | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
-  | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread"
+  | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session"
   | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"
   | "unpin_thread" | "reorder_pinned_thread";
 
@@ -613,6 +613,17 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           }
         }
         return this.ok({ threadId: t.card.id });
+      }
+      case "clear_session": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const reason = frame.reason ?? (t.card.kind === "bot" ? "bot_session_reset" : "user_clear");
+        this.append(t, { type: "session.cleared", reason, clearedBy: "user" });
+        this.touch(t, { engineRef: null, hasDeliveredConversation: false });
+        return this.ok({
+          threadId: t.card.id,
+          sessionCleared: { threadId: t.card.id, seq: t.lines[t.lines.length - 1]?.seq ?? 0, reason },
+        });
       }
       case "settle_thread":
       case "unsettle_thread":

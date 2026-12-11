@@ -1,4 +1,5 @@
 import { workRowSymbolName } from "./thread-work-log-icons";
+import { isSessionClearedEntryId, SessionClearedDividerRow } from "../../components/SessionClearedDividerRow";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
 import { useWorkShimmerTurn } from "./work-shimmer-arbiter";
@@ -1224,6 +1225,9 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
     props.workspaceRoot,
   );
   const isSystemNotice = row.projectedItem.item.type === "system_notice";
+  if (isSystemNotice && isSessionClearedEntryId(row.projectedItem.item.id)) {
+    return <SessionClearedDividerRow entryId={row.projectedItem.item.id} />;
+  }
   const isUsageLimit =
     row.projectedItem.item.type === "error" &&
     row.projectedItem.item.failure.class === "usage_limit" &&
