@@ -85,3 +85,78 @@ The one gap with an implementation behind it (OpenCode 1.x's oversized tool outp
 memory withdrawal has no native implementation (an EH-1 checklist row accepted the restart); no test was invented for it.
 `helper_child_node_options.rs` tested the Node child itself and has no native counterpart.
 
+## Cursor without the CLI (review P1)
+
+The helper embedded `@cursor/sdk`; native Cursor runs `cursor-agent`. A person who used Cursor only through GOAT and
+never installed the CLI sees Cursor as not installed after this upgrade. What they get:
+
+- macOS and Linux: Settings > Providers offers Install for Cursor. Native Cursor's own `setup().can_install` is false, so
+  the production host adds its install recipe (`crates/goat2-host-engines/src/providers/install_recipes.rs`, Cursor's
+  `https://cursor.com/install`). Read on 2026-12-11, that script (build `2026.12.10-bbb5732`) links both
+  `~/.local/bin/agent` and `~/.local/bin/cursor-agent`, the program native Cursor runs (`args::DEFAULT_PROGRAM`).
+- Every OS: native Cursor's setup carries `documentation_url` `https://cursor.com/cli` (`goat2_engine_cursor::INSTALL_DOCS_URL`,
+  Cursor's CLI page; `cursor.com/docs/cli/installation` now redirects off Cursor's site), which the provider settings show
+  when setup is needed, and the probe's "not installed" message names the installer page (and the in-app Install on macOS
+  and Linux only). Test: `tests/acp.rs` `probe` case (fails on the old message).
+- Windows: no in-app install (the recipes are POSIX scripts). `goat2_engine_api::windows_installs` does not list
+  Cursor's PowerShell install folder because its executable layout was not read from the installer; a host started before
+  the install finds `cursor-agent` after it restarts with the new PATH.
+
+Stored GOAT browser sign-ins keep working without a new login (#5185 `stored_sign_in`); only the CLI is new.
+
+## Verification
+
+Observed on Linux (lidge) on the working tree of the final head (the branch after merging `origin/goat2` `9613e0d610`):
+
+- `cargo fmt --all --check`: exit 0.
+- `cargo clippy -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-host-engines
+  -p goat2-host-channels -p goat2-host-core -p goat2-host -p goat2-host-service --all-targets -- -D warnings`: exit 0; again for
+  `goat2-engine-cursor` and `goat2-host-mcp-dispatch` (where #5179 moved the screen registry tests) after the P1 fix: exit 0.
+- `cargo check --workspace --locked`: exit 0.
+- `cargo test --no-fail-fast -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode
+  -p goat2-host-engines -p goat2-host-channels -p goat2-host-service`: 46 test binaries, 1837 passed, 0 failed, 3 ignored
+  (two live OpenCode tests and one pre-existing host-service ignore). After the P1 fix `cargo test -p goat2-engine-cursor`: 0 failed.
+- `cargo test -p goat2-host-core --lib`: 934 passed, 0 failed, 2 ignored. `cargo test -p goat2-host --lib`: 108 passed, 0 failed.
+- `goat2-host-mcp-dispatch`: `cargo test --no-fail-fast -p goat2-host-mcp-dispatch`: 517 passed, 2 failed, 1 ignored; the 2 are
+  `screen::headless_browser_host_tests` below (same on the base). The registry pins W1 changed pass:
+  `context_screen_tests::screen_capable_multi_engine_parity` here and `screen_driver_tests::only_engines_with_trustworthy_approval_identity_get_screen`
+  and `production_engines_declare_their_send_gate_support` in `goat2-host-core`.
+- `pnpm install --frozen-lockfile`, `pnpm -r typecheck`: exit 0. `pnpm check:ratchets`: exit 0 (five ratchets are lowerable from
+  other lanes' merged work; none is an engine-helper ratchet, so `scripts/ratchets.json` is unchanged). `pnpm check:parity`:
+  0 findings. `pnpm check:i18n`: 0 new. `python3 scripts/v1-lift.py --check`: 0 problems.
+- `python3 scripts/check-layers.py --manifests` (the brief's `scripts/check-layers.mjs` does not exist; this is the repo's layer
+  gate): 53 crates, 0 violations. `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `node --test scripts/verify-electron-fuses.test.ts scripts/release/*.test.ts`: 218 tests, 210 passed, 0 failed, 8 skipped.
+  `bash scripts/test-install-goat2-server.sh`: passed. `python3 scripts/ci-select-rust-crates.test.py`: 14 passed.
+  `bash scripts/test-self-hosting-guards.sh`: passed.
+
+Failures that are the same on the base `1df34f41d4` (checked there, not caused by this branch):
+
+- `apps/desktop` `node --test src/updates/applyVerifiedUpdate.test.ts`: 37 passed, 5 failed on both (`:813`, atomic exchange on Linux).
+- `bash scripts/test-lane-merge.sh`: 48 failures on both.
+- `goat2-host-core` `screen::headless_browser_host_tests` (base; moved to `goat2-host-mcp-dispatch` by #5179): 2 of 10 fail at
+  `:137` and `:508` with this machine's browser.
+
+Flake seen once: `goat2-host-service` `ssh::host_prepare::upgrade_tests::pen_route_closing_during_activation_waits_for_the_new_version`
+failed its 5 s health deadline while pnpm typecheck ran beside it, then passed 5 of 5 alone; this branch does not touch `ssh/`.
+
+Review: one independent gpt-6.1-terra (high) read-only round on `ca5d93c8f3`. P1 (Cursor users without `cursor-agent`) is fixed
+above. P2 (the new updater test runs the new updater only) is covered from the other side: `package-mac-release.test.ts`
+`PRE_SPEECH_WORKER_UPDATER_{LINUX,DARWIN}` hold an old updater's required list, engine-helper entries included, and the new
+archives must satisfy it; no old host binary was run. A trailing blank line in this devlog was fixed.
+
+NOT RUN: macOS and Windows builds and tests (CI); a packaged Dev app or a server archive built and installed from this branch;
+an update from a real pre-EH-2 host binary; live Slack, Muse, OpenCode 1.x/2.x or Cursor sessions; the in-app Cursor install
+against Cursor's live installer; Windows PowerShell installer runtime; red-first run of the updater retirement test and the
+retired-switch warning's call site (its unit tests ran).
+
+## Open
+
+- Owner (`docs/structure/`, owner-only): `00_map.md` rows for `crates/goat2-engine-sdk` (line 32: "over `apps/engine-helper`"),
+  `apps/engine-helper` (line 36: delete) and `apps/forge-helper` (line 55: compares itself with "the per-thread
+  `apps/engine-helper`"); `10_processes.md` line 75 (Cursor, OpenCode, Muse threads run one engine-helper Node process per
+  thread): now one native driver process per thread (`cursor-agent acp`, `opencode serve`, `muse serve`).
+- Remove `LEGACY_ENGINE_HELPER_ENTRIES` stand-ins and the `GOAT2_ENGINE_HELPER_*` / `GOAT2_HELPER_CHILD_NODE_OPTIONS` scrub names
+  once no supported host predates EH-2; remove `retired_switch` with them.
+- Windows Cursor: list Cursor's PowerShell install folder in `windows_installs` once its layout is read from the installer.
+- `scripts/stage-forge-helper.sh` header still names the deleted `stage-engine-helper.sh` (forge Step 6B's file).

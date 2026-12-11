@@ -191,7 +191,7 @@ impl EngineFactory for CursorFactory {
         ProviderSetup {
             can_authenticate: true,
             can_install: false,
-            documentation_url: None,
+            documentation_url: Some(crate::INSTALL_DOCS_URL.to_owned()),
         }
     }
     async fn auth_methods(
@@ -233,6 +233,10 @@ mod tests {
         let factory = CursorFactory::new(None);
         assert!(factory.setup().can_authenticate);
         assert!(!factory.setup().can_install);
+        assert_eq!(
+            factory.setup().documentation_url.as_deref(),
+            Some(crate::INSTALL_DOCS_URL)
+        );
         assert!(factory.send_gate_support());
         assert_eq!(factory.capabilities(), crate::capabilities::native());
     }

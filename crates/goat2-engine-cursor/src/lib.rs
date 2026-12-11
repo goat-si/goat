@@ -43,3 +43,9 @@ pub mod usage;
 /// A Cursor program for every instance, read by the host's factory (otherwise [args::DEFAULT_PROGRAM]
 /// from PATH).
 pub const BIN_ENV: &str = "GOAT2_CURSOR_BIN";
+
+/// Cursor's own page for its CLI and its installers. The engine helper bundled Cursor's SDK; the
+/// native driver needs `cursor-agent`, so an upgraded host without it points the person here (setup
+/// documentation link, the "not installed" probe message). On macOS and Linux the host also offers an
+/// in-app install with Cursor's `cursor.com/install` (goat2-host-engines `install_recipes`).
+pub const INSTALL_DOCS_URL: &str = "https://cursor.com/cli";
