@@ -912,9 +912,13 @@ async function renderRoster() {
     [...container.querySelectorAll("button")].find((item) =>
       item.getAttribute("aria-label")?.split(", ").includes("Scout"),
     );
+  // AppText adds its base classes, so a mark matches when it carries every class it is drawn with.
   const marked = (className: string) =>
     [...(row()?.querySelectorAll("span") ?? [])]
-      .filter((item) => item.getAttribute("data-class") === className)
+      .filter((item) => {
+        const drawn = new Set(item.getAttribute("data-class")?.split(/\s+/) ?? []);
+        return className.split(" ").every((token) => drawn.has(token));
+      })
       .map((item) => item.textContent);
   return {
     label: () => row()?.getAttribute("aria-label") ?? "",
