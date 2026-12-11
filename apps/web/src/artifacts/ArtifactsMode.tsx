@@ -79,6 +79,8 @@ interface MachineSectionProps {
   readonly selected: ReadonlySet<string>;
   readonly onSelect: (key: string, checked: boolean) => void;
   readonly client: HostClient;
+  /** The Machine filter selects this machine alone. */
+  readonly focused: boolean;
 }
 
 function selectionKey(machine: MachineRef | null, id: string): string { return (machine?.nodeId ?? "local") + "\u0000" + id; }
@@ -97,8 +99,10 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   const projects = byProject(scope?.artifacts ?? [], filters)
     .map((p) => ({ ...p, title: p.projectId === null ? null : props.projectTitle(machine, p.projectId) }));
   const count = projects.reduce((n, p) => n + p.artifacts.length, 0);
-  if (machine !== null && count === 0) return null;
   const status = scope?.status ?? "loading";
+  // Another machine with nothing to show stays out of the steady list, except when the Machine filter picked it:
+  // then its offline state and Retry show instead of an empty list.
+  if (machine !== null && count === 0 && !(props.focused && status === "unavailable")) return null;
   const now = props.minute * 60_000;
   const name = machine ? machine.name || machine.nodeId : webT("artifacts.list.thisMachine");
   const label = machine !== null && status === "unavailable" ? webT("artifacts.list.machineOffline", { machine: name }) : name;
@@ -224,6 +228,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         selected={selected}
         onSelect={onSelect}
         client={client}
+        focused={machineKey !== ""}
       />
     ));
   }

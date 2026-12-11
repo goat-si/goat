@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -14,7 +14,24 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  const details = useRef<HTMLDetailsElement | null>(null);
   const ref = { artifactId: artifact.artifactId, machine };
+  /** Open or close the menu. Open, it is placed against the viewport (fixed), below the button or above it when the
+   * space below is short, so the scrolling list it sits in never clips it. */
+  const toggle = (next: boolean) => {
+    setOpen(next);
+    if (details.current) details.current.open = next;
+    if (!next) { setDraft(null); setError(null); setPlace(null); return; }
+    const box = details.current?.querySelector("summary")?.getBoundingClientRect();
+    if (!box) return;
+    const below = window.innerHeight - box.bottom;
+    setPlace(below >= 280 || below >= box.top
+      ? { position: "fixed", top: box.bottom + 4, right: window.innerWidth - box.right }
+      : { position: "fixed", bottom: window.innerHeight - box.top + 4, right: window.innerWidth - box.right });
+  };
+  const setOpenMenu = (next: boolean) => toggle(next);
   const prepareDelete = async () => {
     setError(null);
     let count = artifact.versionCount;
@@ -38,27 +55,31 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
         const answer = await readArtifactText(client, ref, artifact.latestVersion);
         if (!answer.ok) { setError(answer.message); setBusy(false); return; }
         if (action === "copy") { await navigator.clipboard.writeText(answer.value.text); setCopied(true); }
-        else { const url = URL.createObjectURL(new Blob([answer.value.text], { type: "text/plain;charset=utf-8" })); const link = document.createElement("a"); link.href = url; link.download = artifactFilename(artifact.kind, artifact.title); link.click(); URL.revokeObjectURL(url); }
+        else { const url = URL.createObjectURL(new Blob([answer.value.text], { type: "text/plain;charset=utf-8" })); const link = document.createElement("a"); link.href = url; link.download = artifactFilename(artifact.kind, artifact.title); link.click(); URL.revokeObjectURL(url); setOpenMenu(false); }
       } else {
         const answer = action === "rename" ? await renameArtifact(client, ref, title)
           : action === "star" ? await setArtifactStarred(client, ref, !artifact.starred)
             : await deleteArtifact(client, ref, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()));
         if (!answer.ok) { setError(answer.message); setBusy(false); return; }
         setDraft(null);
+        setOpenMenu(false);
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     setBusy(false);
   };
   return <div className="artifact-quick-actions" data-artifact-quick-actions="">
-    <details className="artifact-actions-menu">
-      <summary className="artifact-action artifact-icon-action" aria-label={t("artifacts.actions.more")} data-tooltip={t("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
-      <div className="artifact-actions-menu-items">
+    <details ref={details} className="artifact-actions-menu" open={open}
+      onToggle={(event) => { if (event.currentTarget.open !== open) toggle(event.currentTarget.open); }}
+      onKeyDown={(event) => { if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); toggle(false); details.current?.querySelector("summary")?.focus(); } }}
+      onBlur={(event) => { if (open && !event.currentTarget.contains(event.relatedTarget as Node | null)) toggle(false); }}>
+      <summary className="artifact-action artifact-icon-action" aria-label={t("artifacts.actions.more")} data-tooltip={t("artifacts.actions.more")} data-artifact-quick-trigger=""><ArtifactMoreIcon /></summary>
+      <div className="artifact-actions-menu-items" role="group" aria-label={t("artifacts.actions.more")} data-artifact-quick-menu={artifact.artifactId} style={place ?? undefined}>
         <button className="artifact-action" type="button" onClick={() => setDraft(artifact.title)}>{t("artifacts.actions.rename")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("star")}>{t(artifact.starred ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("copy")}>{t(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("download")}>{t("artifacts.actions.download")}</button>
-        <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine })}>{t("artifacts.actions.openStudio")}</button>
-        <button className="artifact-action" type="button" disabled={busy} onClick={() => void prepareDelete()}>{t("artifacts.actions.delete")}</button>
+        <button className="artifact-action" type="button" onClick={() => { setOpenMenu(false); openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine }); }}>{t("artifacts.actions.openStudio")}</button>
+        <button className="artifact-action" type="button" disabled={busy} onClick={() => { setOpenMenu(false); void prepareDelete(); }}>{t("artifacts.actions.delete")}</button>
         {draft !== null ? <form onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>
           <input autoFocus aria-label={t("artifacts.actions.rename")} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setDraft(null); }} />
           <button type="submit" disabled={busy}>{t("artifacts.actions.save")}</button>

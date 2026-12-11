@@ -287,6 +287,20 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
 });
 
 // ART-UX item 5: machines answer at different times (one never) while the fleet flips two of them offline and back.
+// An unreachable machine stays out of the steady list until the Machine filter picks it: then its offline state and
+// Retry show instead of an empty list.
+test("filtering to an unreachable machine shows its offline state and Try again", async ({ page }) => {
+  await page.goto("/?fake=artifacts-fleet");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await expect(page.locator('[data-artifact-machine-group="fleet-g"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByLabel("Machine", { exact: true }).selectOption("fleet-g");
+  const section = page.locator('[data-artifact-machine-group="fleet-g"]');
+  await expect(section).toHaveAttribute("data-artifact-machine-status", "unavailable", { timeout: 10_000 });
+  await expect(section.getByRole("alert")).toContainText("unreachable");
+  await expect(section.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+});
+
 // The list keeps one order, never removes a machine it showed, never re-renders a machine whose list did not change,
 // and the footer counts the machines that answered.
 test("the Artifacts page's machine list stays steady while machines answer", async ({ page }) => {

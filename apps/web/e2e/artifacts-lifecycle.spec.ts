@@ -42,7 +42,7 @@ test("row overflow icon stays within the selected row", async ({ page }) => {
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
   const row = page.locator(".artifact-list-select-row").filter({ hasText: "Release checklist" });
   await row.locator("[data-artifact-row]").click();
-  const more = row.locator('[data-artifact-quick-actions] summary[aria-label="More"]');
+  const more = row.locator('[data-artifact-quick-trigger][aria-label="More"]');
   await expect(more.locator("svg")).toBeVisible();
   const bounds = await row.locator("[data-artifact-row]").boundingBox();
   const icon = await more.boundingBox();
@@ -133,12 +133,22 @@ test("artifact rows offer quick actions", async ({ page }) => {
   const row = page.locator(".artifact-list-select-row").filter({ hasText: "Release checklist" });
   await row.hover();
   await expect(row.locator("[data-artifact-quick-actions]")).toBeVisible({ timeout: 3000 });
-  await row.locator("[data-artifact-quick-actions] summary").click();
-  await expect(row.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
-  await row.getByRole("button", { name: "Rename", exact: true }).click();
-  await row.getByRole("textbox", { name: "Rename" }).fill("Updated checklist");
-  await row.getByRole("button", { name: "Save", exact: true }).click();
+  await row.locator("[data-artifact-quick-trigger]").click();
+  const menu = page.locator("[data-artifact-quick-menu]");
+  await expect(menu.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
+  await menu.getByRole("button", { name: "Rename", exact: true }).click();
+  await menu.getByRole("textbox", { name: "Rename" }).fill("Updated checklist");
+  await menu.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator("[data-artifact-row]").filter({ hasText: "Updated checklist" })).toBeVisible();
+});
+
+test("the last row's menu opens fully visible, never clipped by the list", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const last = page.locator(".artifact-list-select-row").last();
+  await last.hover();
+  await last.locator("[data-artifact-quick-trigger]").click();
+  await expect(page.locator("[data-artifact-quick-menu]").getByRole("button", { name: "Delete", exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test("kind chips filter and reset the Studio list", async ({ page }) => {
