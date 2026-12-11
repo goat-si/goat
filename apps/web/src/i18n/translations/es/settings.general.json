@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Configura las reglas de conservación automática de árboles de trabajo, las capturas y la limpieza de disco.",
   "settings.general.related.storageTitle": "Limpieza de árboles de trabajo y almacenamiento",
   "settings.general.related.title": "Ajustes relacionados",
-  "settings.general.related.updatesDescription": "Consulta la versión de la app, los detalles de la compilación y los avisos de código abierto. Las actualizaciones automáticas llegarán pronto.",
+  "settings.general.related.updatesDescription": "Consulta la versión de la app, los detalles de la compilación, las actualizaciones automáticas y los avisos de código abierto.",
   "settings.general.related.updatesTitle": "Actualizaciones y versión",
   "settings.general.residencyDescription": "Oculta GOAT en la barra de menús al cerrar la ventana para que el host local y las ejecuciones activas sigan funcionando.",
   "settings.general.residencySectionTitle": "Barra de menús y segundo plano",
