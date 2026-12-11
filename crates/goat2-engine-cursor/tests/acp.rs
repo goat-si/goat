@@ -343,6 +343,58 @@ async fn update_todos_becomes_a_todo_list() {
     );
 }
 
+/// cursor-agent sends `cursor/update_todos` and `cursor/task` as JSON-RPC requests (ACP SDK
+/// `extMethod`, no sessionId): each is answered, and a merge lays the changed todos over the list.
+#[tokio::test]
+async fn todo_requests_are_answered_and_merged_into_the_todo_list() {
+    let mut run = start("todo-requests", RuntimeMode::FullAccess).await;
+    send(&run, "track it").await;
+    let (events, outcome) = until_finished(&mut run, never).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let lists: Vec<Vec<(String, String)>> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } => {
+                match &item.body {
+                    TurnItemBody::TodoList { steps, .. } => Some(
+                        steps
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.text.clone(),
+                                    serde_json::to_value(&s.status)
+                                        .unwrap()
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lists.last().map(|list| list
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()),
+        Some(vec!["Read code", "Write tests", "Ship"]),
+        "{lists:?}"
+    );
+    let answered: Vec<Value> = logged(&run)
+        .into_iter()
+        .filter(|l| {
+            l.get("method").is_none() && [901, 902, 903].contains(&l["id"].as_i64().unwrap_or(0))
+        })
+        .map(|l| l["result"].clone())
+        .collect();
+    assert_eq!(answered, vec![json!({}), json!({}), json!({})]);
+}
+
 #[tokio::test]
 async fn interrupt_cancels_a_running_prompt() {
     let mut run = start("hang", RuntimeMode::FullAccess).await;
