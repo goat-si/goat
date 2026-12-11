@@ -178,6 +178,7 @@ impl CellState<'_> {
                 if method.is_effecting() {
                     landed.lock().unwrap().insert(call_id);
                 }
+                let fresh_read = fresh_window_read(method, &args);
                 let result = engine.call(ctx, method, args).await;
                 let effect = match &result {
                     Ok(reply) => reply.effect,
@@ -261,6 +262,10 @@ impl CellState<'_> {
                         let formatted = format_app_reply_response(method, &mut reply);
                         if formatted.halts_cell {
                             *cell_halted_by = Some(call_id);
+                        } else if fresh_read {
+                            // A fresh read of the window after an input whose effect is unknown
+                            // shows what landed, so the cell may act again on what it now sees.
+                            *cell_halted_by = None;
                         }
                         // Host backstop (owner ruling): a reply larger than
                         // the cell's return limit is refused with a typed
@@ -317,4 +322,18 @@ impl CellState<'_> {
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
     }
+}
+
+/// A desktop read that walks the window again: a full, depth-limited or diff read. A page of an
+/// earlier read (`after`, `within`) shows nothing new, and a query read shows only its hits, so
+/// neither lifts a cell's halt.
+pub(super) fn fresh_window_read(method: screen::app_port::AppMethod, args: &Value) -> bool {
+    matches!(
+        method,
+        screen::app_port::AppMethod::GetAccessibilityTree
+            | screen::app_port::AppMethod::GetWindowState
+    ) && ["after", "within", "withinBase", "query"]
+        .iter()
+        .all(|key| args.get(*key).is_none())
+        && args.get("mode").and_then(Value::as_str) != Some("query")
 }

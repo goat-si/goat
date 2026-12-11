@@ -861,6 +861,10 @@ impl CuaAppEngine {
                     bound_pid,
                     bound_window_id,
                     full_rows_baseline.as_ref(),
+                    prepared
+                        .acted_row
+                        .as_ref()
+                        .map(|row| row.driver_token.as_str()),
                     written_value.as_deref(),
                 )
                 .await?;

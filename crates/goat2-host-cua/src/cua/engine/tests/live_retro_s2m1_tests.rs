@@ -49,7 +49,9 @@ async fn retro_rig() -> RetroRig {
             ]
             if flag("token"):
                 lines.append('  - [5] AXButton "Work"')
-                elements.append({{"element_index":5,"element_token":"t5","parent_index":0,"role":"AXButton","label":"Work","frame":{{"x":10,"y":40,"w":40,"h":20}}}})
+                lines.insert(3, '    - [5] AXButton "Work"')
+                lines.pop()
+                elements.append({{"element_index":5,"element_token":"t5","parent_index":2,"role":"AXButton","label":"Work","frame":{{"x":10,"y":40,"w":40,"h":20}}}})
             send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
                 "pid":42,"window_id":7,"window_title":"Info",
                 "window_bounds":{{"x":0,"y":0,"width":400,"height":300}},

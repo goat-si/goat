@@ -7,7 +7,7 @@ use super::*;
 use crate::cua::desktop::expected_change::{
     ExpectedChange, WINDOW_CLOSED_EVIDENCE, committed_value,
 };
-use crate::cua::desktop::tree_effect::written_value_appeared;
+use crate::cua::desktop::tree_effect::written_value_committed;
 
 impl CuaAppEngine {
     /// Reads what the expected change needs and returns its evidence when it happened. None means
@@ -24,6 +24,7 @@ impl CuaAppEngine {
         pid: u64,
         window_id: u64,
         baseline: Option<&TreeBaseline>,
+        target_token: Option<&str>,
         written: Option<&str>,
     ) -> Result<Option<Vec<String>>, AppError> {
         if self.is_emergency_stopped() || self.pause().is_paused() {
@@ -36,6 +37,7 @@ impl CuaAppEngine {
                     b.window_id == window_id
                         && b.connection_generation == inner.generation.to_string()
                 }) && written.is_some()
+                    && target_token.is_some()
                     && deadline_ms(ctx.deadline) - now_ms() >= 1500;
                 if !ready {
                     return Ok(None);
@@ -96,7 +98,9 @@ impl CuaAppEngine {
                 .is_some_and(|p| window_closure(value, p, window_id) == WindowClosure::Closed)
                 .then(|| vec![WINDOW_CLOSED_EVIDENCE.to_owned()]),
             ExpectedChange::Reconfiguration => {
-                let (Some(baseline), Some(written)) = (baseline, written) else {
+                let (Some(baseline), Some(written), Some(target)) =
+                    (baseline, written, target_token)
+                else {
                     return Ok(None);
                 };
                 let Some(state) = value.and_then(Value::as_object) else {
@@ -110,8 +114,13 @@ impl CuaAppEngine {
                     return Ok(None);
                 }
                 let after = parse_desktop_tree_state(state, false, None, false);
-                written_value_appeared(&baseline.rows, &after.rows, committed_value(written))
-                    .map(|change| vec![change])
+                written_value_committed(
+                    &baseline.rows,
+                    &after.rows,
+                    target,
+                    committed_value(written),
+                )
+                .map(|change| vec![change])
             }
         })
     }

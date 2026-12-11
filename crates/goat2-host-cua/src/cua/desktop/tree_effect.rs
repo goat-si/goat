@@ -110,26 +110,82 @@ fn unmatched_ignoring_selection<'a>(
         .collect()
 }
 
-/// The proof that a write was committed into something other than a text entry
-/// (desktop/expected_change.rs: a tag token, the new name a rename field gives way to). `value` is
-/// the written text without its committing line break. It must appear in no row of the earlier
-/// read, and in a new row of the later read whose role does not take typed text: text still
-/// sitting in a field is typed, not committed, and a row that only changed its selection is not
-/// new. The evidence counts rows only; no name, text or value goes into it.
-pub fn written_value_appeared(
+/// The proof that a write was committed by its own target (desktop/expected_change.rs): the field
+/// the write aimed at (`target_token`, a row of the earlier read) turned the text into a row of its
+/// own, as a token field does, or gave way to it, as a rename field does. `value` is the written
+/// text without its committing line break. All of these must hold:
+/// - the target is a text field (a combo box's completion list could show the value uncommitted);
+/// - no row of the earlier read holds the value anywhere;
+/// - exactly one new row (compared without selection) shows exactly the value, and it takes no
+///   typed text (text still sitting in a field is typed, not committed);
+/// - that row sits inside the target when the target is still there (one row with its role and
+///   name), or, when the target is gone, under the target's own parent.
+///
+/// A suggestion, a search result or a change in another control never qualifies. The evidence
+/// counts rows only; no name, text or value goes into it.
+pub fn written_value_committed(
     before: &[DesktopRow],
     after: &[DesktopRow],
+    target_token: &str,
     value: &str,
 ) -> Option<String> {
-    if value.trim().is_empty() || before.iter().any(|row| holds(row, value)) {
+    let value = value.trim();
+    if value.is_empty() || before.iter().any(|row| holds(row, value)) {
+        return None;
+    }
+    let target = before
+        .iter()
+        .find(|row| !row.driver_token.is_empty() && row.driver_token == target_token)?;
+    if !is_text_entry(&target.role) || bare_role(&target.role) == "combobox" {
         return None;
     }
     let added = unmatched_ignoring_selection(after, before);
     let removed = unmatched_ignoring_selection(before, after);
-    added
+    let exact = |row: &DesktopRow| {
+        row.name.trim() == value || row.text.as_deref().map(str::trim) == Some(value)
+    };
+    let committed: Vec<&&DesktopRow> = added
         .iter()
-        .any(|row| !is_text_entry(&row.role) && holds(row, value))
-        .then(|| format!("observed:tree_changed:+{} -{}", added.len(), removed.len()))
+        .filter(|row| !is_text_entry(&row.role) && exact(row))
+        .collect();
+    let [committed] = committed.as_slice() else {
+        return None;
+    };
+    let same = |a: &DesktopRow, b: &DesktopRow| {
+        bare_role(&a.role) == bare_role(&b.role) && a.name == b.name
+    };
+    let unique_after = |probe: &DesktopRow| {
+        let mut found = after.iter().filter(|row| same(row, probe));
+        match (found.next(), found.next()) {
+            (Some(row), None) => Some(row),
+            _ => None,
+        }
+    };
+    let parents: HashMap<usize, Option<usize>> = after
+        .iter()
+        .filter_map(|row| Some((row.index?, row.parent)))
+        .collect();
+    let inside = |row: &DesktopRow, ancestor: usize| {
+        let mut at = row.parent;
+        for _ in 0..64 {
+            match at {
+                Some(index) if index == ancestor => return true,
+                Some(index) => at = parents.get(&index).copied().flatten(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let placed = match unique_after(target) {
+        Some(still) => still.index.is_some_and(|index| inside(committed, index)),
+        None if after.iter().any(|row| same(row, target)) => false,
+        None => target
+            .parent
+            .and_then(|parent| before.iter().find(|row| row.index == Some(parent)))
+            .and_then(|parent| unique_after(parent))
+            .is_some_and(|parent| parent.index.is_some() && committed.parent == parent.index),
+    };
+    placed.then(|| format!("observed:tree_changed:+{} -{}", added.len(), removed.len()))
 }
 /// Reads the window again after a write the driver reported as a likely no-op and, when its tree
 /// changed, promotes the write. `written` is the value a typed or set-value write sent (None for
@@ -337,47 +393,107 @@ mod tests {
         }
     }
 
+    fn placed(mut row: DesktopRow, index: usize, parent: Option<usize>) -> DesktopRow {
+        row.index = Some(index);
+        row.parent = parent;
+        row
+    }
+
     #[test]
-    fn a_written_value_counts_only_once_committed_into_a_new_non_entry_row() {
-        let field = sel_row("AXTextField", "Tags", None, None);
-        let before = vec![field.clone(), sel_row("AXRow", "a.txt", None, Some(false))];
-        // The tag became a token: proven, and the evidence names no row or value.
-        let token = vec![
-            field.clone(),
-            before[1].clone(),
-            sel_row("AXButton", "Work", None, None),
-        ];
-        let proof = written_value_appeared(&before, &token, "Work").expect("token proves it");
+    fn a_written_value_counts_only_once_its_own_field_committed_it() {
+        let window = placed(sel_row("AXWindow", "Info", None, None), 0, None);
+        let field = placed(sel_row("AXTextField", "Tags", None, None), 2, Some(0));
+        let file = placed(sel_row("AXRow", "a.txt", None, Some(false)), 3, Some(0));
+        let before = vec![window.clone(), field.clone(), file.clone()];
+        let target = field.driver_token.clone();
+        let token = |parent| placed(sel_row("AXButton", "Work", None, None), 9, Some(parent));
+        // The field turned the tag into a token inside itself: proven, count-only evidence.
+        let after = vec![window.clone(), field.clone(), file.clone(), token(2)];
+        let proof = written_value_committed(&before, &after, &target, "Work").expect("token");
         assert_eq!(proof, "observed:tree_changed:+1 -0");
         assert!(!proof.contains("Work"));
-        // Still typed in the field (Return never landed): not committed.
-        let typed = vec![
+        // The same row outside the field (a suggestion, another control's token): no proof.
+        let elsewhere = vec![window.clone(), field.clone(), file.clone(), token(0)];
+        assert_eq!(
+            written_value_committed(&before, &elsewhere, &target, "Work"),
+            None
+        );
+        // Still typed in the field, Return never landed, while live search adds a result row.
+        let typed = placed(
             sel_row("AXTextField", "Tags", Some("Work"), None),
-            before[1].clone(),
+            2,
+            Some(0),
+        );
+        let search = placed(
+            sel_row("AXStaticText", "Work results", None, None),
+            10,
+            Some(2),
+        );
+        let pending = vec![window.clone(), typed, file.clone(), search];
+        assert_eq!(
+            written_value_committed(&before, &pending, &target, "Work"),
+            None
+        );
+        // Two rows showing the value cannot say which one the field made.
+        let two = vec![window.clone(), field.clone(), file.clone(), token(2), {
+            let mut other = token(2);
+            other.index = Some(11);
+            other.role = "AXStaticText".into();
+            other
+        }];
+        assert_eq!(
+            written_value_committed(&before, &two, &target, "Work"),
+            None
+        );
+        // A rename field that gave way to the new name under its own parent: proven.
+        let name_field = placed(
+            sel_row("AXTextField", "Name", Some("a.txt"), None),
+            4,
+            Some(0),
+        );
+        let renaming = vec![window.clone(), name_field.clone()];
+        let renamed = vec![
+            window.clone(),
+            placed(sel_row("AXStaticText", "b.txt", None, None), 4, Some(0)),
         ];
-        assert_eq!(written_value_appeared(&before, &typed, "Work"), None);
+        assert!(
+            written_value_committed(&renaming, &renamed, &name_field.driver_token, "b.txt")
+                .is_some()
+        );
         // A row that already held the value and only changed its selection proves nothing.
-        let held = vec![field.clone(), sel_row("AXRow", "Work", None, Some(false))];
-        let reselected = vec![field.clone(), sel_row("AXRow", "Work", None, Some(true))];
-        assert_eq!(written_value_appeared(&held, &reselected, "Work"), None);
-        // A value the earlier read already showed anywhere proves nothing either.
-        let elsewhere = vec![
+        let held = vec![
+            window.clone(),
             field.clone(),
-            sel_row("AXStaticText", "Work notes", None, None),
+            placed(sel_row("AXRow", "Work", None, Some(false)), 5, Some(2)),
         ];
-        let plus = vec![
-            field,
-            elsewhere[1].clone(),
-            sel_row("AXButton", "Work", None, None),
+        let reselected = vec![
+            window.clone(),
+            field.clone(),
+            placed(sel_row("AXRow", "Work", None, Some(true)), 5, Some(2)),
         ];
-        assert_eq!(written_value_appeared(&elsewhere, &plus, "Work"), None);
-        // A partial write ("Wo") never matches the whole value.
-        let partial = vec![
-            before[0].clone(),
-            before[1].clone(),
-            sel_row("AXButton", "Wo", None, None),
-        ];
-        assert_eq!(written_value_appeared(&before, &partial, "Work"), None);
-        assert_eq!(written_value_appeared(&before, &token, "  "), None);
+        assert_eq!(
+            written_value_committed(&held, &reselected, &target, "Work"),
+            None
+        );
+        // A partial write, an unknown target, a combo box, an empty value: no proof.
+        assert_eq!(
+            written_value_committed(&before, &after, &target, "Workshop"),
+            None
+        );
+        assert_eq!(
+            written_value_committed(&before, &after, "gone", "Work"),
+            None
+        );
+        assert_eq!(
+            written_value_committed(&before, &after, &target, "  "),
+            None
+        );
+        let combo = placed(sel_row("AXComboBox", "Tags", None, None), 2, Some(0));
+        let combo_before = vec![window.clone(), combo.clone(), file.clone()];
+        let combo_after = vec![window, combo.clone(), file, token(2)];
+        assert_eq!(
+            written_value_committed(&combo_before, &combo_after, &combo.driver_token, "Work"),
+            None
+        );
     }
 }
