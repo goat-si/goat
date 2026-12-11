@@ -225,7 +225,18 @@ export function threadMenuItems(
     snoozePresets,
   });
   const served = card.machine ? disableRemoteActions(laterDisabled(items), card.machine, options) : laterDisabled(items);
-  return { items: promoteCopyThread(served), snoozePresets };
+  const withCopy = promoteCopyThread(served);
+  const clearItem = {
+    id: "clear-session" as ThreadActionMenuId,
+    label: webT("sidebar.menu.clearSession"),
+    icon: "rotate-ccw",
+    ...(card.machine && options.remoteThreadCommands !== true ? { disabled: true } : {}),
+  };
+  const archiveIndex = withCopy.findIndex((item) => item.id === "archive");
+  const withClear = archiveIndex >= 0
+    ? [...withCopy.slice(0, archiveIndex), clearItem, ...withCopy.slice(archiveIndex)]
+    : [...withCopy, clearItem];
+  return { items: withClear, snoozePresets };
 }
 
 /**
@@ -285,6 +296,7 @@ export interface ThreadMenuActions {
   readonly rename: () => void;
   readonly regenerateTitle: () => void;
   readonly markUnread?: (() => void) | undefined;
+  readonly clearSession?: (() => void) | undefined;
   readonly archive: () => void;
   readonly delete: () => void;
   readonly copy: (text: string, what: string) => void;
@@ -337,6 +349,7 @@ export function runThreadMenuPick(
     }
     case "fork:current": return actions.fork?.("current");
     case "fork:worktree": return actions.fork?.("worktree");
+    case "clear-session": return actions.clearSession?.();
     case "new-thread-on-branch": {
       const branch = card.workspace?.branch?.trim();
       if (branch) actions.newThreadOnBranch?.(branch);

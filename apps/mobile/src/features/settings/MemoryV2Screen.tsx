@@ -15,6 +15,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useFormattingLocale, useGT } from "../../i18n/I18nProvider";
+import { confirmResetMobileBotMemory } from "../../lib/goat2SessionActions";
 
 export type MemoryV2Tab = "overview" | "history" | "configure";
 export type MemoryV2Scope = "all" | "shared" | `bot:${string}`;
@@ -159,6 +160,7 @@ export interface MemoryV2Actions {
   readonly onToggleSync?: (enabled: boolean) => Promise<void> | void;
   readonly onSyncNow?: () => Promise<void> | void;
   readonly onToggleBotExcludeShared?: (botId: string, excluded: boolean) => Promise<void> | void;
+  readonly onResetBotMemory?: (botId: string) => Promise<void> | void;
   readonly onCompact?: () => Promise<number> | number;
   readonly onRemoveFile?: (path: string) => Promise<{ readonly content: string }>;
   readonly onUndoRemove?: (path: string, content: string) => Promise<"restored" | "conflict">;
@@ -1031,6 +1033,23 @@ function MemoryV2ConnectedScreen({
                   <SettingsActionRow icon="trash" label={gt("Remove")} onPress={() => setConfirmRemovePath(selectedFile.path)} />
                 )}
                 <SettingsActionRow icon="exclamationmark.triangle" label={gt("Permanent Forget...")} tone="danger" onPress={() => setForgetTarget(selectedFile)} />
+                {selectedFile.botId && actions?.onResetBotMemory ? (
+                  <SettingsActionRow
+                    icon="trash"
+                    label={gt("Reset bot memory")}
+                    tone="danger"
+                    onPress={() => {
+                      const targetBotId = selectedFile.botId;
+                      if (!targetBotId) return;
+                      confirmResetMobileBotMemory(gt, {
+                        botName: targetBotId,
+                        onConfirm: () => {
+                          void runAction(() => actions.onResetBotMemory?.(targetBotId), () => {});
+                        },
+                      });
+                    }}
+                  />
+                ) : null}
               </SettingsSection>
             ) : null}
 
@@ -1357,6 +1376,20 @@ function MemoryV2ConnectedScreen({
                       label={gt("Preview effective prompt · {name}", { name: bot.name })}
                       onPress={() => { setScope(`bot:${bot.botId}`); setActiveTab("overview"); }}
                     />
+                    {actions?.onResetBotMemory ? (
+                      <SettingsActionRow
+                        icon="trash"
+                        label={gt("Reset bot memory · {name}", { name: bot.name })}
+                        onPress={() => {
+                          confirmResetMobileBotMemory(gt, {
+                            botName: bot.name,
+                            onConfirm: () => {
+                              void runAction(() => actions.onResetBotMemory?.(bot.botId), () => {});
+                            },
+                          });
+                        }}
+                      />
+                    ) : null}
                   </View>
                 ))
               )}

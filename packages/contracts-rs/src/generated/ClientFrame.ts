@@ -126,6 +126,7 @@ import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
+import type { SessionClearReason } from "./SessionClearReason.ts";
 import type { SlackChannelOp } from "./SlackChannelOp.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
@@ -410,6 +411,10 @@ enableAgentThemeWrites?: boolean,
  */
 mcpLazyStartServers?: Array<string>,
 /**
+ * Sets [crate::HostSettings::mcp_eager_servers]. Absent leaves it as it is; null is invalid.
+ */
+mcpEagerServers?: Array<string>,
+/**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
 disabledBuiltInSkills?: Array<string>,
@@ -597,7 +602,11 @@ machine?: MachineRef, } | { "type": "restore_bot", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef, } | { "type": "bot_chat_tab", reqId: string, clientRequestId: string, botId: BotId, action: BotChatTabAction, } | { "type": "reset_bot_memory", reqId: string, clientRequestId: string, botId: BotId,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine.
+ */
+machine?: MachineRef, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
@@ -1107,7 +1116,11 @@ expectedRunId: RunId,
 /**
  * Lowercase SHA-256 hex the refusal showed.
  */
-expectedDigest: string, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+expectedDigest: string, } | { "type": "clear_session", reqId: string, clientRequestId: string, threadId: ThreadId, reason?: SessionClearReason,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there.
+ */
+machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

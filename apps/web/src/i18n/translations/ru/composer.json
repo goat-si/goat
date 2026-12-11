@@ -144,6 +144,7 @@
   "composer.searchMentions": "Введите текст для поиска файлов, вкладок, тредов или моделей",
   "composer.sessionStatus": "Состояние сессии",
   "composer.slashBuild": "Переключиться в режим сборки",
+  "composer.slashClear": "Очистить контекст и начать новую сессию",
   "composer.slashCommands": "Команды со слешем",
   "composer.slashFork": "Создать ответвление этого треда в новой беседе",
   "composer.slashModel": "Сменить модель, усилие или скорость",

@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "SessionClearReason": {
+      "description": "Why a thread or bot conversation cleared its active provider context window.",
+      "oneOf": [
+        {
+          "const": "user_clear",
+          "description": "User invoked `/clear` or the thread clear-session action.",
+          "type": "string"
+        },
+        {
+          "const": "bot_session_reset",
+          "description": "User explicitly reset a bot's active session.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `clear_session`.",
+  "properties": {
+    "reason": {
+      "$ref": "#/$defs/SessionClearReason"
+    },
+    "seq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "seq",
+    "reason"
+  ],
+  "title": "SessionClearedResult",
+  "type": "object"
+}

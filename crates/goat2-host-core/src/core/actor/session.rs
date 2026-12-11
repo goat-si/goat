@@ -328,11 +328,76 @@ impl Actor {
     /// conversation); like a bot rotation, this stops it whatever else it still holds.
     pub(super) fn session_memory_withdrawn(&self) -> bool {
         self.session.as_ref().is_some_and(|s| {
-            s.frozen_l1.is_some()
-                && s.memory_policy.is_none_or(|(generation, ceiling)| {
-                    !memory_send_allowed(&self.host, &self.id, generation, ceiling)
-                })
+            s.memory_forced_withdrawn
+                || (s.frozen_l1.is_some()
+                    && s.memory_policy.is_none_or(|(generation, ceiling)| {
+                        !memory_send_allowed(&self.host, &self.id, generation, ceiling)
+                    }))
         })
+    }
+
+    /// Marks the live session as having its injected memory forcefully revoked (e.g. after
+    /// `reset_bot_memory`), fences any in-flight start, runs `withdraw_memory` synchronously with
+    /// explicit failure/timeout handling, unconditionally tears down any live session (finishing
+    /// an active run cleanly), and verifies the session is gone before returning `Ok`.
+    pub(super) async fn force_withdraw_session_memory(&mut self) -> Result<bool, String> {
+        self.memory_reset_pending = true;
+        let was_starting = matches!(self.phase, Phase::Starting(_));
+        let live_info = self.session.as_mut().map(|live| {
+            live.memory_forced_withdrawn = true;
+            (
+                live.session.clone(),
+                live.memory_free_instructions.clone(),
+                live.pgen,
+            )
+        });
+        if let Some((session, replacement, pgen)) = live_info {
+            let withdrawals = self.host.inner.secrets.memory_withdrawals();
+            let bound = withdrawals.bound();
+            withdrawals.begin(&self.id, pgen);
+            let outcome = tokio::time::timeout(bound, session.withdraw_memory(replacement)).await;
+            let failed = match outcome {
+                Ok(Ok(())) => {
+                    withdrawals.ended(&self.id, pgen, true);
+                    false
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(thread = %self.id, %error, "bot memory reset withdraw_memory failed; stopping session");
+                    withdrawals.ended(&self.id, pgen, false);
+                    true
+                }
+                Err(_) => {
+                    tracing::warn!(thread = %self.id, "bot memory reset withdraw_memory timed out; stopping session");
+                    withdrawals.ended(&self.id, pgen, false);
+                    true
+                }
+            };
+            let stop_reason = if failed {
+                "bot memory reset withdrawal failed"
+            } else {
+                "bot memory reset"
+            };
+            self.stop_session(stop_reason).await;
+            if matches!(self.phase, Phase::Running(_)) {
+                self.finish_run(
+                    if failed {
+                        RunOutcome::Failed
+                    } else {
+                        RunOutcome::Interrupted
+                    },
+                    Some(stop_reason.to_owned()),
+                )
+                .await;
+            }
+            if self.session.is_some() {
+                return Err(format!(
+                    "bot thread {} session remained active after memory reset withdrawal",
+                    self.id
+                ));
+            }
+            return Ok(true);
+        }
+        Ok(was_starting)
     }
 
     /// P0-01.8 (v1 #3973; [crate::core::memory_withdraw]): the live session carries withdrawn

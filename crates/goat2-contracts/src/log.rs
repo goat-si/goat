@@ -111,11 +111,13 @@ pub enum LogEvent {
     Checkpoint(Box<Checkpoint>),
     #[serde(rename = "provider.switched")]
     ProviderSwitched(Box<ProviderSwitched>),
+    #[serde(rename = "session.cleared")]
+    SessionCleared(SessionCleared),
 }
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 19] = [
+    pub const TYPE_TAGS: [&'static str; 20] = [
         "goal.updated",
         "thread.created",
         "thread.changed",
@@ -135,6 +137,7 @@ impl LogEvent {
         "user.notified",
         "checkpoint",
         "provider.switched",
+        "session.cleared",
     ];
 
     /// The wire `type` tag.
@@ -159,14 +162,17 @@ impl LogEvent {
             Self::UserNotified(_) => "user.notified",
             Self::Checkpoint(_) => "checkpoint",
             Self::ProviderSwitched(_) => "provider.switched",
+            Self::SessionCleared(_) => "session.cleared",
         }
     }
 
     /// The `v` a line carrying this event is written with: [LOG_FORMAT_VERSION], or
     /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for a handoff and its pending checkpoint;
-    /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal.
+    /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal;
+    /// [crate::limits::SESSION_CLEARED_LINE_VERSION] for `session.cleared`.
     pub fn line_version(&self) -> u32 {
         match self {
+            Self::SessionCleared(_) => crate::limits::SESSION_CLEARED_LINE_VERSION,
             Self::GoalUpdated(_) => crate::limits::GOAL_LINE_VERSION,
             Self::Checkpoint(c) if c.card.goal.is_some() => crate::limits::GOAL_LINE_VERSION,
             Self::ProviderSwitched(_) => crate::limits::PROVIDER_SWITCHED_LINE_VERSION,

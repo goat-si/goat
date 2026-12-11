@@ -21,8 +21,8 @@ import type { RemoteMemoryClient } from "../host/remoteMemoryClient.ts";
 import { RemoteMemoryScope, useRemoteMemoryMachine } from "./memory/RemoteMemoryScope.tsx";
 import { MemoryConfigureTab } from "./memory/MemoryConfigureTab.tsx";
 import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
-import { MemoryEffectivePromptDrawer } from "./memory/MemoryEffectivePromptDrawer.tsx";
-import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
+import { MemorySettingsDialogs } from "./memory/MemorySettingsDialogs.tsx";
+import type { MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
 import { MemoryHistoryTab, type MemoryHistoryFilter } from "./memory/MemoryHistoryTab.tsx";
 import { MemoryOverviewTab } from "./memory/MemoryOverviewTab.tsx";
 import { MemorySettingsHeader, type MemorySettingsTab } from "./memory/MemorySettingsHeader.tsx";
@@ -115,6 +115,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [forgetTarget, setForgetTarget] = useState<MemoryForgetDialogTarget | null>(null);
   const [forgetting, setForgetting] = useState(false);
   const [forgetError, setForgetError] = useState<string | null>(null);
+  const [resetBotMemoryId, setResetBotMemoryId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [activeSearchQuery, setActiveSearchQuery] = useState("");
@@ -851,6 +852,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                   setForgetError(null);
                   setForgetTarget({ kind: "file", path: activeFile.path });
                 }}
+                onResetBotMemory={(botId) => setResetBotMemoryId(botId)}
                 onForgetHistoryLine={(sentence) => {
                   if (!activeFile) return;
                   setForgetError(null);
@@ -965,32 +967,32 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
           </>
         ) : null}
 
-        <MemoryForgetDialog
-          target={forgetTarget}
-          busy={forgetting}
-          error={forgetError}
-          purgeScope={forgetPurgeScope}
+        <MemorySettingsDialogs
+          forgetTarget={forgetTarget}
+          forgetting={forgetting}
+          forgetError={forgetError}
+          forgetPurgeScope={forgetPurgeScope}
           hasGitDir={detail?.hasGitDir}
-          onCancel={() => {
-            if (forgetting) return;
-            setForgetTarget(null);
-            setForgetError(null);
+          onCancelForget={() => { if (!forgetting) { setForgetTarget(null); setForgetError(null); } }}
+          onConfirmForget={handleConfirmForget}
+          resetBotMemoryId={resetBotMemoryId}
+          resetBotName={resetBotMemoryId ? (botsRecord[resetBotMemoryId]?.name?.trim() || resetBotMemoryId) : ""}
+          remoteMachine={remote?.machine ?? null}
+          onCloseResetBotMemory={() => setResetBotMemoryId(null)}
+          onResetBotMemoryDone={() => {
+            if (resetBotMemoryId && selectedPathRef.current?.startsWith(`bots/${resetBotMemoryId}/`)) {
+              setSelectedPath(null); setActiveFile(null);
+            }
+            setFilesReloadNonce((n) => n + 1); setFileReloadNonce((n) => n + 1); setHistoryReloadNonce((n) => n + 1);
           }}
-          onConfirm={handleConfirmForget}
-        />
-
-        <MemoryEffectivePromptDrawer
-          open={promptDrawerOpen}
-          loading={promptLoading}
-          error={promptError}
-          preview={promptPreview}
-          selectedBotId={promptBotId}
-          bots={botsList}
-          onSelectBot={(botId) => {
-            setPromptBotId(botId);
-            loadEffectivePrompt(botId);
-          }}
-          onClose={() => setPromptDrawerOpen(false)}
+          promptDrawerOpen={promptDrawerOpen}
+          promptLoading={promptLoading}
+          promptError={promptError}
+          promptPreview={promptPreview}
+          promptBotId={promptBotId}
+          botsList={botsList}
+          onSelectPromptBot={(botId) => { setPromptBotId(botId); loadEffectivePrompt(botId); }}
+          onClosePromptDrawer={() => setPromptDrawerOpen(false)}
         />
       </div>
     </V1Boundary>

@@ -71,6 +71,9 @@ pub(super) async fn execute_8(
             .await?;
             Ok(thread_value(&thread_id))
         }
+        Command::ClearSession {
+            thread_id, reason, ..
+        } => super::reset_bot_memory::clear_session(host, &thread_id, reason).await,
         // Person-only: reachable from an authenticated UI/WS connection, or forwarded by another
         // machine for its person (ui_thread_control.worktree_scripts/1: ControlThreads and
         // ManageThreads checked in remote_dispatch peer_entry, closed rpc allowlist). No MCP op
@@ -183,6 +186,7 @@ pub(super) async fn execute_9(
             agent_tool_listing,
             enable_agent_theme_writes,
             mcp_lazy_start_servers,
+            mcp_eager_servers,
             disabled_built_in_skills,
             storage_cleanup,
             worktree_cleanup,
@@ -337,6 +341,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(on) = mcp_lazy_start_servers {
                         s.mcp_lazy_start_servers = on;
+                    }
+                    if let Some(eager) = mcp_eager_servers {
+                        s.mcp_eager_servers = eager;
                     }
                     if let Some(on) = enable_agent_theme_writes {
                         s.enable_agent_theme_writes = on;

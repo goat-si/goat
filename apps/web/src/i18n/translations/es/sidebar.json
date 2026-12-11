@@ -60,6 +60,7 @@
   "sidebar.list.searchResultsAria": "Resultados de la búsqueda de hilos",
   "sidebar.list.showMore": "Mostrar {count} más",
   "sidebar.list.threads": "Hilos",
+  "sidebar.menu.clearSession": "Limpiar sesión",
   "sidebar.menu.copyThread": "Copiar hilo",
   "sidebar.organize.advanced": "Avanzado",
   "sidebar.organize.archivedOnly": "Solo archivados",

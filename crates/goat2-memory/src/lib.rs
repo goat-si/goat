@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod bot_reset;
 pub mod budget;
 pub mod chunker;
 pub mod compaction;
@@ -408,6 +409,7 @@ impl MemoryStore {
             wal_purge_pending: None,
         };
         store.resume_wal_purge()?;
+        store.resume_pending_bot_resets()?;
         Ok(store)
     }
 

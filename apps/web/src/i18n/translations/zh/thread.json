@@ -3,6 +3,7 @@
   "thread.agentActivityUnavailable": "代理活动不可用",
   "thread.cancel": "取消",
   "thread.cancelEditing": "取消编辑",
+  "thread.clearSessionFailed": "无法清除会话。",
   "thread.composerAria": "消息",
   "thread.composerPlaceholder": "可以问任何问题。@ 引用文件，$ 使用技能，/ 输入命令",
   "thread.dismiss": "忽略",

@@ -1,12 +1,15 @@
 // Settings > Bots (S2e): Memory and isolation, Computers and channels, Visibility and notifications. The memory switch
 // is the bot's own setting (update_bot excludeSharedMemory); machines, channels and notifications are shared by every
 // bot, so these cards summarize them and open their own settings pages.
+import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
 import { machineOnline } from "../../fleet/machineState.ts";
 import { Button, INK, MUTED, text, Toggle } from "../../providers/ui.tsx";
 import { useShowBotConversationsInThreads, writeShowBotConversationsInThreads } from "./botThreadsVisibility.ts";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
+import { ResetBotMemoryDialog } from "./ResetBotMemoryDialog.tsx";
 import { BotCard, InlineError, Note, useCardCommand } from "./ui.tsx";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -31,20 +34,67 @@ function SwitchRow({ label, description, on, disabled, onChange }: { label: stri
 
 export function MemoryCard({ bot, editable, onOpenSettings }: { bot: BotProfile; editable: boolean; onOpenSettings: (path: string) => void }) {
   const tr = useWebT();
+  const remote = useRemoteBots();
   const cmd = useCardCommand(bot.botId + ":memory");
+  const sessionCmd = useCardCommand(bot.botId + ":session");
+  const [confirmResetMemory, setConfirmResetMemory] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const on = bot.excludeSharedMemory === true;
   const change = (next: boolean) => {
     if (!editable || cmd.busy) return;
+    setNotice(null);
     void cmd.run({ type: "update_bot", botId: bot.botId, excludeSharedMemory: next });
   };
+  const resetSession = async () => {
+    if (!editable || sessionCmd.busy) return;
+    setNotice(null);
+    const res = await sessionCmd.run(
+      {
+        type: "clear_session",
+        threadId: bot.sessionThreadId,
+        reason: "bot_session_reset",
+        ...(remote?.machine ? { machine: remote.machine } : {}),
+      },
+      tr("settings.bot.session.resetFailed"),
+    );
+    if (res?.ok) setNotice(tr("settings.bot.session.resetDone"));
+  };
   return (
-    <BotCard title={tr("settings.bot.memory.title")} data="memory" busy={cmd.busy}
+    <BotCard title={tr("settings.bot.memory.title")} data="memory" busy={cmd.busy || sessionCmd.busy}
       footer={<>
         {cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => onOpenSettings(SETTINGS_PATHS.memory)}>{tr("settings.bot.memory.open")}</Button>
+        {sessionCmd.error ? <InlineError>{sessionCmd.error}</InlineError> : null}
+        {notice ? <span role="status" data-bot-reset-notice="" style={text(12, MUTED)}>{notice}</span> : null}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <Button onClick={() => onOpenSettings(SETTINGS_PATHS.memory)}>{tr("settings.bot.memory.open")}</Button>
+          <Button
+            onClick={() => void resetSession()}
+            disabled={!editable || sessionCmd.busy}
+            label={tr("settings.bot.session.reset")}
+          >
+            {sessionCmd.busy ? tr("settings.bot.session.resetting") : tr("settings.bot.session.reset")}
+          </Button>
+          <Button
+            danger
+            onClick={() => { setNotice(null); setConfirmResetMemory(true); }}
+            disabled={!editable || cmd.busy}
+            label={tr("settings.bot.memory.reset")}
+          >
+            {tr("settings.bot.memory.reset")}
+          </Button>
+        </div>
       </>}>
       <SwitchRow label={tr("settings.bot.memory.separate")} on={on} disabled={!editable || cmd.busy} onChange={change}
         description={tr("settings.bot.memory.separateDescription", { name: bot.name })} />
+      {confirmResetMemory ? (
+        <ResetBotMemoryDialog
+          botId={bot.botId}
+          botName={bot.name}
+          machine={remote?.machine ?? null}
+          onClose={() => setConfirmResetMemory(false)}
+          onReset={() => setNotice(tr("settings.bot.memory.resetDone"))}
+        />
+      ) : null}
     </BotCard>
   );
 }

@@ -75,7 +75,7 @@ export type GoatBotSuggestion = {
 } & (
   | { readonly insert: string; readonly action?: undefined }
   /** Runs on the phone and leaves no text behind. */
-  | { readonly insert?: undefined; readonly action: "model" }
+  | { readonly insert?: undefined; readonly action: "model" | "clear" }
 );
 
 export type GoatBotTrigger = Pick<ComposerTrigger, "query" | "rangeStart" | "rangeEnd"> & {
@@ -220,10 +220,22 @@ function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
 function commandSuggestions(
   sources: GoatBotTriggerSources,
   trigger: GoatBotTrigger,
-  options: { readonly canOpenModel: boolean },
+  options: { readonly canOpenModel: boolean; readonly canClear?: boolean | undefined },
 ) {
   const query = trigger.query.replace(/^\/+/, "");
   const commands: Array<{ readonly item: GoatBotSuggestion; readonly name: string }> = [];
+  if (options.canClear && trigger.rangeStart === 0) {
+    commands.push({
+      name: "clear",
+      item: {
+        id: "command:clear",
+        kind: "command",
+        label: "/clear",
+        description: "Clear context and start a fresh session",
+        action: "clear",
+      },
+    });
+  }
   if (options.canOpenModel) {
     commands.push({
       name: "model",
@@ -275,7 +287,7 @@ function commandSuggestions(
 export function goatBotSuggestions(
   trigger: GoatBotTrigger | null,
   sources: GoatBotTriggerSources,
-  options: { readonly canOpenModel: boolean },
+  options: { readonly canOpenModel: boolean; readonly canClear?: boolean | undefined },
 ): ReadonlyArray<GoatBotSuggestion> {
   if (trigger === null) return [];
   const all =

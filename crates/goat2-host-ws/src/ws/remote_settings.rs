@@ -244,6 +244,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
+            | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
     ) || is_provider_flow_frame(frame)
 }
@@ -512,6 +513,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ArchiveBot { req_id, .. }
                 | ClientFrame::RestoreBot { req_id, .. }
                 | ClientFrame::DeleteBot { req_id, .. }
+                | ClientFrame::ResetBotMemory { req_id, .. }
                 | ClientFrame::SlackChannel { req_id, .. }
                 | ClientFrame::ListSecrets { req_id, .. }
                 | ClientFrame::CreateSecret { req_id, .. }

@@ -4,10 +4,13 @@ import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
 import { MEMORY_DEFAULT_SEMANTIC_MODEL_ID } from "../memoryFeed.ts";
 
 export type {
+  BotMemoryResetResult,
   MemoryFileDocument,
   MemoryFileEntry,
   MemoryHistoryRun,
   MemoryStatusSnapshot,
+  SessionClearReason,
+  SessionClearedResult,
 } from "@goat2/contracts-rs";
 
 export const GOAT2_MEMORY_METHODS = {
@@ -20,6 +23,11 @@ export const GOAT2_MEMORY_METHODS = {
   effectivePrompt: "goat2.memory.effectivePrompt",
   removeFile: "goat2.memory.removeFile",
   forget: "goat2.memory.forget",
+  resetBotMemory: "goat2.memory.resetBotMemory",
+} as const;
+
+export const GOAT2_SESSION_METHODS = {
+  clearSession: "goat2.thread.clearSession",
 } as const;
 
 // serde skips these false/default fields in MemoryStatusSnapshot, even though ts-rs marks them required.

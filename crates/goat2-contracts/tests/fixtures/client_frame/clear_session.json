@@ -1,0 +1,7 @@
+{
+  "type": "clear_session",
+  "reqId": "req-clear-1",
+  "clientRequestId": "cli-clear-1",
+  "threadId": "thr-1",
+  "reason": "user_clear"
+}

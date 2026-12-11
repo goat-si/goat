@@ -12,6 +12,7 @@ import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
+import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
@@ -115,6 +116,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
 import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
+import type { SessionClearedResult } from "./SessionClearedResult.ts";
 import type { SlackChannelResult } from "./SlackChannelResult.ts";
 import type { SshConnectResult } from "./SshConnectResult.ts";
 import type { SshForgetResult } from "./SshForgetResult.ts";
@@ -410,6 +412,14 @@ memorySearch?: MemorySearchResult,
  * Result of `memory_forget`.
  */
 memoryForget?: MemoryForgetResult,
+/**
+ * Result of `reset_bot_memory`.
+ */
+botMemoryReset?: BotMemoryResetResult,
+/**
+ * Result of `clear_session`.
+ */
+sessionCleared?: SessionClearedResult,
 /**
  * Result of `memory_sync_now`.
  */

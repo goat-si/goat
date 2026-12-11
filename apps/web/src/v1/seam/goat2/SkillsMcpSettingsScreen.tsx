@@ -221,6 +221,9 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
   const isLive = host.status === "live";
   const servers = host.settings.mcpServers;
   const serverEntries = Object.entries(servers);
+  // A host from before these lists existed sends settings without them.
+  const eagerServers: readonly string[] = host.settings.mcpEagerServers ?? [];
+  const lazyStartServers: readonly string[] = host.settings.mcpLazyStartServers ?? [];
 
   const [editing, setEditing] = useState<{ readonly name?: string } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -393,15 +396,18 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                     control={
                       <Switch
                         aria-label={`${t("settings.skillsMcp.lazyStartTitle")} — ${name}`}
-                        checked={host.settings.mcpLazyStartServers.includes(name)}
-                        disabled={!isLive || host.saving.mcpLazyStartServers === true}
-                        onCheckedChange={(checked) =>
-                          void host.saveSettings("mcpLazyStartServers", {
-                            mcpLazyStartServers: checked
-                              ? [...host.settings.mcpLazyStartServers.filter((item) => item !== name), name]
-                              : host.settings.mcpLazyStartServers.filter((item) => item !== name),
-                          })
-                        }
+                        checked={!eagerServers.includes(name)}
+                        disabled={!isLive || host.saving.mcpEagerServers === true}
+                        onCheckedChange={(checked) => {
+                          // On: not eager, and opted in too, so it is on demand even on a host started with
+                          // GOAT2_MCP_LAZY_DEFAULT=0. Off: eager, which wins over the opt-in list.
+                          const eager = eagerServers.filter((item) => item !== name);
+                          const lazy = lazyStartServers.filter((item) => item !== name);
+                          void host.saveSettings("mcpEagerServers", {
+                            mcpEagerServers: checked ? eager : [...eager, name],
+                            mcpLazyStartServers: checked ? [...lazy, name] : lazy,
+                          });
+                        }}
                       />
                     }
                   />
@@ -411,9 +417,9 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               </Fragment>
             );
           })}
-          {host.errors.mcpLazyStartServers ? (
+          {host.errors.mcpEagerServers ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.errors.mcpLazyStartServers}
+              {host.errors.mcpEagerServers}
             </p>
           ) : null}
           {error && editing === null && removing === null ? (

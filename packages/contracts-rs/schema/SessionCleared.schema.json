@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "Actor": {
+      "anyOf": [
+        {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SessionClearReason": {
+      "description": "Why a thread or bot conversation cleared its active provider context window.",
+      "oneOf": [
+        {
+          "const": "user_clear",
+          "description": "User invoked `/clear` or the thread clear-session action.",
+          "type": "string"
+        },
+        {
+          "const": "bot_session_reset",
+          "description": "User explicitly reset a bot's active session.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`session.cleared`: resets the active provider session context without removing prior\ntranscript lines. Written at [crate::limits::SESSION_CLEARED_LINE_VERSION].",
+  "properties": {
+    "clearedBy": {
+      "$ref": "#/$defs/Actor"
+    },
+    "reason": {
+      "$ref": "#/$defs/SessionClearReason",
+      "default": "user_clear"
+    }
+  },
+  "title": "SessionCleared",
+  "type": "object"
+}

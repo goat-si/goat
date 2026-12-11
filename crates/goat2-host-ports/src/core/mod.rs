@@ -1,6 +1,8 @@
 //! The parts of goat2-host `core/` that the shared MCP model and the routers name without the
 //! host (PART_HOT Wave 2 W2-ports). goat2-host re-exports each at its old `crate::core::...` path.
 
+/// Durable bot memory-reset fence preventing resumption of pre-wipe engine refs.
+pub mod bot_reset_fence;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
@@ -10,6 +12,8 @@ pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod fork;
+/// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
+pub mod handoff;
 pub mod inbox_feed;
 pub mod mcp_ops;
 /// Adaptive sampling schedule of the pressure readers (moved from goat2-host-core, host free).

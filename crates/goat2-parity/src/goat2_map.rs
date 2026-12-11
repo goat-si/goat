@@ -167,6 +167,9 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         LogEvent::GoalUpdated(_) => {
             return Err(MappingError::Unmapped("goal.updated".into()));
         }
+        LogEvent::SessionCleared(_) => {
+            return Err(MappingError::Unmapped("session.cleared".into()));
+        }
     }
     Ok(out)
 }

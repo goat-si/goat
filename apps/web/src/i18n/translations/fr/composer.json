@@ -144,6 +144,7 @@
   "composer.searchMentions": "Saisissez pour rechercher des fichiers, onglets, fils ou modèles",
   "composer.sessionStatus": "État de la session",
   "composer.slashBuild": "Passer en mode construction",
+  "composer.slashClear": "Effacer le contexte et démarrer une nouvelle session",
   "composer.slashCommands": "Commandes slash",
   "composer.slashFork": "Créer une nouvelle conversation à partir de ce fil",
   "composer.slashModel": "Changer le modèle, l’effort ou la vitesse",

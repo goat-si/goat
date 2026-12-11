@@ -62,6 +62,7 @@ export function GoatBotComposer(props: {
   readonly plus: ReactNode;
   readonly modelMenu: GoatBotModelPillMenu | null;
   readonly onOpenModelSettings?: (() => void) | undefined;
+  readonly onClearSession?: (() => void) | undefined;
   /** Whose dictation the mic starts; null while the chat has nowhere to send. */
   readonly voice: GoatBotVoiceTarget | null;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -145,6 +146,7 @@ export function GoatBotComposer(props: {
     trigger && props.triggerSources && triggerKey !== dismissedTriggerKey
       ? goatBotSuggestions(trigger, props.triggerSources, {
           canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
+          canClear: props.onClearSession !== undefined,
         })
       : [];
   const changeText = (next: string) => {
@@ -182,6 +184,10 @@ export function GoatBotComposer(props: {
     dictation.onSelectionChange(placed);
     if (item.action === "model") {
       props.onOpenModelSettings?.();
+      return;
+    }
+    if (item.action === "clear") {
+      props.onClearSession?.();
       return;
     }
     if (promoteToTopTag && item.botId !== undefined) {

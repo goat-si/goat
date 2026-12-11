@@ -1,5 +1,7 @@
 {
+  "timeline.botSessionReset": "봇 세션 초기화됨",
   "timeline.compactingFor": "{duration}째 압축 중",
+  "timeline.contextCleared": "새 컨텍스트 시작",
   "timeline.copyToComposer": "작성창에 복사",
   "timeline.fork.here": "여기서 분기",
   "timeline.fork.menuAria": "이 응답에서 분기",
