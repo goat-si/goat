@@ -370,6 +370,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("server.refreshProviders", { instanceId: "focus-provider" }));
     window.dispatchEvent(new Event("focus"));
+    // discipline-allow: test-fixed-sleep negative window over the coordinator's in-memory 150 ms debounce: no second probe may follow.
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(call.mock.calls.filter(([method]) => method === "server.refreshProviders")).toHaveLength(1);
   });
@@ -380,6 +381,7 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     const call = vi.fn().mockResolvedValue({});
     mountDetail(entry, makePort(call));
     requestSignInReconcile("provider");
+    // discipline-allow: test-fixed-sleep negative window over the coordinator's in-memory 150 ms debounce: no probe may follow.
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(call).not.toHaveBeenCalledWith("server.refreshProviders", expect.anything());
   });
@@ -405,13 +407,14 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
   it("never stays on confirming once the re-probe has answered", () => {
     const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
     const succeeded = { instanceId: base.instanceId, phase: "succeeded" as const, flowId: "flow-1", authorizationUrl: null, expiresAt: null, message: null };
+    const { message: _checking, ...done } = base.probe;
     // The probe then reports the provider signed out: the person can sign in again.
-    const signedOut = mountDetail({ ...base, probe: { ...base.probe, status: "ready", message: null, auth: { status: "unauthenticated" } }, authFlow: succeeded }, makePort());
+    const signedOut = mountDetail({ ...base, probe: { ...done, status: "ready", auth: { status: "unauthenticated" } }, authFlow: succeeded }, makePort());
     expect(signedOut.textContent).not.toContain("Signed in. Loading your account");
     expect(Array.from(signedOut.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Sign in")).toBe(true);
     act(() => activeRoot!.unmount()); activeRoot = null; activeHost!.remove(); activeHost = null;
     // A probe that cannot tell the account: the finished sign-in shows as signed in, not as loading forever.
-    const unknown = mountDetail({ ...base, probe: { ...base.probe, status: "ready", message: null, auth: { status: "unknown" } }, authFlow: succeeded }, makePort());
+    const unknown = mountDetail({ ...base, probe: { ...done, status: "ready", auth: { status: "unknown" } }, authFlow: succeeded }, makePort());
     expect(unknown.textContent).not.toContain("Signed in. Loading your account");
     expect(unknown.textContent).toContain("Signed in");
   });

@@ -1,7 +1,7 @@
 // One provider, as plain sections (boards 1PBB-2 list+detail, 1Q0P-2 sign-in, 2LET-2 cloud opt-in, 2LEU-2 repair /
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmDialog, projectSettingsToast } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
@@ -16,7 +16,7 @@ import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
-import { registerSignInReconciler } from "../auth/signInReconcile.ts";
+import { markProviderSignInStarted, useProviderSignInReconcile } from "./providerSignInReconcile.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -250,9 +250,6 @@ function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onC
   );
 }
 
-const signInStartedAt = new Map<string, number>();
-const lastProviderRefresh = new Map<string, number>();
-
 function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProviderEntry; onAddAccount: (() => void) | null; autoSignIn?: number }) {
   const tr = useWebT();
   const call = useProviderCall();
@@ -294,7 +291,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       await call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId });
     }
     const r = await call<{ flowId?: string | null; authorizationUrl?: string | null; interaction?: { type: string; requiresConsent?: boolean } | null }>("providerAuth.start", { instanceId: e.instanceId, ...(methodId ? { methodId } : {}) });
-    signInStartedAt.set(e.instanceId, Date.now());
+    markProviderSignInStarted(e.instanceId);
     if (r?.flowId) started.current.add(r.flowId);
     // A step that asks for consent opens nothing until the person chooses Allow.
     if (!needsConsent(r)) openOnce(r?.flowId ?? null, r?.authorizationUrl);
@@ -310,19 +307,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     openUrl(action.url);
   });
   const waiting = flow && (flow.phase === "starting" || flow.phase === "waiting" || flow.phase === "verifying");
-  const reconcileProvider = useEffectEvent(async () => {
-    if (waiting || act.busy === "start") return;
-    const now = Date.now();
-    if (now - (lastProviderRefresh.get(e.instanceId) ?? 0) < 3_000) return;
-    lastProviderRefresh.set(e.instanceId, now);
-    await call("server.refreshProviders", { instanceId: e.instanceId });
-  });
-  const providerPending = useEffectEvent(() => {
-    const at = signInStartedAt.get(e.instanceId);
-    return at !== undefined && Date.now() - at < 600_000 && e.probe.auth.status !== "authenticated" && !waiting && act.busy !== "start";
-  });
-  // oxlint-disable-next-line goat/react-effect-budget -- reconcile recent sign-ins on browser return
-  useEffect(() => registerSignInReconciler("provider", reconcileProvider, providerPending), [e.instanceId]);
+  useProviderSignInReconcile(e.instanceId, { signedIn: e.probe.auth.status === "authenticated", blocked: Boolean(waiting) || act.busy === "start", refresh: () => call("server.refreshProviders", { instanceId: e.instanceId }) });
   const canAuth = e.setup?.canAuthenticate !== false;
   let body;
   // Signed in, account still loading: only while the re-probe runs. A probe that then reports signed out falls through to

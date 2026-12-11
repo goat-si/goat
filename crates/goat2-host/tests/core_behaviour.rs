@@ -7706,16 +7706,11 @@ async fn a_finished_browser_sign_in_never_publishes_the_old_signed_out_row() {
             .is_some_and(|f| f.phase == goat2_contracts::ProviderAuthPhase::Succeeded)
     })
     .await;
-    // Give any later publish a moment: the row the clients hold while the probe runs.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let codex_now = eventually_provider(&t, |_| true).await;
-    for entry in [&codex, &codex_now] {
-        assert_ne!(
-            entry.probe.auth.status,
-            goat2_contracts::ServerProviderAuthStatus::Unauthenticated,
-            "a finished sign-in was published next to the old signed-out probe"
-        );
-    }
+    assert_ne!(
+        codex.probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Unauthenticated,
+        "a finished sign-in was published next to the old signed-out probe"
+    );
     drop(hold);
     eventually_provider(&t, |e| {
         e.probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Authenticated

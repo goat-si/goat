@@ -301,15 +301,17 @@ const CALLBACK_COPY: [CallbackCopy; 9] = [
     },
 ];
 
-/// The first `Accept-Language` entry GOAT has words for (by its primary subtag), else English.
+/// The highest-weighted `Accept-Language` entry GOAT has words for (by its primary subtag, ties in
+/// header order, `q=0` never), else English.
 fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
     let accept = headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    for tag in accept.split(',') {
-        let primary = tag
-            .split(';')
+    let mut best: Option<(f32, &'static CallbackCopy)> = None;
+    for entry in accept.split(',') {
+        let mut parts = entry.split(';');
+        let primary = parts
             .next()
             .unwrap_or("")
             .trim()
@@ -317,14 +319,23 @@ fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        if let Some(copy) = CALLBACK_COPY
-            .iter()
-            .find(|c| c.lang.split('-').next() == Some(primary.as_str()))
-        {
-            return copy;
+        let weight = parts
+            .find_map(|p| p.trim().strip_prefix("q="))
+            .map_or(Some(1.0), |q| q.trim().parse::<f32>().ok())
+            .filter(|q| q.is_finite() && *q > 0.0);
+        let (Some(weight), Some(copy)) = (
+            weight,
+            CALLBACK_COPY
+                .iter()
+                .find(|c| c.lang.split('-').next() == Some(primary.as_str())),
+        ) else {
+            continue;
+        };
+        if best.is_none_or(|(w, _)| weight > w) {
+            best = Some((weight, copy));
         }
     }
-    &CALLBACK_COPY[0]
+    best.map_or(&CALLBACK_COPY[0], |(_, copy)| copy)
 }
 
 /// A check in a circle (signed in) or a bar in a circle (did not finish); ink only, no color.
@@ -615,6 +626,25 @@ mod tests {
         );
         let html = resp.text().await.unwrap();
         assert!(html.contains("lang=\"ko\"") && html.contains("<h1>로그인했습니다</h1>"));
+        if let Some(dir) = std::env::var_os("CALLBACK_DUMP") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join("callback-ok-ko.html"), &html).unwrap();
+            let en = callback_copy(&HeaderMap::new());
+            for (name, ok, msg) in [
+                ("callback-ok-en.html", true, ""),
+                (
+                    "callback-failed-en.html",
+                    false,
+                    McpOAuthErrorCode::AccessDenied.message(),
+                ),
+            ] {
+                let page = callback_page(en, ok, ok.then_some("linear"), msg);
+                let body = axum::body::to_bytes(page.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                std::fs::write(dir.join(name), body).unwrap();
+            }
+        }
         // An unknown language falls back to English.
         assert_eq!(
             callback_copy(&HeaderMap::from_iter([(
@@ -629,5 +659,14 @@ mod tests {
             HeaderValue::from_static("pt-BR,pt;q=0.9"),
         )]);
         assert_eq!(callback_copy(&pt).lang, "pt-BR");
+        // Weights win over order, and q=0 means "not this one".
+        let weighted = HeaderMap::from_iter([(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("de;q=0.2, ja;q=0.9, ko;q=0"),
+        )]);
+        assert_eq!(callback_copy(&weighted).lang, "ja");
+        let refused =
+            HeaderMap::from_iter([(header::ACCEPT_LANGUAGE, HeaderValue::from_static("ko;q=0"))]);
+        assert_eq!(callback_copy(&refused).lang, "en");
     }
 }

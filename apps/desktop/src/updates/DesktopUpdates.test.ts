@@ -54,6 +54,7 @@ test("a joined manual check answers when the feed did, not after the automatic d
   const manual = updates.check();
   finish();
   // The download is held open: a join that waited for it would lose this race.
+  // discipline-allow: test-fixed-sleep failure bound only: a join waiting on the held download never resolves; success never waits on it.
   const joined = await Promise.race([manual, new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000))]);
   assert.ok(joined, "the joined check waited for the automatic download");
   assert.equal(joined.checked, true);
