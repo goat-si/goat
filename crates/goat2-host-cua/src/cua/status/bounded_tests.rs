@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::{Bounded, Deadlines, ProbeSlot};
 
@@ -34,6 +36,39 @@ fn held_probe(
         value
     };
     (probe, started_rx, release_tx)
+}
+
+/// Runs `probe` in `slot` on its own task, waiting up to `wait`, and returns once the probe has
+/// proved it started, with the paused clock not moved: no deadline is reached before then.
+async fn start_held(
+    slot: &ProbeSlot<u32>,
+    probe: impl std::future::Future<Output = u32> + Send + 'static,
+    started: oneshot::Receiver<()>,
+    wait: Duration,
+) -> JoinHandle<Bounded<u32>> {
+    let before = Instant::now();
+    let task = tokio::spawn({
+        let slot = slot.clone();
+        async move { slot.run(DEADLINES, wait, move || probe).await }
+    });
+    started.await.expect("the probe started");
+    assert_eq!(
+        Instant::now(),
+        before,
+        "the probe started before the clock moved"
+    );
+    task
+}
+
+/// [start_held] with the soft wait, then the clock runs to the soft deadline: pending.
+async fn pending_at_soft_deadline(
+    slot: &ProbeSlot<u32>,
+    probe: impl std::future::Future<Output = u32> + Send + 'static,
+    started: oneshot::Receiver<()>,
+) {
+    let task = start_held(slot, probe, started, SOFT).await;
+    tokio::time::advance(SOFT).await;
+    assert_eq!(task.await.unwrap(), Bounded::Pending { waited: SOFT });
 }
 
 fn counted(
@@ -66,23 +101,15 @@ async fn a_fast_probe_answers_and_the_next_check_probes_again() {
 #[tokio::test(start_paused = true)]
 async fn a_slow_probe_answers_pending_at_the_soft_deadline() {
     let slot = ProbeSlot::new();
-    let (probe, mut started, _release) = held_probe(7);
-    let answer = slot.run(DEADLINES, SOFT, move || probe).await;
-    started
-        .try_recv()
-        .expect("the probe started before the deadline fired");
-    assert_eq!(answer, Bounded::Pending { waited: SOFT });
+    let (probe, started, _release) = held_probe(7);
+    pending_at_soft_deadline(&slot, probe, started).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn past_the_hard_deadline_a_stuck_probe_times_out_and_is_reused() {
     let slot = ProbeSlot::new();
-    let (probe, mut started, release) = held_probe(7);
-    assert!(matches!(
-        slot.run(DEADLINES, SOFT, move || probe).await,
-        Bounded::Pending { .. }
-    ));
-    started.try_recv().expect("the probe started");
+    let (probe, started, release) = held_probe(7);
+    pending_at_soft_deadline(&slot, probe, started).await;
     tokio::time::advance(HARD).await;
     let second = Arc::new(AtomicUsize::new(0));
     let answer = slot.run(DEADLINES, SOFT, || counted(&second, 99)).await;
@@ -109,12 +136,8 @@ async fn past_the_hard_deadline_a_stuck_probe_times_out_and_is_reused() {
 #[tokio::test(start_paused = true)]
 async fn a_late_result_is_recorded_for_the_next_check_once() {
     let slot = ProbeSlot::new();
-    let (probe, mut started, release) = held_probe(7);
-    assert!(matches!(
-        slot.run(DEADLINES, SOFT, move || probe).await,
-        Bounded::Pending { .. }
-    ));
-    started.try_recv().expect("the probe started");
+    let (probe, started, release) = held_probe(7);
+    pending_at_soft_deadline(&slot, probe, started).await;
     release.send(()).expect("release the probe");
     slot.settled().await;
     let next = Arc::new(AtomicUsize::new(0));
@@ -135,12 +158,8 @@ async fn a_late_result_is_recorded_for_the_next_check_once() {
 #[tokio::test(start_paused = true)]
 async fn a_stale_late_result_is_not_reused() {
     let slot = ProbeSlot::new();
-    let (probe, mut started, release) = held_probe(7);
-    assert!(matches!(
-        slot.run(DEADLINES, SOFT, move || probe).await,
-        Bounded::Pending { .. }
-    ));
-    started.try_recv().expect("the probe started");
+    let (probe, started, release) = held_probe(7);
+    pending_at_soft_deadline(&slot, probe, started).await;
     release.send(()).expect("release the probe");
     slot.settled().await;
     tokio::time::advance(TTL + Duration::from_secs(1)).await;
@@ -155,11 +174,7 @@ async fn a_stale_late_result_is_not_reused() {
 async fn concurrent_checks_share_one_probe() {
     let slot = ProbeSlot::new();
     let (probe, started, release) = held_probe(7);
-    let first = tokio::spawn({
-        let slot = slot.clone();
-        async move { slot.run(DEADLINES, HARD, move || probe).await }
-    });
-    started.await.expect("the probe started");
+    let first = start_held(&slot, probe, started, HARD).await;
     let second_calls = Arc::new(AtomicUsize::new(0));
     let second = tokio::spawn({
         let slot = slot.clone();

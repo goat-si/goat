@@ -837,19 +837,32 @@ async fn a_slow_helper_check_answers_pending_then_timed_out_never_granted() {
     let slot = ProbeSlot::new();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let pending = bounded_driver_probe(
-        &slot,
-        PROBE_DEADLINES,
-        PROBE_SOFT_DEADLINE,
-        true,
-        move || async move {
-            let _ = started_tx.send(());
-            let _ = release_rx.await;
-            Probe::Answered(status(true, true, 4242))
-        },
-    )
-    .await;
+    let before = tokio::time::Instant::now();
+    let first = tokio::spawn({
+        let slot = slot.clone();
+        async move {
+            bounded_driver_probe(
+                &slot,
+                PROBE_DEADLINES,
+                PROBE_SOFT_DEADLINE,
+                true,
+                move || async move {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.await;
+                    Probe::Answered(status(true, true, 4242))
+                },
+            )
+            .await
+        }
+    });
     started_rx.await.expect("the helper check started");
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "the check started before the clock moved"
+    );
+    tokio::time::advance(PROBE_SOFT_DEADLINE).await;
+    let pending = first.await.expect("the first check");
     let Probe::Pending {
         reason,
         through_helper,
