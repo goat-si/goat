@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 70
+// @paper-parts-segment 65
 /** 1NEM-1 0.0.3 */
 export function ThreadTrafficLights() {
   return (
@@ -16,7 +16,7 @@ export function ThreadTrafficLights() {
   );
 }
 
-// @paper-parts-segment 71
+// @paper-parts-segment 66
 /** 1NEM-1 0.0.1.0 */
 export function ThreadMain({ timeline, composer }: { timeline: ReactNode; composer: ReactNode }) {
   return (
@@ -29,7 +29,7 @@ export function ThreadMain({ timeline, composer }: { timeline: ReactNode; compos
   );
 }
 
-// @paper-parts-segment 72
+// @paper-parts-segment 67
 /** 1NEM-1 0.0.1.0.0.0 */
 export function Timeline({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -41,7 +41,7 @@ export function Timeline({ children, root }: { children: ReactNode; root: El }) 
   );
 }
 
-// @paper-parts-segment 73
+// @paper-parts-segment 68
 /** 1NEM-1 0.0.1.0.0.0.1 */
 export function TlUser({ text }: { text: ReactNode }) {
   return (
@@ -60,7 +60,7 @@ export function TlUser({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 74
+// @paper-parts-segment 69
 /** 1NEM-1 0.0.1.0.0.0.2 */
 export function TlFold({ label, root, open }: { label: ReactNode; root: El; open: boolean }) {
   return (
@@ -81,7 +81,7 @@ export function TlFold({ label, root, open }: { label: ReactNode; root: El; open
   );
 }
 
-// @paper-parts-segment 75
+// @paper-parts-segment 70
 /** 1NEM-1 0.0.1.0.0.0.3 */
 export function TlRowExplored({ text }: { text: ReactNode }) {
   return (
@@ -107,7 +107,7 @@ export function TlRowExplored({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 76
+// @paper-parts-segment 71
 /** 1NEM-1 0.0.1.0.0.0.4 */
 export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNode; del: ReactNode }) {
   return (
@@ -150,7 +150,7 @@ export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNod
   );
 }
 
-// @paper-parts-segment 77
+// @paper-parts-segment 72
 /** 1NEM-1 0.0.1.0.0.0.5 */
 export function TlRowRan({ text }: { text: ReactNode }) {
   return (
@@ -182,7 +182,7 @@ export function TlRowRan({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 78
+// @paper-parts-segment 73
 /** 1NEM-1 0.0.1.0.0.0.6 */
 export function TlRowFailed({ text }: { text: ReactNode }) {
   return (
@@ -216,7 +216,7 @@ export function TlRowFailed({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 79
+// @paper-parts-segment 74
 /** 1NEM-1 0.0.1.0.0.0.7 */
 export function TlAnswer({ text }: { text: ReactNode }) {
   return (
@@ -232,7 +232,7 @@ export function TlAnswer({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 80
+// @paper-parts-segment 75
 /** 1NEM-1 0.0.1.0.0.0.8 */
 export function TlWorking({ label }: { label: ReactNode }) {
   return (
@@ -248,7 +248,7 @@ export function TlWorking({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 81
+// @paper-parts-segment 76
 /** 1NEM-1 0.0.1.0.0.0.9 */
 export function TlRowRunning({ text }: { text: ReactNode }) {
   return (
@@ -287,7 +287,7 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 82
+// @paper-parts-segment 77
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.1.3 */
 export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; label: ReactNode; button: El }) {
   return (
@@ -300,7 +300,7 @@ export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; labe
   );
 }
 
-// @paper-parts-segment 83
+// @paper-parts-segment 78
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.2 */
 export function ComposerStop({ button }: { button: El }) {
   return (
@@ -314,7 +314,7 @@ export function ComposerStop({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 84
+// @paper-parts-segment 79
 /** 1NEM-1 0.0.2.0 */
 export function ThreadHeader({ icon, project, title }: { icon: ReactNode; project: ReactNode; title: ReactNode }) {
   return (
@@ -348,7 +348,7 @@ export function ThreadHeader({ icon, project, title }: { icon: ReactNode; projec
   );
 }
 
-// @paper-parts-segment 85
+// @paper-parts-segment 80
 /** 1NEM-1 0.0.4.1 */
 export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search: ReactNode; list: ReactNode }) {
   return (
@@ -360,7 +360,7 @@ export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search
   );
 }
 
-// @paper-parts-segment 86
+// @paper-parts-segment 81
 /** 1NEM-1 0.0.4.1.2.0 */
 export function ThreadList({ children }: { children: ReactNode }) {
   return (
@@ -370,7 +370,7 @@ export function ThreadList({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 87
+// @paper-parts-segment 82
 /** 1NEM-1 0.0.4.1.2.0.0 */
 export function TlsSection({ label }: { label: ReactNode }) {
   return (
@@ -382,7 +382,7 @@ export function TlsSection({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 88
+// @paper-parts-segment 83
 /** 1NEM-1 0.0.4.1.2.0.3 */
 export function TlsSectionThreads({ label }: { label: ReactNode }) {
   return (
@@ -394,7 +394,7 @@ export function TlsSectionThreads({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 89
+// @paper-parts-segment 84
 /** 1NEM-1 0.0.4.1.2.0.6 */
 export function TlsRow({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
@@ -420,7 +420,7 @@ export function TlsRow({ icon, title, status, project, right, root }: { icon: Re
   );
 }
 
-// @paper-parts-segment 90
+// @paper-parts-segment 85
 /** 1NEM-1 0.0.4.1.2.0.4 */
 export function TlsRowSelected({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
@@ -446,7 +446,7 @@ export function TlsRowSelected({ icon, title, status, project, right, root }: { 
   );
 }
 
-// @paper-parts-segment 91
+// @paper-parts-segment 86
 /** 1NEM-1 0.0.4.1.2.0.1.0.0.0.2 */
 export function TlsApproval({ label }: { label: ReactNode }) {
   return (
@@ -464,7 +464,7 @@ export function TlsApproval({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 92
+// @paper-parts-segment 87
 /** 1NEM-1 0.0.4.1.2.0.2.0.0.0.2 */
 export function TlsInput({ label }: { label: ReactNode }) {
   return (
@@ -483,7 +483,7 @@ export function TlsInput({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 93
+// @paper-parts-segment 88
 /** 1NEM-1 0.0.4.1.2.0.4.0.0.0.2 */
 export function TlsDot() {
   return (
@@ -495,7 +495,7 @@ export function TlsDot() {
   );
 }
 
-// @paper-parts-segment 94
+// @paper-parts-segment 89
 /** 1NEM-1 0.0.4.1.2.0.5.0.0.0.2 */
 export function TlsFailed() {
   return (
@@ -511,7 +511,7 @@ export function TlsFailed() {
   );
 }
 
-// @paper-parts-segment 95
+// @paper-parts-segment 90
 /** 1NEM-1 0.0.4.1.2.0.4.0.0.1.1 */
 export function TlsPr({ num }: { num: ReactNode }) {
   return (
@@ -531,7 +531,7 @@ export function TlsPr({ num }: { num: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 96
+// @paper-parts-segment 91
 /** 1NEM-1 0.0.4.1.2.0.1.0.0.1.1 */
 export function TlsMachine({ name }: { name: ReactNode }) {
   return (
@@ -543,7 +543,7 @@ export function TlsMachine({ name }: { name: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 97
+// @paper-parts-segment 92
 /** 1NEM-1 0.0.4.1.2.0.8 */
 export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }) {
   return (
@@ -561,7 +561,7 @@ export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 98
+// @paper-parts-segment 93
 /** 1NEM-1 0.0.4.1.2.0.9 */
 export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode; title: ReactNode; time: ReactNode; root: El }) {
   return (
@@ -581,7 +581,7 @@ export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode
   );
 }
 
-// @paper-parts-segment 99
+// @paper-parts-segment 94
 /** 1NEM-1 0.0.4.1.2.0.7 */
 export function TlsSpacer() {
   return (

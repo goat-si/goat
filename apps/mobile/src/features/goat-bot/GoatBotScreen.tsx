@@ -85,7 +85,6 @@ import {
   resetMobileBotMemory,
 } from "../../lib/goat2SessionActions";
 import { GoatBotChipFace, GoatBotHeaderFace } from "./GoatBotFace";
-import { useMobileBotAvatarUri } from "./useMobileBotAvatarUri";
 import { GoatBotHeroFace } from "./GoatBotHeroFace";
 import { GoatBotActivityLine } from "./GoatBotMessageParts";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
@@ -168,10 +167,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const copy = availabilityCopy(mainName, title, gt);
   const botEmoji = member ? (member.avatar ?? mobileGoatBotMemberPicture(member)) : props.main?.avatar;
   const activeBotProfile = member ?? props.main ?? null;
-  const botAvatarImageUri = useMobileBotAvatarUri(
-    activeBotProfile?.environmentId ?? session.historyEnvironmentId,
-    activeBotProfile?.avatarImageUrl,
-  );
+  const botAvatarEnvironmentId = activeBotProfile?.environmentId ?? session.historyEnvironmentId;
+  const botAvatarImageUrl = activeBotProfile?.avatarImageUrl ?? null;
   const botAvatarCrop = activeBotProfile?.avatarCrop ?? null;
   // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
   // messages, Send and picked answers stay in the theme's neutrals in every chat.
@@ -644,7 +641,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             activity={null}
             size={56}
             emoji={botEmoji}
-            imageUri={botAvatarImageUri}
+            avatarImageUrl={botAvatarImageUrl}
+            avatarEnvironmentId={botAvatarEnvironmentId}
             imageCrop={botAvatarCrop}
             accent={accent}
             conversation={conversation}
@@ -653,7 +651,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         onSelectStarter={session.canSend ? draft : undefined}
       />
     ),
-    [accent, botAvatarCrop, botAvatarImageUri, botEmoji, conversation, draft, member, session.availability, session.canSend, session.historyFailed, session.historyLoading, session.refusedBy, taskId, title],
+    [accent, botAvatarCrop, botAvatarEnvironmentId, botAvatarImageUrl, botEmoji, conversation, draft, member, session.availability, session.canSend, session.historyFailed, session.historyLoading, session.refusedBy, taskId, title],
   );
   const listFooterComponent = useMemo(
     () =>
@@ -686,7 +684,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             activity={session.activity ?? null}
             title={title}
             emoji={botEmoji}
-            imageUri={botAvatarImageUri}
+            avatarImageUrl={botAvatarImageUrl}
+            avatarEnvironmentId={botAvatarEnvironmentId}
             imageCrop={botAvatarCrop}
             accent={accent}
             onPress={taskId ? undefined : openHome}
@@ -706,7 +705,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               <GoatBotHeroFace
                 activity={session.activity ?? null}
                 emoji={botEmoji}
-                imageUri={botAvatarImageUri}
+                avatarImageUrl={botAvatarImageUrl}
+                avatarEnvironmentId={botAvatarEnvironmentId}
                 imageCrop={botAvatarCrop}
                 accent={accent}
                 conversation={conversation}
@@ -717,7 +717,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 <GoatBotChipFace
                   activity={session.activity ?? null}
                   emoji={botEmoji}
-                  imageUri={botAvatarImageUri}
+                  avatarImageUrl={botAvatarImageUrl}
+                  avatarEnvironmentId={botAvatarEnvironmentId}
                   imageCrop={botAvatarCrop}
                   accent={accent}
                   conversation={conversation}

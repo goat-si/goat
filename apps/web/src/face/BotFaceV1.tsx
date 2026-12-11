@@ -18,7 +18,7 @@ import {
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotFaceLabel,
 } from "@goat2/client/bot-face-head";
-import { normalizeBotAvatarCrop, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
+import { isNeutralMainFaceColor, normalizeBotAvatarCrop, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import { memo, useState } from "react";
 import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
 import { GoatBotFace } from "../components/goatBot/GoatBotFace";
@@ -40,11 +40,6 @@ function cropBorderRadius(crop: string | null | undefined): string {
   if (normalized === "square") return "10%";
   if (normalized === "rounded") return "24%";
   return "9999px";
-}
-
-function isNeutralMainColor(color: string): boolean {
-  const trimmed = color.trim().toLowerCase();
-  return trimmed === "" || trimmed === "zinc" || trimmed === "#0169cc" || trimmed === "#18181b";
 }
 
 // The lifted GoatBotFace starts its eye animation from a ref callback made in render; memo keeps a re-render with the
@@ -178,7 +173,7 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
   const hex = resolveFaceColorHex(props.color);
   const drawGoatHead = props.shape === "goat" || (props.main && !Object.hasOwn(SHAPES, props.shape));
   const goatColor = drawGoatHead
-    ? (isNeutralMainColor(props.color) && resolveFaceColorKey(props.color) !== "goat"
+    ? (isNeutralMainFaceColor(props.color) && resolveFaceColorKey(props.color) !== "goat"
       ? "color-mix(in srgb, var(--foreground) 82%, transparent)"
       : hex)
     : undefined;
