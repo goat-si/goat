@@ -566,6 +566,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     ? openTurnDiff
     : undefined;
 
+  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
   const {
     liveFollowEnabled,
     showScrollToEnd,
@@ -574,8 +575,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     handleToolOutputCollapsedAtEnd,
     scrollToEnd: handleScrollToEnd,
     isPostSendGuarded,
-  } = useTimelineFollow({ threadKey, listRef, pending });
-  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
+  } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   const scrollToEndPlacement = useScrollToEndClearance({
     composerArea,
