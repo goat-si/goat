@@ -40,3 +40,23 @@ it("does not claim an incomplete clean proof is clear", async () => {
   mount({ ...proof, verdict: "clean", findings: [], complete: false });
   await expect.element(page.getByText("Hazard report incomplete")).toBeVisible();
 });
+
+it("does not keep the previous verdict while a refreshed read is pending", async () => {
+  let resolveRefresh: (value: unknown) => void = () => {};
+  const getPullRequestDiff = vi.fn()
+    .mockResolvedValueOnce({ patch: "", truncated: false, nextCursor: null, mergeProof: { ...proof, verdict: "clean", findings: [] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+  const port = { ...createTestForgePort({ enabled: true }), getPullRequestDiff };
+  const el = document.createElement("div"); document.body.append(el);
+  const root = createRoot(el);
+  const render = (refreshTick: number) => root.render(<V1Boundary><V1PullRequestCode port={port} cwd="repo" reference={{ host: "example.test", repository: "team/project", number: 1 }} threadId={null} version={0} refreshTick={refreshTick} initialCommit={null} onSelectedCommitChange={() => {}} viewedEnabled={false} viewedState={{ viewed: null, viewedError: false, viewedPending: false, toggle: async () => {} }} localViewedKey={null} /></V1Boundary>);
+  cleanup = () => { root.unmount(); el.remove(); };
+  render(0);
+  await expect.element(page.getByText("No hazards found")).toBeVisible();
+  // The pull request moved on: the old clean verdict must not stand while the new head is read.
+  render(1);
+  await expect.element(page.getByText("Checking for merge hazards…")).toBeVisible();
+  expect(document.body.textContent).not.toContain("No hazards found");
+  resolveRefresh({ patch: "", truncated: false, nextCursor: null, mergeProof: proof });
+  await expect.element(page.getByText("1 hazard found")).toBeVisible();
+});
