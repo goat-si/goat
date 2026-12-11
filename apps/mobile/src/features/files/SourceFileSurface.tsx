@@ -280,7 +280,7 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
   const appTheme = useUniwindTheme();
   const foreground = appTheme["--color-foreground"];
   const { codeSurface, codeWordBreak } = useAppearanceCodeSurface();
-  const { width: viewportWidth } = useWindowDimensions();
+  const { width: viewportWidth, fontScale } = useWindowDimensions();
   const { normalizedContents, lines, status, targetIndex, theme, tokens } = useSourceFileModel(props);
   const selectableTokens = props.selectable ? boundedSelectableSourceTokens(tokens) : null;
   const listRef = useRef<LegendListRef>(null);
@@ -299,8 +299,8 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     }
     lineScroll.scrollToLine(listRef.current, targetIndex);
     return lineScroll.cancel;
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Opening another file at the same line index scrolls the new file to it.
-  }, [lineScroll, props.path, targetIndex, usesLineList]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The list remounts for another file or row height (its key), and the new list scrolls to the same line.
+  }, [codeSurface.rowHeight, lineScroll, props.path, targetIndex, usesLineList]);
 
   const onLongPressLine = props.onLongPressLine;
   const renderLine = ({ item, index }: { item: string; index: number }) => (
@@ -397,7 +397,8 @@ function JavaScriptSourceFileSurface(props: SourceFileSurfaceProps) {
     ? 0
     : sourceLineListWidth({
         lines,
-        fontSize: codeSurface.fontSize,
+        // Line text follows the system text size.
+        fontSize: codeSurface.fontSize * fontScale,
         gutterWidth: codeSurface.gutterWidth,
         viewportWidth,
         maxWidth: NATIVE_SOURCE_CONTENT_WIDTH,

@@ -18,6 +18,8 @@ const harness = vi.hoisted(() => ({
   webViewLoads: 0,
   gutterRenders: [] as number[],
   legendListProps: null as Record<string, unknown> | null,
+  scrolledToIndex: [] as number[],
+  surface: null as unknown,
 }));
 
 vi.mock("react-native", () => {
@@ -40,13 +42,21 @@ vi.mock("react-native", () => {
       if (typeof props.children === "number") harness.gutterRenders.push(props.children);
       return <span>{props.children}</span>;
     },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
     View: (props: Props) => <div>{props.children}</div>,
   };
 });
-vi.mock("@legendapp/list/react-native", () => ({
-  LegendList: (props: ListProps) => {
+vi.mock("@legendapp/list/react-native", async () => {
+  const { useImperativeHandle } = await import("react");
+  const LegendList = (props: ListProps & { readonly ref?: unknown }) => {
     harness.legendListProps = props;
+    useImperativeHandle(props.ref as never, () => ({
+      getState: () => ({ data: props.data, positionAtIndex: () => 0, sizeAtIndex: () => 20 }),
+      scrollToIndex: (params: { index: number }) => {
+        harness.scrolledToIndex.push(params.index);
+        return Promise.resolve();
+      },
+    }));
     return (
       <div>
         {props.data.map((item, index) => (
@@ -56,8 +66,9 @@ vi.mock("@legendapp/list/react-native", () => ({
         ))}
       </div>
     );
-  },
-}));
+  };
+  return { LegendList };
+});
 vi.mock("react-native-webview", () => {
   harness.webViewLoads += 1;
   return { WebView: () => <div data-testid="source-web-selection" /> };
@@ -90,14 +101,16 @@ vi.mock("../review/reviewDiffRendering", () => ({
   REVIEW_MONO_FONT_FAMILY: "monospace",
   renderVisibleWhitespace: (value: string) => value,
 }));
-vi.mock("../settings/appearance/useAppearanceCodeSurface", () => {
-  const surface = {
-    codeSurface: { fontSize: 13, gutterWidth: 44, lineNumberFontSize: 11, rowHeight: 20 },
+function codeSurfaceWithRowHeight(rowHeight: number) {
+  return {
+    codeSurface: { fontSize: 13, gutterWidth: 44, lineNumberFontSize: 11, rowHeight },
     codeWordBreak: false,
-    nativeSourceStyle: { rowHeight: 20 },
+    nativeSourceStyle: { rowHeight },
   };
-  return { useAppearanceCodeSurface: () => surface };
-});
+}
+vi.mock("../settings/appearance/useAppearanceCodeSurface", () => ({
+  useAppearanceCodeSurface: () => harness.surface,
+}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => {
   const preferences = { themeAppearance: "light", themeId: "default" };
   return { useAppearancePreferences: () => preferences };
@@ -138,11 +151,14 @@ beforeEach(() => {
   harness.platform.OS = "ios";
   harness.gutterRenders.length = 0;
   harness.legendListProps = null;
+  harness.scrolledToIndex.length = 0;
+  harness.surface = codeSurfaceWithRowHeight(20);
   root = createRoot(container);
 });
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  vi.useRealTimers();
 });
 
 async function renderSurface(props: { initialLine?: number; selectable?: boolean }) {
@@ -188,4 +204,18 @@ it("re-renders only the rows whose highlight changes when the target line moves"
   await renderSurface({ initialLine: 30 });
 
   expect([...harness.gutterRenders].sort((a, b) => a - b)).toEqual([3, 30]);
+});
+
+it("jumps back to the target line after a code font size change remounts the list", async () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"] });
+  await renderSurface({ initialLine: 30 });
+  act(() => vi.runAllTimers());
+  expect(harness.scrolledToIndex).toEqual([29]);
+
+  harness.scrolledToIndex.length = 0;
+  harness.surface = codeSurfaceWithRowHeight(26);
+  await renderSurface({ initialLine: 30 });
+  act(() => vi.runAllTimers());
+
+  expect(harness.scrolledToIndex).toEqual([29]);
 });
