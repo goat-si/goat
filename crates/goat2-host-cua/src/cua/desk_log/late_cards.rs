@@ -61,7 +61,9 @@ pub fn late_answer_text(opened: &RequestOpened, outcome: &RequestOutcome) -> Str
         RequestOutcome::AcceptForSession => {
             "allowed the app for this conversation, including the run this message starts"
         }
-        _ => "approved the app for the run this message starts",
+        _ => {
+            "approved it, for the run that asked only; ask with computer_use.request again in this run"
+        }
     };
     format!(
         "[GOAT: after your run ended, the person answered your computer use request \"{}\": they {decision}.]",
@@ -69,21 +71,28 @@ pub fn late_answer_text(opened: &RequestOpened, outcome: &RequestOutcome) -> Str
     )
 }
 
-/// The late answers whose input starts `run` (in answer order), recorded for `run` itself, for the
-/// same append as `run.started`, so every reader of the run's approvals sees them: a foreground
-/// answer as Allow once or Decline (a Decline wins over any Approve for the same run); an app
-/// answer as Decline (it also blocks `@App` mention admission in that run) or, for Approve or
-/// Always allow, as Allow once of that app for `run` only (owner 2026-12-11: the person who just
-/// clicked Always allow is not asked again by the run their click starts). An app approval does
-/// not carry when `revoked_since(card, app)` says the app was revoked after the answer
-/// ([app_revoked_since]). Carrying never writes an Always allow: later runs that a person did not
-/// start still ask.
+/// What the late answers whose input starts a run carry into it ([carry_late_answers]).
+#[derive(Debug, Default)]
+pub struct LateCarry {
+    /// For the same append as `run.started`: foreground answers (Allow once or Decline) and app
+    /// Declines (a Decline also blocks `@App` mention admission in that run).
+    pub with_start: Vec<LogEvent>,
+    /// Always allow answers on app cards, each with its request id in the run: written right after
+    /// `run.started` at a cursor, never past a revoke ([carry_app_always_allows]).
+    pub always_allows: Vec<(RequestOpened, RequestId)>,
+}
+
+/// The late answers whose input starts `run` (in answer order), recorded for `run` itself so every
+/// reader of the run's approvals sees them; a Decline wins over any approval for the same request.
+/// Owner 2026-12-11: the person who just clicked Always allow on an app card is not asked again by
+/// the run their click starts, so that answer carries as Allow once of that app for `run` only,
+/// through [carry_app_always_allows]. A late Allow once of an app does not carry (#5064): a revoke
+/// of an app with no Always allow leaves no durable record a later check could see.
 pub fn carry_late_answers(
     thread: &ThreadId,
     run: &RunId,
     answers: &[(RequestOpened, RequestOutcome)],
-    revoked_since: impl Fn(&RequestId, &str) -> bool,
-) -> Vec<LogEvent> {
+) -> LateCarry {
     let foreground = foreground_request_id(thread, run);
     let mut carried: Vec<(RequestId, &RequestOpened, RequestOutcome)> = Vec::new();
     for (card, outcome) in answers {
@@ -93,13 +102,8 @@ pub fn carry_late_answers(
         let outcome = match outcome {
             RequestOutcome::Decline => RequestOutcome::Decline,
             _ if base == foreground => RequestOutcome::Accept,
-            RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
-                match &card.computer_use_app {
-                    Some(app) if !revoked_since(&card.request_id, &app.app) => {
-                        RequestOutcome::Accept
-                    }
-                    _ => continue,
-                }
+            RequestOutcome::AcceptForSession if card.computer_use_app.is_some() => {
+                RequestOutcome::AcceptForSession
             }
             _ => continue,
         };
@@ -109,25 +113,68 @@ pub fn carry_late_answers(
             None => carried.push((base, card, outcome)),
         }
     }
-    let mut events = Vec::new();
+    let mut carry = LateCarry::default();
     for (base, card, outcome) in carried {
-        let mut opened = card.clone();
-        opened.request_id = base.clone();
-        opened.run_id = Some(run.clone());
-        (
-            opened.item,
-            opened.item_id,
-            opened.opened_at,
-            opened.expires_at,
-        ) = (None, None, None, None);
-        events.push(LogEvent::RequestOpened(opened));
-        events.push(resolved(
+        if outcome == RequestOutcome::AcceptForSession {
+            carry.always_allows.push((card.clone(), base));
+        } else {
+            carry
+                .with_start
+                .extend(carried_record(run, base, card, outcome));
+        }
+    }
+    carry
+}
+
+/// The Allow once records for `run` of the late Always allows in `always_allows` whose app no
+/// revoke followed in `events`: the thread's log as read at the cursor they are appended at, so
+/// a revoke written in between makes that append fail and the check run again.
+pub fn carry_app_always_allows(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    always_allows: &[(RequestOpened, RequestId)],
+) -> Vec<LogEvent> {
+    let mut records = Vec::new();
+    for (card, base) in always_allows {
+        let Some(app) = &card.computer_use_app else {
+            continue;
+        };
+        if !app_revoked_since(events.iter().copied(), thread, &card.request_id, &app.app) {
+            records.extend(carried_record(
+                run,
+                base.clone(),
+                card,
+                RequestOutcome::Accept,
+            ));
+        }
+    }
+    records
+}
+
+fn carried_record(
+    run: &RunId,
+    base: RequestId,
+    card: &RequestOpened,
+    outcome: RequestOutcome,
+) -> [LogEvent; 2] {
+    let mut opened = card.clone();
+    opened.request_id = base.clone();
+    opened.run_id = Some(run.clone());
+    (
+        opened.item,
+        opened.item_id,
+        opened.opened_at,
+        opened.expires_at,
+    ) = (None, None, None, None);
+    [
+        LogEvent::RequestOpened(opened),
+        resolved(
             base,
             outcome,
             format!("the person's answer to {}", card.request_id),
-        ));
-    }
-    events
+        ),
+    ]
 }
 
 /// Whether `app` must not carry from the person's answer to `card`: the answer is not in

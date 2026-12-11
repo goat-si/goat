@@ -24,8 +24,8 @@ pub use ids::{
     resume_request_id, revoke_request_base, revoked_app, valid_computer_use_app,
 };
 pub use late_cards::{
-    app_revoked_since, carry_late_answers, close_person_cards, foreground_card,
-    is_late_card_answer, late_answer_text, person_card_due, person_card_expired,
+    LateCarry, app_revoked_since, carry_app_always_allows, carry_late_answers, close_person_cards,
+    foreground_card, is_late_card_answer, late_answer_text, person_card_due, person_card_expired,
 };
 pub use log_reads::inspect_run_inputs_before;
 pub use log_reads::{

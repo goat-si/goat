@@ -3,29 +3,54 @@
 use super::*;
 
 impl Actor {
-    /// Late computer use answers whose input starts `run`, recorded for it in its `run.started`
-    /// append ([crate::cua::desk::carry_late_answers]).
-    pub(super) fn carry_cua_answers(&mut self, run: &RunId, inputs: &[InputId]) -> Vec<LogEvent> {
+    /// Late computer use answers whose input starts `run` ([crate::cua::desk::carry_late_answers]):
+    /// the events for its `run.started` append, and the app Always allows for
+    /// [Actor::carry_always_allows] right after it.
+    pub(super) fn carry_cua_answers(
+        &mut self,
+        run: &RunId,
+        inputs: &[InputId],
+    ) -> crate::cua::desk::LateCarry {
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried_cua_answers)
             .into_iter()
             .partition(|(input, _, _)| inputs.contains(input));
         self.carried_cua_answers = later;
         let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
-        // An app approval carries only when no revoke of the app followed the answer; an
-        // unreadable log carries none.
-        let log = (!answers.is_empty())
-            .then(|| self.host.inner.store.read_after(&self.id, 0).ok())
-            .flatten();
-        crate::cua::desk::carry_late_answers(&self.id, run, &answers, |card, app| {
-            log.as_ref().is_none_or(|lines| {
-                crate::cua::desk::app_revoked_since(
-                    lines.iter().map(|l| &l.event),
-                    &self.id,
-                    card,
-                    app,
-                )
-            })
-        })
+        crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+    }
+
+    /// Late app Always allows carry into `run` as Allow once in their own append, decided on the
+    /// log read at the card cursor it is written at: a revoke (written at its own cursor) that
+    /// lands in between makes it read again, so the approval never follows a revoke it did not
+    /// see. A store error or five conflicts in a row carry nothing (the agent asks again).
+    pub(super) fn carry_always_allows(
+        &self,
+        run: &RunId,
+        always_allows: &[(RequestOpened, RequestId)],
+    ) {
+        if always_allows.is_empty() {
+            return;
+        }
+        let store = &self.host.inner.store;
+        for _ in 0..5 {
+            let Some(card) = store.card(&self.id) else {
+                return;
+            };
+            let cursor = crate::store::card_cursor(&card);
+            let Ok(lines) = store.read_after(&self.id, 0) else {
+                return;
+            };
+            let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
+            let records =
+                crate::cua::desk::carry_app_always_allows(&events, &self.id, run, always_allows);
+            if records.is_empty() {
+                return;
+            }
+            match self.host.append_if(&self.id, &cursor, records) {
+                Ok(None) => continue,
+                Ok(Some(_)) | Err(_) => return,
+            }
+        }
     }
 
     /// The person's Stop: person computer use cards of any run but `active` close (that run's close

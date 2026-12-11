@@ -386,7 +386,7 @@ mod wake_lifecycle {
     /// A late app Decline carries into the answered run (it also blocks @App mention admission
     /// there); a late app Approve never does (round 2 review).
     #[tokio::test]
-    async fn late_app_decline_and_approve_carry_into_the_answered_run() {
+    async fn late_app_decline_carries_and_late_app_approve_does_not() {
         let h = WakeHarness::open().await;
         let desk = h.host.cua_desk().expect("desk").clone();
         for (tag, outcome, carried) in [
@@ -395,12 +395,7 @@ mod wake_lifecycle {
                 "decline",
                 Some(crate::cua::approvals::AppAnswer::Deny),
             ),
-            // Owner 2026-12-11: a late app approval is Allow once for the run it starts.
-            (
-                "aa-app-accept",
-                "accept",
-                Some(crate::cua::approvals::AppAnswer::AllowOnce),
-            ),
+            ("aa-app-accept", "accept", None),
         ] {
             let thread = h.thread(tag, "approval-required").await;
             h.person_says(&thread, &format!("{tag}-person"), "use the calculator")

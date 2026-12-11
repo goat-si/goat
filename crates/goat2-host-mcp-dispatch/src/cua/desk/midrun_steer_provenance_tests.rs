@@ -564,22 +564,27 @@ mod midrun_steer_provenance {
         matches!(result, SurfaceResult::Ok { value, .. } if value["granted"] == serde_json::json!(true))
     }
 
-    /// Addendum (v4.0 Wave 1 retro): the person clicks Always allow (or Approve) on a kept app
-    /// card after its run ended; the run that answer starts uses that app without asking again
-    /// (through the app engine and computer_use.request), and only that app.
+    /// Addendum (v4.0 Wave 1 retro): the person clicks Always allow on a kept app card after its
+    /// run ended; the run that answer starts uses that app without asking again (through the app
+    /// engine and computer_use.request), and only that app. A late Allow once still does not
+    /// carry (#5064): its revoke may leave no durable record to check.
     #[tokio::test]
     async fn late_app_approval_admits_that_app_in_the_run_its_answer_starts() {
         let h = Harness::open().await;
-        for (tag, full_access, outcome) in [
-            ("aa-always", false, "acceptForSession"),
-            ("aa-once", false, "accept"),
-            ("fa-wake-always", true, "acceptForSession"),
+        for (tag, full_access, outcome, carried) in [
+            ("aa-always", false, "acceptForSession", true),
+            ("fa-wake-always", true, "acceptForSession", true),
+            ("aa-once", false, "accept", false),
         ] {
             let (thread, asking) = h.asking_run(tag, full_access).await;
             let card = h.kept_card(&thread);
             h.finish(&thread, &asking).await;
             h.answer(&thread, &card, outcome).await;
             let answered = h.caller(&thread, Some(&asking.run_id)).await;
+            if !carried {
+                assert_eq!(h.cua(&answered).await, ASKS, "{tag}: Allow once stays with its run");
+                continue;
+            }
             assert_eq!(h.cua(&answered).await, ADMITTED, "{tag}: the approved app");
             let again = h.request(&answered, "com.apple.TextEdit").await;
             assert!(granted(&again), "{tag}: computer_use.request asks again: {again:?}");

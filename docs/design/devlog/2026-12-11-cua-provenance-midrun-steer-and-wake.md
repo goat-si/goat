@@ -11,8 +11,8 @@ On FullAccess threads, computer use follows who is actually driving each run:
 - Untrusted triggers stay fail-closed: remote peer reports alone, schedules, Slack and other
   external channels, untrusted bots, agent input from threads that are not ancestors, and a
   person's message the engine never took into the run.
-- After the person answers a kept app card (Approve or Always allow), the run that answer starts
-  uses that app without asking again.
+- After the person clicks Always allow on a kept app card, the run that answer starts uses that
+  app without asking again.
 
 ## Baseline & Audit Evidence
 Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
@@ -85,17 +85,24 @@ Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
   This change adds the dispatch point to that recursion, so a person's later steer into the child
   cannot vouch for a report the child already sent.
 
-- Late app approval carries into the run it starts (owner addendum 2026-12-11, v4.0 Wave 1 live
+- Late app Always allow carries into the run it starts (owner addendum 2026-12-11, v4.0 Wave 1 live
   retro: Always allow on a kept app card, then the run the answer starts asked for the same app
-  again). #5064 carried only foreground answers and app Declines into that run, because "a revoke
-  may have come after it". Now Approve or Always allow on an app card carries as Allow once of that
-  app for exactly the run the answer starts, written with its `run.started`
-  (`carry_late_answers`), unless the log shows a `Withdrawn` revoke of that app after the answer
-  (`app_revoked_since`; an unreadable log carries nothing). The person's Stop still drops it. It
-  never writes an Always allow and never admits another app; later runs a person did not start still
-  ask (owner 2026-12-01 rule). The run stays not person-started and gets no FullAccess admission.
-  The cited `engine.rs:3327, 3337` does not exist on this base; the gate is
-  `crates/goat2-host-cua/src/cua/engine/approve_list.rs` (Always allow needs `person_started`).
+  again; the gate is `crates/goat2-host-cua/src/cua/engine/approve_list.rs` around line 188, where an
+  earlier Always allow is honored only for a person-started run; the cited `engine.rs:3327, 3337`
+  does not exist on this base). #5064 carried only foreground answers and app Declines into that
+  run. Now Always allow on an app card carries as Allow once of that app for exactly the run the
+  answer starts, so the gate admits it through its per-run answer before the person-started check.
+  It never writes an Always allow, never admits another app, and the run stays not person-started
+  (no FullAccess admission); later runs a person did not start still ask (owner 2026-12-01 rule).
+  - Revoke-safe by construction (review round 2, P1): the carry is its own append right after
+    `run.started`, written with `append_if` at the card cursor of the log read that checked for a
+    `Withdrawn` revoke of the app after the answer (`app_revoked_since`). The desk writes a revoke
+    with `append_if` at its own cursor, so the two serialize: a revoke landing between the check
+    and the write makes the carry read again; a revoke after it follows it in the log and wins.
+    A store error or five conflicts in a row carry nothing. The person's Stop still drops it.
+  - A late Allow once of an app still does not carry (review round 2, P1): revoking an app with no
+    Always allow, no same-run grant and no mention only queues an in-memory revocation, so no
+    durable record would let the carry see it. Its answer text still tells the agent to ask again.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -109,9 +116,13 @@ Baseline `origin/goat2` 3b4e51b977 (2026-12-11).
   durable assertion failed on 894dcb3351 (admitted after eviction). Both pass after the fix.
 - RED then GREEN, addendum: `late_app_approval_admits_that_app_in_the_run_its_answer_starts`
   failed before the carry change (`aa-always: the approved app`: `app_needs_approval`);
-  `late_app_approval_does_not_carry_past_a_revoke` guards the revoke. #5064's
-  `late_app_decline_carries_and_late_app_approve_does_not` is now
-  `late_app_decline_and_approve_carry_into_the_answered_run` (Approve carries Allow once).
+  `late_app_approval_does_not_carry_past_a_revoke` guards a revoke between the answer and the
+  run; #5064's `late_app_decline_carries_and_late_app_approve_does_not` is unchanged and passes.
+- Review round 2 (same reviewer, on 80f505f757: FAIL): round-1 P1s confirmed fixed; two new P1s
+  on the carry (log read and append not atomic against a concurrent revoke; late Allow once revoke
+  leaves no durable record). Fixed as described under Decisions. No third review round (AGENTS.md:
+  at most two). NOT RUN: a deterministic interleaving test of revoke between the carry's read and
+  its append (no hook between them; the cursor check is the store's own atomic `append_if`).
 - GREEN on the branch head: see the PR body for commands and results.
 
 ## Open Gaps

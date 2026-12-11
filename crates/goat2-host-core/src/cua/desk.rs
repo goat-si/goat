@@ -82,14 +82,14 @@ use attach::record_emergency_stop_on_host;
 
 // Moved to goat2-host-cua (PART_HOT W4 lane B1b); `crate::cua::desk::...` keeps resolving.
 pub use super::desk_log::{
-    CuaProvenanceHost, DeskEvents, DispatchedInputRef, DispatchedSender, RunInputProvenance,
-    always_allowed_apps_in, always_allowed_in, answer_of, app_revoked_since, carry_late_answers,
-    close_person_cards, foreground_card, foreground_request_id, inspect_run_inputs_in,
-    is_desk_request, is_dispatched_agent_input, is_full_access_cua_run_with_views,
-    is_full_access_cua_thread, is_host_wake_input, is_late_card_answer, is_person_cua_card,
-    is_top_level_full_access_person_facing_thread, late_answer_text, mentioned_app_admitted_in,
-    open_permission_request, permission_request_id, person_card_base_for, person_card_due,
-    person_facing_thread, person_started_in, request_id, resume_request_id, revoke_request_base,
-    run_inputs_authorized_in,
+    CuaProvenanceHost, DeskEvents, DispatchedInputRef, DispatchedSender, LateCarry,
+    RunInputProvenance, always_allowed_apps_in, always_allowed_in, answer_of, app_revoked_since,
+    carry_app_always_allows, carry_late_answers, close_person_cards, foreground_card,
+    foreground_request_id, inspect_run_inputs_in, is_desk_request, is_dispatched_agent_input,
+    is_full_access_cua_run_with_views, is_full_access_cua_thread, is_host_wake_input,
+    is_late_card_answer, is_person_cua_card, is_top_level_full_access_person_facing_thread,
+    late_answer_text, mentioned_app_admitted_in, open_permission_request, permission_request_id,
+    person_card_base_for, person_card_due, person_facing_thread, person_started_in, request_id,
+    resume_request_id, revoke_request_base, run_inputs_authorized_in,
 };
 pub use approval::is_full_access_cua_run;
