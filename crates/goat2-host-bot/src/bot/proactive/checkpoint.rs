@@ -32,6 +32,10 @@ pub struct ProactiveClaimLog {
     pub version: u32,
     pub claimed_firings: HashMap<String, i64>,
     pub claimed_causes: HashMap<String, i64>,
+    /// Versioned snooze tombstones (`cause_key -> unclaimed_at_ms`) so merging an older
+    /// Pool replica never resurrects a snoozed cause before it resurfaces.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub unclaimed_causes: HashMap<String, i64>,
     pub updated_at_ms: i64,
 }
 
@@ -40,10 +44,13 @@ impl ProactiveClaimLog {
         let cutoff = now_ms.saturating_sub(CLAIM_RETENTION_MS);
         self.claimed_firings.retain(|_, ts| *ts >= cutoff);
         self.claimed_causes.retain(|_, ts| *ts >= cutoff);
+        self.unclaimed_causes.retain(|_, ts| *ts >= cutoff);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.claimed_firings.is_empty() && self.claimed_causes.is_empty()
+        self.claimed_firings.is_empty()
+            && self.claimed_causes.is_empty()
+            && self.unclaimed_causes.is_empty()
     }
 
     pub fn is_firing_claimed(&self, firing_id: &str, now_ms: i64) -> bool {
@@ -67,12 +74,24 @@ impl ProactiveClaimLog {
                 .and_modify(|cur| *cur = (*cur).max(ts))
                 .or_insert(ts);
         }
+        for (ck, &ts) in &other.unclaimed_causes {
+            self.unclaimed_causes
+                .entry(ck.clone())
+                .and_modify(|cur| *cur = (*cur).max(ts))
+                .or_insert(ts);
+        }
         for (ck, &ts) in &other.claimed_causes {
             self.claimed_causes
                 .entry(ck.clone())
                 .and_modify(|cur| *cur = (*cur).max(ts))
                 .or_insert(ts);
         }
+        // Any snooze tombstone newer than or equal to a claim wins over stale replicated claims.
+        self.claimed_causes.retain(|ck, ts| {
+            self.unclaimed_causes
+                .get(ck)
+                .is_none_or(|&tombstone_ts| *ts > tombstone_ts)
+        });
         self.updated_at_ms = self.updated_at_ms.max(other.updated_at_ms);
         self.version = 1;
         self.prune(now_ms);
@@ -269,6 +288,7 @@ pub async fn claim_before_emit(
 
     log.claimed_firings.insert(firing_id.to_owned(), now_ms);
     for key in &fresh_causes {
+        log.unclaimed_causes.remove(key);
         log.claimed_causes.insert(key.clone(), now_ms);
     }
     log.updated_at_ms = now_ms;
@@ -293,18 +313,26 @@ pub async fn claim_before_emit(
     Ok(ClaimDecision::Claimed(fresh_causes))
 }
 
-/// Removes a single `cause_key` from the claim log when the owner explicitly snoozes an item so
-/// it can resurface once after its snooze deadline expires (while still acquiring a fresh pre-emit
-/// claim before the resurfaced briefing lands).
-pub fn unclaim_cause(data_dir: &Path, bot_id: &str, cause_key: &str) -> Result<(), String> {
+/// Records a versioned snooze tombstone for `cause_key` and removes its prior claim so the
+/// item can resurface once after its snooze deadline even if an older Pool replica is merged.
+pub fn unclaim_cause(
+    data_dir: &Path,
+    bot_id: &str,
+    cause_key: &str,
+    now_ms: i64,
+) -> Result<(), String> {
     let path = claim_file_path(data_dir, bot_id);
     if !path.exists() {
         return Ok(());
     }
     let mut log = read_claim_log(&path)?;
-    if log.claimed_causes.remove(cause_key).is_some() {
-        write_claim_log_atomic(&path, &log)?;
-    }
+    log.claimed_causes.remove(cause_key);
+    log.unclaimed_causes
+        .entry(cause_key.to_owned())
+        .and_modify(|cur| *cur = (*cur).max(now_ms))
+        .or_insert(now_ms);
+    log.updated_at_ms = log.updated_at_ms.max(now_ms);
+    write_claim_log_atomic(&path, &log)?;
     Ok(())
 }
 
@@ -397,5 +425,14 @@ mod tests {
         let log_b = read_claim_log(&claim_file_path(host_b.path(), "goat")).expect("read B");
         assert!(log_b.is_firing_claimed("morning:goat:2026-12-12:08:30", now + 1000));
         assert!(log_b.is_cause_claimed("gh_pr:org/repo#42:abc", now + 1000));
+
+        // Snoozing a cause records a newer tombstone that wins over older replicated claims.
+        unclaim_cause(host_b.path(), "goat", "gh_pr:org/repo#42:abc", now + 2000)
+            .expect("unclaim on B");
+        absorb_replicated_claims(host_b.path(), "goat", Some(&serialized), now + 2500)
+            .expect("absorb stale replica on B");
+        let log_b_after_snooze =
+            read_claim_log(&claim_file_path(host_b.path(), "goat")).expect("read B after snooze");
+        assert!(!log_b_after_snooze.is_cause_claimed("gh_pr:org/repo#42:abc", now + 3000));
     }
 }

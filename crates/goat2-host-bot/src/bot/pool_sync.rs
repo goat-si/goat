@@ -903,8 +903,10 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
 }
 
 /// Synchronously replicates the updated proactive claim ledger under the live brain fence and
-/// requires a quorum of Pool desktops (`> N/2`, counting self) to acknowledge before returning
-/// `Ok(())`. Fails closed if Pool is enabled and quorum cannot be confirmed.
+/// requires a quorum of Pool desktops (`> N/2`, counting self) to explicitly acknowledge (`Ok`)
+/// a replica carrying `proactive_claims` before returning `Ok(())`. Fails closed if claim
+/// serialization fails (e.g. >128 KiB limit), if no live brain fence is held, or if peers refuse
+/// or fail to acknowledge (refusals and `TooOld` never count toward quorum).
 pub(crate) async fn replicate_proactive_claims_quorum(
     host: &Host,
     link: &impl ReplicaLink,
@@ -914,29 +916,80 @@ pub(crate) async fn replicate_proactive_claims_quorum(
     }
     let data_dir = host.options().data_dir.clone();
     let journal = read_journal(&data_dir).map_err(|e| format!("pool_journal_unreadable: {e}"))?;
-    let Some(me) = journal.machine.as_deref() else {
-        return Err("pool_not_joined: missing local machine id".into());
+    let (Some(main), Some(me)) = (journal.main.clone(), journal.machine.clone()) else {
+        return Err("pool_not_joined: missing local machine or main bot".into());
     };
-    let targets = link.targets(me).await;
+    let Some(held) = pool_brain::held(host).filter(|h| h.machine == me) else {
+        return Err("pool_not_primary: no live brain fence held on this machine".into());
+    };
+    if main.machine == me {
+        absorb(host, &main, &me)
+            .await
+            .map_err(|e| format!("pool_absorb_failed: {e}"))?;
+    }
+    let Some((source, base, memory_base)) = answering_bot(host, &journal, &main, &me) else {
+        return Err("pool_answering_bot_missing: cannot build proactive claim replica".into());
+    };
+
+    // Explicitly validate claim serialization fail-closed BEFORE building or pushing the replica.
+    let validated_claims = super::proactive::checkpoint::serialize_claims_for_replica(
+        &data_dir,
+        &main.bot_id,
+        base.as_ref().and_then(|b| b.proactive_claims.as_deref()),
+        now_ms() as i64,
+    )
+    .map_err(|e| format!("pool_claim_serialization_failed: {e}"))?;
+    if validated_claims.is_none() {
+        return Err("pool_claim_serialization_failed: claim ledger is empty".into());
+    }
+
+    let replica = {
+        let host = host.clone();
+        let main = main.clone();
+        let held = held.clone();
+        tokio::task::spawn_blocking(move || {
+            snapshot(&host, &source, base.as_ref(), memory_base, &main, &held)
+        })
+        .await
+        .map_err(|e| format!("pool_replica_snapshot_failed: {e}"))?
+    };
+    if replica.proactive_claims.is_none() {
+        return Err(
+            "pool_claim_serialization_failed: built replica omitted proactive_claims".into(),
+        );
+    }
+
+    let targets = link.targets(&me).await;
     let total_desktops = 1 + targets.len();
     let needed_acks = (total_desktops / 2) + 1;
+    let mark = mark_of(&replica);
 
-    let report = sync_once(host, link).await;
-    let Some(mark) = report.published else {
-        return Err("pool_claim_quorum_failed: replica was not published under live fence".into());
-    };
-    let settled_count = {
-        let memo = host
-            .bot_services()
-            .pool_publish
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        targets
-            .iter()
-            .filter(|t| memo.settled.get(*t).copied() == Some(mark))
-            .count()
-    };
-    let confirmed = 1 + report.delivered.len().max(settled_count);
+    // Push directly and count ONLY explicit `Ok(PoolReplicaAck)` confirmations proving the peer
+    // accepted this fence/seq (never count `TooOld`, `Refused`, or `Unreachable`).
+    let mut confirmed_peers = 0usize;
+    for target in &targets {
+        match link.push(target, &replica).await {
+            Ok(_) => {
+                confirmed_peers += 1;
+                host.bot_services()
+                    .pool_publish
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .settled
+                    .insert(target.clone(), mark);
+            }
+            Err(err) => {
+                tracing::debug!(
+                    target: "goat2_host_core::bot::pool_sync",
+                    %target,
+                    ?err,
+                    "proactive claim replica not acknowledged"
+                );
+            }
+        }
+    }
+
+    let confirmed = 1 + confirmed_peers;
     if confirmed < needed_acks {
         return Err(format!(
             "pool_claim_quorum_failed: confirmed {confirmed}/{total_desktops} (need {needed_acks})"

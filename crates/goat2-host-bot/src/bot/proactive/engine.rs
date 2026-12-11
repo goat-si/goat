@@ -43,6 +43,12 @@ const MAX_ITEMS_PER_BRIEFING: usize = 12;
 const EVENT_COALESCE_WINDOW: Duration = Duration::from_secs(15);
 const ARMED_SLEEP_GUARD: Duration = Duration::from_secs(30);
 
+/// Bounded exponential retry backoff (`30s -> 60s -> 120s -> 240s` max) for non-terminal
+/// scheduled cycle failures (`PoolNotPrimary` or transient storage/replication errors).
+pub(crate) fn scheduled_retry_backoff(attempt: u32) -> Duration {
+    Duration::from_secs(30u64.saturating_mul(1u64 << attempt.min(3)).min(240))
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -623,7 +629,7 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
                 .snooze_cause(&cause_key, until_ms)
                 .map_err(|e| command_error(Reason::Internal, e))?;
             if snoozed {
-                let _ = unclaim_cause(&host.options().data_dir, MAIN_BOT_ID, &cause_key);
+                let _ = unclaim_cause(&host.options().data_dir, MAIN_BOT_ID, &cause_key, now);
             }
             publish_status_change(host, &store);
             let status = build_status_snapshot(host, &store, now)
@@ -802,6 +808,9 @@ pub async fn run_background_loop(host: Host) {
     let mut cards_rx = host.subscribe_card_updates();
     let mut pending_nudge_at: Option<tokio::time::Instant> = None;
     let mut missed_logged: HashSet<String> = HashSet::new();
+    // Bounded exponential retry backoff for non-terminal scheduled failures (`PoolNotPrimary`,
+    // transient storage/replication errors) so a due slot never spins in a tight loop.
+    let mut slot_backoff: Option<(String, tokio::time::Instant, u32)> = None;
 
     loop {
         if shutdown.load(Ordering::Acquire) {
@@ -814,6 +823,7 @@ pub async fn run_background_loop(host: Host) {
         if !settings.enabled || settings.proactivity_level == ProactiveLevel::Off || settings.paused
         {
             pending_nudge_at = None;
+            slot_backoff = None;
             tokio::select! {
                 _ = wake.notified() => {}
                 res = settings_rx.changed() => {
@@ -856,10 +866,20 @@ pub async fn run_background_loop(host: Host) {
             None
         };
 
+        let now_instant = tokio::time::Instant::now();
+        let active_backoff_remaining = slot_backoff.as_ref().and_then(|(fid, until, _)| {
+            if slot.as_ref().is_some_and(|s| s.firing_id == *fid) && *until > now_instant {
+                Some(*until - now_instant)
+            } else {
+                None
+            }
+        });
+
         if let Some(ref s) = slot
             && s.due_at_ms <= now
+            && active_backoff_remaining.is_none()
         {
-            let _ = run_proactive_cycle(
+            let res = run_proactive_cycle(
                 &host,
                 &store,
                 ProactiveBriefingKind::MorningBriefing,
@@ -869,7 +889,27 @@ pub async fn run_background_loop(host: Host) {
                 false,
             )
             .await;
-            continue;
+            let retryable_failure = matches!(
+                res,
+                Err(_) | Ok((ProactiveAuditOutcome::PoolNotPrimary, _, _))
+            );
+            if retryable_failure {
+                let prev_attempts = slot_backoff
+                    .as_ref()
+                    .filter(|(fid, _, _)| fid == &s.firing_id)
+                    .map(|(_, _, n)| *n)
+                    .unwrap_or(0);
+                let next_attempts = prev_attempts.saturating_add(1);
+                let delay = scheduled_retry_backoff(prev_attempts);
+                slot_backoff = Some((
+                    s.firing_id.clone(),
+                    tokio::time::Instant::now() + delay,
+                    next_attempts,
+                ));
+            } else {
+                slot_backoff = None;
+                continue;
+            }
         }
 
         // Compute bounded sleep duration (30s guard survives macOS sleep drift; 0 work on wakeup).
@@ -879,9 +919,16 @@ pub async fn run_background_loop(host: Host) {
             .paused_until_ms
             .filter(|&until| until > now)
             .map(|until| (until - now).max(100) as u64);
-        let next_schedule_ms = slot
-            .as_ref()
-            .map(|s| (s.due_at_ms - now).max(100) as u64)
+        let backoff_ms = slot_backoff.as_ref().and_then(|(fid, until, _)| {
+            if slot.as_ref().is_some_and(|s| s.firing_id == *fid) {
+                let rem = until.saturating_duration_since(tokio::time::Instant::now());
+                Some(rem.as_millis().max(100) as u64)
+            } else {
+                None
+            }
+        });
+        let next_schedule_ms = backoff_ms
+            .or_else(|| slot.as_ref().map(|s| (s.due_at_ms - now).max(100) as u64))
             .or(pause_remaining_ms);
         let sleep_dur = match (
             next_schedule_ms,
