@@ -19,6 +19,28 @@
       }
     }
   },
+  "cursor": {
+    "engine": {
+      "acp": {
+        "flavor": "cursor"
+      }
+    },
+    "transcript": "transcripts/cursor.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/interrupt_ack_then_terminal/transcripts/cursor.ndjson",
+      "commit": "none",
+      "sourceSha256": "9c32e7ef61b956bf89c76a744c301e92340a9dcca66d192c5811d7d10b647ed8",
+      "sha256": "9c32e7ef61b956bf89c76a744c301e92340a9dcca66d192c5811d7d10b647ed8",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-cursor/src/flavor.rs:53",
+          "crates/goat2-engine-cursor/src/probe.rs:256"
+        ],
+        "reason": "No recorded cursor session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's cursor driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
   "antigravity": {
     "engine": {
       "acp": {

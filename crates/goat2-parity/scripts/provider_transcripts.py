@@ -114,6 +114,25 @@ ACP = {
             emit("model", resp("session/set_model", {})),
         ],
     },
+    "cursor": {
+        "version": "cursor-agent (written for GOAT 2)",
+        "session": "cursor-parity-1",
+        "restarts_after_interrupt": False,
+        "follows": [
+            "crates/goat2-engine-cursor/src/flavor.rs:53",
+            "crates/goat2-engine-cursor/src/probe.rs:256",
+        ],
+        "setup": lambda s: [
+            expect("initialize", req("initialize")),
+            emit("initialize", resp("initialize", {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": True, "promptCapabilities": {}, "mcpCapabilities": {"http": True, "sse": False}},
+                "authMethods": [],
+            })),
+            expect("session/new", req("session/new")),
+            emit("session/new", resp("session/new", {"sessionId": s})),
+        ],
+    },
 }
 
 

@@ -100,6 +100,9 @@ pub enum AcpFlavor {
     Fx,
     Antigravity,
     Grok,
+    /// Cursor's native driver (goat2-engine-cursor) runs `cursor-agent acp` through GOAT's
+    /// shared ACP driver; its program comes from `GOAT2_CURSOR_BIN`.
+    Cursor,
 }
 impl AcpFlavor {
     /// The provider instance id (and driver) GOAT 2 registers for it.
@@ -108,6 +111,7 @@ impl AcpFlavor {
             Self::Fx => "fx",
             Self::Antigravity => "antigravity",
             Self::Grok => "grok",
+            Self::Cursor => "cursor",
         }
     }
     /// The host variable naming its program.
@@ -116,6 +120,7 @@ impl AcpFlavor {
             Self::Fx => "GOAT2_FX_BIN",
             Self::Antigravity => "GOAT2_ANTIGRAVITY_BIN",
             Self::Grok => "GOAT2_GROK_BIN",
+            Self::Cursor => "GOAT2_CURSOR_BIN",
         }
     }
 }
