@@ -62,7 +62,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
         // host's artifacts (list, versions, text, a render and its storage bridge) through the same
         // Pen session it reads threads with; another machine's artifacts it reads from that machine
-        // itself (1-hop), never through this host. Content writes stay with the local UI (the arm below).
+        // itself (1-hop), never through this host. Local artifact changes require operate scope.
         ClientFrame::SubscribeArtifacts { machine: None, .. }
         | ClientFrame::ArtifactList { machine: None, .. }
         | ClientFrame::ArtifactGet { machine: None, .. }
@@ -70,9 +70,15 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:read")
         }
+        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
         // Pinning a version on this host (mobile Artifacts, 2026-12-10) holds it from retention: a
         // write, so it needs the operate scope a read-only pairing lacks. The text never changes.
-        ClientFrame::ArtifactSetPinned { machine: None, .. } => {
+        ClientFrame::ArtifactSetPinned { machine: None, .. }
+        | ClientFrame::ArtifactDelete { machine: None, .. }
+        | ClientFrame::ArtifactRename { machine: None, .. }
+        | ClientFrame::ArtifactRestore { machine: None, .. }
+        | ClientFrame::ArtifactUpdate { machine: None, .. }
+        | ClientFrame::ArtifactSetStarred { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:operate")
         }
         ClientFrame::SubscribeArtifacts {
@@ -87,6 +93,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactSetPinned {
             machine: Some(_), ..
         }
+        | ClientFrame::ArtifactDelete { machine: Some(_), .. }
+        | ClientFrame::ArtifactRename { machine: Some(_), .. }
+        | ClientFrame::ArtifactRestore { machine: Some(_), .. }
+        | ClientFrame::ArtifactUpdate { machine: Some(_), .. }
+        | ClientFrame::ArtifactSetStarred { machine: Some(_), .. }
         | ClientFrame::ArtifactReadText {
             machine: Some(_), ..
         }
@@ -595,7 +606,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         //   view artifacts and manage retention pins, see the read arm above)
         | ClientFrame::ArtifactCreate { .. }
         | ClientFrame::ArtifactPromote { .. }
-        | ClientFrame::ArtifactRestore { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
