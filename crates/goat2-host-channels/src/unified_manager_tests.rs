@@ -842,3 +842,67 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
     assert!(!format!("{sm:?}").contains("xoxb-ATT-CANARY"));
     mgr.shutdown().await;
 }
+
+#[tokio::test]
+async fn telegram_deeplink_bound_survives_host_restart_and_preserves_pending_on_commit_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let persist_path = dir.path().join("channels/pending_oauth.json");
+    {
+        let store1 = PendingChannelOAuthStore::open(persist_path.clone());
+        let issued = store1.issue(ChannelPlatform::Telegram, "tg-persist", None, "desktop", false).unwrap();
+        store1.attach_bridge_nonce(&issued.state, "tg-nonce-persist-1");
+        assert_eq!(store1.len(), 1);
+    }
+
+    let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<String>();
+    let app = Router::new().route("/v1/host/connect", get(move |ws: WebSocketUpgrade| {
+        let ack_tx = ack_tx.clone();
+        async move {
+            ws.on_upgrade(move |mut socket| async move {
+                let _ = socket.send(AxumMsg::Text(json!({"type":"connected","expiresAt":9_999_999_999u64}).to_string().into())).await;
+                let _ = socket.send(AxumMsg::Text(json!({
+                    "type": "telegram_deeplink_bound", "deliveryId": "del-bad-1",
+                    "connectionId": "tg-persist", "nonce": "tg-nonce-persist-1", "chatId": ""
+                }).to_string().into())).await;
+                let _ = socket.send(AxumMsg::Text(json!({
+                    "type": "telegram_deeplink_bound", "deliveryId": "del-ok-2",
+                    "connectionId": "tg-persist", "nonce": "tg-nonce-persist-1",
+                    "chatId": "556677", "telegramUserId": "556677", "chatTitle": "Persisted Chat", "botUsername": "trygoat_ai_bot"
+                }).to_string().into())).await;
+                while let Some(Ok(AxumMsg::Text(t))) = socket.next().await {
+                    if let Ok(v) = serde_json::from_str::<Value>(t.as_str())
+                        && v.get("type").and_then(Value::as_str) == Some("delivery_ack")
+                        && let Some(did) = v.get("deliveryId").and_then(Value::as_str)
+                    {
+                        let _ = ack_tx.send(did.to_owned());
+                    }
+                }
+            })
+        }
+    }));
+    let base = spawn_router(app).await;
+    let reopened_store = Arc::new(PendingChannelOAuthStore::open(persist_path.clone()));
+    assert!(reopened_store.peek_by_state_or_nonce("tg-nonce-persist-1", ChannelPlatform::Telegram).is_ok());
+
+    let (sd, td) = (dir.path().join("channels/slack"), dir.path().join("channels/telegram"));
+    let mgr = UnifiedBotChannelsManager::with_parts(
+        Arc::new(SlackChannelManager::open_at(&sd, sd.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
+        Arc::new(SlackOAuthTokenStore::open(sd.join("secrets")).unwrap()),
+        Arc::new(DiscordChannelManager::open_at(dir.path(), dir.path().join("channels/discord/secrets"), Arc::new(DiscordRestClient::new().unwrap()), Arc::new(InMemoryDiscordLeaseBackend::new())).unwrap()),
+        Arc::new(TelegramChannelManager::open_at(&td, td.join("secrets"), Arc::new(InMemoryControlLeaseBackend::new())).unwrap()),
+        reopened_store,
+        BridgeHttpClient::new(BridgeClientConfig::from_base_url(&base).unwrap()).unwrap(),
+        dir.path().to_path_buf(),
+    );
+
+    let (sink, _rx) = MockSink::new(Some(("jwt-restart".into(), "node-restart".into())));
+    mgr.start(sink);
+    let acked = tokio::time::timeout(TEST_TIMEOUT, ack_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(acked, "del-ok-2", "failed commit del-bad-1 must never be acked");
+    let (conn, links) = mgr.telegram().get_connection("tg-persist").unwrap().expect("telegram connection committed");
+    assert_eq!(conn.external_scope_id.as_deref(), Some("556677"));
+    assert_eq!(links.len(), 1);
+    assert_eq!(mgr.pending_oauth().len(), 0);
+    assert_eq!(PendingChannelOAuthStore::open(persist_path).len(), 0);
+    mgr.shutdown().await;
+}

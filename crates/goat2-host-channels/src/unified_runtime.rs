@@ -632,8 +632,8 @@ async fn handle_bridge_frame(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelIn
     match frame {
         BridgeInboundFrame::TelegramDeeplinkBound { connection_id, chat_id, bot_id, raw } => {
             let Some(key) = jstr(&raw, "hostState").or_else(|| jstr(&raw, "state")).or_else(|| jstr(&raw, "nonce")) else { return Ok(()); };
-            let Ok(pending) = deps.pending_oauth.take_by_state_or_nonce(&key, ChannelPlatform::Telegram) else { return Ok(()); };
-            let cid = if !pending.connection_id.is_empty() { pending.connection_id }
+            let Ok(pending) = deps.pending_oauth.peek_by_state_or_nonce(&key, ChannelPlatform::Telegram) else { return Ok(()); };
+            let cid = if !pending.connection_id.is_empty() { pending.connection_id.clone() }
                 else if !connection_id.is_empty() && connection_id != "telegram-managed" { connection_id }
                 else { format!("telegram-{chat_id}") };
             let tg_user = id_str(&raw, "telegramUserId").or_else(|| id_str(&raw, "senderId")).or_else(|| id_str(&raw, "userId"));
@@ -643,6 +643,7 @@ async fn handle_bridge_frame(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelIn
                 target_bot_id: pending.target_bot_id, linked_external_user_id: tg_user.clone(),
                 linked_goat_account_id: tg_user.map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned()), now_ms: now_ms(),
             }).map_err(|e| e.to_string())?;
+            deps.pending_oauth.remove_by_state(&pending.state);
             Ok(())
         }
         BridgeInboundFrame::DiscordInteraction(v) => {

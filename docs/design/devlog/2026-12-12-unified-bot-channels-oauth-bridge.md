@@ -46,7 +46,7 @@
 - `python3 scripts/check-layers.py --manifests`: PASS (`56 crates, 0 violations`)
 - `cargo clippy -p goat2-contracts -p goat2-host-kit -p goat2-host-channels -p goat2-host-ports -p goat2-host-ws --tests -- -D warnings`: PASS (`0 warnings`)
 - `cargo test -p goat2-contracts --test generated`: PASS (`6/6`)
-- `cargo test -p goat2-host-channels`: PASS (`195/195` unit + `1/1` integration)
+- `cargo test -p goat2-host-channels`: PASS (`196/196` unit + `1/1` integration)
 - `cargo test -p goat2-host-core --lib channels::`: PASS (`39/39`)
 - `cargo test -p goat2-host-core --lib bot_channel`: PASS (`3/3`)
 - `cargo test -p goat2-host-ws channel_oauth_http::`: PASS (`3/3`)

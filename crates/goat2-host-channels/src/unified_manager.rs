@@ -108,7 +108,8 @@ impl UnifiedBotChannelsManager {
             ws_url: "wss://channels.trygoat.ai/v1/host/connect".to_owned(),
         });
         let bridge_http = BridgeHttpClient::new(cfg).map_err(|e| ie("bridge", &e))?;
-        Ok(Self::with_parts(slack, slack_oauth, discord, telegram, Arc::new(PendingChannelOAuthStore::default()), bridge_http, data_dir))
+        let pending_oauth = Arc::new(PendingChannelOAuthStore::open(data_dir.join("channels/pending_oauth.json")));
+        Ok(Self::with_parts(slack, slack_oauth, discord, telegram, pending_oauth, bridge_http, data_dir))
     }
 
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason dependency-injection constructor

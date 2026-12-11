@@ -133,6 +133,7 @@ export class MemoryD1Database implements D1Database {
   readonly webhookDedup = new Map<string, WebhookDedupRecord>();
   readonly pendingWebhookDeliveries = new Map<string, PendingWebhookDeliveryRecord>();
   private deliverySeq = 0;
+  private batchLock: Promise<void> = Promise.resolve();
 
   failNextQuery = false;
   failQueryPredicate: ((sql: string) => boolean) | undefined = undefined;
@@ -159,6 +160,23 @@ export class MemoryD1Database implements D1Database {
   }
 
   async batch<T = Record<string, unknown>>(
+    statements: readonly D1PreparedStatement[],
+  ): Promise<readonly D1Result<T>[]> {
+    // Serialize batches like SQLite/D1 transactions so concurrent batch() calls never interleave or clobber rollbacks.
+    const prev = this.batchLock;
+    let releaseLock: () => void = () => undefined;
+    this.batchLock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    await prev;
+    try {
+      return await this.runAtomicBatch<T>(statements);
+    } finally {
+      releaseLock();
+    }
+  }
+
+  private async runAtomicBatch<T = Record<string, unknown>>(
     statements: readonly D1PreparedStatement[],
   ): Promise<readonly D1Result<T>[]> {
     // True SQLite/D1 atomic transaction semantics: snapshot state before batch and roll back on any failure.

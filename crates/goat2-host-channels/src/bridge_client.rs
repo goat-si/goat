@@ -1,6 +1,7 @@
 //! Outbound zero-egress channels bridge HTTP + WebSocket client and bounded pending OAuth store.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -96,7 +97,7 @@ fn rand_b64(rng: &SystemRandom) -> Result<String, BridgeError> {
     Ok(URL_SAFE_NO_PAD.encode(b))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PendingChannelOAuth {
     pub state: String,
     pub platform: ChannelPlatform,
@@ -118,9 +119,10 @@ impl std::fmt::Debug for PendingChannelOAuth {
     }
 }
 
-/// Bounded in-memory pending OAuth state store (max 16 entries, 10-min TTL, single-use `take`).
+/// Bounded pending OAuth/deep-link state store (max 16 entries, 10-min TTL, optional atomic disk persistence).
 pub struct PendingChannelOAuthStore {
     entries: Mutex<VecDeque<PendingChannelOAuth>>,
+    persist_path: Option<PathBuf>,
     rng: SystemRandom,
     max_entries: usize,
     ttl_ms: u64,
@@ -132,12 +134,52 @@ impl Default for PendingChannelOAuthStore {
 }
 impl PendingChannelOAuthStore {
     pub fn new(max_entries: usize, ttl_ms: u64) -> Self {
-        let entries = Mutex::new(VecDeque::new());
         Self {
-            entries,
+            entries: Mutex::new(VecDeque::new()),
+            persist_path: None,
             rng: SystemRandom::new(),
             max_entries: max_entries.max(1),
             ttl_ms,
+        }
+    }
+    pub fn open(path: PathBuf) -> Self {
+        let now = now_ms();
+        let mut loaded: VecDeque<PendingChannelOAuth> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        loaded.retain(|v| v.expires_at_ms > now);
+        while loaded.len() > MAX_PENDING_CHANNEL_OAUTH {
+            loaded.pop_front();
+        }
+        Self {
+            entries: Mutex::new(loaded),
+            persist_path: Some(path),
+            rng: SystemRandom::new(),
+            max_entries: MAX_PENDING_CHANNEL_OAUTH,
+            ttl_ms: PENDING_CHANNEL_OAUTH_TTL_MS,
+        }
+    }
+    fn persist_locked(&self, g: &VecDeque<PendingChannelOAuth>) {
+        let Some(path) = self.persist_path.as_ref() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(bytes) = serde_json::to_vec(g) else {
+            return;
+        };
+        let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
     pub fn len(&self) -> usize {
@@ -171,12 +213,42 @@ impl PendingChannelOAuthStore {
             g.pop_front();
         }
         g.push_back(e.clone());
+        self.persist_locked(&g);
         Ok(e)
     }
     pub fn attach_bridge_nonce(&self, state: &str, bridge_nonce: &str) {
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = g.iter_mut().find(|e| e.state == state) {
             entry.bridge_nonce = Some(bridge_nonce.to_owned());
+            self.persist_locked(&g);
+        }
+    }
+    pub fn peek_by_state_or_nonce(
+        &self,
+        key: &str,
+        exp: ChannelPlatform,
+    ) -> Result<PendingChannelOAuth, BridgeError> {
+        let now = now_ms();
+        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let i = g
+            .iter()
+            .position(|e| e.state == key || e.bridge_nonce.as_deref() == Some(key))
+            .ok_or(BridgeError::OAuthStateNotFound)?;
+        if g[i].expires_at_ms <= now {
+            g.remove(i);
+            self.persist_locked(&g);
+            return Err(BridgeError::OAuthStateExpired);
+        }
+        if g[i].platform != exp {
+            return Err(BridgeError::OAuthPlatformMismatch);
+        }
+        Ok(g[i].clone())
+    }
+    pub fn remove_by_state(&self, state: &str) {
+        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(i) = g.iter().position(|e| e.state == state) {
+            g.remove(i);
+            self.persist_locked(&g);
         }
     }
     pub fn take(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
@@ -205,12 +277,15 @@ impl PendingChannelOAuthStore {
             .ok_or(BridgeError::OAuthStateNotFound)?;
         if g[i].expires_at_ms <= now {
             g.remove(i);
+            self.persist_locked(&g);
             return Err(BridgeError::OAuthStateExpired);
         }
         if g[i].platform != exp {
             return Err(BridgeError::OAuthPlatformMismatch);
         }
-        Ok(g.remove(i).expect("checked"))
+        let item = g.remove(i).expect("checked");
+        self.persist_locked(&g);
+        Ok(item)
     }
 }
 
