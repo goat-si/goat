@@ -5,14 +5,14 @@ import { useWebT } from "../../../../i18n/index.ts";
 // Clicking "Open diff" opens the right-panel Diff surface focused on that turn and file via onOpenTurnDiff.
 // Lazy-loads @pierre/diffs + DiffWorkerPoolProvider so Node unit tests never eagerly evaluate the Web Worker.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@goat2/contracts";
 import {
   extractFilePatch,
   fileChangeTargetPaths,
   INLINE_DIFF_MAX_LINES,
   inlineDiffLineCount,
-} from "@goat/client-runtime/work-log/file-change-diff";
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+} from "@goat2/client-runtime/work-log/file-change-diff";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import { workspaceRelativeFilePath } from "../../goat2/workspaceRelativePath";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { Component, lazy, memo, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";

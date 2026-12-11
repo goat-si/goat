@@ -7,7 +7,7 @@ import {
 import {
   resolveMediaSource,
   type ResolveMediaSourceInput,
-} from "@goat/client-runtime/media-source";
+} from "@goat2/client-runtime/media-source";
 
 function normalizeResolvedMediaSource(media: ReturnType<typeof resolveMediaSource>) {
   if (

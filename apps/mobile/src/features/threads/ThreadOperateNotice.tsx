@@ -1,4 +1,4 @@
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat2/contracts";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useEnvironmentScopeDenied } from "../../state/session";
 

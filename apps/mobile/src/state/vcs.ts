@@ -1,4 +1,4 @@
-import { createVcsActionManager, createVcsEnvironmentAtoms } from "@goat/client-runtime/state/vcs";
+import { createVcsActionManager, createVcsEnvironmentAtoms } from "@goat2/client-runtime/state/vcs";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 

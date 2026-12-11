@@ -1,4 +1,4 @@
-import { MessageId, RunId, TurnItemId, type OrchestrationV2TurnItem } from "@goat/contracts";
+import { MessageId, RunId, TurnItemId, type OrchestrationV2TurnItem } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
 
 import { buildThreadFeed } from "./threadActivity";

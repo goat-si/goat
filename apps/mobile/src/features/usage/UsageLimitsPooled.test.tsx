@@ -10,7 +10,7 @@ vi.mock("react-native", () => ({
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => new Map() }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("@goat/shared/usageLimitsBoard", () => ({
+vi.mock("@goat2/shared/usageLimitsBoard", () => ({
   limitBoard: () => ({
     sections: [
       {

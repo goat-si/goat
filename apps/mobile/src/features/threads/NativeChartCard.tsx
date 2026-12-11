@@ -8,7 +8,7 @@ import {
   parseChartJson,
   type ChartHitTarget,
   type NormalizedChartSpec,
-} from "@goat/shared/chartJson";
+} from "@goat2/shared/chartJson";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, View, type LayoutChangeEvent } from "react-native";
 import { Circle, G, Line, Path, Rect, Svg, Text as SvgText } from "react-native-svg";

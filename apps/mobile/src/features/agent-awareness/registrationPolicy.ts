@@ -1,5 +1,5 @@
-import type { RelayDeviceRegistrationRequest } from "@goat/contracts/relay";
-import { ManagedRelay } from "@goat/client-runtime/relay";
+import type { RelayDeviceRegistrationRequest } from "@goat2/contracts/relay";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
 import * as Schema from "effect/Schema";
 import type { Preferences } from "../../persistence/mobile-preferences";
 

@@ -1,6 +1,6 @@
-import { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { MAX_MANUAL_DIRECT_ROUTES, classifyDirectCandidate, mergeDirectRoutes, parseManualDirectRoute } from "@goat2/client";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { nodeItems, serialized, type SecureItems } from "./penSecureItems";
 

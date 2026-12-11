@@ -1,4 +1,4 @@
-import type { BotProfile } from "@goat/contracts";
+import type { BotProfile } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

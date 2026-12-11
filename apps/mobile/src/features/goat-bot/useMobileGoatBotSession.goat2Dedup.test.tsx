@@ -2,7 +2,7 @@
 import "./useMobileGoatBotSession.testHarness";
 import { act } from "react";
 import { recordGoat2ProjectionClientRequestIds } from "@goat2/client/thread-confirmation";
-import { EnvironmentId, OrchestrationV2TurnItemJson, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { EnvironmentId, OrchestrationV2TurnItemJson, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
@@ -172,7 +172,7 @@ it("scopes GOAT 2 confirmed-id checks to the displayed thread and user-message s
     environmentId: env,
     sessionThreadId: "scout-thread",
     state: "active",
-  } as unknown as import("@goat/contracts").BotProfile;
+  } as unknown as import("@goat2/contracts").BotProfile;
   view.member = memberProfile;
   harness.items = [
     {

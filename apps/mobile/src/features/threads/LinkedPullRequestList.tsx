@@ -1,11 +1,11 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { capitalizeTerm, sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   pullRequestListLines,
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
   type PullRequestListLine,
-} from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/client-runtime/thread-pull-requests";
 import { memo, useMemo } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";
 

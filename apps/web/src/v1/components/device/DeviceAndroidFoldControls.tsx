@@ -1,4 +1,4 @@
-import type { DeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
+import type { DeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
 import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { Button } from "~/components/ui/button";

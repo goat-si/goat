@@ -1,7 +1,7 @@
 // A file path relative to a workspace root ("." for the root itself, null outside it or when it climbs out with ".."),
 // as the file change diff, the Markdown file links and the turn diff summaries show it. Same rules and output as GOAT 1's
-// workspaceRelativeFilePath in packages/v1/shared/src/path.ts, with the path checks it uses from that file, kept local so
-// the seam does not reach into packages/v1. A Windows or UNC root compares case-insensitively with "/" separators.
+// workspaceRelativeFilePath in packages/shared/src/path.ts, with the path checks it uses from that file, kept local so
+// the seam does not reach into the lifted v1 packages. A Windows or UNC root compares case-insensitively with "/" separators.
 import { isWindowsAbsolutePath } from "./pathLinkTarget";
 
 function isUncPath(value: string): boolean {

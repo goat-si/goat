@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { urlNeedsEnvironmentRoute } from "~/browser/openEnvironmentUrl";
 import { useOpenLink } from "~/browser/useOpenLink";

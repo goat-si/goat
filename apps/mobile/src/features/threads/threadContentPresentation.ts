@@ -1,5 +1,5 @@
-import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
-import { type EnvironmentConnectionPhase } from "@goat/client-runtime/connection";
+import type { EnvironmentThreadStatus } from "@goat2/client-runtime/state/threads";
+import { type EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 
 export type ThreadContentPresentation =
   | { readonly kind: "ready" }

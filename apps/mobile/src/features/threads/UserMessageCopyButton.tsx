@@ -1,5 +1,5 @@
-import { PROMPT_LINK_MAX_PROMPT_LENGTH } from "@goat/shared/promptLinks";
-import { replaceComposerContextReferences } from "@goat/shared/composerContextReferences";
+import { PROMPT_LINK_MAX_PROMPT_LENGTH } from "@goat2/shared/promptLinks";
+import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
 import { useState } from "react";
 import type { ColorValue } from "react-native";
 

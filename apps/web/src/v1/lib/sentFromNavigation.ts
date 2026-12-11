@@ -1,4 +1,4 @@
-import type { EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {

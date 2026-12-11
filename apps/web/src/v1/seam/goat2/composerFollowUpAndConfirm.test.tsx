@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import type { ClientFrame, HostFrame, ThreadCard, ThreadEvent } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";

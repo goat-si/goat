@@ -12,7 +12,7 @@ import {
   stripControlChars,
 } from "@goat2/client";
 import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
-import { safeDecodeURIComponent } from "../../../../../../../packages/v1/shared/src/markdownLinks.ts";
+import { safeDecodeURIComponent } from "../../../../../../../packages/shared/src/markdownLinks.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   encodeReadableLinkUrl,

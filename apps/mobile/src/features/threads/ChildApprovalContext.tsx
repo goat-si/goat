@@ -1,5 +1,5 @@
-import { threadKey } from "@goat/client-runtime/state/entities";
-import type { ScopedThreadRef } from "@goat/contracts";
+import { threadKey } from "@goat2/client-runtime/state/entities";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { Pressable, Text, View } from "react-native";
 
 export type WaitingWorker = {

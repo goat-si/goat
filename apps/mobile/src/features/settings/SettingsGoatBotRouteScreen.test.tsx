@@ -121,8 +121,8 @@ vi.mock("./components/SettingsRow", () => ({
     />
   ),
 }));
-vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
-  ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (original) => ({
+  ...(await original<typeof import("@goat2/client-runtime/state/runtime")>()),
   runAtomCommand: async (_registry: unknown, command: unknown, args: unknown) => {
     commandCalls.push({ command, args });
     const gate = nextCommandGate.value;

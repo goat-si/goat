@@ -1,8 +1,8 @@
 // GOAT 2 seam (Search Web Parity): persists v1 thread open frecency & palette query picks
 // (`opens: { openedAt, score, picks }`) in localStorage as a bounded LRU so CommandPalette's
 // paletteSearch.ts frecency and query-pick learning survive reloads.
-import type { OrchestrationV2ThreadOpens } from "@goat/contracts";
-import { pickedQuery, recordThreadOpen } from "@goat/shared/paletteSearch";
+import type { OrchestrationV2ThreadOpens } from "@goat2/contracts";
+import { pickedQuery, recordThreadOpen } from "@goat2/shared/paletteSearch";
 
 export const THREAD_OPENS_STORAGE_KEY = "goat2.threadOpens.v1";
 export const MAX_THREAD_OPENS_ENTRIES = 500;

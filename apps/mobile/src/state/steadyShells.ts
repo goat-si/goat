@@ -2,18 +2,18 @@ import {
   AVAILABLE_CONNECTION_STATE,
   presentConnectionState,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   enabledEnvironmentIds,
   type EnvironmentCatalogState,
-} from "@goat/client-runtime/state/connections";
+} from "@goat2/client-runtime/state/connections";
 import {
   EMPTY_STEADY_SHELLS_STATE,
   stepSteadyShells,
   type EnvironmentShellState,
   type SteadyShellInput,
-} from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, OrchestrationV2ShellSnapshot } from "@goat/contracts";
+} from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, OrchestrationV2ShellSnapshot } from "@goat2/contracts";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import {

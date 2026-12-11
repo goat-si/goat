@@ -1,6 +1,6 @@
-import type { ThreadReferenceCopyTarget } from "@goat/client-runtime/thread-reference";
-import { threadChipCopyTarget } from "@goat/client-runtime/thread-reference";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { ThreadReferenceCopyTarget } from "@goat2/client-runtime/thread-reference";
+import { threadChipCopyTarget } from "@goat2/client-runtime/thread-reference";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import * as Haptics from "expo-haptics";
 import { writeComposerContextClipboard } from "./composerContextClipboard";
 import { tryCopyTextWithHaptic } from "./copyTextWithHaptic";

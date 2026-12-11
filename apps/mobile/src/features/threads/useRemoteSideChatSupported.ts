@@ -1,5 +1,5 @@
 import { remoteSideChatForkCapability, subscribeRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useSyncExternalStore } from "react";
 
 /**

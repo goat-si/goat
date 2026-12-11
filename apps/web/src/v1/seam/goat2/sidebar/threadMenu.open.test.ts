@@ -2,7 +2,7 @@
 // project here the thread shows under (remoteCardGroupOf, as the Projects view and the list scope place it), and its
 // Project settings never opens this machine's Settings with that machine's project id.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ContextMenuItem } from "@goat/contracts";
+import type { ContextMenuItem } from "@goat2/contracts";
 import type { Project } from "@goat2/contracts-rs";
 
 vi.mock("../../../contextMenuFallback.ts", () => ({ showContextMenuFallback: vi.fn() }));

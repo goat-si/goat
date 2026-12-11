@@ -6,8 +6,8 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import type { MenuProps } from "../../components/ui/Menu.types";
-import { ProviderInstanceId } from "@goat/contracts";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import { ProviderInstanceId } from "@goat2/contracts";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import type { ModelOption } from "../../lib/modelOptions";
 import * as Cause from "effect/Cause";
 

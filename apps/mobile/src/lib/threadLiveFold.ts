@@ -1,5 +1,5 @@
-import { RunId } from "@goat/contracts";
-import { isLiveSubagentTurnItem } from "@goat/client-runtime/state/subagentRuntime";
+import { RunId } from "@goat2/contracts";
+import { isLiveSubagentTurnItem } from "@goat2/client-runtime/state/subagentRuntime";
 import type { ThreadFeedEntry } from "./threadActivityTypes";
 import { feedEntryRunId, isUserMessageEntry } from "./threadFeedIdentity";
 

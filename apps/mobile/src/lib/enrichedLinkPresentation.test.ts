@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ComposerContextId, EnvironmentId, ThreadId } from "@goat/contracts";
+import type { ComposerContextId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   enrichedLinkVariantPattern,
   enrichedSkillDisplayName,

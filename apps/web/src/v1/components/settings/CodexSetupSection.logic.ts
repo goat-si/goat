@@ -1,4 +1,4 @@
-import type { ChatGptHandoffState, ProviderAuthState, ProviderInstallState } from "@goat/contracts";
+import type { ChatGptHandoffState, ProviderAuthState, ProviderInstallState } from "@goat2/contracts";
 
 export function codexSignInError(canPaste: boolean): string {
   return canPaste

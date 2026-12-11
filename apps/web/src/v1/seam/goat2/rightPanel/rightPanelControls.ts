@@ -2,7 +2,7 @@
 // The thread view, keyboard shortcuts and timeline rows use these at boot; the panel itself (V1ThreadRightPanel.tsx, with
 // its Files, Changes, Terminal and Pull Requests surfaces) is a deferred surface loaded after the first frame.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import type { RightPanelLauncherSurface } from "../../../components/rightPanelSurfaceAvailability";
 import { requestWorkspaceFocus } from "../../../lib/workspaceFocus";

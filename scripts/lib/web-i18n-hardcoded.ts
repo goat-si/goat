@@ -71,7 +71,7 @@ export function isHardcodedUiScope(file: string): boolean {
     return true;
   }
   if (file.startsWith("packages/")) {
-    if (file.startsWith("packages/v1/")) return false; // lifted GOAT 1 packages
+    if (/^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//.test(file)) return false; // lifted GOAT 1 packages
     return /^packages\/[^/]+\/src\//.test(file) && file.endsWith(".tsx");
   }
   return false;

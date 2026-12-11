@@ -12,9 +12,9 @@ import {
   inlineDiffLineCount,
   resolveFileDiffPath,
 } from "@goat2/client/work-log";
-import { extractFilePatch } from "@goat/client-runtime/work-log/file-change-diff";
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { extractFilePatch } from "@goat2/client-runtime/work-log/file-change-diff";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { workspaceRelativeFilePath } from "@goat2/client/path";
 
 import { AppText as Text } from "../../components/ui/AppText";

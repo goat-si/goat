@@ -1,9 +1,9 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import * as Clipboard from "expo-clipboard";
 import type { ReactNode } from "react";
 import { act } from "react";

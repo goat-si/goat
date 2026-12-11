@@ -5,7 +5,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
 // exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
 // through via pointerEvents="none", and isolates runtime errors behind a 1-click "Fix visual" bar.
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,

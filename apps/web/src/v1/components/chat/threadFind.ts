@@ -1,4 +1,4 @@
-import type { OrchestrationV2SearchThreadInput, RunId } from "@goat/contracts";
+import type { OrchestrationV2SearchThreadInput, RunId } from "@goat2/contracts";
 
 export type ThreadFindStart = NonNullable<OrchestrationV2SearchThreadInput["start"]>;
 export type ThreadFindPositionReader = (query: string) => ThreadFindStart | undefined;

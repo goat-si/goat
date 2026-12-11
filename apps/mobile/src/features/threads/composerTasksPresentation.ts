@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentThreadStructure, ThreadStructure } from "@goat/client-runtime/state/shell";
-import { resolveActiveThreadRun } from "@goat/client-runtime/state/thread-workflows";
-import type { OrchestrationV2PlanStep, RunId, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentThreadStructure, ThreadStructure } from "@goat2/client-runtime/state/shell";
+import { resolveActiveThreadRun } from "@goat2/client-runtime/state/thread-workflows";
+import type { OrchestrationV2PlanStep, RunId, ScopedThreadRef } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 

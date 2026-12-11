@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";

@@ -1,6 +1,6 @@
 // How urgent a thread and the threads folded under it read in the sidebar's launch fold. Same rules and output as GOAT 1's
-// ownLaunchLift and launchStateOfLift in packages/v1/shared/src/threadLaunchState.ts, kept local so the seam does not
-// reach into packages/v1.
+// ownLaunchLift and launchStateOfLift in packages/shared/src/threadLaunchState.ts, kept local so the seam does not
+// reach into the lifted v1 packages.
 
 /** Someone has to answer, work continues, or everything is done. */
 export type LaunchChildState = "attention" | "working" | "finished";

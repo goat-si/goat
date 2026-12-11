@@ -3,7 +3,7 @@
 // while useSettingsScope() returns GOAT 2's single local environment with reactive serverConfig.keybindings for
 // KeybindingsSettingsPanel (W6-W4).
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../../goat2/environment";

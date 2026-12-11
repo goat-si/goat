@@ -1,14 +1,14 @@
-import { legacyEnvName } from "@goat/contracts/legacyT3Names";
+import { legacyEnvName } from "@goat2/contracts/legacyT3Names";
 import { shortcutLabelForCommand } from "./keybindings";
 import { describe, expect, it } from "vite-plus/test";
-import { ProjectId } from "@goat/contracts";
-import { DEFAULT_UNIFIED_SETTINGS } from "@goat/contracts/settings";
+import { ProjectId } from "@goat2/contracts";
+import { DEFAULT_UNIFIED_SETTINGS } from "@goat2/contracts/settings";
 import {
   projectScriptRuntimeEnv,
   projectScriptMenuLabel,
   settleProjectScript,
   setupProjectScript,
-} from "@goat/shared/projectScripts";
+} from "@goat2/shared/projectScripts";
 
 import {
   buildProjectScript,

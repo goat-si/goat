@@ -3,7 +3,7 @@
 // theme or a custom theme the host stores. GOAT 1's strict client sanitizer keeps only colors on the data-slot
 // selectors it lists, scoped under [data-goat-theme-root] (set on <html> so portaled popups match too); anything else
 // refuses the whole stylesheet, the palette colors still apply and ThemeCssRejectionNotice says why.
-import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";
+import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { isThemeCssResourceError } from "./themeCssErrors";
 
 export type ThemeCssRejection = false | "resource" | "invalid";
@@ -43,7 +43,7 @@ export async function applyThemeCss(css: string | undefined): Promise<void> {
   if (!css) return;
   if (css.length > THEME_CSS_MAX_LENGTH) throw new Error("Theme CSS is too large");
   // css-tree is large: it loads only when a theme carries CSS, as GOAT 1 does.
-  const { sanitizeThemeCss } = await import("../../../../../../packages/v1/shared/src/themeCssSanitizer.ts");
+  const { sanitizeThemeCss } = await import("../../../../../../packages/shared/src/themeCssSanitizer.ts");
   const scoped = sanitizeThemeCss(css);
   if (current !== revision) return;
   document.documentElement.setAttribute(THEME_ROOT_ATTRIBUTE, "");

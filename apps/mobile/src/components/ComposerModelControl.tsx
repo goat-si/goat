@@ -1,8 +1,8 @@
-import type { ModelSelection, ProviderDriverKind } from "@goat/contracts";
+import type { ModelSelection, ProviderDriverKind } from "@goat2/contracts";
 import {
   buildTraitsTriggerDisplay,
   getPromptControlledTraits,
-} from "@goat/client-runtime/model-traits";
+} from "@goat2/client-runtime/model-traits";
 import { providerInstanceNameLabel, type ModelOption } from "../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../lib/providerOptions";
 import { AppText as Text } from "./ui/AppText";

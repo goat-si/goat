@@ -1,6 +1,6 @@
-import { createDeviceEnvironmentAtoms } from "@goat/client-runtime/state/device";
-import { resolveDeviceHubAccess } from "@goat/client-runtime/state/deviceHubAccess";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { createDeviceEnvironmentAtoms } from "@goat2/client-runtime/state/device";
+import { resolveDeviceHubAccess } from "@goat2/client-runtime/state/deviceHubAccess";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";

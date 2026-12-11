@@ -1,5 +1,5 @@
-import { isActiveSubagentStatus } from "@goat/client-runtime/state/subagentRuntime";
-import type { OrchestrationV2Subagent } from "@goat/contracts";
+import { isActiveSubagentStatus } from "@goat2/client-runtime/state/subagentRuntime";
+import type { OrchestrationV2Subagent } from "@goat2/contracts";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import * as DateTime from "effect/DateTime";
 

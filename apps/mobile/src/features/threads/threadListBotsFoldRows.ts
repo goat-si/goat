@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 
 /**
  * The threads the Threads list's `Bots · N running` row folds: a bot's coding work, by the kind
@@ -74,8 +74,8 @@ export function sameBotsFoldRows(
 export function dispatchingBot(
   thread: EnvironmentThreadShell,
   threads: ReadonlyArray<EnvironmentThreadShell>,
-  bots: ReadonlyArray<import("@goat/contracts").BotProfile>,
-): import("@goat/contracts").BotProfile | null {
+  bots: ReadonlyArray<import("@goat2/contracts").BotProfile>,
+): import("@goat2/contracts").BotProfile | null {
   const main = bots.find((bot) => bot.role === "main" || bot.botId === "main") ?? null;
   const byKey = new Map(threads.map((entry) => [rowKey(entry), entry]));
   const seen = new Set<string>();

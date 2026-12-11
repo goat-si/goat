@@ -5,7 +5,7 @@ import {
   canEditPullRequestMaintainerEdits,
 } from "@goat2/client/pull-request-editing";
 import { canReactPullRequestComment } from "@goat2/client/pull-request-reactions";
-import type { PullRequestComment, PullRequestDetail } from "@goat/contracts";
+import type { PullRequestComment, PullRequestDetail } from "@goat2/contracts";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { composerPullRequests } from "../../state/pull-requests";
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";

@@ -9,7 +9,7 @@ import { textDirection } from "@goat2/client/text-direction";
 import {
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,
-} from "@goat/shared/codexMarkdownDirectives";
+} from "@goat2/shared/codexMarkdownDirectives";
 import { Button } from "../../components/ui/Button";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";

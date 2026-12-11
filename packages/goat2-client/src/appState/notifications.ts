@@ -1,7 +1,7 @@
 // Host-owned cross-surface notification settings and mobile client presence over the GOAT 2 phone socket: the
 // method names, result shapes and presence frame the phone and the session share. Paired phones may read
 // `subscribe_settings` and write ONLY `{ notifications, goatBotAlerts }` via `update_settings` when holding
-// `settings:write` (crates/goat2-host-ws/src/ws/phone.rs). The session's methods are in @goat/client-runtime
+// `settings:write` (crates/goat2-host-ws/src/ws/phone.rs). The session's methods are in @goat2/client-runtime
 // (goat2/notificationsMethods.ts).
 import type { ClientFrame, GoatBotAlerts, GoatBotAlertsKnown, HostNotificationSettings } from "@goat2/contracts-rs";
 

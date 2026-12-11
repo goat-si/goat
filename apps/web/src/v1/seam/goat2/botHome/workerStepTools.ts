@@ -1,7 +1,7 @@
 // GOAT 2 seam bridge for humanizing worker/subagent tool calls and shell commands using v1's
 // canonical GOAT MCP presentation (including Universal Code Mode) and shell command unwrapper.
-import { commandDisplayText } from "@goat/client-runtime/work-log/command-label";
-import { resolveGoatMcpItemCall } from "@goat/shared/goatMcpToolPresentation";
+import { commandDisplayText } from "@goat2/client-runtime/work-log/command-label";
+import { resolveGoatMcpItemCall } from "@goat2/shared/goatMcpToolPresentation";
 
 export interface PresentedWorkerToolCall {
   readonly label: string;

@@ -1,7 +1,7 @@
 // Moved from packages/v1 shared htmlRender.ts (Cut 2B): Visualize (html_render) references, the frame and live-visual
 // protocol, its message builders and readers, and the theme a frame is drawn with, shared by the web and the phone.
 // Frame-height fitting (its ceiling is a v1 contract constant) and the frame document with its default palettes
-// stay in packages/v1.
+// stay in @goat2/shared.
 import type { ThemeAppearance, ThemeColors } from "./themePalettes.ts";
 
 // This package builds without DOM or Node types. Every client that runs it (browser, Electron, Hermes on the phone)

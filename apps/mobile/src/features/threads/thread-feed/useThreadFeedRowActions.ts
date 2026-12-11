@@ -1,4 +1,4 @@
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { copyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import type { ThreadFeedInteractionState } from "./types";

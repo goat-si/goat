@@ -2,12 +2,12 @@ import {
   buildGoatBotTimeline,
   goatBotItemReaders,
   type GoatBotPendingInput,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   type OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {

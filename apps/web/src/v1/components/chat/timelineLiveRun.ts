@@ -1,5 +1,5 @@
-import type { ThreadRunSummary } from "@goat/client-runtime/state/shell";
-import type { RunId } from "@goat/contracts";
+import type { ThreadRunSummary } from "@goat2/client-runtime/state/shell";
+import type { RunId } from "@goat2/contracts";
 
 type LatestRun = Pick<ThreadRunSummary, "runId" | "status" | "completedAt" | "turnEnded">;
 

@@ -3,8 +3,8 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, StorageCleanResult, StorageItem } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, StorageCleanResult, StorageItem } from "@goat2/contracts";
 import { useContext, useState } from "react";
 
 import { formatBytes } from "../../lib/formatBytes";

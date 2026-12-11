@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   describeThreadWorkspaceRecovery,
   describeThreadWorkspaceRestore,
   type EnvironmentId,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useState } from "react";
 import { View } from "react-native";
 

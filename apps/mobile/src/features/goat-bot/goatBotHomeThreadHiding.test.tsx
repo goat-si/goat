@@ -25,16 +25,16 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadLauncher,
   type OrchestrationV2ThreadShell,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { PrimaryConnectionTarget } from "@goat/client-runtime/connection";
+import { PrimaryConnectionTarget } from "@goat2/client-runtime/connection";
 import {
   v2ShellSnapshot,
   v2ThreadShell,
-} from "../../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
+} from "../../../../../packages/client-runtime/src/state/orchestrationV2TestFixtures";
 
 // One registry holds the real channel atoms, the app's thread-shell wiring, the hidden-key set,
 // MobileBotWork and the roster. Stand-ins: the servers' answers (session, connection, permission,
@@ -86,13 +86,13 @@ vi.mock("@effect/atom-react", () => ({
     fx.registry.refresh(atom),
   useAtomSet: () => () => {},
 }));
-vi.mock("../../../../../packages/v1/client-runtime/src/state/session.ts", async () => {
+vi.mock("../../../../../packages/client-runtime/src/state/session.ts", async () => {
   const { Atom: A } = await import("effect/reactivity");
   const family = A.family((_id: string) => A.make<unknown>(null).pipe(A.keepAlive));
   fx.config = family as never;
   return { createEnvironmentSessionAtoms: () => ({ initialConfigValueAtom: family }) };
 });
-vi.mock("../../../../../packages/v1/client-runtime/src/state/environmentConnections.ts", async () => {
+vi.mock("../../../../../packages/client-runtime/src/state/environmentConnections.ts", async () => {
   const { Atom: A, AsyncResult: R } = await import("effect/reactivity");
   const Opt = await import("effect/Option");
   const family = A.family((_id: string) =>
@@ -101,7 +101,7 @@ vi.mock("../../../../../packages/v1/client-runtime/src/state/environmentConnecti
   fx.connection = family as never;
   return { environmentConnectionAtoms: () => family };
 });
-vi.mock("../../../../../packages/v1/client-runtime/src/state/commandPermissions.ts", async () => {
+vi.mock("../../../../../packages/client-runtime/src/state/commandPermissions.ts", async () => {
   const { Atom: A } = await import("effect/reactivity");
   // One permission per command, so the bot's own commands can be refused while its list is read.
   const byTag = A.family((_tag: string) => A.make(true).pipe(A.keepAlive));
@@ -112,8 +112,8 @@ vi.mock("../../../../../packages/v1/client-runtime/src/state/commandPermissions.
     }),
   };
 });
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>();
   const { Atom: A, AsyncResult: R } = await import("effect/reactivity");
   fx.answer = (tag, environmentId, botId = "main") =>
     (fx.atoms[tag + ":" + environmentId + ":" + botId] ??= A.make<unknown>(R.initial(true)).pipe(
@@ -135,8 +135,8 @@ vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
     createEnvironmentSubscriptionAtomFamily: () => () => A.make(null),
   };
 });
-vi.mock("@goat/client-runtime/state/threads", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@goat/client-runtime/state/threads")>();
+vi.mock("@goat2/client-runtime/state/threads", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@goat2/client-runtime/state/threads")>();
   const { Atom: A } = await import("effect/reactivity");
   fx.atoms.catalog = A.make<unknown>(null).pipe(A.keepAlive) as never;
   const snapshots = A.family((_id: string) => A.make<unknown>(null).pipe(A.keepAlive));
@@ -291,13 +291,13 @@ vi.mock("./useMobileGoatBotHomeMode", async () => {
   return {
     useMobileGoatBotHomeMode: () => {
       const presentations = useAtomValue(fx.atoms.presentations as never) as Map<
-        import("@goat/contracts").EnvironmentId,
+        import("@goat2/contracts").EnvironmentId,
         any
       >;
       const preferences = useAtomValue(
         fx.atoms.preferences as never,
       ) as import("effect/reactivity").AsyncResult.AsyncResult<
-        { goatBotRef?: import("@goat/contracts").ChannelBotRef },
+        { goatBotRef?: import("@goat2/contracts").ChannelBotRef },
         never
       >;
       return {

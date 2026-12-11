@@ -1,6 +1,6 @@
-import type { UsageProviderKind } from "@goat/contracts";
+import type { UsageProviderKind } from "@goat2/contracts";
 
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 
 import type { UsageMetric } from "./usageShortcuts";
 

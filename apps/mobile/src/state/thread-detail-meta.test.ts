@@ -2,7 +2,7 @@ import {
   createEnvironmentThreadDetailAtoms,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
-} from "@goat/client-runtime/state/threads";
+} from "@goat2/client-runtime/state/threads";
 import {
   EnvironmentId,
   MessageId,
@@ -11,7 +11,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";

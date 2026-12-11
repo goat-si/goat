@@ -1,7 +1,7 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { BotProfile } from "@goat/contracts";
+import { BotProfile } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 // The roster's member rows through the real member-status hook; only the status read beneath it,

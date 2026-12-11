@@ -4,4 +4,4 @@ export {
   sortThreads,
   toSortableTimestamp,
   type ThreadSortInput,
-} from "@goat/client-runtime/state/thread-sort";
+} from "@goat2/client-runtime/state/thread-sort";

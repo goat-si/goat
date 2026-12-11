@@ -1,9 +1,9 @@
-import { historyRows } from "@goat/client-runtime/computer-use-history";
+import { historyRows } from "@goat2/client-runtime/computer-use-history";
 import type {
   ComputerUseHistoryCursor,
   ComputerUseHistoryEntry,
   ComputerUseHistoryResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

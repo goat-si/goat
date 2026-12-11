@@ -26,7 +26,7 @@ import { V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
 import { V1PullRequestsSurface } from "./V1PullRequestsSurface.tsx";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { ThreadDetailsPrRows } from "../../components/chat/ThreadDetailsPrRows.tsx";
-import { ThreadId, EnvironmentId } from "@goat/contracts";
+import { ThreadId, EnvironmentId } from "@goat2/contracts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import {
   openThreadPullRequestsList,

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ComposerCapabilityContext } from "@goat/client-runtime/composerCapabilityItems";
-import type { EnvironmentId } from "@goat/contracts";
+import type { ComposerCapabilityContext } from "@goat2/client-runtime/composerCapabilityItems";
+import type { EnvironmentId } from "@goat2/contracts";
 
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";

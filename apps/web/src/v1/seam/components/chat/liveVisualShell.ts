@@ -1,4 +1,4 @@
-import { HTML_RENDER_MAX_FIT_HEIGHT } from "@goat/contracts/agentSurface/html";
+import { HTML_RENDER_MAX_FIT_HEIGHT } from "@goat2/contracts/agentSurface/html";
 import {
   GOAT_VIZ_CSP,
   GOAT_VIZ_ERROR_TYPE,

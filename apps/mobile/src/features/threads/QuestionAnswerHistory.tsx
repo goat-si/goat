@@ -3,13 +3,13 @@ import type {
   EnvironmentId,
   UserInputAttachmentAnswerPayload,
   UserInputAttachments,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import {
   getQuestionAnswerText,
   getQuestionAnswerAttribution,
-} from "@goat/client-runtime/work-log/user-input";
+} from "@goat2/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";

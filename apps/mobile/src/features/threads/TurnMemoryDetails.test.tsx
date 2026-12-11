@@ -5,7 +5,7 @@ import {
   WS_METHODS,
   type OrchestrationV2RunStatus,
   type TurnMemoryResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { act } from "react";
 import { expect, it } from "vite-plus/test";
 import {

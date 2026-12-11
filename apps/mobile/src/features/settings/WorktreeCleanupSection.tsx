@@ -1,10 +1,10 @@
-import { WORKTREE_CLEANUP_OFF } from "@goat/contracts";
+import { WORKTREE_CLEANUP_OFF } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, StorageCleanupSettings } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, StorageCleanupSettings } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 

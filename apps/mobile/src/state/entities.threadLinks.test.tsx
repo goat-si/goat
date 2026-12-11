@@ -1,5 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";

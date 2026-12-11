@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Platform, View } from "react-native";
 import { WebView } from "react-native-webview";
-import type { DeviceStreamStatus } from "@goat/client-runtime/device/stream";
+import type { DeviceStreamStatus } from "@goat2/client-runtime/device/stream";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";

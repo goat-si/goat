@@ -2,14 +2,14 @@
 // P0-02.2 (GOAT 1 #3633): removing a hub also removes every computer this device reaches only through it, with the
 // computer's drafts and unsent messages (watchRemovedHubProxyRoutes -> registry removeRoute -> removeLocked ->
 // environment-owned-data cleanup). The confirmation has to say so.
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import {
   BearerConnectionTarget,
   HubProxyConnectionProfile,
   HubProxyConnectionTarget,
   RelayConnectionTarget,
   type ConnectionCatalogEntry,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import * as Option from "effect/Option";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";

@@ -1,4 +1,4 @@
-import * as MarkdownMath from "@goat/shared/markdownMath";
+import * as MarkdownMath from "@goat2/shared/markdownMath";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createDeferredMarkdownMath } from "./markdownMathDeferred";

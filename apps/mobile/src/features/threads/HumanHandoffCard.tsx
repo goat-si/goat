@@ -2,9 +2,9 @@ import {
   codexRouteErrorMessage,
   handoffExpiryLabel,
   handoffRespondErrorMessage,
-} from "@goat/client-runtime/state/provider-instance-display";
-import { computerUseGrantLabel } from "@goat/client-runtime/computerUseGrant";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/provider-instance-display";
+import { computerUseGrantLabel } from "@goat2/client-runtime/computerUseGrant";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { CopyTextButton } from "./CopyTextButton";
@@ -16,7 +16,7 @@ import {
   sshHostProgressComplete,
   sshHostProgressText,
   sshHostProgressRecovery,
-} from "@goat/client-runtime/state/sshHost";
+} from "@goat2/client-runtime/state/sshHost";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   AuthProvidersManageScope,
@@ -32,7 +32,7 @@ import {
   type EnvironmentId,
   type Handoff,
   type HandoffHuman,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

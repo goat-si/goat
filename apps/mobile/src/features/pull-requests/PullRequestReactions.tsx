@@ -12,7 +12,7 @@ import type {
   PullRequestComment,
   PullRequestReaction,
   PullRequestReactionContent,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

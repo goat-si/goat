@@ -1,4 +1,4 @@
-import type { SourceControlIcon } from "@goat/client-runtime/source-control-clients";
+import type { SourceControlIcon } from "@goat2/client-runtime/source-control-clients";
 import { useId, type SVGProps } from "react";
 
 /** Draws a host's mark from its definition's artwork. */

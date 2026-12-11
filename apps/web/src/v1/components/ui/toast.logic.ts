@@ -1,4 +1,4 @@
-import type { ScopedThreadRef, ThreadId } from "@goat/contracts";
+import type { ScopedThreadRef, ThreadId } from "@goat2/contracts";
 
 /** Base UI updates omit undefined; clear actions with defined actionProps and empty children, treated as
  * invisible. */

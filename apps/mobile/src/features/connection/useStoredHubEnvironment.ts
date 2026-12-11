@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useState } from "react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { createRuntimeCommand } from "@goat/client-runtime/state/runtime";
+import { createRuntimeCommand } from "@goat2/client-runtime/state/runtime";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {

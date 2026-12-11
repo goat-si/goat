@@ -1,8 +1,8 @@
-import type { OrchestrationMessageContext } from "@goat/contracts";
+import type { OrchestrationMessageContext } from "@goat2/contracts";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 export function queuedReplySnapshot(
   context: OrchestrationMessageContext | undefined,

@@ -1,5 +1,5 @@
 // The memory browser's wording and limits, free of the memory contract. Building scopes, forget and move requests
-// and submitting moves stay in packages/v1/client-runtime/src/memoryBrowsing.ts.
+// and submitting moves stay in packages/client-runtime/src/memoryBrowsing.ts.
 
 export const MEMORY_FORGET_SELECTION_LIMIT = 40;
 

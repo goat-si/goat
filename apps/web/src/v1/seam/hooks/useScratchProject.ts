@@ -2,8 +2,8 @@
 // GOAT 2's one environment has the host's default folder (a thread started without cwd), offered as the "No project"
 // project (seam goat2/newThreadDraft.ts GOAT2_SCRATCH_PROJECT); starting a scratch thread targets the draft and
 // switches GOAT 2 to the new thread screen via PaletteHostPort.
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { draftEnvironmentId, GOAT2_SCRATCH_PROJECT, GOAT2_SCRATCH_ROOT, targetNewThread } from "../goat2/newThreadDraft";
 import { currentPalettePort } from "../goat2/palette/palettePort";

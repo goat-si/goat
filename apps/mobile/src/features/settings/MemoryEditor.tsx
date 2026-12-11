@@ -7,14 +7,14 @@ import {
   type MemoryOperationId,
   type MemoryScope,
   type MemorySpaceId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { memoryScopeLabel } from "@goat2/client/memory-browsing";
 import {
   memorySaveMessage,
   memorySaveNeedsReview,
   memorySaveStatus,
   type MemorySaveStatus,
-} from "@goat/client-runtime/state/memory";
+} from "@goat2/client-runtime/state/memory";
 import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import * as Crypto from "expo-crypto";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";

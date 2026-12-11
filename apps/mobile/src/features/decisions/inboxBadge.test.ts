@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
-} from "../../../../../packages/v1/client-runtime/src/goat2/wire.ts";
+} from "../../../../../packages/client-runtime/src/goat2/wire.ts";
 import {
   decisionResponseErrorMessage,
   formatDecisionCommandFailure,

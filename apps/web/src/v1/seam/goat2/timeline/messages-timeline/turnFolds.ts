@@ -1,6 +1,6 @@
 import * as DateTime from "effect/DateTime";
-import { isLiveSubagentTurnItem } from "@goat/client-runtime/state/subagentRuntime";
-import { RunId, type RunAttemptId } from "@goat/contracts";
+import { isLiveSubagentTurnItem } from "@goat2/client-runtime/state/subagentRuntime";
+import { RunId, type RunAttemptId } from "@goat2/contracts";
 import {
   formatDuration,
   timelineEntryIsPersistentResourceCard,

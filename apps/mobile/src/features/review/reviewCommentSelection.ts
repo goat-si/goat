@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
-import type { OrchestrationMessageContext } from "@goat/contracts";
+import type { OrchestrationMessageContext } from "@goat2/contracts";
 import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 
 import type { ReviewRenderableLineRow } from "./reviewModel";
 

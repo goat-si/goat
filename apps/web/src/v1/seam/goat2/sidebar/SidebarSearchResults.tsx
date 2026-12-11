@@ -1,6 +1,6 @@
 // Sidebar thread search results + Verdict 95/97 footer rows outside role="listbox".
 import { useEffect, useRef, type ReactNode } from "react";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type {
   PaletteThreadSearchProgress,
   PaletteUnavailableSearchHost,

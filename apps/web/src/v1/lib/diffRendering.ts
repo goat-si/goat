@@ -4,13 +4,13 @@ import type { FileDiffMetadata } from "@pierre/diffs/types";
 import {
   resolveFileDiffPath,
   resolveFileDiffPreviousPath,
-} from "@goat/client-runtime/work-log/file-change-diff";
+} from "@goat2/client-runtime/work-log/file-change-diff";
 
 export {
   findPatchFile,
   resolveFileDiffPath,
   resolveFileDiffPreviousPath,
-} from "@goat/client-runtime/work-log/file-change-diff";
+} from "@goat2/client-runtime/work-log/file-change-diff";
 import { READABLE_DARK_THEME_NAME, READABLE_LIGHT_THEME_NAME } from "./readableSyntaxTheme";
 
 export const DIFF_THEME_NAMES = {

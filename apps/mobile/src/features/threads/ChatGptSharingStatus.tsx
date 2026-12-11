@@ -1,7 +1,7 @@
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import * as Dialog from "../../components/ui/Dialog";
-import type { ServerProvider } from "@goat/contracts";
-import { CHATGPT_USAGE_URL, usesChatGptSharing } from "@goat/shared/usageLimits";
+import type { ServerProvider } from "@goat2/contracts";
+import { CHATGPT_USAGE_URL, usesChatGptSharing } from "@goat2/shared/usageLimits";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";

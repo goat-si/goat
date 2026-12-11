@@ -4,7 +4,7 @@ import {
   resolveWorkEntryToolPresentation,
   workEntryCommandActions,
   formatCommandActionsLabel,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import { compactCommandActionPath, compactWorkEntryText } from "./workEntryRowLabel";
 
 export function liveToolActivitySummary(

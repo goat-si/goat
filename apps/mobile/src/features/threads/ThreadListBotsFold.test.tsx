@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

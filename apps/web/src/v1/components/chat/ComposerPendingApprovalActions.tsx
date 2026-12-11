@@ -2,7 +2,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
   type RuntimeRequestId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "~/components/solar";
 import { Button } from "../ui/button";

@@ -3,9 +3,9 @@ import { type CSSProperties, memo, type ReactElement } from "react";
 import {
   normalizeProviderAccentColor,
   providerAccentForegroundColor,
-} from "@goat/client-runtime/state/provider-instance-display";
+} from "@goat2/client-runtime/state/provider-instance-display";
 
-import { ProviderDriverKind } from "@goat/contracts";
+import { ProviderDriverKind } from "@goat2/contracts";
 import {
   ProviderGlyph,
   cursorIcon,

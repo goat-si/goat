@@ -1,5 +1,5 @@
-import { COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS } from "@goat/contracts";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS } from "@goat2/contracts";
+import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 

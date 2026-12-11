@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   composerDraftsLoadedAtom,

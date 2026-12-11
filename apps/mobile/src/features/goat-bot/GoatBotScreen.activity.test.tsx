@@ -10,14 +10,14 @@ import {
   goatBotItemReaders,
   goatBotSourceSteps,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   type BotProfile,
   ChannelTaskId,
   EnvironmentId,
   OrchestrationV2TurnItemJson,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";

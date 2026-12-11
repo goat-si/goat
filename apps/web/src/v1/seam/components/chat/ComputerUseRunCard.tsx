@@ -9,8 +9,8 @@ import {
   computerUseObservedTarget,
   type ComputerUseRun,
   type ComputerUseRunStatus,
-} from "@goat/client-runtime/work-log/computer-use";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+} from "@goat2/client-runtime/work-log/computer-use";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { ComputerUseIcon } from "../../../../components/icons/SurfaceUseIcons.tsx";
 import { ChevronDownIcon, ClockIcon } from "../../../components/solar";

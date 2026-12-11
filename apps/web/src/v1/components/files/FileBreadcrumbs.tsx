@@ -1,6 +1,6 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Spinner } from "~/components/ui/spinner";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { ArrowLeftIcon, ChevronRightIcon } from "~/components/solar";
 import { useState } from "react";
 
@@ -18,7 +18,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
-import { isHostPath } from "@goat/shared/path";
+import { isHostPath } from "@goat2/shared/path";
 
 import {
   breadcrumbPathOf,

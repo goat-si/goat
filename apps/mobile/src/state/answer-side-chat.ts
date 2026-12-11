@@ -1,8 +1,8 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
   parseSideChatCommand,
   sideChatCommandOverAnswer,
-} from "@goat/client-runtime/state/unsent-question-answers";
+} from "@goat2/client-runtime/state/unsent-question-answers";
 
 import type { ComposerDraft } from "./use-composer-drafts";
 

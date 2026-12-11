@@ -1,4 +1,4 @@
-import { mediaReferenceFileName } from "@goat/client-runtime/media-reference";
+import { mediaReferenceFileName } from "@goat2/client-runtime/media-reference";
 import { createContext, useContext, useMemo, useState } from "react";
 import {
   pullRequestMediaSource,

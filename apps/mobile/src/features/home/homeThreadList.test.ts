@@ -1,5 +1,5 @@
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@goat/contracts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,7 +1,7 @@
 // terminalLabels.ts: label cases, a parity sweep comparing the local copy with the GOAT 1 module, and a type check
 // against Pick<TerminalSummary, "label">.
-import type { TerminalSummary } from "@goat/contracts";
-import * as v1 from "@goat/shared/terminalLabels";
+import type { TerminalSummary } from "@goat2/contracts";
+import * as v1 from "@goat2/shared/terminalLabels";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { getTerminalLabel, resolveTerminalSessionLabel, type TerminalLabelSource } from "./terminalLabels";
 

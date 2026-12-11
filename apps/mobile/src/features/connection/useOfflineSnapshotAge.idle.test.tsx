@@ -8,7 +8,7 @@ vi.mock("../../lib/appState", () => ({ useAppActive: () => state.active }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => "2026-01-01T00:00:00Z" }));
 vi.mock("../../state/shell", () => ({ environmentShell: { offlineSnapshotAge: () => null } }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useOfflineSnapshotAge } from "./useOfflineSnapshotAge";
 
 afterEach(() => { vi.useRealTimers(); state.active = true; });

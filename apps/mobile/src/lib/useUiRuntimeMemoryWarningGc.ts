@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { trimDefaultGoat2ThreadCursorStore } from "@goat/client-runtime/connection";
+import { trimDefaultGoat2ThreadCursorStore } from "@goat2/client-runtime/connection";
 import { AppState } from "react-native";
 import { scheduleOnUI } from "react-native-worklets";
 

@@ -2,7 +2,7 @@
 // Resolves markdown file links against the active workspace via workspace_search_entries using v1's
 // pickWorkspaceLinkMatch and workspaceLinkLookupQuery rules.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import { workspaceRelativeFilePath } from "../goat2/workspaceRelativePath";
 import {
   pickWorkspaceLinkMatch,
@@ -15,7 +15,7 @@ import type {
   ProjectId,
   ProjectSearchEntriesInput,
   ProjectSearchEntriesResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { threadKeyParts } from "../../../host/threadIdentity.ts";
 import { searchWorkspaceEntries } from "../goat2/files/hostFiles.ts";

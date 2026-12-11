@@ -1,4 +1,4 @@
-import type { ContextMenuItem, ContextMenuSource } from "@goat/contracts";
+import type { ContextMenuItem, ContextMenuSource } from "@goat2/contracts";
 
 import { CONTEXT_MENU_ICONS } from "./components/solar/nodes";
 

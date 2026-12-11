@@ -3,18 +3,18 @@ export { useTimelineThreadId };
 // Seam (lane F): replaces v1 apps/web/src/state/queries.ts @916b5cc. v1 queries.ts holds the environment query atoms. Lifted code imports
 // this type (copied verbatim) and, since P3-R 2b, useTurnItemDetail for v1's expanded inspector, read through GOAT 2's get_turn_item.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, type ProjectEntryKind, ProjectId, ThreadId, type TurnItemId } from "@goat/contracts";
+import { EnvironmentId, type IsoDateTime, MessageId, type OrchestrationV2GetTurnItemResult, type ProjectEntry, type ProjectEntryKind, ProjectId, ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   visibleThreadSearch,
   type EnvironmentThreadSearchMatch,
   type SettledThreadSearch,
   type ThreadSearchScope,
-} from "@goat/client-runtime/state/thread-search";
-import { messageSearchTokens } from "@goat/shared/paletteSearch";
+} from "@goat2/client-runtime/state/thread-search";
+import { messageSearchTokens } from "@goat2/shared/paletteSearch";
 import { useEnvironmentQuery } from "../../state/query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
-import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat2/contracts";
 import { useFilesystemReadAccess } from "./filesystem";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";

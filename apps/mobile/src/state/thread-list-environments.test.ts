@@ -3,7 +3,7 @@ import {
   type ServerConfig,
   type ServerProvider,
   type SnoozePresetSetting,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 

@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@goat/contracts";
+import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { nativePullRequestDestination as destination } from "../../lib/pullRequestNavigation";
 

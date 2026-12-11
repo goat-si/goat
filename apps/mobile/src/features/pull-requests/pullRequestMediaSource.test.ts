@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { pullRequestImageSource } from "./pullRequestMediaSource";
 

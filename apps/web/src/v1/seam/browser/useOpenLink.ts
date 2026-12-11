@@ -2,7 +2,7 @@
 // Opens web links in GOAT 2's built-in desktop Browser tab when preference is "app" and desktop preview is active,
 // falling back to the system browser otherwise.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { getClientSettings } from "../hooks/useSettings";
 import { readLocalApi } from "../localApi";

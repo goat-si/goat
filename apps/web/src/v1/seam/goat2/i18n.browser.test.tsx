@@ -1,5 +1,5 @@
 // P6-I: the Language setting switches every V1I18n (app root and V1Boundary) to the chosen catalog, and back.
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { useGT } from "gt-react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";

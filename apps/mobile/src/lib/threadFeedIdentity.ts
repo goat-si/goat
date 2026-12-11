@@ -1,4 +1,4 @@
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 import type { ThreadFeedEntry, ThreadFeedLatestRun } from "./threadActivityTypes";
 
 export function latestRunsEqual(

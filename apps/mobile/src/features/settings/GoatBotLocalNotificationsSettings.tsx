@@ -1,4 +1,4 @@
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";

@@ -35,8 +35,8 @@
   },
   "dependencies": {
     "@goat2/contracts-rs": "workspace:*",
-    "@goat/contracts": "workspace:*",
-    "@goat/shared": "workspace:*"
+    "@goat2/contracts": "workspace:*",
+    "@goat2/shared": "workspace:*"
   },
   "devDependencies": {
     "effect": "catalog:",

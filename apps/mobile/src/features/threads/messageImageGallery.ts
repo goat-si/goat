@@ -1,5 +1,5 @@
-import type { ChatAttachment, EnvironmentId, ThreadId } from "@goat/contracts";
-import type { ResolveMediaSourceInput } from "@goat/client-runtime/media-source";
+import type { ChatAttachment, EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { ResolveMediaSourceInput } from "@goat2/client-runtime/media-source";
 import { imageMimeType } from "@goat2/client/image-mime";
 import type { FilePreviewItem } from "../../components/FilePreviewModal.types";
 import { remoteAttachmentImageSource } from "../../lib/filePreviewGallery";

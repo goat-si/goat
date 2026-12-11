@@ -1,7 +1,7 @@
 # GOAT 2 app icon (owner 2026-11-30)
 
 The app icon is the GOAT bot's head on a dark tile, the same head the rail and the mobile app draw
-(v1 `packages/v1/client-runtime/src/goatBot/faceHead.ts` `GOAT_BOT_HEAD_PATH` + idle eyes, colours from the
+(v1 `packages/client-runtime/src/goatBot/faceHead.ts` `GOAT_BOT_HEAD_PATH` + idle eyes, colours from the
 Paper board 2D0-1 "Default bot on the app tile": tile `#18181B`, head `#F4F4F5`). The in-app top-bar logo is unchanged.
 
 | File | Use |

@@ -1,6 +1,6 @@
 // Home's Channels section: Slack on the bot's computer in one line, and the button that opens Settings › Channels
 // (pushed over this chat, so Back returns to the same bot). It says only what the computer answered.
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Text, View } from "react-native";
 
 import { mobileSlackNeedsSetup, mobileSlackStatusText } from "../settings/mobileSlackChannel";

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import {
   BearerConnectionProfile,
   BearerConnectionTarget,
   RelayConnectionTarget,
   type ConnectionCatalogEntry,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import * as Option from "effect/Option";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 import { isGoatConnectOnlyEnvironment, splitEnvironmentSections } from "./environmentSections";

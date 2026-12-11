@@ -14,14 +14,14 @@ import { GuestBubbleTint, GuestMessageName } from "../guestMessageStyle";
 import {
   IDLE_COMPACTING_LABELS,
   resolveUserMessagePresentation,
-} from "@goat/client-runtime/user-message";
-import { assistantReplyStatusBadge } from "@goat/client-runtime/state/thread-workflows";
-import { idleCompactionOf } from "@goat/contracts";
-import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+} from "@goat2/client-runtime/user-message";
+import { assistantReplyStatusBadge } from "@goat2/client-runtime/state/thread-workflows";
+import { idleCompactionOf } from "@goat2/contracts";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   replaceComposerContextReferences,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";

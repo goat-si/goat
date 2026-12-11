@@ -50,7 +50,7 @@ const { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup
 const { startWorkspaceFocus, workspaceAreaProps } = await import("../../../lib/workspaceFocus");
 const { upsertLocalKeybindingRule, __resetKeybindingsForTests } = await import("../keybindingsStore");
 const { DEFAULT_UI } = await import("../../../../ui-state/uiState");
-const { scopedThreadKey } = await import("@goat/client-runtime/environment");
+const { scopedThreadKey } = await import("@goat2/client-runtime/environment");
 
 const THREAD = "p3rs-keys-a";
 const OTHER = "p3rs-keys-b";

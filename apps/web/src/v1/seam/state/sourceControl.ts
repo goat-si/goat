@@ -1,7 +1,7 @@
 // Adapted bridge for v1 state/sourceControl.ts @ 916b5ccc1b2; clone requests are kept only in memory.
-import type { EnvironmentId, ProjectId, SourceControlDiscoveryResult, SourceControlProviderKind, SourceControlRepositoryInfo } from "@goat/contracts";
+import type { EnvironmentId, ProjectId, SourceControlDiscoveryResult, SourceControlProviderKind, SourceControlRepositoryInfo } from "@goat2/contracts";
 import type { SourceControlCloneProtocol } from "@goat2/contracts-rs";
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { currentPalettePort } from "../goat2/palette/palettePort";

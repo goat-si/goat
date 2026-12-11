@@ -11,15 +11,15 @@ import {
   markWalkRead,
   readBotThreadHistory,
   writeThrough,
-} from "@goat/client-runtime/goatBot";
-import { runAtomCommand } from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/goatBot";
+import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
 import {
   ChannelTaskId,
   type BotId,
   type ChannelListBotThreadsResult,
   type EnvironmentId,
   type ExecutionEnvironmentCapabilities,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";

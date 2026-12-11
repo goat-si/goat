@@ -2,7 +2,7 @@
 // wrote A's Pen 2 node id into launchedBy.environmentId (hosts before the device-id fix), while C holds A's cards
 // under A's device id: the child must still fold under the parent, and an ambiguous launcher id must never fold.
 import { describe, expect, it } from "vitest";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../../../../host/threadIdentity.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";

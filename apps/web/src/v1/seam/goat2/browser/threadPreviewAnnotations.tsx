@@ -4,14 +4,14 @@ import { webT, useWebT } from "../../../../i18n/index";
 // removable chips above the active composer (with sanitized cropped screenshot thumbnails), and
 // serialize into <preview_annotation> blocks when sent to the thread.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId, type PreviewAnnotationPayload, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type PreviewAnnotationPayload, type ScopedThreadRef } from "@goat2/contracts";
 
 import {
   previewAnnotationContextLabel,
   previewAnnotationContextRecord,
 } from "../../../lib/composerContextRecords";
-import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy";
-import { serializeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacySend";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacy";
+import { serializeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacySend";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 

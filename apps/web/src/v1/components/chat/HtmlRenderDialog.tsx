@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
@@ -9,7 +9,7 @@ import {
   readGoatVizResize,
   type HtmlRenderReference,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import {
   buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,

@@ -1,6 +1,6 @@
 // workspaceRelativePath.ts: exact cases (POSIX, Windows drive, UNC, /C:/ file URL form, case folding, "..") and a
-// parity sweep comparing the local copy with GOAT 1's packages/v1/shared/src/path.ts over generated path pairs.
-import { workspaceRelativeFilePath as v1WorkspaceRelativeFilePath } from "@goat/shared/path";
+// parity sweep comparing the local copy with GOAT 1's packages/shared/src/path.ts over generated path pairs.
+import { workspaceRelativeFilePath as v1WorkspaceRelativeFilePath } from "@goat2/shared/path";
 import { describe, expect, it } from "vitest";
 import { workspaceRelativeFilePath } from "./workspaceRelativePath";
 

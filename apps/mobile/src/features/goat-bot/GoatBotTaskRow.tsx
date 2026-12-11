@@ -1,6 +1,6 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import { hasGoatBotMarkdown, type GoatBotTaskCard } from "@goat/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { hasGoatBotMarkdown, type GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

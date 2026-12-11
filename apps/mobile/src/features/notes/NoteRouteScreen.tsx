@@ -1,5 +1,5 @@
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId, type NoteDocument, type NoteStatus } from "@goat/contracts";
+import { EnvironmentId, type NoteDocument, type NoteStatus } from "@goat2/contracts";
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Alert, Platform, ScrollView as NativeScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

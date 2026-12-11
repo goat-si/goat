@@ -7,7 +7,7 @@
 // v1's revalidation has nothing to pick up. The error classes keep v1's names and messages (:16-38). A failed load stays
 // null (v1: AsyncResult failure -> Option.getOrNull = null) and is retried on the next mount.
 // docs/PROVENANCE.md bridge table.
-import type { DesktopPreviewWebviewConfig, EnvironmentId } from "@goat/contracts";
+import type { DesktopPreviewWebviewConfig, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState } from "react";
 
 import { previewBridge } from "../../components/preview/previewBridge";

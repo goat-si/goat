@@ -6,7 +6,7 @@ import "../../../app.css";
 import "../../index.css";
 import "../v1-entry.css";
 import type { ClientAppearanceSettings, EnvironmentThemeRecord } from "@goat2/contracts-rs";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { RegistryContext } from "@effect/atom-react";
-import { DEFAULT_SNOOZE_PRESETS } from "@goat/contracts";
+import { DEFAULT_SNOOZE_PRESETS } from "@goat2/contracts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { HostClient } from "../../../host/client.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";

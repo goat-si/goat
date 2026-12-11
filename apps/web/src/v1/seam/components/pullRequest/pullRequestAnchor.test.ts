@@ -1,5 +1,5 @@
-// pullRequestAnchor.ts: exact cases and a parity sweep against GOAT 1's packages/v1/shared/src/pullRequestAnchor.ts.
-import * as v1 from "@goat/shared/pullRequestAnchor";
+// pullRequestAnchor.ts: exact cases and a parity sweep against GOAT 1's packages/shared/src/pullRequestAnchor.ts.
+import * as v1 from "@goat2/shared/pullRequestAnchor";
 import { describe, expect, it } from "vitest";
 import { parsePullRequestAnchor, pullRequestAnchorMatchesUrl, pullRequestLinkCommit, resolvePullRequestReviewAnchor } from "./pullRequestAnchor";
 

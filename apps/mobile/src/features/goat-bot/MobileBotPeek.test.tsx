@@ -1,5 +1,5 @@
-import type { BotWorkTask } from "@goat/client-runtime/goatBot";
-import { BotThreadRow, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { BotWorkTask } from "@goat2/client-runtime/goatBot";
+import { BotThreadRow, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { act, useImperativeHandle, type ReactNode, type Ref } from "react";

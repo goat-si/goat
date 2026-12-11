@@ -1,7 +1,7 @@
-import { isUsageLimitsCommand } from "@goat/shared/usageLimits";
-import { parseCodexFeedbackCommand } from "@goat/client-runtime/state/threads";
+import { isUsageLimitsCommand } from "@goat2/shared/usageLimits";
+import { parseCodexFeedbackCommand } from "@goat2/client-runtime/state/threads";
 import { isStandaloneForkCommand } from "../../composer-logic";
-import { sideChatCommandOverAnswer } from "@goat/client-runtime/state/unsent-question-answers";
+import { sideChatCommandOverAnswer } from "@goat2/client-runtime/state/unsent-question-answers";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   composerDraftHasUserContent,

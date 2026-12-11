@@ -1,4 +1,4 @@
-import { type RuntimeRequestId, type ScopedThreadRef } from "@goat/contracts";
+import { type RuntimeRequestId, type ScopedThreadRef } from "@goat2/contracts";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { memo, use, useEffect, useRef, useState } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";

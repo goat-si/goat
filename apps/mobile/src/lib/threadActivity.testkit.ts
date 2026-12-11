@@ -5,7 +5,7 @@ import {
   TurnItemId,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ProjectedTurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 export const threadId = ThreadId.make("thread-1");
 export const sourceThreadId = ThreadId.make("thread-source");

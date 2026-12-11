@@ -9,7 +9,7 @@
 // - v1 "key" inputs draw nothing (key labels come with 2c, gated in main);
 // - "private" (window.goat2Desktop.preview.recording.onPrivate, folded into onInput by the previewBridge seam): while
 //   the tab is private every frame is a solid neutral frame reading "Private"; no page pixel or cursor is drawn.
-import type { DesktopPreviewRecordingInput } from "@goat/contracts";
+import type { DesktopPreviewRecordingInput } from "@goat2/contracts";
 import { type CanvasCursorFrame, paintAgentCursor, paintClickRing, rippleProgress } from "@goat2/agent-cursor/canvas";
 
 /** The agent cursor as the compositor draws it: video pixels, CSS-to-video scale; `acting` starts the ripple. */

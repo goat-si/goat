@@ -4,8 +4,8 @@ import {
   type EnvironmentId,
   type PreviewSessionSnapshot,
   type ThreadId,
-} from "@goat/contracts";
-import { previewPdfAssetUrl } from "@goat/shared/preview";
+} from "@goat2/contracts";
+import { previewPdfAssetUrl } from "@goat2/shared/preview";
 import * as Option from "effect/Option";
 import { useCallback, useState } from "react";
 import { Image, Pressable, View } from "react-native";

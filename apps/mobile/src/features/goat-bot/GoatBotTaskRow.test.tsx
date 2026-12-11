@@ -1,7 +1,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { presentTaskChip, type GoatBotTaskCard } from "@goat/client-runtime/goatBot";
-import { ChannelConversationId, ChannelTaskId, type ChannelTaskChip } from "@goat/contracts";
+import { presentTaskChip, type GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
+import { ChannelConversationId, ChannelTaskId, type ChannelTaskChip } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({

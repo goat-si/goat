@@ -1,5 +1,5 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -24,7 +24,7 @@ export {
 } from "./artifactsModel";
 
 // Durable artifacts on the paired machine (host `artifact_list`, `artifact_get`, `artifact_read_text`,
-// `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat/client-runtime (goat2/session.ts).
+// `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat2/client-runtime (goat2/session.ts).
 // The host lets a phone read artifacts and pin versions; creating or changing text stays on the desktop.
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;

@@ -1,5 +1,5 @@
-import { LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY } from "@goat/contracts/legacyT3Names";
-import type { ChatFileAttachment, EnvironmentId } from "@goat/contracts";
+import { LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY } from "@goat2/contracts/legacyT3Names";
+import type { ChatFileAttachment, EnvironmentId } from "@goat2/contracts";
 import type { Directory, File as ExpoFile } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
 

@@ -41,7 +41,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => state.serverConfig }));
 vi.mock("../../../state/server", () => ({ serverEnvironment: { configValueAtom: () => null } }));
-vi.mock("@goat/shared/serverSettings", () => ({
+vi.mock("@goat2/shared/serverSettings", () => ({
   resolveSourceControlWriterModelSelection: () => ({ instanceId: "codex", model: "default" }),
   resolveTextGenerationRoute: () => ({ selection: { instanceId: "codex", model: "default" } }),
 }));

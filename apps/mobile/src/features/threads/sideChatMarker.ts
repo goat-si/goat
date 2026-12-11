@@ -1,5 +1,5 @@
 import { decodeRemoteMachineThreadId } from "@goat2/client";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 
 /** The thread a side chat belongs to, when the device holds it as a live thread. */
 export interface SideChatParent {

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId, MessageId } from "@goat/contracts";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId, MessageId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 

@@ -1,5 +1,5 @@
-import { ComposerThreadHosts, composerThreadHosts } from "@goat/client-runtime/composerThreadItems";
-import type { EnvironmentId } from "@goat/contracts";
+import { ComposerThreadHosts, composerThreadHosts } from "@goat2/client-runtime/composerThreadItems";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { environmentThreadShells } from "../state/threads";

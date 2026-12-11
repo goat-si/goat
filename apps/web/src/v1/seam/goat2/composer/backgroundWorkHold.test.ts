@@ -1,7 +1,7 @@
-// backgroundWorkHold.ts: GOAT 1's cases (packages/v1/shared/src/orchestrationV2PendingBackgroundWork.test.ts), every
+// backgroundWorkHold.ts: GOAT 1's cases (packages/shared/src/orchestrationV2PendingBackgroundWork.test.ts), every
 // kind with and without awaited, mixed lists, and a parity sweep comparing the local copy with the GOAT 1 module.
-import type { OrchestrationV2PendingBackgroundTask } from "@goat/contracts";
-import * as v1 from "@goat/shared/orchestrationV2PendingBackgroundWork";
+import type { OrchestrationV2PendingBackgroundTask } from "@goat2/contracts";
+import * as v1 from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { backgroundWorkHoldsCompletion, type BackgroundWorkHoldInput } from "./backgroundWorkHold";
 

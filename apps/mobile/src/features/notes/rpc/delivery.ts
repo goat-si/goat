@@ -1,4 +1,4 @@
-import { NoteDocument, type NotesWriteInput } from "@goat/contracts";
+import { NoteDocument, type NotesWriteInput } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { NoteDelivery } from "../outbox-controller";

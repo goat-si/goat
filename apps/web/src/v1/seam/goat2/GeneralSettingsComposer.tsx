@@ -1,4 +1,4 @@
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat2/client/locales";
 import { T, useGT } from "gt-react";
 import { useWebT } from "../../../i18n/index.ts";

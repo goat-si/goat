@@ -8,13 +8,13 @@ import {
   type KeybindingWhenNode,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
-} from "@goat/shared/keybindings";
+} from "@goat2/shared/keybindings";
 
 import {
   formatShortcutLabel,

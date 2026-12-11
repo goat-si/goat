@@ -1,23 +1,23 @@
-import { resolveModelShortName } from "@goat/client-runtime/model-short-name";
+import { resolveModelShortName } from "@goat2/client-runtime/model-short-name";
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@goat/client-runtime/state/provider-instance-display";
+} from "@goat2/client-runtime/state/provider-instance-display";
 import type {
   ModelCapabilities,
   ModelSelection,
   ProjectId,
   RuntimeMode,
   ServerConfig as GoatServerConfig,
-} from "@goat/contracts";
-import { resolveOfficialAcpRegistryIconUrl } from "@goat/contracts";
+} from "@goat2/contracts";
+import { resolveOfficialAcpRegistryIconUrl } from "@goat2/contracts";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
-} from "@goat/shared/model";
-import { resolveHostProviderEnabledForProject } from "@goat/shared/projectSettings";
-import { resolveProvidersForCwd } from "@goat/client-runtime/providerSkills";
+} from "@goat2/shared/model";
+import { resolveHostProviderEnabledForProject } from "@goat2/shared/projectSettings";
+import { resolveProvidersForCwd } from "@goat2/client-runtime/providerSkills";
 
 export function providerInstanceNameLabel(input: {
   readonly provider: string | null | undefined;

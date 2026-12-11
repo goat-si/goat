@@ -1,5 +1,5 @@
 // The machines a hub reaches (hub nodes), as people read them on every client. The node shapes are
-// the fields these helpers read from packages/v1/contracts/src/hubNodes.ts; ids stay generic so a
+// the fields these helpers read from packages/contracts/src/hubNodes.ts; ids stay generic so a
 // caller with branded ids gets them back. Pure: no imports.
 
 export type HubNodeStatus = "online" | "offline" | "unknown";

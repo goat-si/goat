@@ -1,4 +1,4 @@
-import { settlePromise } from "@goat/client-runtime/state/runtime";
+import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { AsyncResult } from "effect/reactivity";

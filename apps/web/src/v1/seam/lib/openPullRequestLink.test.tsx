@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { DEFAULT_CLIENT_SETTINGS, ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { DEFAULT_CLIENT_SETTINGS, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { act, type MouseEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

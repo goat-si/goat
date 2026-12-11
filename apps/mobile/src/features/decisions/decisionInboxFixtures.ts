@@ -1,6 +1,6 @@
-import type { DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import type { ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
+import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import type { ThreadUserInputQuestion } from "@goat2/client-runtime/state/thread-requests";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 
 export const envA = EnvironmentId.make("A");
 export const envB = EnvironmentId.make("B");

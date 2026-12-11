@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

@@ -1,4 +1,4 @@
-import { normalizeProjectPathForComparison } from "@goat/shared/path";
+import { normalizeProjectPathForComparison } from "@goat2/shared/path";
 
 import type { ThreadShell } from "./types";
 

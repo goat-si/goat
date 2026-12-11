@@ -6,15 +6,15 @@ import {
   VoiceTranscriptionError,
   type VoiceTranscriber,
   type EnvironmentVoiceRequestContext,
-} from "@goat/client-runtime/voice-input";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/voice-input";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@goat2/contracts";
 import {
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   type PreparedConnection,
-} from "@goat/client-runtime/connection";
-import { RemoteEnvironmentAuthorization } from "@goat/client-runtime/authorization/service";
-import { ManagedRelay } from "@goat/client-runtime/relay";
+} from "@goat2/client-runtime/connection";
+import { RemoteEnvironmentAuthorization } from "@goat2/client-runtime/authorization/service";
+import { ManagedRelay } from "@goat2/client-runtime/relay";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -46,7 +46,7 @@ import {
   createVoiceInputTarget,
   VoiceInputSession,
 } from "../features/voice-input/voiceInputSession";
-import { resetVoiceInputGlobalsForTests } from "../../../../packages/v1/client-runtime/src/voice-input/controller";
+import { resetVoiceInputGlobalsForTests } from "../../../../packages/client-runtime/src/voice-input/controller";
 
 function options() {
   return { signal: new AbortController().signal };

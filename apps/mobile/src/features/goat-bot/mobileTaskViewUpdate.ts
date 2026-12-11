@@ -1,5 +1,5 @@
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { ChannelUpdateTaskViewInput, EnvironmentId } from "@goat/contracts";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { ChannelUpdateTaskViewInput, EnvironmentId } from "@goat2/contracts";
 import { Alert } from "react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";

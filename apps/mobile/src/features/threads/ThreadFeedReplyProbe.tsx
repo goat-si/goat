@@ -1,4 +1,4 @@
-import { noteThreadFeedReplyRow } from "@goat/client-runtime/state/thread-stream-diagnostics";
+import { noteThreadFeedReplyRow } from "@goat2/client-runtime/state/thread-stream-diagnostics";
 import { use, useEffect } from "react";
 
 import { ThreadMediaVisibleContext } from "./ThreadMarkdownVideo";

@@ -5,21 +5,21 @@ import {
   BearerConnectionProfile,
   BearerConnectionTarget,
   RelayConnectionTarget,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   EnvironmentId,
   MessageId,
   type OrchestrationV2ProjectedTurnItem,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 // Signing out touches the relay, notifications and drafts; only what it does to kept answers is under test.
-vi.mock("@goat/client-runtime/relay", () => ({
+vi.mock("@goat2/client-runtime/relay", () => ({
   createCloudAccountService: () => ({}),
   invalidateManagedRelaySessionToken: vi.fn(),
   managedRelaySessionAtom: {},
@@ -27,7 +27,7 @@ vi.mock("@goat/client-runtime/relay", () => ({
   ManagedRelay: {},
   setManagedRelaySession: vi.fn(),
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   reportAtomCommandResult: vi.fn(),
   runAtomCommand: vi.fn(),
   settleAsyncResult: vi.fn(),

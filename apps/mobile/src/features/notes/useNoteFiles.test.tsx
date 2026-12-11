@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { act } from "react";

@@ -1,6 +1,6 @@
 // Adapted from GOAT 1 PullRequestReviewAnnotation.tsx @ 916b5ccc1b2.
 import { useContext, useState } from "react";
-import type { PullRequestComment, PullRequestReviewThread } from "@goat/contracts";
+import type { PullRequestComment, PullRequestReviewThread } from "@goat2/contracts";
 import { CircleCheckIcon, CircleIcon } from "../solar";
 import { Button } from "../ui/button";
 import { RelativeTime } from "../RelativeTime";

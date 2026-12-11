@@ -4,7 +4,7 @@ import { useWebT } from "../../../i18n/index.ts";
 import { createElement, useRef, useState, useSyncExternalStore } from "react";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId, type EnvironmentId } from "@goat/contracts";
+import { ThreadId, type EnvironmentId } from "@goat2/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { remoteActionDetail } from "../../../host/remoteAction.ts";

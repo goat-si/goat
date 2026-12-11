@@ -4,7 +4,7 @@ import {
   LEGACY_PAIR_LINK_SCHEMES,
   normalizeRelayOrigin,
   PAIR_LINK_SCHEMES,
-} from "../../../../packages/v1/pen-protocol/src/client/pairing";
+} from "../../../../packages/pen-protocol/src/client/pairing";
 
 export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
   ...PAIR_LINK_SCHEMES,
@@ -12,7 +12,7 @@ export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
 ]);
 const PEN_PAIRING_QR_LINK_PATTERN = /^([a-z0-9-]+):\/\/pair\?pen=[A-Za-z0-9_-]+$/;
 
-/** Matches a GOAT Pen pairing QR link (matching packages/v1/pen-protocol/src/client/pairing.ts). */
+/** Matches a GOAT Pen pairing QR link (matching packages/pen-protocol/src/client/pairing.ts). */
 export function isPenPairingQrPayload(input: string): boolean {
   const match = PEN_PAIRING_QR_LINK_PATTERN.exec(input.trim());
   return match?.[1] !== undefined && PEN_PAIRING_QR_SCHEMES.has(match[1]);

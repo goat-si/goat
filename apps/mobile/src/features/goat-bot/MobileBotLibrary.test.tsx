@@ -8,7 +8,7 @@ import {
   EnvironmentAuthorizationError,
   EnvironmentId,
   type ChannelReadBotArtifactInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Base64 from "effect/encoding/Base64";
 
 const fs = vi.hoisted(() => ({
@@ -137,8 +137,8 @@ vi.mock("../../state/query", () => ({
     refresh: state.refresh,
   }),
 }));
-vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
-  ...(await original<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (original) => ({
+  ...(await original<typeof import("@goat2/client-runtime/state/runtime")>()),
   runAtomCommand: async (
     _registry: unknown,
     _command: unknown,
@@ -165,7 +165,7 @@ vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
   },
 }));
 import { MobileBotLibrary } from "./MobileBotLibrary";
-import { botFileReads } from "@goat/client-runtime/goatBot";
+import { botFileReads } from "@goat2/client-runtime/goatBot";
 import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
 import ko from "../../i18n/translations/ko.json";
 

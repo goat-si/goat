@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat/contracts";
-import type { ChildThreadApproval } from "@goat/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat2/contracts";
+import type { ChildThreadApproval } from "@goat2/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { Atom } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import { useEnvironmentScope } from "../../state/session";

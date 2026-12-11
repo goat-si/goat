@@ -1,8 +1,8 @@
 import {
   environmentsReachableOnlyThroughHub,
   type ConnectionCatalogEntry,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 
 function joinLabels(labels: ReadonlyArray<string>): string {
   if (labels.length <= 1) return labels[0] ?? "";

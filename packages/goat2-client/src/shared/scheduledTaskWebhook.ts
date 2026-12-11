@@ -1,5 +1,5 @@
 // The pure half of the scheduled task webhook form: draft rows and their comparison. Parsing the rows (the server's
-// filter schema) and the delivery age limit stay in packages/v1/client-runtime/src/scheduledTaskWebhook.ts.
+// filter schema) and the delivery age limit stay in packages/client-runtime/src/scheduledTaskWebhook.ts.
 
 export const DEFAULT_WEBHOOK_PROMPT = "Handle this webhook:\n{{body}}";
 

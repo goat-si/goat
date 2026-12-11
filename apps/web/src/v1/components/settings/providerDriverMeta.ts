@@ -3,7 +3,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderDriverKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { acpRegistryClient } from "@goat/provider-acp-registry/client";
 import { makeProviderClientRegistry } from "@goat/provider-core/client";
 import { cursorClient, cursorCloudClient } from "@goat/provider-cursor/client";

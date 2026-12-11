@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createAuthEnvironmentAtoms } from "@goat/client-runtime/state/auth";
+import { createAuthEnvironmentAtoms } from "@goat2/client-runtime/state/auth";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   type AuthClientSession,
   type EnvironmentId,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useState } from "react";

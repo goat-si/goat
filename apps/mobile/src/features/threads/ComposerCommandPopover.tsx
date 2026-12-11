@@ -1,7 +1,7 @@
 import {
   composerCapabilityDetail,
   type ComposerCapabilityItem,
-} from "@goat/client-runtime/composerCapabilityItems";
+} from "@goat2/client-runtime/composerCapabilityItems";
 import { Image } from "expo-image";
 import {
   resolveProviderSkillSourceKind,
@@ -12,7 +12,7 @@ import type {
   ScopedThreadRef,
   ServerProviderSkill,
   ServerProviderSlashCommand,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ComposerTriggerKind } from "@goat2/client/composer-trigger";
 import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import { memo } from "react";

@@ -1,6 +1,6 @@
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 

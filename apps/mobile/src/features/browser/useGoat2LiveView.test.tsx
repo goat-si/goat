@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act } from "react";
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: { readonly label: string }) => ({
     label: spec.label,
   }),

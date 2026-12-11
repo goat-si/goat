@@ -1,4 +1,4 @@
-import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat/contracts";
+import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat2/contracts";
 import type * as Cause from "effect/Cause";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { subscribeWebLocale, useWebT } from "../../../../i18n/index.ts";

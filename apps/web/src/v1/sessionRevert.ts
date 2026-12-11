@@ -1,5 +1,5 @@
-import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
-import type { OrchestrationV2Checkpoint, RunId } from "@goat/contracts";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
+import type { OrchestrationV2Checkpoint, RunId } from "@goat2/contracts";
 
 import type { TimelineEntry } from "./session-logic";
 import type { ChatMessage } from "./types";

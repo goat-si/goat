@@ -5,14 +5,14 @@ import type { JSONContent } from "@tiptap/core";
 import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import type { ClientSettings } from "@goat/contracts/settings";
+import type { ClientSettings } from "@goat2/contracts/settings";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
-import { composerFileLinkPath } from "../../../../../../../packages/v1/shared/src/composerTrigger.ts";
+import { composerFileLinkPath } from "../../../../../../../packages/shared/src/composerTrigger.ts";
 import {
   isMarkdownFileLinkLabel,
   parseMarkdownFileLink,
   safeDecodeURIComponent,
-} from "../../../../../../../packages/v1/shared/src/markdownLinks.ts";
+} from "../../../../../../../packages/shared/src/markdownLinks.ts";
 import {
   createCapabilityChipAttrs,
   unescapeReadableLinkLabel,

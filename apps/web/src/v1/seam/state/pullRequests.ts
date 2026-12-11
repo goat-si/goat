@@ -5,7 +5,7 @@ import { effectiveThreadCwd } from "../../../host/threadCwd.ts";
 // C-3b: open reads also follow the host's pull request refresh epochs (`subscribe_pull_request_refreshes`, HostClient
 // watchPullRequestRefreshes): each moved revision reads them again, as v1 client-runtime prMethods.ts hostRefreshes did.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   ProjectId,
   SourceControlProviderKind,
@@ -13,7 +13,7 @@ import {
   type PullRequestCheck,
   type PullRequestDetail,
   type PullRequestSummary,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   normalizePullRequestCheckStatus,
   normalizePullRequestChecksState,

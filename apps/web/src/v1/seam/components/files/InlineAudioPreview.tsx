@@ -4,7 +4,7 @@
 // and clean loading/unavailable fallback UI.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useWebT } from "../../../../i18n/index";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { RotateCwIcon, TriangleAlertIcon, VolumeIcon } from "../../../components/solar";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";

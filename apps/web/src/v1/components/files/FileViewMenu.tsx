@@ -1,7 +1,7 @@
 import { CopyIcon } from "~/components/solar";
 import { CheckIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectReadFileResult, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentId, ProjectReadFileResult, ScopedThreadRef } from "@goat2/contracts";
 import {
   resolveEditorCommandFromKeyboardEvent,
   resolveFindAgainShortcut,

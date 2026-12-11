@@ -2,7 +2,7 @@ import {
   HTML_RENDER_DEFAULT_FONTS,
   htmlRenderTheme,
   type HtmlRenderTheme,
-} from "@goat/shared/htmlRender";
+} from "@goat2/shared/htmlRender";
 import * as ReactNative from "react-native";
 
 import {

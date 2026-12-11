@@ -1,5 +1,5 @@
 import { Toolbar } from "@base-ui/react/toolbar";
-import { type ProviderInstanceId } from "@goat/contracts";
+import { type ProviderInstanceId } from "@goat2/contracts";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { PlusIcon, SparklesIcon, StarIcon } from "~/components/solar";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";

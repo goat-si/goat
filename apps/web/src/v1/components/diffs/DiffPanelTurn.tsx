@@ -1,4 +1,4 @@
-import type { EnvironmentId, RunId, ScopedThreadRef } from "@goat/contracts";
+import type { EnvironmentId, RunId, ScopedThreadRef } from "@goat2/contracts";
 import { useEffect } from "react";
 import { relativeHeaderPaths } from "../../lib/relativeHeaderPaths";
 

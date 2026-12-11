@@ -4,8 +4,8 @@ import type {
   EnvironmentSupervisor as EnvironmentSupervisorNs,
   Goat2PenConnectionTarget,
   PreparedConnection,
-} from "@goat/client-runtime/connection";
-import type { RpcSession } from "@goat/client-runtime/rpc/session";
+} from "@goat2/client-runtime/connection";
+import type { RpcSession } from "@goat2/client-runtime/rpc/session";
 import {
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
@@ -24,7 +24,7 @@ import {
   type ThreadPullRequestLink,
   authScopeResponse,
   type AuthSessionState,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -55,13 +55,13 @@ vi.mock("../connection/runtime", async () => {
   const StreamMod = await import("effect/Stream");
   const SubscriptionRefMod = await import("effect/SubscriptionRef");
   const { Atom: AtomMod } = await import("effect/reactivity");
-  const { EnvironmentId: EnvId } = await import("@goat/contracts");
+  const { EnvironmentId: EnvId } = await import("@goat2/contracts");
   const {
     AVAILABLE_CONNECTION_STATE,
     EnvironmentRegistry,
     EnvironmentSupervisor,
     Goat2PenConnectionTarget: PenTargetCtor,
-  } = await import("@goat/client-runtime/connection");
+  } = await import("@goat2/client-runtime/connection");
 
   const penTarget = new PenTargetCtor({
     environmentId: EnvId.make("pen-mobile-hook-1"),

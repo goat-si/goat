@@ -1,4 +1,4 @@
-import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat/contracts";
+import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat2/contracts";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";

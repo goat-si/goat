@@ -4,8 +4,8 @@ import {
   resolveGoatBotHome,
   type GoatBotHomeResolution,
   type GoatBotHomeTarget,
-} from "@goat/client-runtime/goatBot/home";
-import { EnvironmentId, type GoatBotHomeClaim } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot/home";
+import { EnvironmentId, type GoatBotHomeClaim } from "@goat2/contracts";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({

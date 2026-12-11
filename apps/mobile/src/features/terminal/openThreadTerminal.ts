@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 
 import { uuidv4 } from "../../lib/uuid";
 import { stagePendingTerminalLaunch } from "./terminalLaunchContext";

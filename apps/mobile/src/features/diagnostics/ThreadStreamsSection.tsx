@@ -3,7 +3,7 @@ import {
   readThreadStreamDiagnostics,
   subscribeThreadStreamDiagnostics,
   threadStreamDiagnosticsVersion,
-} from "@goat/client-runtime/state/thread-stream-diagnostics";
+} from "@goat2/client-runtime/state/thread-stream-diagnostics";
 import { useIsFocused } from "@react-navigation/native";
 import { useSyncExternalStore } from "react";
 import { View } from "react-native";

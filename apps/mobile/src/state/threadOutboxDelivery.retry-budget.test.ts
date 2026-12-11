@@ -4,7 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
@@ -43,8 +43,8 @@ const state = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
-vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/client-runtime/state/runtime")>()),
+vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat2/client-runtime/state/runtime")>()),
   runAtomCommand: (_registry: unknown, command: (input: unknown) => unknown, input: unknown) =>
     command(input),
 }));

@@ -1,8 +1,8 @@
 // The family fold equals v1's full foldLaunchedThreads (mesh-30 seam, launchFoldFamilies.ts).
 import { expect, it } from "vitest";
-import { foldLaunchedThreads, type LaunchFold } from "@goat/client-runtime/state/launch-fold";
-import { resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { foldLaunchedThreads, type LaunchFold } from "@goat2/client-runtime/state/launch-fold";
+import { resolveThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import {

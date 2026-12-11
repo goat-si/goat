@@ -1,4 +1,4 @@
-import { effortStepFraction } from "@goat/client-runtime/model-traits";
+import { effortStepFraction } from "@goat2/client-runtime/model-traits";
 import * as Haptics from "expo-haptics";
 import { useEffectEvent, useState } from "react";
 import { View } from "react-native";

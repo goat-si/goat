@@ -1,6 +1,6 @@
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import Constants from "expo-constants";
-import { relayClerkTokenOptions } from "@goat/shared/relayAuth";
+import { relayClerkTokenOptions } from "@goat2/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@goat2/client/relay-url";
 import * as Schema from "effect/Schema";
 

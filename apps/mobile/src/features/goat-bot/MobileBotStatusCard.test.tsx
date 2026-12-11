@@ -9,7 +9,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
@@ -63,7 +63,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("./useMobileGoatBotHomeSettings", async () => {
-  const { resolveGoatBotHomeSelection } = await import("@goat/client-runtime/goatBot");
+  const { resolveGoatBotHomeSelection } = await import("@goat2/client-runtime/goatBot");
   const { pickMobileGoatBotFailoverTarget } = await import("./goatBotHomeMode");
   // A GOAT 2 host as mobileGoatBotEnvironmentInput reads it: settings loaded, no goatBotHome.
   const goat2 = (environmentId: string, label: string, connected: boolean) => ({

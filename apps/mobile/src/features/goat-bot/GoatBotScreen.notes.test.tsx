@@ -9,14 +9,14 @@ import {
   type Ref,
 } from "react";
 import { createRoot } from "react-dom/client";
-import type { GoatBotRow, GoatBotTaskCard } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow, GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import {
   BotProfile,
   EnvironmentId,
   goatBotChangeNoteMessage,
   goatBotForgetNoteMessage,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 // Home lists the phone's saved and fleet computers; these tests do not look at them.

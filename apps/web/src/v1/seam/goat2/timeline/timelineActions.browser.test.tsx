@@ -1,8 +1,8 @@
 import { act, createElement, Fragment, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { RunId, ThreadId } from "@goat/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client-runtime/environment";
+import { RunId, ThreadId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { line } from "../../../../host/fakeHost.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";

@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { threadRuntimeIsActive } from "@goat/client-runtime/state/shell";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { threadRuntimeIsActive } from "@goat2/client-runtime/state/shell";
 import {
   presentPendingBackgroundWork,
   type PendingBackgroundWorkItem,
-} from "@goat/client-runtime/state/thread-execution";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/thread-execution";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Haptics from "expo-haptics";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { ScreenStack } from "react-native-screens";

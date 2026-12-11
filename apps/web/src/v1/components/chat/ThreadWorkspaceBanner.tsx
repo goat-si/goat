@@ -3,8 +3,8 @@ import {
   describeThreadWorkspaceRestore,
   type ScopedThreadRef,
   type ThreadWorkspaceStatus,
-} from "@goat/contracts";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { useState } from "react";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";

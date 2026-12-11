@@ -1,5 +1,5 @@
-import { PullRequestContextMetadata } from "@goat/contracts";
-import { serializeComposerFileLink } from "@goat/shared/composerTrigger";
+import { PullRequestContextMetadata } from "@goat2/contracts";
+import { serializeComposerFileLink } from "@goat2/shared/composerTrigger";
 import { Option, Schema } from "effect";
 
 export const COMPOSER_MENTION_DRAG_TYPE = "application/x-t3code-composer-mention";

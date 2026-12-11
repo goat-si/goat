@@ -1,8 +1,8 @@
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
-import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat/contracts";
-import { scopedProjectKey, scopeProjectRef } from "@goat/client-runtime/environment";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
+import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat2/contracts";
+import { scopedProjectKey, scopeProjectRef } from "@goat2/client-runtime/environment";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
 import { ChevronDownIcon, FolderPlusIcon, MessageSquareDashedIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -21,7 +21,7 @@ import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "~/logicalProject";
-import { pickableProjectGroups } from "@goat/client-runtime/state/project-grouping";
+import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
@@ -46,7 +46,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
-import { resolveProjectSettings } from "@goat/shared/projectSettings";
+import { resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { prefetchGoatProjectFiles } from "~/lib/goatProjectFileDefaults";
 
 // Values of the two action rows that lead the picker; project rows use logical project keys.

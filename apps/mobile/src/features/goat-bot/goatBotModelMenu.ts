@@ -1,12 +1,12 @@
-import type { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
+import type { deriveGoatBotModelSettings } from "@goat2/client-runtime/goatBot";
 import {
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ModelSelection,
   type ServerSettings,
   type ServerSettingsPatch,
-} from "@goat/contracts";
-import { formatModelSlugName } from "@goat/shared/model";
+} from "@goat2/contracts";
+import { formatModelSlugName } from "@goat2/shared/model";
 
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 

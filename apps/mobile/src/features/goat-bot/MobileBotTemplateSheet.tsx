@@ -1,6 +1,6 @@
 import { useSafeGT } from "../../i18n/safeGT";
-import { offerBotTemplateDraft } from "@goat/client-runtime/goatBot";
-import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat/contracts";
+import { offerBotTemplateDraft } from "@goat2/client-runtime/goatBot";
+import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat2/contracts";
 import { GOAT_BOT_TEMPLATES } from "@goat2/client/goat-bot-names";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";

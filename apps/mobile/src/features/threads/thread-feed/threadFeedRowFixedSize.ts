@@ -6,7 +6,7 @@ import {
 import { collapsedWorkLogHeight, WORK_GROUP_TOGGLE_HEIGHT } from "../thread-work-log";
 import type { ThreadFeedRow } from "../pending-thread-feed";
 import { resolveThreadFeedFixedItemSize } from "../thread-feed-item-size";
-import { htmlRenderFrameHeight } from "@goat/shared/htmlRender";
+import { htmlRenderFrameHeight } from "@goat2/shared/htmlRender";
 import { htmlRenderRowHeight } from "../HtmlRenderWebView";
 import { getCachedWidgetHeight } from "../widgetWebViewLru";
 

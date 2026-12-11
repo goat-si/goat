@@ -17,20 +17,20 @@ import {
   type AuthEnvironmentScope,
   type ServerConfig,
   type MemoryChangeSignal,
-} from "@goat/contracts";
-import { createEnvironmentRpcCommand } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import { createEnvironmentRpcCommand } from "@goat2/client-runtime/state/runtime";
 import {
   createMemoryEnvironmentAtoms,
   type TurnMemoryProjection,
-} from "@goat/client-runtime/state/memory";
+} from "@goat2/client-runtime/state/memory";
 import {
   EnvironmentRegistry,
   EnvironmentSupervisor,
   type ConnectionCatalogEntry,
   type PreparedConnection,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import type { MenuProps } from "../components/ui/Menu.types";
-import type { RpcSession } from "@goat/client-runtime/rpc";
+import type { RpcSession } from "@goat2/client-runtime/rpc";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -237,7 +237,7 @@ vi.mock("../state/session", () => ({
       (bridge.current as NativeMemoryHarness).transport(id),
   },
 }));
-vi.mock("@goat/client-runtime/state/session", () => ({
+vi.mock("@goat2/client-runtime/state/session", () => ({
   createEnvironmentSessionAtoms: () => ({
     sessionStateAtom: (id: EnvironmentId) => (bridge.current as NativeMemoryHarness).grants(id),
     initialConfigValueAtom: (id: EnvironmentId) =>

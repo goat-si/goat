@@ -1,4 +1,4 @@
-import { isGoatBotTurn, type GoatBotActivity, type GoatBotWaitKind } from "@goat/client-runtime/goatBot";
+import { isGoatBotTurn, type GoatBotActivity, type GoatBotWaitKind } from "@goat2/client-runtime/goatBot";
 import type {
   ChannelTaskChip,
   ChannelTaskId,
@@ -7,7 +7,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { GoatBotKeptWork } from "./useKeptWhileOffline";

@@ -2,8 +2,8 @@
 // composerReservedHeight (ChatView.tsx:2341-2353, :4104) and the drawer reads [data-chat-header] inside [data-chat-column]
 // (ThreadTerminalDrawer.tsx:1590-1610, terminalDrawerLayout.ts:36-44). Real drawer, demo host, Chromium.
 import { useState } from "react";
-import { ThreadId } from "@goat/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
+import { ThreadId } from "@goat2/contracts";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { HostClient } from "../../../../host/client.ts";

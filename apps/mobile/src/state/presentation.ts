@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentPresentation } from "@goat/client-runtime/connection";
+import type { EnvironmentPresentation } from "@goat2/client-runtime/connection";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
-} from "@goat/client-runtime/state/presentation";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/state/presentation";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";

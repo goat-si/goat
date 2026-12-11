@@ -1,7 +1,7 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { isElectronRenderer } from "../../../../env";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
-import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat2/contracts";
 import { useEnvironmentScope } from "../../../../state/session";
 import {
   hasTrailingPathSeparator,

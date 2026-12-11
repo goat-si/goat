@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { HOSTED_HTTP_ORIGIN, setHostedHttpSource } from "../../../hosted/hostedHttp.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, startAttachmentUpload, getUploadedAttachments } from "../../lib/attachmentUploadQueue";
 import { DraftId } from "../../composerDraftStore";
-import { makePenFetch } from "@goat/pen-protocol/client/pen-fetch";
+import { makePenFetch } from "@goat2/pen-protocol/client/pen-fetch";
 import { attachmentEnvironment } from "./attachments.ts";
 
 class Xhr {

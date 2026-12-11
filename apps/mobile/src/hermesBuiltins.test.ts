@@ -13,9 +13,9 @@ const BUNDLED_ROOTS = [
   "apps/mobile/src",
   "apps/mobile/modules",
   "packages/goat2-client/src",
-  "packages/v1/client-runtime/src",
-  "packages/v1/contracts/src",
-  "packages/v1/shared/src",
+  "packages/client-runtime/src",
+  "packages/contracts/src",
+  "packages/shared/src",
   "packages/bot-face/src",
 ];
 /** Array methods Hermes lacks; each has a copy-then-mutate spelling that runs everywhere. */

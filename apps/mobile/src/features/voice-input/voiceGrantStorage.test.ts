@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { createVoiceGrantStorage } from "./voiceGrantStorage";
 
 it("stores a device grant and invalidates restored or revoked grants", async () => {

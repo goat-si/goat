@@ -1,11 +1,11 @@
-import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
+import type { BotRosterEntry } from "@goat2/client-runtime/goatBot";
 import {
   type BotProfile,
   type ChannelOpenAsk,
   type ChannelTaskId,
   type EnvironmentId,
   MAIN_BOT_ID,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

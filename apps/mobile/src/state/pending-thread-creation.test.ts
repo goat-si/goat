@@ -6,15 +6,15 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@goat/contracts";
-import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
+} from "@goat2/contracts";
+import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { buildThreadFeed } from "../lib/threadActivity";
 import {
   applyThreadEvent,
   emptyThreadState,
   projectGoat2Thread,
-} from "../../../../packages/v1/client-runtime/src/goat2/threadProjection";
+} from "../../../../packages/client-runtime/src/goat2/threadProjection";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appAtomRegistry } from "./atom-registry";

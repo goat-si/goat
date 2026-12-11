@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { AtomRegistry } from "effect/reactivity";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { threadWorkspaceNeedsAttention } from "../../components/chat/ThreadWorkspaceBanner";
 import { serverEnvironment } from "../state/server";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";

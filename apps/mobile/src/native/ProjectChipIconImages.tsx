@@ -1,4 +1,4 @@
-import type { ProjectIconColor } from "@goat/contracts";
+import type { ProjectIconColor } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { useRef, useSyncExternalStore } from "react";

@@ -1,4 +1,4 @@
-import "@goat/client-runtime/assembly-highlighting";
+import "@goat2/client-runtime/assembly-highlighting";
 import {
   getFiletypeFromFileName,
   setCustomExtension,

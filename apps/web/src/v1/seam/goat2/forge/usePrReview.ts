@@ -6,7 +6,7 @@ import { sameReviewRevision, usePullRequestReviewStore, type PendingReviewCommen
 import type { PullRequestReviewControls } from "../../../components/pullRequest/PullRequestReviewContext";
 import type { ForgePort } from "./forgePort.ts";
 import type { usePrDiscussion } from "./usePrDiscussion.ts";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 
 // The stable port changes advertised methods when its version changes.
 function supportsReviewAtVersion(port: ForgePort, version: number): boolean {

@@ -1,5 +1,5 @@
-import type { EnvironmentId } from "@goat/contracts";
-import { buildProjectGroups } from "@goat/client-runtime/state/project-grouping";
+import type { EnvironmentId } from "@goat2/contracts";
+import { buildProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import {
   createContext,
   useCallback,

@@ -1,4 +1,4 @@
-import type { ProjectEntry } from "@goat/contracts";
+import type { ProjectEntry } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";

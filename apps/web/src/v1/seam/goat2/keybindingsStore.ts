@@ -9,7 +9,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ServerRemoveKeybindingInput,
   type ServerUpsertKeybindingInput,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   DEFAULT_KEYBINDINGS,
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -18,7 +18,7 @@ import {
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
   resolveEventKeys,
-} from "@goat/shared/keybindings";
+} from "@goat2/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";

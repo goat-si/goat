@@ -1,7 +1,7 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
-import type { EnvironmentThreadState } from "@goat/client-runtime/state/threads";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { EnvironmentShellStatus } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentThreadState } from "@goat2/client-runtime/state/threads";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import type { DraftId } from "./composerDraftStore";
 

@@ -1,4 +1,4 @@
-import type { PreviewSessionSnapshot, ProjectScript } from "@goat/contracts";
+import type { PreviewSessionSnapshot, ProjectScript } from "@goat2/contracts";
 
 export function previewNavigationStatus(
   snapshot: PreviewSessionSnapshot | null,

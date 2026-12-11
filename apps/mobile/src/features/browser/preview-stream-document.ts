@@ -1,10 +1,10 @@
-import type { DeviceHubAccess } from "@goat/client-runtime/device/hub-access";
-import type { PreviewStreamHostSetup } from "@goat/contracts";
+import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import type { PreviewStreamHostSetup } from "@goat2/contracts";
 import type {
   PreviewStreamControl,
   PreviewStreamDownload,
   PreviewStreamFileChooser,
-} from "@goat/client-runtime/preview/server-browser-stream";
+} from "@goat2/client-runtime/preview/server-browser-stream";
 
 export interface PreviewStreamConfiguration {
   readonly access: DeviceHubAccess;

@@ -4,10 +4,10 @@ import {
   type ConnectionCatalogEntry,
   type EnvironmentConnectionPhase,
   type SupervisorConnectionState,
-} from "@goat/client-runtime/connection";
-import { enabledEnvironmentIds } from "@goat/client-runtime/state/connections";
-import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { EnvironmentConnectionSummary } from "@goat/client-runtime/state/presentation";
+} from "@goat2/client-runtime/connection";
+import { enabledEnvironmentIds } from "@goat2/client-runtime/state/connections";
+import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentConnectionSummary } from "@goat2/client-runtime/state/presentation";
 import {
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
@@ -15,7 +15,7 @@ import {
   EMPTY_SHELL_STATE,
   type EnvironmentShellState,
   type EnvironmentShellSummary,
-} from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -25,7 +25,7 @@ import {
   ThreadId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";

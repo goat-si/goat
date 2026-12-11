@@ -1,7 +1,7 @@
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { LaunchFold } from "@goat/client-runtime/state/launch-fold";
-import type { ThreadListSection } from "@goat/client-runtime/state/thread-list-priority";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { LaunchFold } from "@goat2/client-runtime/state/launch-fold";
+import type { ThreadListSection } from "@goat2/client-runtime/state/thread-list-priority";
 
 export function resolveNestedRowVariant(
   section: ThreadListSection,

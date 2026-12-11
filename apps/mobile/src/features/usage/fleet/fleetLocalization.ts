@@ -1,5 +1,5 @@
-import type { FleetCloudRun } from "@goat/client-runtime/state/fleet-cloud-agents";
-import type { FleetThread } from "@goat/client-runtime/state/fleet";
+import type { FleetCloudRun } from "@goat2/client-runtime/state/fleet-cloud-agents";
+import type { FleetThread } from "@goat2/client-runtime/state/fleet";
 import type { SafeGTFn } from "../../../i18n/safeGT";
 
 export function localizedFleetConnectionLabel(label: string, gt: SafeGTFn): string {

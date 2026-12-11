@@ -1,4 +1,4 @@
-import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@goat/contracts";
+import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@goat2/contracts";
 
 export interface CommandPaletteLinkedThreads {
   readonly environmentId: EnvironmentId;

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 // P3-R seam tests: GOAT 2 log lines -> v1 projection (projectThread.ts) -> v1 row logic (MessagesTimeline.logic.ts,
 // lifted verbatim) for the tool-call visibility modes (MessagesTimeline.toolCallVisibility.ts:105-120) and v1's
 // "Explored" group summary (work-log/presentation.ts:735-750, 812-870 @916b5ccc1b2).
-import { DEFAULT_CLIENT_SETTINGS, type ToolCallVisibility } from "@goat/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, type ToolCallVisibility } from "@goat2/contracts/settings";
 import { line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { projectGoat2Thread } from "./projectThread.ts";

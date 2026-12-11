@@ -1,4 +1,4 @@
-import { formatTokens } from "@goat/shared/usageFormat";
+import { formatTokens } from "@goat2/shared/usageFormat";
 import { View } from "react-native";
 
 import { Notice } from "../../components/ui/Notice";

@@ -7,7 +7,7 @@ import { page, userEvent } from "vitest/browser";
 import "../../../../app.css";
 import "../../../index.css";
 import "../../v1-entry.css";
-import type { OrchestrationV2PendingBackgroundTask } from "@goat/contracts";
+import type { OrchestrationV2PendingBackgroundTask } from "@goat2/contracts";
 import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { BackgroundWorkDetails } from "../../../components/chat/BackgroundWorkDetails";
 import { V1AppRootOverlay } from "../V1AppRootOverlay";

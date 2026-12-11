@@ -5,9 +5,9 @@ import type {
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
-} from "@goat/contracts";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import type { VcsRef } from "@goat/client-runtime/state/vcs";
+} from "@goat2/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import type { VcsRef } from "@goat2/client-runtime/state/vcs";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";

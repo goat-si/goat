@@ -11,7 +11,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
   isUnconfiguredDefaultInstanceEnabled,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import type { ProviderPortMethod, ProviderPortStream } from "./surfaces.types.ts";

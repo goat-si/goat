@@ -1,4 +1,4 @@
-import type { HostPressureLevel } from "@goat/contracts";
+import type { HostPressureLevel } from "@goat2/contracts";
 
 const RANK: Readonly<Record<HostPressureLevel, number>> = { ok: 0, elevated: 1, critical: 2 };
 

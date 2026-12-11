@@ -1,7 +1,7 @@
-import { formatWorkspaceFileReadError } from "@goat/client-runtime/file-preview";
-import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
+import { formatWorkspaceFileReadError } from "@goat2/client-runtime/file-preview";
+import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
 import { resolvePathLinkTarget } from "@goat2/client/file-links";
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import { environmentSession } from "../../state/session";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useEffect, useId, useRef, useState } from "react";
@@ -13,14 +13,14 @@ import {
   ProjectReadFileError,
   type ProjectReadFileResult,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { videoMimeType } from "@goat2/client/video-mime";
 import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
 } from "@goat2/client/file-preview";
-import { mediaFileReference } from "@goat/client-runtime/media-reference";
+import { mediaFileReference } from "@goat2/client-runtime/media-reference";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@goat2/client/delimited-preview";

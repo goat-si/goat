@@ -1,6 +1,6 @@
 // Video detection for composer attachments (paste/drop, upload, preview strip). Same rules and output as GOAT 1's
-// videoMimeType in packages/v1/shared/src/video.ts, with its generic-MIME set from packages/v1/shared/src/image.ts,
-// kept local so the seam does not reach into packages/v1.
+// videoMimeType in packages/shared/src/video.ts, with its generic-MIME set from packages/shared/src/image.ts,
+// kept local so the seam does not reach into the lifted v1 packages.
 
 // Picker and OS labels that say nothing about the content; the file extension decides instead.
 const GENERIC_MIME_TYPES = new Set([

@@ -19,7 +19,7 @@ import {
   currentProjectPickerKey,
 } from "../../../../components/CommandPaletteProjectItems";
 import { useCommandPaletteThreadItems } from "../../../../components/CommandPaletteThreadItems";
-import { threadRecentUse } from "@goat/shared/paletteSearch";
+import { threadRecentUse } from "@goat2/shared/paletteSearch";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";

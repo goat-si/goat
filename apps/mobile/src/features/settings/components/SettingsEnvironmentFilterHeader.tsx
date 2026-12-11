@@ -1,6 +1,6 @@
 import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import type { MenuAction } from "@react-native-menu/menu";
-import { resolveEnvironmentMachineKind } from "@goat/contracts";
+import { resolveEnvironmentMachineKind } from "@goat2/contracts";
 import { Platform } from "react-native";
 
 import { AndroidAnchoredMenu } from "../../../components/ui/AndroidAnchoredMenu";

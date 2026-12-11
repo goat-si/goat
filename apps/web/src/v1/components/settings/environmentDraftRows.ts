@@ -1,4 +1,4 @@
-import type { ProviderInstanceEnvironmentVariable, SecretReference } from "@goat/contracts";
+import type { ProviderInstanceEnvironmentVariable, SecretReference } from "@goat2/contracts";
 
 export type EnvironmentDraftRow = {
   readonly id: string;

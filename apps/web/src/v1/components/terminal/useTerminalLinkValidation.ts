@@ -2,8 +2,8 @@ import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   type EnvironmentId,
-} from "@goat/contracts";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
 import { resolveTerminalLinkTarget } from "../../terminal-links";
 import { AsyncResult } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useState, type RefObject } from "react";

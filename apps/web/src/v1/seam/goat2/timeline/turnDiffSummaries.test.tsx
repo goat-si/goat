@@ -2,8 +2,8 @@
 import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { blankCard, item as makeItem, line as makeLine } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { projectGoat2Lines } from "./projectThread.ts";

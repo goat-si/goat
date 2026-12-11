@@ -3,14 +3,14 @@ import {
   buildGoatBotTimeline,
   goatBotItemReaders,
   type GoatBotRow,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   BotProfile,
   MessageId,
   type OrchestrationV2ProjectedTurnItem,
   ThreadId,
   TurnItemId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { act, useSyncExternalStore } from "react";

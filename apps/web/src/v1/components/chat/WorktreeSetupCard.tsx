@@ -2,7 +2,7 @@ import {
   worktreeSetupStageLabel,
   type WorktreeSetupSnapshot,
   type WorktreeSetupStage,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   CheckIcon,
   CircleAlertIcon,

@@ -4,13 +4,13 @@ import type {
   ProviderApprovalOption,
   ProviderRequestKind,
   RuntimeRequestId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   type ApprovalTextPart,
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
-} from "@goat/client-runtime/state/thread-requests";
+} from "@goat2/client-runtime/state/thread-requests";
 import { type ComponentRef, useRef, useState } from "react";
 import {
   type LayoutChangeEvent,

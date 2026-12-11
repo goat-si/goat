@@ -1,5 +1,5 @@
 import { useWebT } from "~/seam/goat2/device/webI18n";
-import type { DeviceServiceState, EnvironmentId } from "@goat/contracts";
+import type { DeviceServiceState, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { deviceEnvironment } from "~/state/device";

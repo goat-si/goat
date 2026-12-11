@@ -2,8 +2,8 @@ import {
   settleGoatBotEnsure,
   type GoatBotEnsureMachine,
   type GoatBotEnsureResult,
-} from "@goat/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId } from "@goat2/contracts";
 
 export interface MobileGoatBotEnsureDestination {
   readonly environmentId: EnvironmentId | null;

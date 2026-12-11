@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ThreadId } from "@goat/contracts";
-import type { VoiceInputState } from "@goat/client-runtime/voice-input";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { VoiceInputState } from "@goat2/client-runtime/voice-input";
 import { act, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";

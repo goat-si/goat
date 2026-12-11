@@ -1,5 +1,5 @@
 import { previewBridge } from "~/components/preview/previewBridge";
-import type { DesktopPreviewColorScheme } from "@goat/contracts";
+import type { DesktopPreviewColorScheme } from "@goat2/contracts";
 
 import { browserDefaultTabState, resolveBrowserDefaults } from "./browserDefaults";
 import { stopBrowserRecording } from "./browserRecording";

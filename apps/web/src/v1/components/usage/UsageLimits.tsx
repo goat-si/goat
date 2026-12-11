@@ -7,7 +7,7 @@ import {
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
   UsageProviderKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatDuration,
@@ -18,7 +18,7 @@ import {
   remainingPercent,
   type ResetCreditChoice,
   resetCreditChoices,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "~/components/solar";
 import { Fragment, type ReactNode, useLayoutEffect, useState } from "react";
 

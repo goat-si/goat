@@ -1,4 +1,4 @@
-import { createGoatBotSendQueue } from "@goat/client-runtime/goatBot";
+import { createGoatBotSendQueue } from "@goat2/client-runtime/goatBot";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -9,7 +9,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type ModelSelection,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { onTestFinished, vi } from "vite-plus/test";
 
 const composerDraftFileMocks = vi.hoisted(() => {
@@ -130,7 +130,7 @@ vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "0000" })
 vi.mock("./assets", () => ({ assetEnvironment: {} }));
 vi.mock("./attachments", () => ({ attachmentEnvironment: {} }));
 vi.mock("./session", () => ({ environmentSession: {} }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentRpcCommand: () => Symbol("rpc-command"),
   executeAtomQuery: () => {
     throw new Error("Unexpected network query in the inline read test");
@@ -155,7 +155,7 @@ import type { DraftComposerAttachment } from "../lib/composerImages";
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat/shared/composerContextReferences";
+} from "@goat2/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import { threadOutboxManager } from "./thread-outbox";

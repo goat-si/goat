@@ -1,4 +1,4 @@
-import { isCompactionCommandMessage } from "@goat/contracts";
+import { isCompactionCommandMessage } from "@goat2/contracts";
 import { LIVE_ACTIVITY_ROW_ID, type ThreadFeedEntry } from "../../lib/threadActivity";
 import type { PendingFoldFeedEntry, PendingThreadFeedEntry } from "./pending-thread-feed";
 

@@ -1,4 +1,4 @@
-import { DEFAULT_UNIFIED_SETTINGS, ToolCallVisibility } from "@goat/contracts/settings";
+import { DEFAULT_UNIFIED_SETTINGS, ToolCallVisibility } from "@goat2/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
 import * as Schema from "effect/Schema";
 

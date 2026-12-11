@@ -2,8 +2,8 @@ import {
   pickGoatBotEnvironment,
   resolveGoatBotHomeSelection,
   type GoatBotEnvironmentInput,
-} from "@goat/client-runtime/goatBot";
-import type { ChannelBotRef, EnvironmentId, GoatBotHomeClaim } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { ChannelBotRef, EnvironmentId, GoatBotHomeClaim } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 
 export type MobileHomeMode = "thread" | "bot";

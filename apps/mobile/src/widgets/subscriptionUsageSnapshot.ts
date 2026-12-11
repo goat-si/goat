@@ -1,4 +1,4 @@
-import { normalizeProviderAccentColor } from "@goat/client-runtime/state/provider-instance-display";
+import { normalizeProviderAccentColor } from "@goat2/client-runtime/state/provider-instance-display";
 import {
   collectLimitAccounts,
   collectLimitPools,
@@ -6,7 +6,7 @@ import {
   type LimitAccount,
   type LimitPoolWindow,
   type LimitPresentations,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 
 import type { WidgetTheme } from "./widgetTheme";
 

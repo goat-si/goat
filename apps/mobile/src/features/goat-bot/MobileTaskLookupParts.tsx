@@ -1,5 +1,5 @@
-import { isRetryableTaskStatus } from "@goat/client-runtime/goatBot";
-import type { BotWorkResult, EnvironmentId, ThreadId } from "@goat/contracts";
+import { isRetryableTaskStatus } from "@goat2/client-runtime/goatBot";
+import type { BotWorkResult, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Text, View } from "react-native";
 
 import { MobileBotRemoteWork } from "./MobileBotRemoteWork";

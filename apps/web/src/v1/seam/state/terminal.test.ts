@@ -1,10 +1,10 @@
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { expect, it } from "vitest";
 import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { Transport } from "../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../host/wire.ts";
-import { terminalOutputReplay } from "../../../../../../packages/v1/client-runtime/src/state/terminalSession";
+import { terminalOutputReplay } from "../../../../../../packages/client-runtime/src/state/terminalSession";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { installTerminalHost, setTerminalVisible, terminalEnvironment } from "./terminal";

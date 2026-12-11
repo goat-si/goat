@@ -1,4 +1,4 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -6,7 +6,7 @@ import {
   MessageId,
   ProviderInstanceId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 

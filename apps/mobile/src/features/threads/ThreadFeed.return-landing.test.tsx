@@ -8,7 +8,7 @@
 // change only from within maintainScrollAtEndThreshold of it (a tenth of a viewport by default) and,
 // while a sent message is anchored, only once every row below the anchor is measured
 // (@legendapp/list 3.3.5 doMaintainScrollAtEnd / checkAtBottom).
-import { MessageId, RunId } from "@goat/contracts";
+import { MessageId, RunId } from "@goat2/contracts";
 import { createRef, useState, type ReactNode } from "react";
 import { act } from "react";
 import type { SharedValue } from "react-native-reanimated";

@@ -1,5 +1,5 @@
 // Split inbox snapshot reassembly (subscribe_inbox with acceptParts, C5-20 / C5-31) shared by Web
-// (apps/web/src/host/client/frames.ts) and Mobile runtime (packages/v1/client-runtime/src/goat2/decisionMethod.ts and
+// (apps/web/src/host/client/frames.ts) and Mobile runtime (packages/client-runtime/src/goat2/decisionMethod.ts and
 // shellMethod.ts).
 // The fold only decides; the caller owns the subscription, the stall timer and the resync backoff.
 import type { DecisionItem, HostFrame } from "@goat2/contracts-rs";

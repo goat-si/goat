@@ -5,8 +5,8 @@ import {
   COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
   type EnvironmentId,
   type ThreadId,
-} from "@goat/contracts";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
+} from "@goat2/contracts";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

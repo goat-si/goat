@@ -15,7 +15,7 @@ import { loadWebLocale, setWebLocaleForTest } from "../../../i18n/index.ts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { NewThreadHero } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { __resetKeybindingsForTests, upsertLocalKeybindingRule } from "./keybindingsStore";
 import { dispatchDailyShortcut } from "../../../ui-state/v1ShortcutsDispatch";

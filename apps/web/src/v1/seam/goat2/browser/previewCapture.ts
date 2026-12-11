@@ -4,7 +4,7 @@ import { webT } from "../../../../i18n/index";
 // Reveal), Shift-click = start recording, click while recording = stop with v1's webT("browser.recordingSaved") toast (Reveal /
 // Copy path), and v1's error toasts. The body below the guard is v1's, unchanged; what v1 read from the component
 // (previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId; :158-167) comes in as `target`.
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 
 import {
   isBrowserRecordingStartCancelledError,

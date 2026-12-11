@@ -1,5 +1,5 @@
-import type { SnoozePresetSetting } from "@goat/contracts";
-import { type TimestampFormat } from "@goat/contracts/settings";
+import type { SnoozePresetSetting } from "@goat2/contracts";
+import { type TimestampFormat } from "@goat2/contracts/settings";
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { useState } from "react";
 import { useLatestRef } from "../../../lib/useLatest.ts";

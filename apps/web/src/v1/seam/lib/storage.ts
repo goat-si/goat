@@ -1,5 +1,5 @@
 // v1 resolveStorage and its dependencies. No lifted caller uses createDeferredStorage.
-import { migratingStorage } from "@goat/client-runtime/storage-migration";
+import { migratingStorage } from "@goat2/client-runtime/storage-migration";
 export interface StateStorage<R = unknown> {
   getItem: (name: string) => string | null | Promise<string | null>;
   setItem: (name: string, value: string) => R;

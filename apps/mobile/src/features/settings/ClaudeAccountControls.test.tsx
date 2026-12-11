@@ -1,7 +1,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AsyncResult } from "effect/reactivity";
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
+import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({

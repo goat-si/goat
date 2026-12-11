@@ -1,5 +1,5 @@
 // What a project script run types into its terminal. Same code as projectScriptTerminalInput in GOAT 1's
-// packages/v1/shared/src/projectScripts.ts @916b5ccc1b2, kept local so the seam does not reach into packages/v1.
+// packages/shared/src/projectScripts.ts @916b5ccc1b2, kept local so the seam does not reach into the lifted v1 packages.
 
 /**
  * The command with one leading space and a carriage return. The space keeps it out of Bash history with

@@ -1,4 +1,4 @@
-import type { ThreadId } from "@goat/contracts";
+import type { ThreadId } from "@goat2/contracts";
 
 /** What channel.botChatTab does (#4246). */
 export type MobileBotChatTabAction =

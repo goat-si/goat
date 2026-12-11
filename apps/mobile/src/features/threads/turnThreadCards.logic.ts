@@ -1,11 +1,11 @@
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import {
   collectTurnThreadTargets,
   type TurnThreadEntry,
   type TurnThreadPlace,
   type TurnThreadTarget,
-} from "@goat/shared/turnThreadTargets";
+} from "@goat2/shared/turnThreadTargets";
 import { createContext } from "react";
 
 import type { ThreadLinkPlacement } from "../../lib/mobileThreadLinks";

@@ -2,7 +2,7 @@
 // app's desktop shell started (v1's primary target), connected once the host has sent its provider list.
 import { useContext, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type ServerProvider } from "@goat/contracts";
+import { EnvironmentId, type ServerProvider } from "@goat2/contracts";
 import type {
   ConnectionCatalogEntry,
   EnvironmentConnectionPresentation,

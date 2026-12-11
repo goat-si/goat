@@ -2,12 +2,12 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts";
 import * as entities from "../state/entities";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { __resetNewThreadDraftForTests, GOAT2_SCRATCH_PROJECT_ID, setGoat2HostProjects, targetNewThread } from "./newThreadDraft";
-import { ProjectId } from "@goat/contracts";
+import { ProjectId } from "@goat2/contracts";
 import { NewThreadHero } from "./NewThreadHero";
 import { HostProvider } from "../../../host/HostProvider";
 import type { HostClient } from "../../../host/client";

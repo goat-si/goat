@@ -3,10 +3,10 @@ import {
   PrimaryConnectionTarget,
   type EnvironmentPresentation,
   type NetworkStatus,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
-import type { EnvironmentShellSummary } from "@goat/client-runtime/state/shell";
-import { EnvironmentId, type ServerConfig } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@goat2/client-runtime/state/connections";
+import type { EnvironmentShellSummary } from "@goat2/client-runtime/state/shell";
+import { EnvironmentId, type ServerConfig } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
 

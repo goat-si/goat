@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import { vi } from "vite-plus/test";
 
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({ createEnvironmentCommand: () => ({}) }));
+vi.mock("@goat2/client-runtime/state/runtime", () => ({ createEnvironmentCommand: () => ({}) }));
 
 import { readServerUpdate, SERVER_UPDATE_UNKNOWN_MESSAGE } from "./environmentUpdateCheck";
 

@@ -1,6 +1,6 @@
 // Whether pending background work holds a finished turn open, for the GOAT 2 composer banners. Same rule and output
-// as GOAT 1's backgroundWorkHoldsCompletion in packages/v1/shared/src/orchestrationV2PendingBackgroundWork.ts, kept
-// local so the seam does not reach into packages/v1. The task kinds are declared here with the same literals as
+// as GOAT 1's backgroundWorkHoldsCompletion in packages/shared/src/orchestrationV2PendingBackgroundWork.ts, kept
+// local so the seam does not reach into the lifted v1 packages. The task kinds are declared here with the same literals as
 // GOAT 1's OrchestrationV2PendingBackgroundTask (a type test keeps them equal).
 
 /** The fields of a pending background task this rule reads. */

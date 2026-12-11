@@ -1,7 +1,7 @@
 import type { PluggableList } from "unified";
 import type { Root, RootContent } from "mdast";
-import { resolveWorkEntryToolPresentation } from "@goat/client-runtime/work-log/presentation";
-import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
+import { resolveWorkEntryToolPresentation } from "@goat2/client-runtime/work-log/presentation";
+import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 import { toolGroupAction } from "./MessagesTimeline.logic";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { splitsSurrogatePair } from "./timelineMinimapItems";

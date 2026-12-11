@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import type { ServerConfig } from "@goat/contracts";
+import type { ServerConfig } from "@goat2/contracts";
 
 import type { DraftComposerAttachment } from "../lib/composerImages";
 

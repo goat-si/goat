@@ -2,7 +2,7 @@
 // (workspace_asset_url) through the host (crates/goat2-host/src/assets), with strict URL/path scheme validation so
 // javascript:, file:, vbscript:, or path traversal can never be rendered in <img>/<video> or lightbox previews.
 // v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
-import type { AssetResource } from "@goat/contracts";
+import type { AssetResource } from "@goat2/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import {
   resolveSafeAbsoluteMediaPath as resolveSharedSafeAbsoluteMediaPath,

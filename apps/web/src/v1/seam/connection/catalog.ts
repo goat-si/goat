@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";

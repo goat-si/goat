@@ -1,8 +1,8 @@
 import {
   resolveViewedImageAsset,
   viewedImageMarkdownSource,
-} from "@goat/client-runtime/work-log/presentation";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+} from "@goat2/client-runtime/work-log/presentation";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 
 import { FilePreviewGallery } from "../../components/FilePreviewGallery";

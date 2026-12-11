@@ -1,4 +1,4 @@
-import type { VoiceInputPhase, VoiceInputState } from "@goat/client-runtime/voice-input";
+import type { VoiceInputPhase, VoiceInputState } from "@goat2/client-runtime/voice-input";
 import { memo, useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import { Linking, Pressable, Text as SystemText, View, type LayoutChangeEvent } from "react-native";
 import Animated, {

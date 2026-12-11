@@ -1,7 +1,7 @@
 import type {
   FleetConnection,
   FleetConnectionState,
-} from "@goat/client-runtime/state/fleet-connection";
+} from "@goat2/client-runtime/state/fleet-connection";
 
 export {
   isFleetConnectionWait,
@@ -10,7 +10,7 @@ export {
   UNKNOWN_FLEET_CONNECTION,
   type FleetConnection,
   type FleetConnectionState,
-} from "@goat/client-runtime/state/fleet-connection";
+} from "@goat2/client-runtime/state/fleet-connection";
 
 export type FleetConnectionTone = "success" | "warning" | "destructive" | "muted";
 

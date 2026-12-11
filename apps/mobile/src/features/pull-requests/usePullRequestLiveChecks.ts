@@ -2,7 +2,7 @@ import {
   pullRequestChecksRefreshIntervalMs,
   resolvePullRequestDetailChecks,
 } from "@goat2/client/pull-request-checks";
-import type { PullRequestDetail } from "@goat/contracts";
+import type { PullRequestDetail } from "@goat2/contracts";
 import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { composerPullRequests } from "../../state/pull-requests";

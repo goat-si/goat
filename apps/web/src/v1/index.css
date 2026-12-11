@@ -208,7 +208,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   --z-index-popover: 130;
   --z-index-tooltip: 140;
   --z-index-context-menu: 10000;
-  /* Mirrors MOTION in @goat/shared/motionTokens. */
+  /* Mirrors MOTION in @goat2/shared/motionTokens. */
   --duration-adjust: 120ms;
   --duration-enter: 200ms;
   --duration-exit: 150ms;

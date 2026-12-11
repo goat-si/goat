@@ -1,5 +1,5 @@
-import { setFocusedEstablishmentEnvironment } from "@goat/client-runtime/connection";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { setFocusedEstablishmentEnvironment } from "@goat2/client-runtime/connection";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { startOpeningEnvironmentThread } from "../../state/threads";

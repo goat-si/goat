@@ -1,4 +1,4 @@
-import type { VoiceInputState } from "@goat/client-runtime/voice-input";
+import type { VoiceInputState } from "@goat2/client-runtime/voice-input";
 
 /** Names the device that receives the audio: on-device speech or the connected environment. */
 export function voiceTranscriptionDestination(state: VoiceInputState): string | null {

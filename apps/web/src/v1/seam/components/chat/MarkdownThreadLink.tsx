@@ -7,7 +7,7 @@ import { useWebT, webT } from "../../../../i18n/index.ts";
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState, useSyncExternalStore } from "react";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import {
   formatConversationLink,
@@ -15,7 +15,7 @@ import {
   parseConversationLinkHref,
   parseScopedThreadLinkToken,
   percentDecodedThreadLinkId,
-} from "@goat/shared/threadLinks";
+} from "@goat2/shared/threadLinks";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";

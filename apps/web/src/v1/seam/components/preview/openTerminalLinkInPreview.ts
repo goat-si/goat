@@ -2,7 +2,7 @@
 // Routes HTTP(S) terminal links into GOAT 2's built-in desktop browser preview when available and preferred,
 // falling back cleanly to the external browser otherwise (or when forceBrowser / non-web scheme).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { isWebUrl, resolveBrowserLinkTargetPreference } from "../../browser/browserLinkTarget";
 import { openUrlInPreview } from "../../browser/openFileInPreview";

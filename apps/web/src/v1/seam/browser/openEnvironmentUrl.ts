@@ -1,7 +1,7 @@
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/browser/openEnvironmentUrl.ts @916b5cc. GOAT 2 runs on this machine with no environment media routes: media URLs open as they are (v1's no-environment branch), and links open in the system browser through window.open, which the Dev app hands to the OS.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentLoopbackUrl } from "../../../../../../packages/v1/client-runtime/src/connection/environmentLoopbackUrl.ts";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentLoopbackUrl } from "../../../../../../packages/client-runtime/src/connection/environmentLoopbackUrl.ts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { resolveProtocolRelativeMediaUrl } from "../../components/media/mediaContent.ts";
 import { isElectronRenderer } from "../../env.ts";
 

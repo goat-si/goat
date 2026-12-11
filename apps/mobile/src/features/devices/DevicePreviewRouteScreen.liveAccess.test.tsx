@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The paired host's remote live access on its devices (owner 2026-12-09): off never opens the device stream, view
 // keeps it with touches and device buttons off, control (the default) and older hosts change nothing.
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -47,7 +47,7 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({ goBack: vi.fn() }),
 }));
-vi.mock("@goat/client-runtime/state/device", () => ({
+vi.mock("@goat2/client-runtime/state/device", () => ({
   deviceToolVersionLabels: () => [],
   deviceToolUpdateOwnership: "",
   deviceToolUpdatePolicy: () => "",

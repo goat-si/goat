@@ -1,6 +1,6 @@
 // clipboardPath.ts: Windows and POSIX host paths, the default host path, edge shapes of drive and UNC paths, and a
-// parity sweep against GOAT 1's formatFilePathForClipboard (packages/v1/client-runtime/src/mediaActions.ts).
-import * as v1 from "@goat/client-runtime/media-actions";
+// parity sweep against GOAT 1's formatFilePathForClipboard (packages/client-runtime/src/mediaActions.ts).
+import * as v1 from "@goat2/client-runtime/media-actions";
 import { describe, expect, it } from "vitest";
 import { formatFilePathForClipboard } from "./clipboardPath";
 

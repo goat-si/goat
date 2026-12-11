@@ -8,14 +8,14 @@ import {
   type PreviewStreamDownload,
   type PreviewStreamFileChooser,
   type PreviewStreamInput,
-} from "@goat/client-runtime/preview/server-browser-stream";
+} from "@goat2/client-runtime/preview/server-browser-stream";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   type EnvironmentId,
   type PreviewStreamHostSetup,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   useEffect,
   useEffectEvent,

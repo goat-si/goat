@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { Goat2ProviderWait } from "@goat/contracts";
+import type { Goat2ProviderWait } from "@goat2/contracts";
 import { presentProviderWait } from "./providerWait";
 
 const time = (iso: string) => iso.slice(11, 19);

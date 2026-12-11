@@ -5,8 +5,8 @@
 // - `createRef`, `switchRef`, `deleteRef`, and `refreshLocalStatusForPicker` call `git_create_branch`,
 //   `git_checkout_branch`, `git_delete_branch`, and `git_status` on the connected HostClient.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AtomCommand } from "@goat/client-runtime/state/runtime";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import type { AtomCommand } from "@goat2/client-runtime/state/runtime";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import {
   SourceControlProviderKind,
   type EnvironmentId,
@@ -21,7 +21,7 @@ import {
   type VcsStatusSubscriptionInput,
   type VcsSwitchRefInput,
   type VcsSwitchRefResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { GitDeleteBranchResult, GitStatusResult, MachineRef } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

@@ -1,5 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Equal from "effect/Equal";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useState } from "react";

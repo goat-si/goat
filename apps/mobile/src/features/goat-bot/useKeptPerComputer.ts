@@ -1,6 +1,6 @@
 import { useAtomSet, useAtomValue, RegistryContext } from "@effect/atom-react";
-import { accessDenied } from "@goat/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat/contracts";
+import { accessDenied } from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect } from "react";

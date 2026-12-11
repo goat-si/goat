@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "@effect/vitest";
-import { toggleNoteCheckbox } from "@goat/client-runtime/notes";
+import { toggleNoteCheckbox } from "@goat2/client-runtime/notes";
 import { applyNoteCheckboxEvent, parsedNoteCheckboxes } from "./note-markdown";
 import createMd4cModule from "../../../node_modules/react-native-enriched-markdown/src/web/wasm/md4c.js";
 import type { ASTNode } from "../../../node_modules/react-native-enriched-markdown/src/web/types";

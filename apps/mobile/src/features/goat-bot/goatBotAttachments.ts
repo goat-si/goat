@@ -1,4 +1,4 @@
-import type { ChatAttachment, EnvironmentId } from "@goat/contracts";
+import type { ChatAttachment, EnvironmentId } from "@goat2/contracts";
 
 import { prepareTurnAttachments } from "../../lib/attachmentUpload";
 import type { DraftComposerAttachment } from "../../lib/composerImages";

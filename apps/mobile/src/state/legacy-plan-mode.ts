@@ -2,7 +2,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type ProviderInteractionMode,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { GOAT2_PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
 
 type InteractionModeProvider = Pick<ServerProvider, "showInteractionModeToggle">;

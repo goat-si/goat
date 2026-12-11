@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The html.render surfaces (inline card, its full-screen dialog and the document's link toast) speak the reader's
 // language like the live-html ones (LiveVisualFrame) do, instead of hard-coded English.
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

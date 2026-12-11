@@ -6,14 +6,14 @@ import {
   BearerConnectionTarget,
   CredentialStore,
   ProfileStore,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import {
   encodeConnectionCatalogStorage,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   Persistence,
   registerConnectionInCatalog,
-} from "@goat/client-runtime/platform";
-import { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/platform";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

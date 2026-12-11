@@ -15,7 +15,7 @@ import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import { useWorktreeSetup } from "./use-worktree-setup";
-import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
+import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat2/client/remote-capabilities";
@@ -30,13 +30,13 @@ import {
   MessageId,
   ThreadId,
   type ProjectScript,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   projectScriptCwd,
   projectScriptRuntimeEnv,
   projectScriptTerminalInput,
   resolveProjectScripts,
-} from "@goat/shared/projectScripts";
+} from "@goat2/shared/projectScripts";
 import { Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useConnectionsReady } from "../../state/workspace";
@@ -61,7 +61,7 @@ import { uuidv4 } from "../../lib/uuid";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   useSelectedThreadDetailMeta,
@@ -94,8 +94,8 @@ import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-s
 import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
-import { resolveMergeBackTargetThreadId } from "@goat/client-runtime/state/thread-relationships";
-import { resolveLatestMergeBackRun } from "@goat/client-runtime/state/thread-workflows";
+import { resolveMergeBackTargetThreadId } from "@goat2/client-runtime/state/thread-relationships";
+import { resolveLatestMergeBackRun } from "@goat2/client-runtime/state/thread-workflows";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreads, threadEnvironment } from "../../state/threads";
 import {

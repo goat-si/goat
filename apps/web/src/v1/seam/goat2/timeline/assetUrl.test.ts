@@ -2,7 +2,7 @@
 import { createElement, act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";
@@ -26,7 +26,7 @@ import { buildExpandedImagePreview, type ExpandedImagePreview } from "../../comp
 import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
 import { formatWorkspaceFileReadError } from "../files/fileReadError.ts";
 import { workspaceMediaPreviewUrl } from "../../../components/files/filePreviewMode.ts";
-import { ProjectReadFileError } from "@goat/contracts";
+import { ProjectReadFileError } from "@goat2/contracts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

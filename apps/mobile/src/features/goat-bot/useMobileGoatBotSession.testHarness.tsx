@@ -5,7 +5,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
   resolveGoatBotHomeSelection,
   type GoatBotEnvironmentInput,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import {
   type BotProfile,
   EnvironmentId,
@@ -13,7 +13,7 @@ import {
   ProjectId,
   ThreadId,
   type ChannelBotRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { vi } from "vite-plus/test";
 
@@ -61,8 +61,8 @@ vi.mock("expo-file-system", () => ({
   UploadType: { BINARY_CONTENT: 0 },
 }));
 const preparedConnection = Symbol("prepared connection");
-vi.mock("@goat/client-runtime/state/attachments", async (original) => ({
-  ...(await original<typeof import("@goat/client-runtime/state/attachments")>()),
+vi.mock("@goat2/client-runtime/state/attachments", async (original) => ({
+  ...(await original<typeof import("@goat2/client-runtime/state/attachments")>()),
   runAttachmentUploadCycle: harness.upload,
   verifyPersistedAttachmentUpload: harness.verify,
 }));
@@ -99,7 +99,7 @@ vi.mock("@effect/atom-react", () => ({
   useAtomSet: () => harness.save,
   useAtomRefresh: () => harness.refresh,
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   runAtomCommand: harness.run,
   squashAtomCommandFailure: () => new Error("failed"),
 }));

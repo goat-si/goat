@@ -6,9 +6,9 @@ import {
   USAGE_CONTRACT_VERSION,
   type ServerProvider,
   type UsageSummary,
-} from "@goat/contracts";
-import { makeWindow } from "@goat/shared/usageFormat";
-import { mergeUsage } from "@goat/shared/usageMerge";
+} from "@goat2/contracts";
+import { makeWindow } from "@goat2/shared/usageFormat";
+import { mergeUsage } from "@goat2/shared/usageMerge";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

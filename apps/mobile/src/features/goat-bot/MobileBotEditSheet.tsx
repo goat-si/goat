@@ -1,4 +1,4 @@
-import type { BotProfile, EnvironmentId } from "@goat/contracts";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentPresentations } from "../../state/presentation";

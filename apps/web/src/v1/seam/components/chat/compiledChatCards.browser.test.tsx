@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId, TurnItemId, type Handoff } from "@goat/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId, TurnItemId, type Handoff } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import type { TimelineRowSharedState } from "../../../components/chat/timelineRowContext";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext";

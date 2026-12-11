@@ -1,7 +1,7 @@
 import { composerAttachmentUploadsAtom } from "./composer-attachment-upload-states";
 import * as Effect from "effect/Effect";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, type EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import { releasePendingAttachmentUploads, uploadComposerAttachment } from "../lib/attachmentUpload";

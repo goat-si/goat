@@ -1,6 +1,6 @@
 // Pull request link anchors for the GOAT 2 PR detail surface and Code tab. Same rules and output as GOAT 1's
-// parsePullRequestAnchor and pullRequestLinkCommit in packages/v1/shared/src/pullRequestAnchor.ts, kept local so the
-// seam does not reach into packages/v1. Only the two functions the seam calls are exported; the path digest and
+// parsePullRequestAnchor and pullRequestLinkCommit in packages/shared/src/pullRequestAnchor.ts, kept local so the
+// seam does not reach into the lifted v1 packages. Only the two functions the seam calls are exported; the path digest and
 // review anchor helpers, which need hashing or comment lists, stay in the GOAT 1 module for the lifted files.
 
 export interface PullRequestAnchorRange {

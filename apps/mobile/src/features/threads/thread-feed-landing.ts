@@ -1,4 +1,4 @@
-import { resolveUserMessagePresentation } from "@goat/client-runtime/user-message";
+import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";
 
 export const AUTO_LOAD_EARLIER_THRESHOLD_PX = 240;

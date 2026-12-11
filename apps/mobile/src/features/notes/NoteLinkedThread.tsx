@@ -1,7 +1,7 @@
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 import { useAtomValue } from "@effect/atom-react";
-import { connectionRoutes } from "@goat/client-runtime/connection";
-import type { EnvironmentId, NoteThreadLink } from "@goat/contracts";
+import { connectionRoutes } from "@goat2/client-runtime/connection";
+import type { EnvironmentId, NoteThreadLink } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";

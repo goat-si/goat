@@ -1,10 +1,10 @@
-import type { UsageTokenTotals } from "@goat/contracts";
+import type { UsageTokenTotals } from "@goat2/contracts";
 import {
   isModelCostUnknown,
   type CategoryCost,
   type ModelTotals,
   type SpeedCost,
-} from "@goat/shared/usageMerge";
+} from "@goat2/shared/usageMerge";
 
 import type { ShareSegment } from "./UsageShareBar";
 

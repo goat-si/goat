@@ -1,6 +1,6 @@
-import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
-import { canForkProjectedAssistantItem } from "@goat/client-runtime/state/thread-workflows";
-import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { scopeProjectRef, scopeThreadRef } from "@goat2/client-runtime/environment";
+import { canForkProjectedAssistantItem } from "@goat2/client-runtime/state/thread-workflows";
+import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useState } from "react";
 import { Platform, Pressable, type ColorValue } from "react-native";
 

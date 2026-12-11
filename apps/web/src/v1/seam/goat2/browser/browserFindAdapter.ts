@@ -1,7 +1,7 @@
 // Adapter for in-page browser find across desktop preview bridges and mounted <webview> elements.
 // Prefers DesktopPreviewFindBridge methods when exposed by the desktop shell and falls back to
 // Electron's native <webview> findInPage / stopFindInPage / found-in-page APIs.
-import type { DesktopPreviewFindResult } from "@goat/contracts";
+import type { DesktopPreviewFindResult } from "@goat2/contracts";
 import type { PreviewBridge } from "../../../components/preview/previewBridge";
 
 interface FindableWebviewElement extends HTMLElement {

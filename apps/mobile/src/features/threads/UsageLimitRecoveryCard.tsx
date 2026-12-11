@@ -1,17 +1,17 @@
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { Button } from "../../components/ui/Button";
-import { limitRecoveryOwnsSnooze } from "@goat/client-runtime/state/thread-execution";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { limitRecoveryOwnsSnooze } from "@goat2/client-runtime/state/thread-execution";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat2/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
-} from "@goat/shared/usageLimits";
+} from "@goat2/shared/usageLimits";
 import * as Clipboard from "expo-clipboard";
 import * as DateTime from "effect/DateTime";
 import { useState } from "react";

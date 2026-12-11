@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, type ResolvedKeybindingRule } from "@goat/contracts";
+import { EnvironmentId, type ResolvedKeybindingRule } from "@goat2/contracts";
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

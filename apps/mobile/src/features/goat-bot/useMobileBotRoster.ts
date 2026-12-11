@@ -1,5 +1,5 @@
-import { botRoster, botRosterGroups } from "@goat/client-runtime/goatBot";
-import type { BotProfile } from "@goat/contracts";
+import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
+import type { BotProfile } from "@goat2/contracts";
 import { useEffect } from "react";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";

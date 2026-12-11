@@ -1,6 +1,6 @@
-import { ComposerContextId, EnvironmentId, RuntimeRequestId, ThreadId } from "@goat/contracts";
-import { userInputDraftKey } from "@goat/client-runtime/state/thread-requests";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
+import { ComposerContextId, EnvironmentId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
+import { userInputDraftKey } from "@goat2/client-runtime/state/thread-requests";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
 
 import { scopedThreadKey } from "../lib/scopedEntities";

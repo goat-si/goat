@@ -4,7 +4,7 @@ import type {
   TimestampFormat,
   UsageModelPriceOverride,
   UsageProviderKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   formatCount,
   formatPercent,

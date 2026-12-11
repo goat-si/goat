@@ -1,5 +1,5 @@
-import { botTemplateRetryInput } from "@goat/client-runtime/goatBot";
-import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat/contracts";
+import { botTemplateRetryInput } from "@goat2/client-runtime/goatBot";
+import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

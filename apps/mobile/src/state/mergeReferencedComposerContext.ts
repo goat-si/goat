@@ -1,4 +1,4 @@
-import type { OrchestrationMessageContext } from "@goat/contracts";
+import type { OrchestrationMessageContext } from "@goat2/contracts";
 import { referencedComposerContext } from "../lib/composerContext";
 
 export function mergeReferencedComposerContext(

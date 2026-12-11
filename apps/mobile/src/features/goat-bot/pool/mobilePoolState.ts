@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { fleetMachineState } from "@goat2/client";
 import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import { poolBrainStatus, subscribePoolBrainStatus } from "@goat2/client/pool-brain";

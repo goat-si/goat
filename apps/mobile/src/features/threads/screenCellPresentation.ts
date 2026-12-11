@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { WorkLogToolLifecycleStatus } from "@goat2/client/work-log";
 
 /** Maximum thumbnails rendered for a single screen cell (matches contracts SCREEN_CELL_MAX_IMAGES). */

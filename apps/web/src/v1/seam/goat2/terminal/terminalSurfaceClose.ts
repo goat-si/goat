@@ -8,7 +8,7 @@
 // since v1 shows that failure nowhere, the terminal comes back in an open terminal tab whose place shows the error.
 // Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). When side chat tabs are among a multi-tab close
 // they leave through their archive path and the rest close here with closeListed. Listed in docs/PROVENANCE.md (P3-T panel move).
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { confirmTerminalClose } from "../../../lib/terminalCloseConfirm";
 import { focusPanelTerminalAfterClose } from "../../../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";

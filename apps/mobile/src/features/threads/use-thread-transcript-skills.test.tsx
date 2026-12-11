@@ -5,7 +5,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,7 +16,7 @@ const fixture = vi.hoisted(() => ({ scan: vi.fn() }));
 
 vi.mock("../../state/provider-workspace-snapshot-refresh", async () => {
   const { createProviderWorkspaceSnapshotRefreshAtomFamily } =
-    await import("@goat/client-runtime/providerSkills");
+    await import("@goat2/client-runtime/providerSkills");
   return {
     providerWorkspaceSnapshotRefresh: createProviderWorkspaceSnapshotRefreshAtomFamily({
       providers: () => providersAtom,

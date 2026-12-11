@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { Atom } from "effect/reactivity";
 
 import { environmentThreadShells } from "../../state/threads";

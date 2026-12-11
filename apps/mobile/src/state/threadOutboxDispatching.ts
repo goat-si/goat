@@ -1,4 +1,4 @@
-import type { MessageId } from "@goat/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 export const dispatchingQueuedMessageIdsAtom = Atom.make<

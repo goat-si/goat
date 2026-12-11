@@ -4,7 +4,7 @@ import {
   isCompactionCommandMessage,
   type OrchestrationV2IdleCompaction,
   type RunId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { TimelineEntry } from "../../../../session-logic";
 import { timelineEntryIsCompaction } from "../../../../components/chat/timelineResponseBoundary";
 

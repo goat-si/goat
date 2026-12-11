@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, OrchestrationV2Subagent } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, OrchestrationV2Subagent } from "@goat2/contracts";
 import { useState } from "react";
 import { View } from "react-native";
 

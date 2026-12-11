@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act } from "react";

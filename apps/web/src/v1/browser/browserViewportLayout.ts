@@ -4,7 +4,7 @@ import {
   PREVIEW_VIEWPORT_MIN_DIMENSION,
   type PreviewViewportSetting,
   type PreviewViewportSize,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 export interface BrowserViewportLayout {
   readonly canvasWidth: number;

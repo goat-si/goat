@@ -5,7 +5,7 @@ import type {
   RunId,
   ScopedThreadRef,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   toolCallLines,
   turnItemDetailRevision,
@@ -13,11 +13,11 @@ import {
   turnItemOutputImages,
   turnItemOutputLinks,
   turnItemOutputText,
-} from "@goat/client-runtime/work-log/item-detail";
-import { commandDisplayText } from "@goat/client-runtime/work-log/command-label";
-import { computerUseDisplayInput } from "@goat/client-runtime/work-log/computer-use";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
-import { dynamicToolTitle, isJavaScriptReplTool } from "@goat/shared/toolActivity";
+} from "@goat2/client-runtime/work-log/item-detail";
+import { commandDisplayText } from "@goat2/client-runtime/work-log/command-label";
+import { computerUseDisplayInput } from "@goat2/client-runtime/work-log/computer-use";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
+import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 import { ExternalLinkIcon, GitBranchIcon, RotateCcwIcon } from "~/components/solar";
 import { memo, type ReactNode, Suspense, use } from "react";
 

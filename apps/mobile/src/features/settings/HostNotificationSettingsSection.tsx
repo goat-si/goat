@@ -1,4 +1,4 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_NOTIFICATIONS_METHODS,
   type Goat2NotificationSettingsPatch,
@@ -7,7 +7,7 @@ import {
   type HostNotificationSettings,
   type TurnCompleteNotificationMode,
 } from "@goat2/client/notifications";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

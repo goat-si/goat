@@ -1,10 +1,10 @@
 import { type ChatFileAttachment, type ChatImageAttachment } from "../../types";
-import type { ComposerContextRecord, KnownComposerContextRecord } from "@goat/contracts";
+import type { ComposerContextRecord, KnownComposerContextRecord } from "@goat2/contracts";
 import { asKnownContextRecord } from "~/lib/composerContextRecords";
 import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkEnableOrderedListNumbers,
-} from "@goat/shared/markdownPipeline";
+} from "@goat2/shared/markdownPipeline";
 import { remarkLinkFileMentions } from "../../seam/goat2/timeline/messageFileMentions";
 
 // GOAT 2: a bare `@path` file mention links to the file like a composer-picked one (messageFileMentions.ts).

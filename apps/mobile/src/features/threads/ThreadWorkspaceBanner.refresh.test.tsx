@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   NavigationContext,
   type NavigationProp,
@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => ({ _tag: "Success", value: mocks.status }),
 }));
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   squashAtomCommandFailure: () => new Error("failed"),
 }));
 vi.mock("react-native", () => ({

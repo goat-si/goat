@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { expect, it } from "vite-plus/test";
 import { composerAttachmentUploadKey } from "./composerAttachmentUploadQueue";
 

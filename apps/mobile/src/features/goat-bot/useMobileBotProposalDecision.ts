@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botManageFailure } from "@goat/client-runtime/goatBot";
-import { runAtomCommand, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import type { ChannelResolveBotProposalInput, EnvironmentId } from "@goat/contracts";
+import { botManageFailure } from "@goat2/client-runtime/goatBot";
+import { runAtomCommand, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import type { ChannelResolveBotProposalInput, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useCallback } from "react";
 import { appAtomRegistry } from "../../state/atom-registry";

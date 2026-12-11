@@ -1,4 +1,4 @@
-import type { ChatFileAttachment, EnvironmentId } from "@goat/contracts";
+import type { ChatFileAttachment, EnvironmentId } from "@goat2/contracts";
 import { useId, useState } from "react";
 import { View } from "react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";

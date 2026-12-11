@@ -1,6 +1,6 @@
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { useAtomValue } from "@effect/atom-react";
-import { disposableConsentEnded, hubDeviceList } from "@goat/client-runtime/hub-devices";
+import { disposableConsentEnded, hubDeviceList } from "@goat2/client-runtime/hub-devices";
 import {
   canRemoveHubNode,
   HUB_NODE_IMPORT_NOTICE,
@@ -17,7 +17,7 @@ import {
   HUB_TRANSPORT_LABEL,
   hubDeviceFacts,
   hubSnapshot,
-} from "@goat/client-runtime/state/hub-fleet";
+} from "@goat2/client-runtime/state/hub-fleet";
 import {
   cloudAutoJoinSaveError,
   connectHubProxySaveError,
@@ -29,8 +29,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
-import { WS_METHODS, type EnvironmentId, type HubNode } from "@goat/contracts";
+} from "@goat2/client-runtime/state/runtime";
+import { WS_METHODS, type EnvironmentId, type HubNode } from "@goat2/contracts";
 import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, View } from "react-native";

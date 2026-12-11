@@ -16,13 +16,13 @@
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../../../../host/firstSeen.ts";
-import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import { webT } from "../../../../i18n/index.ts";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
-import { upgradeLegacyContextMessage } from "../../../../../../../packages/v1/shared/src/composerContextLegacy.ts";
+import { upgradeLegacyContextMessage } from "../../../../../../../packages/shared/src/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../../../../host/botNotifyDedup.ts";

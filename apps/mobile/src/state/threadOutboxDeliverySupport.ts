@@ -6,12 +6,12 @@ import {
   type EnvironmentProject,
   type EnvironmentShellStatus,
   type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/shell";
 import {
   type AtomCommand,
   type AtomCommandResult,
   runAtomCommand,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
@@ -20,7 +20,7 @@ import {
   type MessageId,
   type ServerConfig,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { createDebugLogger } from "../lib/debugLog";

@@ -1,13 +1,13 @@
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import type { VcsRef } from "@goat/client-runtime/state/vcs";
-import { type AtomCommandResult, mapAtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import type { VcsRef } from "@goat2/client-runtime/state/vcs";
+import { type AtomCommandResult, mapAtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import type {
   VcsListRefsInput,
   VcsListRefsResult,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
-} from "@goat/contracts";
-import { deriveLocalBranchNameFromRemoteRef } from "@goat/shared/git";
+} from "@goat2/contracts";
+import { deriveLocalBranchNameFromRemoteRef } from "@goat2/shared/git";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 

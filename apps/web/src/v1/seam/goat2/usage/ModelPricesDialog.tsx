@@ -1,7 +1,7 @@
 import { HostErrorText } from "../../../../i18n/HostErrorText";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useState, type FormEvent } from "react";
-import type { UsageModelPriceOverride } from "@goat/contracts";
+import type { UsageModelPriceOverride } from "@goat2/contracts";
 import { formatUsd } from "./usageNumberFormat";
 import { RotateCcwIcon, XIcon } from "~/components/solar";
 import { Button } from "../../../components/ui/button";

@@ -1,5 +1,5 @@
-import type { BotPackageExportResult, BotProfile } from "@goat/contracts";
-import { botPackageFileName } from "@goat/contracts";
+import type { BotPackageExportResult, BotProfile } from "@goat2/contracts";
+import { botPackageFileName } from "@goat2/contracts";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 

@@ -2,7 +2,7 @@ import {
   GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotHeadArt,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";

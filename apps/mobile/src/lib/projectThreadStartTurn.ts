@@ -8,8 +8,8 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
-} from "@goat/contracts";
-import { deriveThreadTitleSeed, threadTitleTextFromPrompt } from "@goat/client-runtime/operations";
+} from "@goat2/contracts";
+import { deriveThreadTitleSeed, threadTitleTextFromPrompt } from "@goat2/client-runtime/operations";
 
 import type { UploadedMobileAttachment } from "./attachmentUpload";
 

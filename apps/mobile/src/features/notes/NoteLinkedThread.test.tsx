@@ -2,12 +2,12 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
   RelayConnectionTarget,
   SshConnectionProfile,
   type ConnectionCatalogEntry,
-} from "@goat/client-runtime/connection";
+} from "@goat2/client-runtime/connection";
 import * as Option from "effect/Option";
 
 const { mocks, Children } = vi.hoisted(() => ({

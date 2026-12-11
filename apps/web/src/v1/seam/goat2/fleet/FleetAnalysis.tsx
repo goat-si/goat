@@ -2,7 +2,7 @@
 // Threads overview, and filterable/virtualized Hosts list with CPU sparklines, memory meters, load, relay bytes, and
 // overflow host actions.
 import { useState, type CSSProperties, type ReactNode } from "react";
-import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
+import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
 import { useWebT, webT as translate } from "../../../../i18n/index.ts";

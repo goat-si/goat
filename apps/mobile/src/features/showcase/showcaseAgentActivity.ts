@@ -1,4 +1,4 @@
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 
 import type {
   AgentActivityPhase,

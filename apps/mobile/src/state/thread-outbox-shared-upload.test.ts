@@ -1,4 +1,4 @@
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 import { createThreadOutboxManager } from "./thread-outbox-manager";

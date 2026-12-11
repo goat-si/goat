@@ -1,11 +1,11 @@
-import { filePreviewKind } from "@goat/shared/filePreview";
-import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { type RunId, type ThreadId, type TurnItemId } from "@goat/contracts";
+import { filePreviewKind } from "@goat2/shared/filePreview";
+import { shouldPreserveAssistantLineBreaks } from "@goat2/shared/markdownPipeline";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   assistantReplyStatusBadge,
   canForkProjectedAssistantItem,
-} from "@goat/client-runtime/state/thread-workflows";
+} from "@goat2/client-runtime/state/thread-workflows";
 import { memo, use, useState } from "react";
 import {
   isFileAttachment,

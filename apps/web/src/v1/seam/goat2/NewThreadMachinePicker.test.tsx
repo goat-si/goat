@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";

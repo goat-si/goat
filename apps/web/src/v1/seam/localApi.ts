@@ -1,6 +1,6 @@
 // Seam for v1 apps/web/src/localApi.ts (goat 916b5ccc1b2): bridges system-browser links, folder picker,
 // confirm dialog, context menu fallback, and external editor launch onto window.goat2Desktop.
-import type { ConfirmDialogOptions, LaunchEditorInput } from "@goat/contracts";
+import type { ConfirmDialogOptions, LaunchEditorInput } from "@goat2/contracts";
 import { safeHttpUrl } from "./goat2/safeHttpUrl.ts";
 import { showContextMenuFallback } from "../contextMenuFallback";
 import { pickDesktopFolder, readGoat2DesktopBridge } from "../../desktop/useDesktopBridges.ts";

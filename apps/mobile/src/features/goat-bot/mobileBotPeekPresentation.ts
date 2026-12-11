@@ -2,11 +2,11 @@ import { commandDisplayText } from "@goat2/client/work-log";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   resolveGoatMcpItemCall,
   resolveGoatMcpShippedToolId,
-} from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/shared/goatMcpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
 export interface MobilePeekStep {

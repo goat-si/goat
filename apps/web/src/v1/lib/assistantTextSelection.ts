@@ -2,7 +2,7 @@ import {
   ASSISTANT_CITATION_CONTEXT_LENGTH,
   type AssistantCitation,
   RESPONSE_CONTEXT_OPENING_MAX_CHARS,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import { mathWrapperOf } from "../markdown-clipboard";
 

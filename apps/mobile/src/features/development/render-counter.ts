@@ -1,4 +1,4 @@
-import { LEGACY_RENDER_COUNTER_HOOK } from "@goat/contracts/legacyT3Names";
+import { LEGACY_RENDER_COUNTER_HOOK } from "@goat2/contracts/legacyT3Names";
 import { renderCounterAliases } from "./render-counter-protocol";
 
 // Dev-only render counter driven by `scripts/measure-renders.mts` through the

@@ -1,13 +1,13 @@
-// Seam (G25-5): replaces @goat/shared/threadLinks (lifted verbatim at
-// packages/v1/shared/src/threadLinks.ts, used in place, @916b5ccc1b2). Re-exports all v1 thread-link helpers
+// Seam (G25-5): replaces @goat2/shared/threadLinks (lifted verbatim at
+// packages/shared/src/threadLinks.ts, used in place, @916b5ccc1b2). Re-exports all v1 thread-link helpers
 // unchanged, and extends parseThreadLinkHref to recognize Antigravity `conversation://<uuid>` links
 // (case-insensitive UUID normalized to lowercase) so verbatim-lifted ChatMarkdown preserves and routes them
 // through GOAT 2's MarkdownThreadLink seam without stripping them or handing them to the OS browser.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { ThreadId } from "@goat/contracts";
-import * as v1 from "../../../../../../../../packages/v1/shared/src/threadLinks.ts";
+import { ThreadId } from "@goat2/contracts";
+import * as v1 from "../../../../../../../../packages/shared/src/threadLinks.ts";
 
-export * from "../../../../../../../../packages/v1/shared/src/threadLinks.ts";
+export * from "../../../../../../../../packages/shared/src/threadLinks.ts";
 
 export const CONVERSATION_LINK_PROTOCOL = "conversation";
 export const CONVERSATION_LINK_HREF_PREFIX = `${CONVERSATION_LINK_PROTOCOL}://`;

@@ -2,8 +2,8 @@
 // latest open thread there. Cards are held by key, and a remote card's key names its machine (threadKey), so the key
 // is what opens it, never the bare thread id (which may also be a thread of this machine).
 import { afterEach, expect, it, vi } from "vitest";
-import { ProjectId } from "@goat/contracts";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { ProjectId } from "@goat2/contracts";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../../../host/threadIdentity.ts";
 import { __resetNewThreadDraftForTests, readNewThreadDraft, targetNewThreadMachine } from "../goat2/newThreadDraft";

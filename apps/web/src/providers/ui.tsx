@@ -3,7 +3,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // (design/paper/part2/*.jsx): type sizes, colours, radii, spacing. No values that are not on the boards.
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
-import { resolveOfficialAcpRegistryIconUrl } from "../../../../packages/v1/contracts/src/acpRegistry.ts";
+import { resolveOfficialAcpRegistryIconUrl } from "../../../../packages/contracts/src/acpRegistry.ts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 import { HintTooltip } from "@v1/hint-tooltip";

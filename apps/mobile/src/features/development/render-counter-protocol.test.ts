@@ -1,6 +1,6 @@
 import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
-import { LEGACY_RENDER_COUNTER_GLOBALS } from "@goat/contracts/legacyT3Names";
+import { LEGACY_RENDER_COUNTER_GLOBALS } from "@goat2/contracts/legacyT3Names";
 import {
   isRenderCounterApp,
   renderCounterScheme,

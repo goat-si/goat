@@ -1,4 +1,4 @@
-import type { PullRequestDiffResult, PullRequestOmittedFileStat } from "@goat/contracts";
+import type { PullRequestDiffResult, PullRequestOmittedFileStat } from "@goat2/contracts";
 import {
   buildFileDiffRenderKey,
   fnv1a32,
@@ -7,7 +7,7 @@ import {
   resolveFileDiffPath,
   type RenderablePatch,
 } from "~/lib/diffRendering";
-import { orderDiffFilesForReview } from "@goat/client-runtime/diff-file-order";
+import { orderDiffFilesForReview } from "@goat2/client-runtime/diff-file-order";
 
 export interface DiffSlice {
   readonly source: PullRequestDiffResult;

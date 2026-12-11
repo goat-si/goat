@@ -2,7 +2,7 @@ import "./goatBotScreenTestHarness";
 // The chat switcher (#4246) reads chat titles from the thread store.
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 import { act } from "react";
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
@@ -187,7 +187,7 @@ it("lets go when the screen shows another bot's conversation", async () => {
       sessionThreadId: "scout-thread",
       state: "active",
       avatar: null,
-    } as unknown as import("@goat/contracts").BotProfile;
+    } as unknown as import("@goat2/contracts").BotProfile;
     await view.rerender(<GoatBotScreen visible member={scout} />);
     expect(chip()).toBeNull();
   } finally {

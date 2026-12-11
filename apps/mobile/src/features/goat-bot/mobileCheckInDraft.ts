@@ -1,7 +1,7 @@
 import {
   CHECK_IN_DEFAULT_TIME,
   CHECK_IN_DEFAULT_WEEKDAYS,
-} from "@goat/client-runtime/scheduledTasks";
+} from "@goat2/client-runtime/scheduledTasks";
 
 /**
  * The check-in being set up and its save; the Home list keeps them, so they outlive the cell

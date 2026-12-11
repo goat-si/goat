@@ -1,5 +1,5 @@
-import type { DeviceHubAccess } from "@goat/client-runtime/device/hub-access";
-import type { DevicePlatform } from "@goat/contracts";
+import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import type { DevicePlatform } from "@goat2/contracts";
 import type { PlatformOSType } from "react-native";
 
 export interface DeviceStreamConfiguration {

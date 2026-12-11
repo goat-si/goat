@@ -7,6 +7,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 export const BotId = TrimmedNonEmptyString.pipe(Schema.brand("BotId"));
 export type BotId = typeof BotId.Type;
@@ -46,9 +47,14 @@ export const BotProfile = Schema.Struct({
   tools: Schema.optionalKey(BotTools),
   importedToolNames: Schema.optionalKey(BotToolNames),
   defaultModelSelection: Schema.NullOr(ModelSelection),
+  runtimeMode: Schema.optionalKey(RuntimeMode),
   defaultProjectId: Schema.NullOr(ProjectId),
   environmentId: EnvironmentId,
   sessionThreadId: ThreadId,
+  chatTabs: Schema.optionalKey(Schema.Array(Schema.Struct({
+    threadId: ThreadId,
+    closedAt: Schema.optionalKey(IsoDateTime),
+  }))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   /** Setup the creating person can retry after a template bot already exists. */
@@ -64,6 +70,11 @@ export const BotProfile = Schema.Struct({
   state: Schema.optionalKey(Schema.Literals(["active", "deleted"])),
   /** A member's accent. Absent means the theme's neutral; the main bot has none. */
   color: Schema.optionalKey(BotColor),
+  /**
+   * Kept apart from shared memory: the bot reads neither USER.md nor the shared MEMORY.md. Absent
+   * means it shares; only servers with `goatBotMemoryIsolation` report it.
+   */
+  excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
 });
 export type BotProfile = typeof BotProfile.Type;
 

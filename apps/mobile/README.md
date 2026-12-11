@@ -20,7 +20,7 @@ installed side-by-side:
 
 Names, URL schemes (`goat2`, `goat2-preview`, `goat2-dev`, isolated from GOAT 1's `goat*` schemes),
 and bundle identifiers live in
-[`packages/v1/shared/src/mobileAppIdentity.ts`](../../packages/v1/shared/src/mobileAppIdentity.ts).
+[`packages/shared/src/mobileAppIdentity.ts`](../../packages/shared/src/mobileAppIdentity.ts).
 
 Run commands from `apps/mobile`.
 

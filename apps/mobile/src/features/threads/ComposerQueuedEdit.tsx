@@ -1,5 +1,5 @@
 import { Button } from "../../components/ui/Button";
-import type { ChatAttachment, EnvironmentId } from "@goat/contracts";
+import type { ChatAttachment, EnvironmentId } from "@goat2/contracts";
 import { Image } from "expo-image";
 import { Pressable, ScrollView, View } from "react-native";
 

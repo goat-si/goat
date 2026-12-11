@@ -2,7 +2,7 @@
 import { Profiler, act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageSelection } from "../../../../agents/usageSelection.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";

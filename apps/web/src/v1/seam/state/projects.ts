@@ -24,8 +24,8 @@ import type {
   ProjectSearchEntriesInput,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
-} from "@goat/contracts";
-import type { AtomCommand, AtomCommandResult } from "@goat/client-runtime/state/runtime";
+} from "@goat2/contracts";
+import type { AtomCommand, AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import type { ClientFrame } from "@goat2/contracts-rs";
 
 import type { HostClient, WorkspaceFileScope } from "../../../host/client.ts";
@@ -123,7 +123,7 @@ const listEntriesFamily = Atom.family((key: string) => {
 
 /** v1 OptimisticProjectFile (projectCommands.ts:46-49): a file's unsaved contents over its last read. */
 export interface OptimisticProjectFile {
-  readonly data: import("@goat/contracts").ProjectReadFileResult;
+  readonly data: import("@goat2/contracts").ProjectReadFileResult;
   readonly confirmedAgainst: object | null | undefined;
 }
 const optimisticFileFamily = Atom.family((_key: string) => Atom.make<OptimisticProjectFile | null>(null));

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { DuoViewer } from "@goat/client-runtime/device/duo-viewer";
-import type { DeviceModelSource } from "@goat/client-runtime/device/model";
-import type { createPhoneInteraction } from "@goat/client-runtime/device/phone-interaction";
-import { createCanvasFrameSink } from "@goat/client-runtime/device/frame";
-import type { DeviceScreenSize, DeviceStreamClient } from "@goat/client-runtime/device/stream";
-import { createDuoPinch } from "@goat/client-runtime/device/duo-control";
+import type { DuoViewer } from "@goat2/client-runtime/device/duo-viewer";
+import type { DeviceModelSource } from "@goat2/client-runtime/device/model";
+import type { createPhoneInteraction } from "@goat2/client-runtime/device/phone-interaction";
+import { createCanvasFrameSink } from "@goat2/client-runtime/device/frame";
+import type { DeviceScreenSize, DeviceStreamClient } from "@goat2/client-runtime/device/stream";
+import { createDuoPinch } from "@goat2/client-runtime/device/duo-control";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
-const loadDuoViewer = () => import("@goat/client-runtime/device/duo-viewer");
+const loadDuoViewer = () => import("@goat2/client-runtime/device/duo-viewer");
 const duoSourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
 let nextDuoSourceCanvasKey = 1;
 function duoCanvasKeyForSource(source: HTMLCanvasElement): number {

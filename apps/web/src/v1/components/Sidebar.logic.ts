@@ -1,7 +1,7 @@
 import {
   assignEnvironmentHueSlots,
   environmentHueSlot,
-} from "@goat/client-runtime/state/environment-hue";
+} from "@goat2/client-runtime/state/environment-hue";
 import { arrangeSidebarReorder } from "./sidebar/frozenReorder";
 import {
   hasUnseenCompletion,
@@ -17,7 +17,7 @@ import {
   type ThreadListSection,
   type ThreadListStatus,
   type ThreadPriorityHolds,
-} from "@goat/client-runtime/state/thread-list-priority";
+} from "@goat2/client-runtime/state/thread-list-priority";
 export {
   hasUnseenCompletion,
   holdSidebarPriorityRank,
@@ -33,32 +33,32 @@ export type SidebarSection = ThreadListSection;
 export type SidebarThreadStatus = ThreadListStatus;
 /** Settled state each Priority row had when Activity last showed it, by scoped thread key. */
 export type SidebarPriorityHolds = ThreadPriorityHolds;
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";
-import { threadPullRequestSearchTerms } from "@goat/shared/threadPullRequests";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
+import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
+import { threadPullRequestSearchTerms } from "@goat2/shared/threadPullRequests";
 import * as React from "react";
 import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
 import {
   threadSearchMatchKey,
   threadSearchSubject,
   type ThreadSearchShell,
-} from "@goat/client-runtime/state/thread-search";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat/shared/paletteSearch";
-import type { ContextMenuItem, EnvironmentId, ThreadId } from "@goat/contracts";
-import { isSideChatThread } from "@goat/contracts";
-import { DEFAULT_CLIENT_SETTINGS, type SidebarProjectSortOrder } from "@goat/contracts/settings";
+} from "@goat2/client-runtime/state/thread-search";
+import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat2/shared/paletteSearch";
+import type { ContextMenuItem, EnvironmentId, ThreadId } from "@goat2/contracts";
+import { isSideChatThread } from "@goat2/contracts";
+import { DEFAULT_CLIENT_SETTINGS, type SidebarProjectSortOrder } from "@goat2/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
-import { sortByRankThenPrompt } from "@goat/client-runtime/state/thread-sort";
+import { sortByRankThenPrompt } from "@goat2/client-runtime/state/thread-sort";
 import { isInSidebarProjectScope, type SidebarProjectScopeInput } from "./sidebar/projectScope";
 import {
   effectiveSnoozed,
   threadWokeAt,
   type ThreadSnoozeShell,
-} from "@goat/client-runtime/state/thread-settled";
+} from "@goat2/client-runtime/state/thread-settled";
 import {
   getThreadSortTimestamp,
   toSortableTimestamp,
@@ -68,7 +68,7 @@ import type { SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
 import { observeIntersection } from "../lib/observeIntersection";
-import { deadlineStore } from "@goat/client-runtime/clock";
+import { deadlineStore } from "@goat2/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 
 export function sidebarFolderName(path: string | null | undefined): string | null {
@@ -1328,16 +1328,16 @@ export function firstValidTimestampMs(
   return 0;
 }
 
-export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat/client-runtime/state/thread-sort";
+export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat2/client-runtime/state/thread-sort";
 export {
   isThreadWorking as isSidebarThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
-} from "@goat/client-runtime/state/thread-inbox";
+} from "@goat2/client-runtime/state/thread-inbox";
 // Pinned-reorder key math and the keyed sort live in client-runtime
 // (state/thread-sort) so web and mobile compute identical pinned orders.
-export { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
-export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat/client-runtime/state/thread-sort";
+export { pinOrderKeyBetween } from "@goat2/client-runtime/state/thread-sort";
+export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat2/client-runtime/state/thread-sort";
 
 const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
 

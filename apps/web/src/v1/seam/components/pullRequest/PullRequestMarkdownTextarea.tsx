@@ -2,7 +2,7 @@
 // lifted DiffCommentAnnotation. GOAT 2 has no forge completions yet (P3-G), so a review comment is v1's textarea without
 // the @ / # suggestion list: v1 draws the same textarea when its completion scope is null (:186-260).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId, ProjectId } from "@goat/contracts";
+import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { Textarea, type TextareaProps } from "../../../components/ui/textarea";
 
 /** v1 PullRequestCompletionScope (:33-40); GOAT 2 never builds one yet. */

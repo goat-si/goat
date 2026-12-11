@@ -1,6 +1,6 @@
 import { useMobileThreadFollowMenu } from "../goat-bot/useMobileThreadFollowMenu";
 import { useMemo } from "react";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useThreadHistoryMenu } from "./useThreadHistoryMenu";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenHeaderButton } from "../../components/ui/ScreenHeaderButton";
@@ -16,7 +16,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { openConversationFind } from "../conversation-find/conversationFindStore";
 import { terminalButtonActive, terminalButtonLabel } from "./ThreadGitControls";
-import { projectScriptMenuLabel } from "@goat/shared/projectScripts";
+import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {

@@ -1,6 +1,6 @@
 // projectPathKey.ts: exact cases (trim, trailing separators, roots, bare drive, Windows and UNC folding) and a parity
-// sweep comparing the local copy with GOAT 1's packages/v1/shared/src/path.ts over generated paths.
-import { normalizeProjectPathForComparison as v1NormalizeProjectPathForComparison } from "@goat/shared/path";
+// sweep comparing the local copy with GOAT 1's packages/shared/src/path.ts over generated paths.
+import { normalizeProjectPathForComparison as v1NormalizeProjectPathForComparison } from "@goat2/shared/path";
 import { describe, expect, it } from "vitest";
 import { normalizeProjectPathForComparison } from "./projectPathKey";
 

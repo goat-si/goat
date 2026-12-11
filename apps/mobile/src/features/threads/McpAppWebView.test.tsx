@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { act, forwardRef, useImperativeHandle } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 type CreateOnShouldStartLoadWithRequest = (
   loadRequest: (shouldStart: boolean, url: string, lockIdentifier: number) => void,
   originWhitelist: readonly string[],

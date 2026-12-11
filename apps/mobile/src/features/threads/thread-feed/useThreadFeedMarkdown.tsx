@@ -12,20 +12,20 @@ import {
   enrichedSkillReference,
 } from "../../../lib/enrichedLinkPresentation";
 import * as Haptics from "expo-haptics";
-import { AuthFilesystemReadScope } from "@goat/contracts";
-import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { AuthFilesystemReadScope } from "@goat2/contracts";
+import { parseThreadLinkHref } from "@goat2/shared/threadLinks";
 import { getMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import {
   resolveMobileThreadLink,
   THREAD_LINK_AMBIGUOUS,
   THREAD_LINK_UNPLACED,
 } from "../../../lib/mobileThreadLinks";
-import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
+import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
 import { classifyMarkdownImageSource } from "@goat2/client";
 import {
   resolveViewedImageAsset,
   viewedImageMarkdownSource,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import { type NavigationProp, useFocusEffect } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useRef, useState, useId } from "react";
 import { View } from "react-native";

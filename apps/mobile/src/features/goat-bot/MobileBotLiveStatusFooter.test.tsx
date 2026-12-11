@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";

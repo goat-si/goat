@@ -1,4 +1,4 @@
-import { MessageId } from "@goat/contracts";
+import { MessageId } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { pendingThreadMessageJump, requestThreadMessageJump } from "./threadMessageJump";

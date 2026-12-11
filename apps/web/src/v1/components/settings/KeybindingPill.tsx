@@ -1,4 +1,4 @@
-import type { KeybindingShortcut } from "@goat/contracts";
+import type { KeybindingShortcut } from "@goat2/contracts";
 import { formatShortcutKeyParts } from "../../keybindings";
 import { Kbd, KbdGroup } from "../ui/kbd";
 

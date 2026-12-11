@@ -4,13 +4,13 @@ import {
   deregisterManagedRelayEnvironment,
   managedRelaySessionAtom,
   readManagedRelaySnapshotState,
-} from "@goat/client-runtime/relay";
+} from "@goat2/client-runtime/relay";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
-} from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
-import type { RelayClientEnvironmentRecord } from "@goat/contracts/relay";
+} from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { RelayClientEnvironmentRecord } from "@goat2/contracts/relay";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useCallback } from "react";
 

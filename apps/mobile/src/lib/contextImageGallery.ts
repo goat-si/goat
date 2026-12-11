@@ -1,4 +1,4 @@
-import type { ComposerContextRecord, EnvironmentId } from "@goat/contracts";
+import type { ComposerContextRecord, EnvironmentId } from "@goat2/contracts";
 import { imageMimeType } from "@goat2/client/image-mime";
 import type { FilePreviewItem } from "../components/FilePreviewModal.types";
 import { composerImageGallery } from "./composerImageGallery";

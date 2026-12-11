@@ -11,7 +11,7 @@
 // renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is the PRD's (part3/side-chat.md
 // section 1: ask before closing a side chat with a conversation, with "Don't ask again"), in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useEffect, type ReactNode } from "react";

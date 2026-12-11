@@ -1,12 +1,12 @@
 // GOAT 2 host_status supplies disk measurements, but no storage scan or cleanup RPC.
-import { HostDiskPressure, type StorageUsageReport, type StorageCleanInput, type StorageCleanResult, type ServerGetStorageUsageInput } from "@goat/contracts";
+import { HostDiskPressure, type StorageUsageReport, type StorageCleanInput, type StorageCleanResult, type ServerGetStorageUsageInput } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostStatus } from "../../../host/hostStatus";
-import type { AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId } from "@goat/contracts";
+import type { AtomCommandResult, EnvironmentAtomCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };

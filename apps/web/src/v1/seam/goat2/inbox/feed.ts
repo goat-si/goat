@@ -7,7 +7,7 @@ import {
   RuntimeRequestId,
   type DecisionFeed,
   type ProviderRequestKind,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type {
   PendingThreadRequests,
   ThreadPendingApproval,

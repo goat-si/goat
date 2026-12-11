@@ -39,17 +39,17 @@ import {
   ServerSettingsUpdateInput,
   type ServerUpsertKeybindingInput,
   type ServerUpsertKeybindingResult,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
-import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
+import { applyServerSettingsPatch } from "@goat2/shared/serverSettings";
+import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 
 import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../goat2/workspaceRestore";
-import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat/contracts";
-import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
+import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat2/contracts";
+import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat2/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import { safeHttpUrl } from "../goat2/safeHttpUrl";
 import {

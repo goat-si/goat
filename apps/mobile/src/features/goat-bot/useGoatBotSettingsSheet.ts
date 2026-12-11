@@ -1,4 +1,4 @@
-import type { RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat2/contracts";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 

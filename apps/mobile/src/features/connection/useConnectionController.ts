@@ -3,12 +3,12 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
-} from "@goat/client-runtime/connection";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
 import type {
   RelayClientEnvironmentRecord,
   RelayEnvironmentStatusResponse,
-} from "@goat/contracts/relay";
+} from "@goat2/contracts/relay";
 import * as Option from "effect/Option";
 import { useCallback, useMemo } from "react";
 

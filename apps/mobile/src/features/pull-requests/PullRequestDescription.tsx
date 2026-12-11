@@ -1,5 +1,5 @@
-import { mediaReferenceFileName } from "@goat/client-runtime/media-reference";
-import { splitPullRequestBody } from "@goat/client-runtime/pull-request-markdown";
+import { mediaReferenceFileName } from "@goat2/client-runtime/media-reference";
+import { splitPullRequestBody } from "@goat2/client-runtime/pull-request-markdown";
 import {
   PullRequestImageAttachment,
   PullRequestMedia,

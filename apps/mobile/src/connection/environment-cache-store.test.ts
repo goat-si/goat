@@ -3,7 +3,7 @@ import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
   StoredOrchestrationThreadSnapshot,
-} from "@goat/client-runtime/platform";
+} from "@goat2/client-runtime/platform";
 import {
   CommandId,
   EnvironmentId,
@@ -16,8 +16,8 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
   type ThreadPullRequestLink,
-} from "@goat/contracts";
-import { Persistence } from "@goat/client-runtime/platform";
+} from "@goat2/contracts";
+import { Persistence } from "@goat2/client-runtime/platform";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,16 +1,16 @@
 import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import {
   type DecisionItem,
   unlistedApprovalsNotice,
-} from "@goat/client-runtime/state/decision-inbox";
+} from "@goat2/client-runtime/state/decision-inbox";
 import type {
   EnvironmentId,
   ProviderApprovalDecision,
   ProviderApprovalOption,
   RuntimeRequestId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { use, useEffect, useLayoutEffect, useRef, useState } from "react";

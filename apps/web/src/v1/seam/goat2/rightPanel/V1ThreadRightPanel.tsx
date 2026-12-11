@@ -9,11 +9,11 @@ export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, 
 // Chat, Agents, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "./clipboardPath";
-import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
+import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
-import type { PreviewSessionSnapshot } from "@goat/contracts";
+import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { worktreeNotReadyReason } from "../../../../host/threadCwd.ts";

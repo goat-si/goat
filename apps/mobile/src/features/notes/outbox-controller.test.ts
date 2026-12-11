@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { conflictNote, markNoteInFlight, type NoteOutboxRow } from "@goat/client-runtime/notes";
+import { conflictNote, markNoteInFlight, type NoteOutboxRow } from "@goat2/client-runtime/notes";
 import {
   createNotesOutboxController,
   type NoteDelivery,

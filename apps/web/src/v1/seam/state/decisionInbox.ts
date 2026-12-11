@@ -9,11 +9,11 @@
 // is none and v1 counts waiting threads (decisionInbox.ts:383-405). GOAT 2 has no approval handoffs: pendingHandoffsAtom
 // is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
+import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat2/contracts";
 import { createDecisionInboxAtoms } from "../packages/client-runtime/src/state/decisionInbox";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
-import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { PendingThreadRequests } from "@goat2/client-runtime/state/thread-requests";
+import type { EnvironmentThreadStatus } from "@goat2/client-runtime/state/threads";
 import type { EnvironmentCatalogState } from "../packages/client-runtime/src/state/connections.ts";
 import type { EnvironmentPresentation } from "../packages/client-runtime/src/connection/presentation.ts";
 import type { ConnectionCatalogEntry } from "../packages/client-runtime/src/connection/index.ts";

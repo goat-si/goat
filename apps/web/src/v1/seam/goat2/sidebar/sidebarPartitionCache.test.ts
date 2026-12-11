@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { resolveThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { withOwnerLoad } from "../../../../host/demoOwnerLoad.ts";
 import { withMeshLoad } from "../../../../host/demoMeshLoad.ts";
@@ -177,7 +177,7 @@ describe("settled section sorting", () => {
 describe("settled sort fallbacks", () => {
   it("parses each full-sort row once and retains the original invalid and tie semantics", async () => {
     const { sortSettledSidebarThreads } = await import("./sidebarProjects.ts");
-    const { toSortableTimestamp } = await import("@goat/client-runtime/state/thread-sort");
+    const { toSortableTimestamp } = await import("@goat2/client-runtime/state/thread-sort");
     const rows = Array.from({ length: 5000 }, (_, i) => ({
       id: "id-" + String(i).padStart(5, "0"),
       createdAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),

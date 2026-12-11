@@ -1,4 +1,4 @@
-import { parseNewThreadLink } from "@goat/shared/promptLinks";
+import { parseNewThreadLink } from "@goat2/shared/promptLinks";
 import { describe, expect, it } from "vite-plus/test";
 
 import { promptLinkSearchFromParams } from "./prompt-link-model";

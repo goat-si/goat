@@ -3,7 +3,7 @@ import type {
   DecisionItem as DurableDecision,
   ProviderApprovalDecision,
   ProviderApprovalOption,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import type { PendingApproval } from "../../lib/threadActivity";
 import { decodeRemoteMachineThreadId } from "@goat2/client";

@@ -1,9 +1,9 @@
 import {
   liveThoughtLine,
   workEntryHiddenByToolCallVisibility,
-} from "@goat/client-runtime/work-log/presentation";
-import type { MessageId, RunId } from "@goat/contracts";
-import type { ToolCallVisibility } from "@goat/contracts/settings";
+} from "@goat2/client-runtime/work-log/presentation";
+import type { MessageId, RunId } from "@goat2/contracts";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import type { AssistantCitationRequest } from "./AssistantCitationSource";

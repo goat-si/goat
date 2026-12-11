@@ -8,4 +8,4 @@ export {
   isUnsupportedWindowsProjectPath,
   normalizeProjectPathForComparison,
   resolveProjectPathForDispatch,
-} from "@goat/client-runtime/state/projects";
+} from "@goat2/client-runtime/state/projects";

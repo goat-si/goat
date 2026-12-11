@@ -1,5 +1,5 @@
 // Android: the recents view keeps the activity resumed, so only AppState "blur" arrives.
-import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

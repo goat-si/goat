@@ -77,11 +77,14 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("apps/web/src/App.tsx")).toBe(true);
     expect(isBudgetedFile("apps/web/src/v1/seam/goat2/surfaces.ts")).toBe(true);
     expect(isBudgetedFile("apps/desktop/src/main.ts")).toBe(true);
-    expect(isBudgetedFile("packages/contracts/src/index.ts")).toBe(true);
+    expect(isBudgetedFile("packages/runtime-stamp/src/index.ts")).toBe(true);
     expect(isBudgetedFile("scripts/check-ratchets.ts")).toBe(true);
 
     expect(isBudgetedFile("apps/web/src/v1/components/ChatView.tsx")).toBe(false);
-    expect(isBudgetedFile("packages/v1/shared/src/index.ts")).toBe(false);
+    // The lifted GOAT 1 packages (formerly packages/v1/<pkg>) stay outside the budget.
+    for (const pkg of ["contracts", "shared", "client-runtime", "pen-protocol"]) {
+      expect(isBudgetedFile(`packages/${pkg}/src/index.ts`)).toBe(false);
+    }
     expect(isBudgetedFile("packages/contracts-rs/src/generated/index.ts")).toBe(false);
     expect(isBudgetedFile("apps/mobile/src/App.tsx")).toBe(false);
     expect(isBudgetedFile("apps/web/src/env.d.ts")).toBe(false);

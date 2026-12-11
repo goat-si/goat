@@ -7,7 +7,7 @@ import {
   type ChannelListBotsResult,
   type ChannelListOpenAsksResult,
   type EnvironmentId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

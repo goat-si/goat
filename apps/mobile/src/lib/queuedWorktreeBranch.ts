@@ -1,4 +1,4 @@
-import { buildTemporaryWorktreeBranchName } from "@goat/shared/git";
+import { buildTemporaryWorktreeBranchName } from "@goat2/shared/git";
 
 /**
  * The temporary worktree branch a queued new-worktree task asks its machine for, derived from the task's command id.

@@ -1,12 +1,12 @@
 // Seam (lane F, G20 CommandPalette) for v1 apps/web/src/hooks/useProjectGroupUpdate.ts @916b5ccc1b2:
 // Wires project pinning and group updates in CommandPalette and DraftHeroHeadline to GOAT 2's live `update_project` host command.
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { AuthOrchestrationOperateScope, type ProjectIconOverride } from "@goat/contracts";
+import { AuthOrchestrationOperateScope, type ProjectIconOverride } from "@goat2/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 

@@ -4,9 +4,9 @@ import { Button } from "../../../components/ui/Button";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
-import { formatDiffCount } from "@goat/client-runtime/diff-count";
+import { formatDiffCount } from "@goat2/client-runtime/diff-count";
 import { gitTextGenerationStatus, watchGitTextGeneration } from "@goat2/client/git-text-generation";
-import { resolveSourceControlWriterModelSelection, resolveTextGenerationRoute } from "@goat/shared/serverSettings";
+import { resolveSourceControlWriterModelSelection, resolveTextGenerationRoute } from "@goat2/shared/serverSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 

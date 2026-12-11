@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type ThreadJumpKeybindingCommand } from "@goat/contracts";
+import { EnvironmentId, ThreadId, type ThreadJumpKeybindingCommand } from "@goat2/contracts";
 import { useEffect } from "react";
 
 export type HardwareKeyboardCommand =

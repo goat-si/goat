@@ -1,4 +1,4 @@
-import type { Goat2ProviderWait, ServerProviderCompatibilityAdvisory } from "@goat/contracts";
+import type { Goat2ProviderWait, ServerProviderCompatibilityAdvisory } from "@goat2/contracts";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";

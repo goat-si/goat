@@ -8,7 +8,7 @@ import type {
   ProviderInteractionMode,
   ProviderOptionSelection,
   RuntimeMode,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -16,8 +16,8 @@ import {
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
-} from "@goat/contracts";
-import { threadContextsOutsideEnvironment } from "@goat/shared/composerContextReferences";
+} from "@goat2/contracts";
+import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
@@ -77,13 +77,13 @@ import {
   useRemoteConnectionStatus,
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
-import { availableScratchWorkspaceRoot } from "@goat/client-runtime/operations/projects";
+import { availableScratchWorkspaceRoot } from "@goat2/client-runtime/operations/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
-import { EnvironmentProject } from "@goat/client-runtime/state/shell";
-import { type VcsRef } from "@goat/client-runtime/state/vcs";
+} from "@goat2/client-runtime/state/runtime";
+import { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { type VcsRef } from "@goat2/client-runtime/state/vcs";
 import { buildHomeProjectScopes, sortHomeProjectScopes } from "../home/homeThreadList";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {

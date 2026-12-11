@@ -3,17 +3,17 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@goat/contracts";
-import { planProjectRemoval } from "@goat/client-runtime/state/projects";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
+import { planProjectRemoval } from "@goat2/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import {
   deriveProjectGroupLabel,
   type ProjectGroup,
-} from "@goat/client-runtime/state/project-grouping";
-import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/project-grouping";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";

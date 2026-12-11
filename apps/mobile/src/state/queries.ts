@@ -1,17 +1,17 @@
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
-} from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/client-runtime/thread-pull-requests";
 import {
   composerPullRequestRepository,
   composerPullRequestsFromLinks,
   filterComposerPullRequestMatches,
   withLinkedComposerPullRequestsFirst,
 } from "@goat2/client/composer-pull-request-matches";
-import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
+import { resolveFilesystemReadAccess } from "@goat2/client-runtime/state/filesystem";
 import { environmentSession } from "./session";
 import { useEnvironmentPresentation } from "./presentation";
-import type { VcsRefTarget } from "@goat/client-runtime/state/vcs";
+import type { VcsRefTarget } from "@goat2/client-runtime/state/vcs";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -20,7 +20,7 @@ import type {
   VcsListRefsInput,
   VcsListRefsResult,
   VcsRef,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   createThreadSearchResultsAtomFamily,
   makeThreadSearchKey,
@@ -29,12 +29,12 @@ import {
   type SettledThreadSearch,
   type ThreadSearchResultsState,
   type ThreadSearchScope,
-} from "@goat/client-runtime/state/thread-search";
-import { THREAD_SEARCH_QUERY_MAX_LENGTH } from "@goat/contracts";
-import { messageSearchTokens } from "@goat/shared/paletteSearch";
+} from "@goat2/client-runtime/state/thread-search";
+import { THREAD_SEARCH_QUERY_MAX_LENGTH } from "@goat2/contracts";
+import { messageSearchTokens } from "@goat2/shared/paletteSearch";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
-import { turnItemDetailRevision } from "@goat/client-runtime/work-log/item-detail";
+import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useMemo, useState } from "react";

@@ -1,5 +1,5 @@
-import type { TerminalSummary } from "@goat/contracts";
-import { AuthTerminalReadScope, type EnvironmentId } from "@goat/contracts";
+import type { TerminalSummary } from "@goat2/contracts";
+import { AuthTerminalReadScope, type EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useSyncExternalStore } from "react";

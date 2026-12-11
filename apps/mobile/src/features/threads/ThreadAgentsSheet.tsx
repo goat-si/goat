@@ -2,14 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
-} from "@goat/client-runtime/state/subagentRuntime";
-import type { ThreadTurnSubagents } from "@goat/client-runtime/state/thread-subagents";
+} from "@goat2/client-runtime/state/subagentRuntime";
+import type { ThreadTurnSubagents } from "@goat2/client-runtime/state/thread-subagents";
 import {
   isOrchestrationV2WorkActive,
   type EnvironmentId,
   type OrchestrationV2Subagent,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { deriveSubagentElapsedMs, formatDuration } from "@goat2/client/orchestration-timing";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";

@@ -15,7 +15,10 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `apps/web` | TS/React | Desktop/Web UI governed by root `DESIGN.md` (pure carbon Light / OLED Dark, dual `14px` left-arc panes, 9 rail modes, unified `Fleet`, 4-group/10-page single-column Settings, TipTap 3 Live WYSIWYG Memory), wired to `goat2-host` over WebSocket (`packages/contracts-rs`) | F / UI | real: Phase 1 Desktop shipped (zero stubs on shipped surfaces; the `src/planned/` registry was retired 2026-12-10, see [60_planned.md](60_planned.md)) |
 | `apps/desktop` | TS/Electron | Window shell; spawns and supervises `goat2-host` (target: or attaches to the machine's running one); packages GOAT 2 (Dev) | G | real: v1 desktop lift `1212962`, mac-studio Dev builds `d8fc0b4`, login-shell PATH + Restart Host `ba5ef66` |
 | ~~`apps/server`~~ | - | removed `5d9368c` | - | gone |
-| `packages/contracts` | TS | v1-lifted provider/model/bot types used by the UI | F | real, keep until UI only needs contracts-rs |
+| `packages/contracts` | TS | `@goat2/contracts`: the lifted v1 Effect Schema contracts (formerly `packages/v1/contracts`, Stage 3 PR-4) | F | real, keep until UI only needs contracts-rs |
+| `packages/shared` | TS | `@goat2/shared`: lifted v1 shared helpers (formerly `packages/v1/shared`) | F | real |
+| `packages/client-runtime` | TS | `@goat2/client-runtime`: lifted v1 client runtime used by mobile (formerly `packages/v1/client-runtime`) | F | real |
+| `packages/pen-protocol` | TS | `@goat2/pen-protocol`: Pen wire + client (formerly `packages/v1/pen-protocol`) | F | real |
 | `packages/provider-icons` | TS | Real provider marks from v1 + `ProviderChip` | F | real |
 | `packages/runtime-stamp` | TS | RuntimeStamp schema | F | real |
 | `packages/bot-face` | TS | Face poses + motion tokens | F | real |

@@ -1,9 +1,9 @@
-import type { EnvironmentId } from "@goat/contracts";
-import type { AtomCommandResult } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { AtomCommandResult } from "@goat2/client-runtime/state/runtime";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 
 type RefreshProvidersTarget = {
   readonly environmentId: EnvironmentId;

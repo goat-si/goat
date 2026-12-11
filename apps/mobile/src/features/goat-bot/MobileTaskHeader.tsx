@@ -6,13 +6,13 @@ import {
   type BotWorkTask,
   type GoatBotEnvironmentInput,
   type GoatBotTaskCard,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import type {
   BotThreadRow,
   ChannelUpdateTaskViewInput,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 

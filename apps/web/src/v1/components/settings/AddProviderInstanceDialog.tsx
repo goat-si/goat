@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { deriveInstanceId } from "@goat/client-runtime/provider-instance-ids";
+import { deriveInstanceId } from "@goat2/client-runtime/provider-instance-ids";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ACP_LOCAL_PRESETS } from "@goat/provider-acp-registry/localPresets";
 
@@ -7,7 +7,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { CheckIcon } from "~/components/solar";
 import { useState } from "react";
-import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import {
   DEFAULT_OPENCODEX_BASE_URL,
   type CodexModelRoute,
@@ -18,7 +18,7 @@ import {
   type EnvironmentId,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 import {
   useEnvironmentSettings,

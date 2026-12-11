@@ -1,4 +1,4 @@
-import type { RunId } from "@goat/contracts";
+import type { RunId } from "@goat2/contracts";
 import { deriveTerminalAssistantMessageIds } from "../../../../components/chat/terminalAssistantMessages";
 import { failedTimelineRunIds } from "../../../../components/chat/timelineFailedRuns";
 import { deriveUnsettledRunId, timelineIsWorking } from "../../../../components/chat/timelineLiveRun";

@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
-import { NoteConflictError } from "@goat/contracts";
-import type { NoteOutboxRow } from "@goat/client-runtime/notes";
+import { NoteConflictError } from "@goat2/contracts";
+import type { NoteOutboxRow } from "@goat2/client-runtime/notes";
 import { document as noteDocument, row } from "./test-fixtures";
 
 const { mocks, Children } = vi.hoisted(() => ({

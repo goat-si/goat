@@ -1,7 +1,7 @@
-import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { GOAT2_NOTIFICATIONS_METHODS, type Goat2MobilePresenceInput } from "@goat2/client/notifications";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
-import { EnvironmentId } from "@goat/contracts";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";

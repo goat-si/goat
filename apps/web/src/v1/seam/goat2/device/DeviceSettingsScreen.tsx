@@ -7,7 +7,7 @@ import { HostErrorText } from "../../../../i18n/HostErrorText";
 // <dataDir>/device/config.json), so there is no fan-out over environments; v1's tool version rows, SSH and EAS device
 // hosts are not in GOAT 2's Stage 1 device support. Per-project overrides were a project-scope settings value in v1;
 // GOAT 2 keeps them in the host's device config (projectAgentAccess), so they are listed here with Revoke.
-import { AuthSettingsWriteScope, type DeviceServiceState } from "@goat/contracts";
+import { AuthSettingsWriteScope, type DeviceServiceState } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import type * as Api from "../surfaces.types.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -38,7 +38,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { MachineRef } from "@goat2/contracts-rs";
-import type { DeviceServiceState as RemoteDeviceState } from "@goat/contracts";
+import type { DeviceServiceState as RemoteDeviceState } from "@goat2/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { useHostCapability } from "../../../../host/hostCapabilityHook.ts";

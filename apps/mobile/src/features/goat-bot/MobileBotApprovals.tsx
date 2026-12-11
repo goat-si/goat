@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { threadKey } from "@goat/client-runtime/state/entities";
-import type { ChildThreadApproval } from "@goat/client-runtime/state/thread-requests";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { threadKey } from "@goat2/client-runtime/state/entities";
+import type { ChildThreadApproval } from "@goat2/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationReadScope,
   type ChannelTaskId,
@@ -10,7 +10,7 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo, type ComponentType } from "react";
 

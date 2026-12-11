@@ -1,6 +1,6 @@
 import { act } from "react";
 import { afterEach, expect, it } from "vite-plus/test";
-import { WS_METHODS, type MemoryHubDiagnostics } from "@goat/contracts";
+import { WS_METHODS, type MemoryHubDiagnostics } from "@goat2/contracts";
 import {
   createNativeMemoryHarness,
   renderNative,

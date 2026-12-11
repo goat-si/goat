@@ -3,10 +3,10 @@ import { isFileAttachment, isImageAttachment } from "../threadFeedPresentationHe
 import * as Dialog from "../../../components/ui/Dialog";
 import { ThreadMarkdownVideo } from "../ThreadMarkdownVideo";
 import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicator";
-import type { ChatAttachment, ChatFileAttachment, EnvironmentId } from "@goat/contracts";
-import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
-import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import type { ChatAttachment, ChatFileAttachment, EnvironmentId } from "@goat2/contracts";
+import { resolveAssetUrl } from "@goat2/client-runtime/state/assets";
+import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";

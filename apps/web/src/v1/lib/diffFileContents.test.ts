@@ -1,6 +1,6 @@
 // Lifted from GOAT v1 apps/web/src/lib/diffFileContents.test.ts @ 9a305e95e5b (docs/PROVENANCE.md).
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vitest";
 

@@ -1,10 +1,10 @@
-import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
+import type { CloudRunCard } from "@goat2/client-runtime/state/cloud-task";
 import type { MediaGenCardData } from "@goat2/client";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import type {
   contextCompactionTokenCounts,
   ToolGroupSummaryKind,
-} from "@goat/client-runtime/work-log/presentation";
+} from "@goat2/client-runtime/work-log/presentation";
 import type {
   MessageId,
   OrchestrationV2ProjectedTurnItem,
@@ -13,9 +13,9 @@ import type {
   ThreadId,
   TurnItemId,
   WorktreeSetupSnapshot,
-} from "@goat/contracts";
-import type { ToolCallVisibility } from "@goat/contracts/settings";
-import type { GoatMcpToolPresentation } from "@goat/shared/goatMcpToolPresentation";
+} from "@goat2/contracts";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
+import type { GoatMcpToolPresentation } from "@goat2/shared/goatMcpToolPresentation";
 import type { HtmlRenderReference } from "@goat2/client/html-render";
 import type { McpAppReference } from "@goat2/client/mcp-app";
 import type { TimelineEntry, WorkLogEntry } from "../../../../session-logic";

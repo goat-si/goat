@@ -3,7 +3,7 @@ import { webT } from "../../i18n/index.ts";
 // Wires file context menu capabilities (Open, Reveal in Finder/Explorer/Files, Open with <editors>,
 // Copy relative/full path) through GOAT 2's desktop bridge (window.goat2Desktop).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { EDITORS, type ContextMenuItem, type EditorId, type EnvironmentId } from "@goat/contracts";
+import { EDITORS, type ContextMenuItem, type EditorId, type EnvironmentId } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "@goat2/client/file-links";
 
 import { resolveDiffPathForWorkspace } from "../diffFileActions";

@@ -3,7 +3,7 @@ import {
   goatBotReplyRepository,
   type GoatBotReplyRepository,
   type GoatBotTextPart,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

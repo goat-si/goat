@@ -9,7 +9,7 @@ import {
   MobileMemorySuggestions,
   useMobileMemoryBatch,
 } from "./MemoryErgonomics";
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation, useFocusEffect, type StaticScreenProps } from "@react-navigation/native";
@@ -32,7 +32,7 @@ import {
   type MemoryRevertResult,
   type MemoryForgetInput,
   type MemoryProjectBinding,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import {
   presentMemoryItem,
   presentMemoryResolution,
@@ -46,8 +46,8 @@ import {
   isMemoryReportRetryCandidate,
   presentMemoryReportReset,
   MEMORY_FORGET_NOTICE,
-} from "@goat/client-runtime/memory-presentation";
-import { configuredMemoryModelSelection } from "@goat/shared/serverSettings";
+} from "@goat2/client-runtime/memory-presentation";
+import { configuredMemoryModelSelection } from "@goat2/shared/serverSettings";
 import type { Goat2MemoryClient } from "../../connection/goat2RuntimeBridge";
 import { GOAT2_MEMORY_METHODS } from "@goat2/client/memory";
 import * as Effect from "effect/Effect";
@@ -58,7 +58,7 @@ import {
   memoryMoveCandidateCurrent,
   memorySearchInput,
   memoryProjectScope,
-} from "@goat/client-runtime/memory-browsing";
+} from "@goat2/client-runtime/memory-browsing";
 import { memoryScopeLabel, presentMemoryPage } from "@goat2/client/memory-browsing";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
@@ -108,7 +108,7 @@ import {
 import { MemoryEditor, MemoryEditRecovery } from "./MemoryEditor";
 import { MemoryV2Screen } from "./MemoryV2Screen";
 import { claimMemoryUndo, clearQueuedMemoryUndo, memoryUndoSnapshot, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
-import { memorySaveMessage } from "@goat/client-runtime/state/memory";
+import { memorySaveMessage } from "@goat2/client-runtime/state/memory";
 import { memoryBodyGapNotice, useMemoryEditSession } from "./useMemoryEditSession";
 import { MemoryEnvironmentEntry } from "./SettingsMemoryEntryPoints";
 import {
@@ -1163,7 +1163,7 @@ function MemoryDetails({
   readonly onForget: (
     input: MemoryForgetInput,
     imported: boolean,
-  ) => Promise<AsyncResult.AsyncResult<import("@goat/contracts").MemoryMutationReceipt, unknown>>;
+  ) => Promise<AsyncResult.AsyncResult<import("@goat2/contracts").MemoryMutationReceipt, unknown>>;
   readonly onClose: () => void;
 }) {
   const gt = useSafeGT();

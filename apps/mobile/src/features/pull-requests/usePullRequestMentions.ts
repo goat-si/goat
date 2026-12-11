@@ -1,5 +1,5 @@
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { EnvironmentId, ProjectId } from "@goat/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import {
   debouncedPullRequestCompletionSearch,
   detectPullRequestComposerTrigger,

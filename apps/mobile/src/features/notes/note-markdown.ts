@@ -1,4 +1,4 @@
-import { toggleNoteCheckbox, type NoteCheckbox } from "@goat/client-runtime/notes";
+import { toggleNoteCheckbox, type NoteCheckbox } from "@goat2/client-runtime/notes";
 import type { Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";

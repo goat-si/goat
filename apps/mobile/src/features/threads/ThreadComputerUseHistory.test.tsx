@@ -1,13 +1,13 @@
 import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 const permission = vi.hoisted(() => ({ allowed: true, request: vi.fn() }));
-import { EnvironmentId, OrchestrationV2TurnItemJson, ThreadId } from "@goat/contracts";
+import { EnvironmentId, OrchestrationV2TurnItemJson, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
   useAtomValue: () => permission.allowed,
 }));
-vi.mock("@goat/client-runtime/state/computer-use-history", () => ({
+vi.mock("@goat2/client-runtime/state/computer-use-history", () => ({
   createComputerUseHistoryCommand: () => ({ permissionAtom: () => null }),
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: null }));

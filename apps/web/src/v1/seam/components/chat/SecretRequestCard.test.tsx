@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, ThreadId, TurnItemId } from "@goat/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
 

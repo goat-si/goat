@@ -1,7 +1,7 @@
-// videoMime.ts: GOAT 1's cases (packages/v1/shared/src/video.test.ts), the extension and generic-MIME rules, and
+// videoMime.ts: GOAT 1's cases (packages/shared/src/video.test.ts), the extension and generic-MIME rules, and
 // a parity sweep comparing the local copy with the GOAT 1 module over the names and MIME types below.
-import { GENERIC_MIME_TYPES } from "@goat/shared/image";
-import * as v1 from "@goat/shared/video";
+import { GENERIC_MIME_TYPES } from "@goat2/shared/image";
+import * as v1 from "@goat2/shared/video";
 import { describe, expect, it } from "vitest";
 import { videoMimeType } from "./videoMime";
 

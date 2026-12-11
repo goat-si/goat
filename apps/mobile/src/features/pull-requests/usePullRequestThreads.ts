@@ -1,5 +1,5 @@
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
+import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   StackActions,
@@ -7,17 +7,17 @@ import {
   useNavigationState,
   useRoute,
 } from "@react-navigation/native";
-import { threadPullRequestLinkMode } from "@goat/client-runtime/thread-pull-request-compatibility";
+import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   ThreadId,
   type PullRequestDetail,
   type PullRequestLinkedThreadsResult,
-} from "@goat/contracts";
-import { formatComposerContextReference } from "@goat/shared/composerContextReferences";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
-import { normalizeThreadPullRequestKey } from "@goat/client-runtime/thread-pull-requests";
+} from "@goat2/contracts";
+import { formatComposerContextReference } from "@goat2/shared/composerContextReferences";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { normalizeThreadPullRequestKey } from "@goat2/client-runtime/thread-pull-requests";
 import { useRef, useState } from "react";
 import { pullRequestComposerContext } from "../../lib/composerContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";

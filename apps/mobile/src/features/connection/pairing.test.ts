@@ -1,5 +1,5 @@
-import { buildMobilePairingLink } from "@goat/shared/mobilePairingLink";
-import { resolveRemotePairingTarget } from "@goat/shared/remote";
+import { buildMobilePairingLink } from "@goat2/shared/mobilePairingLink";
+import { resolveRemotePairingTarget } from "@goat2/shared/remote";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildPairingUrl, extractPairingUrlFromQrPayload, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Stream from "effect/Stream";
@@ -21,14 +21,14 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("../connection/runtime", async () => {
-  const { EnvironmentRegistry } = await import("@goat/client-runtime/connection");
+  const { EnvironmentRegistry } = await import("@goat2/client-runtime/connection");
   const { Atom } = await import("effect/reactivity");
   const Layer = await import("effect/Layer");
   const Streams = await import("effect/Stream");
   const Effect = await import("effect/Effect");
   const Option = await import("effect/Option");
   const SubscriptionRef = await import("effect/SubscriptionRef");
-  const { EnvironmentSupervisor } = await import("@goat/client-runtime/connection");
+  const { EnvironmentSupervisor } = await import("@goat2/client-runtime/connection");
   type Entry = SubscriptionRef.SubscriptionRef<Option.Option<{ readonly session: unknown }>>;
   const entryFor = (environmentId: string): Entry => {
     let entry = harness.entries.get(environmentId) as Entry | undefined;
@@ -69,7 +69,7 @@ vi.mock("../connection/runtime", async () => {
   };
 });
 
-vi.mock("@goat/client-runtime/state/runtime", () => ({
+vi.mock("@goat2/client-runtime/state/runtime", () => ({
   createEnvironmentCommand: (_runtime: unknown, spec: { readonly label: string }) => ({
     label: spec.label,
   }),

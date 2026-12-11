@@ -1,6 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { TextInputWrapper } from "expo-paste-input";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LegendList } from "@legendapp/list/react-native";
 import { sourceLineListWidth } from "../files/source-file-scroll";

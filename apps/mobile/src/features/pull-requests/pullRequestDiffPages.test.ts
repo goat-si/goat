@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { PullRequestDiffResult } from "@goat/contracts";
+import type { PullRequestDiffResult } from "@goat2/contracts";
 import type { ReviewParsedDiff } from "../review/reviewModel";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import * as reviewModel from "../review/reviewModel";
 import {
   combinePullRequestDiffPages,

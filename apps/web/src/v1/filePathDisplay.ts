@@ -3,8 +3,8 @@ import {
   isHostPath,
   stripSlashPrefixedWindowsDrive,
   isWindowsAbsolutePath,
-} from "@goat/shared/path";
-import { formatFilePathPosition, splitFilePathPosition } from "@goat/shared/fileLinks";
+} from "@goat2/shared/path";
+import { formatFilePathPosition, splitFilePathPosition } from "@goat2/shared/fileLinks";
 
 function normalizePathSeparators(path: string): string {
   return path.replaceAll("\\", "/");

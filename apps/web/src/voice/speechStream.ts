@@ -3,7 +3,7 @@
 // "partial" carries the whole preview so far; "final" the transcript. Any loss (backpressure, error, early close)
 // marks the stream failed so the caller transcribes the full recording instead, as GOAT 1 does
 // (apps/web/src/speech/liveSpeechFramePump.ts:62-69,144-155 @ 916b5ccc1b2).
-import { VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/v1/contracts/src/voice.ts";
+import { VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/contracts/src/voice.ts";
 
 export interface SpeechStreamOptions {
   readonly httpBase: string;

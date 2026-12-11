@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId } from "@goat/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -133,9 +133,9 @@ import {
   scopeProject,
   type EnvironmentProject,
   type EnvironmentThreadShell,
-} from "@goat/client-runtime/state/models";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
-import { projectShellSnapshot } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection";
+} from "@goat2/client-runtime/state/models";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
+import { projectShellSnapshot } from "../../../../../packages/client-runtime/src/goat2/shellProjection";
 import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
 import { labelProjectFilterOptions } from "./projectFilterLabels";
 import { GOAT2_NO_PROJECT_ROOT } from "@goat2/client";

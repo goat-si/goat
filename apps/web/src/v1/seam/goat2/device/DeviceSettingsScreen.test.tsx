@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeviceServiceState } from "@goat/contracts";
+import type { DeviceServiceState } from "@goat2/contracts";
 import { DeviceSettingsScreen } from "./DeviceSettingsScreen.tsx";
 import { V1Boundary } from "../surfaces.ts";
 import { resetDeviceStateStoreForTests } from "../../state/device.ts";

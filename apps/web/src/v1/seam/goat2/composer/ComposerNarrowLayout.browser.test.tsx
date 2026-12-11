@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../../../app.css";
 import "../../../index.css";
 import "../../v1-entry.css";
-import { ThreadId } from "@goat/contracts";
+import { ThreadId } from "@goat2/contracts";
 import { demoProviderEntries } from "../../../../host/fakeProviders.ts";
 import { ModelChip } from "../../../../providers/ModelChip.tsx";
 import { ProvidersProvider } from "../../../../providers/context.tsx";

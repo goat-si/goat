@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { replaceTextSelection } from "@goat2/client/text-paste";
-import type { EnvironmentId } from "@goat/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Platform, View } from "react-native";

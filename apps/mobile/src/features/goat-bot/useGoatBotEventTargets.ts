@@ -1,4 +1,4 @@
-import type { BotId, GoatBotEventSubject, ThreadId } from "@goat/contracts";
+import type { BotId, GoatBotEventSubject, ThreadId } from "@goat2/contracts";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";

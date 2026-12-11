@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
   botTaskActivityFallbackName,
   botTaskActivityFallbackNames,
@@ -6,14 +6,14 @@ import {
   botTaskActivityWorkerRef,
   type BotWorkTask,
   type HomeCurrentOpenableLink,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client-runtime/goatBot";
 import type {
   BotThreadRow,
   BotWorkResult,
   ChannelBotTaskActivityEntry,
   EnvironmentId,
   ThreadId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useThreadShell } from "../../state/entities";

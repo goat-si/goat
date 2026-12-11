@@ -2,7 +2,7 @@ import { detectComposerTrigger } from "@goat2/client/composer-trigger";
 import { act, createElement, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@goat2/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
 import { buildComposerModelItems } from "./composerModelMentions";
 

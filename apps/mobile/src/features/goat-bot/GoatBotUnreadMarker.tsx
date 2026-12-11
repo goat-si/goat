@@ -1,4 +1,4 @@
-import type { GoatBotRow } from "@goat/client-runtime/goatBot";
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,

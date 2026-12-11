@@ -6,7 +6,7 @@
 // reload), editable URL / address bar & New Tab open flow (even when no remote tab is open yet),
 // explicit Take Control / Release, and accurate `object-contain` pointer/drag/wheel/keyboard/paste
 // input forwarding.
-import type { ScopedThreadRef } from "@goat/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { LiveViewInputEvent, MachineRef, PreviewFrameEvent } from "@goat2/contracts-rs";
 import {

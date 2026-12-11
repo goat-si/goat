@@ -6,7 +6,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
@@ -16,7 +16,7 @@ import type { Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router.tsx";
 import { toastManager } from "../../../components/ui/toast.tsx";
-import { parseThreadLinkHref } from "@goat/shared/threadLinks";
+import { parseThreadLinkHref } from "@goat2/shared/threadLinks";
 import { threadLinkMarkdown } from "../../goat2/sidebar/threadMenu.ts";
 import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
 

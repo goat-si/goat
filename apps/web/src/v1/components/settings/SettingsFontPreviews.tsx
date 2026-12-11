@@ -1,5 +1,5 @@
 import { useGT, useMessages } from "gt-react";
-import type { ServerProviderSkill } from "@goat/contracts";
+import type { ServerProviderSkill } from "@goat2/contracts";
 import { preloadPatchFile } from "@pierre/diffs/ssr";
 import { useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";

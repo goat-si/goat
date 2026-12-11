@@ -1,6 +1,6 @@
-import type { ScheduledTask } from "@goat/contracts";
-import { scheduleTimeZoneLabel } from "@goat/client-runtime/scheduledTasks";
-import { presentMemoryRunAccess } from "@goat/client-runtime/memory-presentation";
+import type { ScheduledTask } from "@goat2/contracts";
+import { scheduleTimeZoneLabel } from "@goat2/client-runtime/scheduledTasks";
+import { presentMemoryRunAccess } from "@goat2/client-runtime/memory-presentation";
 
 export function scheduledMemoryAccess(input: Parameters<typeof presentMemoryRunAccess>[0]) {
   const view = presentMemoryRunAccess(input);

@@ -1,6 +1,6 @@
-import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
-import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
+import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";

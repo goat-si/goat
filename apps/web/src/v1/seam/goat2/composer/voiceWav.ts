@@ -1,6 +1,6 @@
 // Mono PCM16 WAV encoding for the composer's recorded voice clips. Same output as GOAT 1's
-// packages/v1/contracts/src/voiceWav.ts (encodeMonoPcm16Wav, uint8ArrayToBase64), kept local so the seam does not
-// reach into packages/v1. VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ matches the v1 contract constant of the same name.
+// packages/contracts/src/voiceWav.ts (encodeMonoPcm16Wav, uint8ArrayToBase64), kept local so the seam does not
+// reach into the lifted v1 packages. VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ matches the v1 contract constant of the same name.
 
 const VOICE_TRANSCRIPTION_SAMPLE_RATE_HZ = 24_000;
 

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 // What a person sees on a pull request served by a GOAT 2 host. Its adapter answers the overview but
-// no activity or diff (packages/v1/client-runtime/src/goat2/prMethods.actionMap.test.ts), and its
+// no activity or diff (packages/client-runtime/src/goat2/prMethods.actionMap.test.ts), and its
 // detail says capabilities.diff = false; every GOAT 1 provider says true.
 
 type Query = { data: unknown; error: string | null; cause: unknown; isPending: boolean; refresh: () => void };

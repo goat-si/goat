@@ -4,7 +4,7 @@
 // newer assets evict it from the bounded cache. Otherwise the row turns blank on the next cache write.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { AssetResource, EnvironmentId } from "@goat/contracts";
+import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 

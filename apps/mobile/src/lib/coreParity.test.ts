@@ -14,7 +14,7 @@ import {
 import { goat2ThreadConfirmations, hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
 import { describe, expect, it } from "vite-plus/test";
 
-import { projectGoat2DecisionItem } from "../../../../packages/v1/client-runtime/src/goat2/decisionMethod.ts";
+import { projectGoat2DecisionItem } from "../../../../packages/client-runtime/src/goat2/decisionMethod.ts";
 import {
   applyThreadCaughtUp,
   applyThreadEvent,
@@ -24,7 +24,7 @@ import {
   emptyThreadState,
   projectGoat2Thread,
   type Goat2ThreadState,
-} from "../../../../packages/v1/client-runtime/src/goat2/threadProjection.ts";
+} from "../../../../packages/client-runtime/src/goat2/threadProjection.ts";
 import { splitLiveVisualBlocks } from "../features/threads/liveVisualBlocks.ts";
 
 const ENVIRONMENT = "env-parity";

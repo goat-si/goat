@@ -1,5 +1,5 @@
-import type { EnvironmentId, ServerSettingsPatch } from "@goat/contracts";
-import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentId, ServerSettingsPatch } from "@goat2/contracts";
+import { isAtomCommandInterrupted } from "@goat2/client-runtime/state/runtime";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";

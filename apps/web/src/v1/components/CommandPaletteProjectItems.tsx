@@ -1,5 +1,5 @@
-import type { EnvironmentId, EnvironmentMachineKind } from "@goat/contracts";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
+import type { EnvironmentId, EnvironmentMachineKind } from "@goat2/contracts";
+import { isScratchProject } from "@goat2/client-runtime/state/projects";
 
 import type { SidebarProjectPickerEntry, SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import type { Project } from "../types";

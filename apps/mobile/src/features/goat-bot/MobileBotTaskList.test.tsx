@@ -1,7 +1,7 @@
 import { act, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BotThreadRow, ChannelTaskId, type ChannelUpdateTaskViewInput } from "@goat/contracts";
-import type { BotWorkTask, GoatBotTaskCard } from "@goat/client-runtime/goatBot";
+import { BotThreadRow, ChannelTaskId, type ChannelUpdateTaskViewInput } from "@goat2/contracts";
+import type { BotWorkTask, GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import * as Schema from "effect/Schema";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 

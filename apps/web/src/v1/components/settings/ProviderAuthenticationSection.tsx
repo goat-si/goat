@@ -3,14 +3,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "@goat/client-runtime/state/runtime";
+} from "@goat2/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ProviderAuthRespondInput,
   ProviderAuthResponse,
   ProviderInstanceId,
   ServerProvider,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";
 

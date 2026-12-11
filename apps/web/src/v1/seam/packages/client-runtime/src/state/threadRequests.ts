@@ -10,7 +10,7 @@ import type {
   ProviderApprovalOption,
   ProviderRequestKind,
   RuntimeRequestId,
-} from "@goat/contracts";
+} from "@goat2/contracts";
 
 // v1 threadRequests.ts:308-311 (verbatim; lane F, gap G6: the decision inbox's thread details).
 export interface PendingThreadRequests {

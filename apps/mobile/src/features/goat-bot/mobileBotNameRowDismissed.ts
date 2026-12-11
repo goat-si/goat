@@ -2,8 +2,8 @@ import {
   nameRowDismissalKey,
   withNewestDismissal,
   type BotNameRowDismissals,
-} from "@goat/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat/contracts";
+} from "@goat2/client-runtime/goatBot";
+import type { EnvironmentId } from "@goat2/contracts";
 import * as SecureStore from "expo-secure-store";
 import { useSyncExternalStore } from "react";
 

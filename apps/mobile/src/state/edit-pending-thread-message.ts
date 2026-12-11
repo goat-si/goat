@@ -1,4 +1,4 @@
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat/contracts";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat2/contracts";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { dispatchingQueuedMessageIdsAtom } from "./threadOutboxDispatching";

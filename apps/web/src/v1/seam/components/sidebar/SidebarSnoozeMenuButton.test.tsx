@@ -2,8 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentId } from "@goat/contracts";
-import type { SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import type { EnvironmentId } from "@goat2/contracts";
+import type { SnoozePreset } from "@goat2/client-runtime/state/thread-settled";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import {

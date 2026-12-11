@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { deriveReportedModelSelection } from "@goat/client-runtime/state/thread-execution";
+import { deriveReportedModelSelection } from "@goat2/client-runtime/state/thread-execution";
 
 import { appAtomRegistry } from "./atom-registry";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
   EnvironmentThreadStructure,
-} from "@goat/client-runtime/state/shell";
+} from "@goat2/client-runtime/state/shell";
 import {
   ComposerContextId,
   EnvironmentId,
@@ -17,10 +17,10 @@ import {
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ServerConfig,
-} from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { hasThreadLinks, relabelThreadLinks } from "@goat/shared/threadLinks";
-import { formatComposerContextHref } from "@goat/shared/composerContextReferences";
+} from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { hasThreadLinks, relabelThreadLinks } from "@goat2/shared/threadLinks";
+import { formatComposerContextHref } from "@goat2/shared/composerContextReferences";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";

@@ -4,8 +4,8 @@
 // and reactive per-thread multi-PR caching.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useSyncExternalStore } from "react";
-import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
-import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
+import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { create } from "zustand";
 import type { HostClient } from "../../../host/client.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";

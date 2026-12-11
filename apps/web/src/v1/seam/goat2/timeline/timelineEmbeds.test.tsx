@@ -16,9 +16,9 @@ import {
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2TurnItem,
   type ResponseContextRecord,
-} from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+} from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
 import type { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { emptyState } from "../../../../host/store.ts";

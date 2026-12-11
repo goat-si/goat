@@ -1,4 +1,4 @@
-import type { ProjectIconOverride } from "@goat/contracts";
+import type { ProjectIconOverride } from "@goat2/contracts";
 
 import type {
   SidebarProjectGroupMember,
