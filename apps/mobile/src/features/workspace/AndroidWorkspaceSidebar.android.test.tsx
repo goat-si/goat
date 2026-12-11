@@ -10,9 +10,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   state: undefined as WorkspaceTabsState | undefined,
-  accountMenuOpen: false,
-  inboxOpenMenu: undefined as (() => void) | undefined,
-  libraryOpenMenu: undefined as (() => void) | undefined,
+  extraTabMounted: 0,
 }));
 
 vi.mock("react-native", () => ({
@@ -32,30 +30,14 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => createElement("div", null, "no-tabs") }));
-vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
-vi.mock("./AccountMenuPopover", () => ({
-  AccountMenuPopover: (props: { readonly open: boolean; readonly onClose: () => void }) => {
-    mocks.accountMenuOpen = props.open;
-    return props.open ? createElement("div", { "data-testid": "account-menu-open" }) : null;
-  },
+vi.mock("./WorkspaceNoTabs", () => ({
+  WorkspaceNoTabs: () => createElement("div", null, "no-tabs"),
 }));
-vi.mock("./InboxTabScreen", () => ({
-  InboxTabScreen: (props: { readonly onOpenAccountMenu: () => void }) => {
-    mocks.inboxOpenMenu = props.onOpenAccountMenu;
-    return createElement("div", { "data-testid": "inbox-tab-screen" }, "InboxTabScreen");
+vi.mock("./deferred-workspace-parts.android", () => ({
+  DeferredWorkspaceExtraTab: () => {
+    mocks.extraTabMounted += 1;
+    return createElement("div", { "data-testid": "duplicate-extra-tab" });
   },
-}));
-vi.mock("./LibraryTabScreen", () => ({
-  LibraryTabScreen: (props: { readonly onOpenAccountMenu: () => void }) => {
-    mocks.libraryOpenMenu = props.onOpenAccountMenu;
-    return createElement("div", { "data-testid": "library-tab-screen" }, "LibraryTabScreen");
-  },
-}));
-
-// Vitest's require() does not resolve .tsx; Metro does. Render the real extra tab through ESM here.
-vi.mock("./deferred-workspace-parts.android", async () => ({
-  DeferredWorkspaceExtraTab: (await import("./WorkspaceExtraTab")).WorkspaceExtraTab,
 }));
 
 import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
@@ -65,13 +47,13 @@ function selectTab(tab: WorkspaceTab) {
 }
 
 describe("AndroidWorkspaceSidebar.android", () => {
-  it("renders InboxTabScreen for inbox and LibraryTabScreen for library instead of a blank View", async () => {
+  it("renders bots and threads panes and leaves full-width inbox/library pages to WorkspaceRootScreen", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");
     const root = createRoot(container);
 
-    mocks.state = selectTab("inbox");
-    mocks.accountMenuOpen = false;
+    mocks.extraTabMounted = 0;
+    mocks.state = selectTab("threads");
     await act(async () => {
       root.render(
         <AndroidWorkspaceSidebar
@@ -83,17 +65,9 @@ describe("AndroidWorkspaceSidebar.android", () => {
         </AndroidWorkspaceSidebar>,
       );
     });
-    expect(container.querySelector('[data-testid="inbox-tab-screen"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="threads-pane"]')).not.toBeNull();
 
-    // Opening account menu from InboxTabScreen toggles AccountMenuPopover
-    expect(mocks.accountMenuOpen).toBe(false);
-    await act(async () => {
-      mocks.inboxOpenMenu?.();
-    });
-    expect(mocks.accountMenuOpen).toBe(true);
-    expect(container.querySelector('[data-testid="account-menu-open"]')).not.toBeNull();
-
-    mocks.state = selectTab("library");
+    mocks.state = selectTab("bots");
     await act(async () => {
       root.render(
         <AndroidWorkspaceSidebar
@@ -105,8 +79,25 @@ describe("AndroidWorkspaceSidebar.android", () => {
         </AndroidWorkspaceSidebar>,
       );
     });
-    expect(container.querySelector('[data-testid="library-tab-screen"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="bots-pane"]')).not.toBeNull();
 
+    for (const tab of ["inbox", "library"] as const) {
+      mocks.state = selectTab(tab);
+      await act(async () => {
+        root.render(
+          <AndroidWorkspaceSidebar
+            bots={<div data-testid="bots-pane" />}
+            onRequestVisibility={() => {}}
+            selectedPullRequestKey={null}
+          >
+            <div data-testid="threads-pane" />
+          </AndroidWorkspaceSidebar>,
+        );
+      });
+      expect(container.querySelector('[data-testid="duplicate-extra-tab"]')).toBeNull();
+    }
+
+    expect(mocks.extraTabMounted).toBe(0);
     act(() => root.unmount());
   });
 });
