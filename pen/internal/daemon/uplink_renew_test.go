@@ -162,8 +162,11 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 		ReplacedMaxBackoff: 5 * time.Second,
 	})
 	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(tokA)})
+	// Take each relay's startup authentication event itself: the relay's uplink hook releases WaitOnline before it
+	// queues that event, so after WaitOnline a DrainUplinks could run first and leave the event for the NextUplink
+	// below, which would read it as a redial.
 	for _, rs := range []*relaytest.Server{rs1, rs2} {
-		if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		if err := rs.NextUplink(ctx, n.d.NodeID()); err != nil {
 			t.Fatalf("uplink did not come up: %v", err)
 		}
 	}

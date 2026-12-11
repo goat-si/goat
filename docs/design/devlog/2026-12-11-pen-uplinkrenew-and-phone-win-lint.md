@@ -29,10 +29,10 @@ Branch `goat2_fix-pen-uplinkrenew-and-phone-win-lint`, cut from `origin/goat2` a
 
 ## Decisions
 
-- Pen: test synchronization race, not a production race. Renewal still goes one relay at a time; the redial hits
-  only a slot the node does not count as up, which is the designed "dial now with the new token" path. Fix: wait
-  for `uplinksRenewedTo(tokA)` (every slot up on the node's side and dialed with `tokA`) before the refresh,
-  the same wait the sibling supersede test already uses. Production code unchanged.
+- Pen: the CI failure is a test synchronization race. The renewal redials at once only a slot the node does not
+  count as up, which is the designed "dial now with the new token" path. Fix: wait for `uplinksRenewedTo(tokA)`
+  (every slot up on the node's side and dialed with `tokA`) before the refresh, the same wait the sibling
+  supersede test already uses. Production code unchanged.
 - goat2-phone: gate `has_cached_sidecar_caps` with `#[cfg(all(test, unix))]`, the gate of its only caller.
   Test-only code, no behavior change.
 
@@ -40,7 +40,8 @@ Branch `goat2_fix-pen-uplinkrenew-and-phone-win-lint`, cut from `origin/goat2` a
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix-pen-uplinkrenew-and-phone-win-lint` | ci:full fix lane | both fixes | see PR (2026-12-11) |
+| `goat2_fix-pen-uplinkrenew-and-phone-win-lint` | ci:full fix lane | both fixes | landed `e43b4b1599` (#5250, 2026-12-11) |
+| `goat2_fix-pen-uplinkrenew-startup-event` | ci:full fix lane | review P2: startup event | see PR (2026-12-11) |
 
 ## Verification Proofs
 
@@ -56,4 +57,23 @@ On the branch (Linux, 2026-12-11):
 
 ## Open Gaps
 
-None known. The next `ci:full` on `goat2` confirms both jobs.
+- The next `ci:full` on `goat2` confirms both jobs.
+- Production edge (review P2, pre-existing, not fixed here): `renewUplinksRun` redials every slot it does not see up
+  (`pen/internal/daemon/uplink_renew.go:98`). A slot the relay already authenticated but the node has not yet marked
+  up, or one whose state changes between that check and `Redial`, is interrupted on that relay while another relay
+  may be renewing. The window is the moment between a relay checking the answer and `OnState(true)`; a fix would
+  skip a slot whose socket has already answered the challenge.
+
+## 2026-12-11 follow-up: startup event (review P2)
+
+Independent review (Codex gpt-6.1-terra, high) of #5250 found P0: 0, P1: 0, and one P2 in the same test: the
+relaytest `OnUplink` hook closes the `WaitOnline` channel before it queues the uplink event, so `DrainUplinks`
+can run before the startup event arrives and the hold-window `NextUplink` on relay 2 then reads it as a redial.
+Fix on `goat2_fix-pen-uplinkrenew-startup-event`: the test takes each relay's startup event with `NextUplink`
+in place of `WaitOnline`.
+
+- Observed: a throwaway probe (not committed) delaying the hook's enqueue by 600 ms and the node's answer to the
+  second relay by 200 ms failed the base test 2 of 4 runs at the line 224 fatal with no redial logged; with the
+  fix, 8 of 8 probe runs pass.
+- Observed: `go test -race -count=50` of the test, `go test -race ./internal/daemon/`, `gofmt -l` and `go vet`: clean.
+- NOT RUN: a further independent review round (coordinator asked for none; the change is one test wait).
