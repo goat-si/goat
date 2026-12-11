@@ -162,3 +162,21 @@ test("object-stream offsets into whitespace before one large array keep at most 
   // A million values is the per-document parse budget: about 64 MiB in the Rust copy, less here.
   assert.ok(count <= 1_000_000, String(count));
 });
+
+test("one /W array of empty width lists shared by many composite fonts is not walked once per font", () => {
+  const fonts = Array.from({ length: 2_000 }, (_, i) => "/F" + i + " " + (10 + i) + " 0 R").join(" ");
+  const shows = Array.from({ length: 2_000 }, (_, i) => "/F" + i + " 1 Tf <0001> Tj").join(" ");
+  const objects = Array.from({ length: 2_000 }, (_, i) => 10 + i + " 0 obj << /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [8 0 R] >> endobj").join("\n");
+  const content = "BT " + shows + " ET";
+  const body = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+    "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << " + fonts + " >> >> /Contents 4 0 R >> endobj",
+    "4 0 obj << /Length " + content.length + " >>\nstream\n" + content + "\nendstream\nendobj",
+    "8 0 obj << /Type /Font /Subtype /CIDFontType2 /W 9 0 R >> endobj",
+    "9 0 obj [" + "0 [] ".repeat(450_000) + "] endobj",
+    objects,
+  ].join("\n");
+  const out = timed(pdf(body));
+  assert.ok(out.ms < LIMIT_MS, out.ms.toFixed(0) + "ms");
+});

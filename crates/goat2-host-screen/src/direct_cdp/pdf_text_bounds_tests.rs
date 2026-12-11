@@ -250,3 +250,37 @@ fn object_stream_offsets_into_whitespace_before_one_large_array_keep_at_most_a_m
     // A million values is the per-document parse budget: about 64 MiB here.
     assert!(count <= 1_000_000, "{count}");
 }
+
+#[test]
+fn one_w_array_of_empty_width_lists_shared_by_many_composite_fonts_is_not_walked_once_per_font() {
+    let fonts = (0..2_000)
+        .map(|i| format!("/F{i} {} 0 R", 10 + i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shows = (0..2_000)
+        .map(|i| format!("/F{i} 1 Tf <0001> Tj"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let objects = (0..2_000)
+        .map(|i| {
+            format!(
+                "{} 0 obj << /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [8 0 R] >> endobj",
+                10 + i
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let content = format!("BT {shows} ET");
+    let body = [
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj".to_owned(),
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj".to_owned(),
+        format!("3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << {fonts} >> >> /Contents 4 0 R >> endobj"),
+        format!("4 0 obj << /Length {} >>\nstream\n{content}\nendstream\nendobj", content.len()),
+        "8 0 obj << /Type /Font /Subtype /CIDFontType2 /W 9 0 R >> endobj".to_owned(),
+        format!("9 0 obj [{}] endobj", "0 [] ".repeat(450_000)),
+        objects,
+    ]
+    .join("\n");
+    let (took, _) = timed(&pdf(&body));
+    assert!(took < LIMIT, "{took:?}");
+}
