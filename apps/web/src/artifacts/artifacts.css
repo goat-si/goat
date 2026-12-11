@@ -340,6 +340,34 @@
   background: var(--surface-row-hover);
 }
 
+.artifact-action,
+.artifact-delete-confirm button {
+  background: transparent;
+  border: 0.0625rem solid var(--border-subtle);
+  border-radius: 0.375rem;
+  color: var(--fg-primary);
+  font: inherit;
+  padding: 0.375rem 0.5rem;
+}
+
+.artifact-action:hover,
+.artifact-delete-confirm button:hover {
+  background: var(--surface-row-hover);
+}
+
+.artifact-delete-confirm {
+  background: var(--surface-code-well);
+  border: 0.0625rem solid var(--border-subtle);
+  border-radius: 0.5rem;
+  color: var(--fg-primary);
+  line-height: 1.5;
+  padding: 0.75rem;
+}
+
+.artifact-delete-confirm .artifact-delete-confirm-action {
+  color: var(--signal-danger-text);
+}
+
 .artifact-list-search input {
   background: transparent;
   border: 1px solid transparent;

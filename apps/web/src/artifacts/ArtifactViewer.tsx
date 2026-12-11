@@ -9,7 +9,7 @@ import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
-import { getArtifact, readArtifactText, restoreArtifactVersion, setArtifactVersionPinned, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, setArtifactVersionPinned, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
@@ -112,6 +112,12 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [restoring, setRestoring] = useState(false);
   const [pinning, setPinning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletedLocally, setDeletedLocally] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const deleteKey = useRef<string | null>(null);
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
   const machineKey = artifact.machine?.nodeId ?? "";
   const liveVersion = record?.latestVersion ?? null;
@@ -150,7 +156,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
   const offlineState = <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />;
 
-  if (props.deleted) {
+  if (props.deleted || deletedLocally) {
     return <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}><div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.deleted")}</div></div>;
   }
 
@@ -178,6 +184,25 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setSelected(null);
     setDetail((d) => (d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions.filter((v) => v.version !== answer.value.version.version)] } : d));
     setNotice(webT("artifacts.viewer.restored", { from: shown, to: answer.value.version.version }));
+  };
+
+  const rename = async () => {
+    const title = renameDraft?.trim() ?? "";
+    if (!title || [...title].length > 200 || /[\u0000-\u001f\u007f]/.test(title)) { setRenameError(webT("artifacts.actions.invalidTitle")); return; }
+    setBusy(true);
+    const answer = await renameArtifact(client, artifact, title);
+    setBusy(false);
+    if (answer.ok) { setDetail(answer.value); setRenameDraft(null); setRenameError(null); }
+    else setRenameError(answer.message);
+  };
+  const remove = async () => {
+    if (busy) return;
+    deleteKey.current ??= newRequestKey();
+    setBusy(true);
+    const answer = await deleteArtifact(client, artifact, latest, deleteKey.current);
+    setBusy(false);
+    if (answer.ok) setDeletedLocally(true);
+    else { setNotice(answer.message); if (answer.reason === "version_conflict") deleteKey.current = null; }
   };
 
   // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
@@ -224,8 +249,15 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
       <div className="artifact-viewer-header">
         <div className="artifact-viewer-title-row">
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
-          <h2 className="artifact-viewer-title" data-artifact-title="">{current.title}</h2>
+          {renameDraft === null ? <h2 className="artifact-viewer-title" data-artifact-title="" onDoubleClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{current.title}</h2> : (
+            <form onSubmit={(e) => { e.preventDefault(); void rename(); }}>
+              <input autoFocus data-artifact-rename-input="" aria-label={webT("artifacts.actions.rename")} value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setRenameDraft(null); setRenameError(null); } }} />
+              {renameError ? <span role="alert" data-artifact-rename-error="">{renameError}</span> : null}
+            </form>
+          )}
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
+          <button className="artifact-action" type="button" onClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{webT("artifacts.actions.rename")}</button>
+          <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
           {props.actions}
         </div>
         <div className="artifact-viewer-controls">
@@ -276,6 +308,12 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           ) : null}
         </div>
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
+        {confirmDelete ? <div className="artifact-delete-confirm" role="dialog" aria-label={webT("artifacts.actions.delete")} data-artifact-delete-confirm="">
+          <p>{webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length })}</p>
+          <p>{webT("artifacts.actions.savedFilesRemain")}</p>
+          <button type="button" onClick={() => setConfirmDelete(false)}>{webT("artifacts.actions.cancel")}</button>
+          <button className="artifact-delete-confirm-action" type="button" disabled={busy} onClick={() => void remove()}>{webT("artifacts.actions.delete")}</button>
+        </div> : null}
         {!notice && pin?.disabled && pin.reason === "limit" ? (
           <div className="artifact-viewer-notice" data-artifact-pin-limit="">{webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS })}</div>
         ) : null}

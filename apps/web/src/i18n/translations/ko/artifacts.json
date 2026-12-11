@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "취소",
+  "artifacts.actions.delete": "삭제",
+  "artifacts.actions.deleteConfirm": "“{title}” 및 버전 {count}개를 삭제할까요?",
+  "artifacts.actions.invalidTitle": "제어 문자 없이 1~200자로 제목을 입력하세요.",
+  "artifacts.actions.rename": "이름 변경",
+  "artifacts.actions.savedFilesRemain": "프로젝트에 저장한 파일은 그대로 유지됩니다.",
   "artifacts.chip.created": "만듦",
   "artifacts.chip.finding": "아티팩트를 찾는 중…",
   "artifacts.chip.more": "+{count}개 더",

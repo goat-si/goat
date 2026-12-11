@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "Annuler",
+  "artifacts.actions.delete": "Supprimer",
+  "artifacts.actions.deleteConfirm": "Supprimer « {title} » et ses {count} versions ?",
+  "artifacts.actions.invalidTitle": "Saisissez un titre de 1 à 200 caractères sans caractères de contrôle.",
+  "artifacts.actions.rename": "Renommer",
+  "artifacts.actions.savedFilesRemain": "Les fichiers enregistrés dans le projet seront conservés.",
   "artifacts.chip.created": "Créé",
   "artifacts.chip.finding": "Recherche de l’artefact…",
   "artifacts.chip.more": "+{count} de plus",

@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "Abbrechen",
+  "artifacts.actions.delete": "Löschen",
+  "artifacts.actions.deleteConfirm": "„{title}“ und seine {count} Versionen löschen?",
+  "artifacts.actions.invalidTitle": "Titel mit 1–200 Zeichen ohne Steuerzeichen eingeben.",
+  "artifacts.actions.rename": "Umbenennen",
+  "artifacts.actions.savedFilesRemain": "Im Projekt gespeicherte Dateien bleiben erhalten.",
   "artifacts.chip.created": "Erstellt",
   "artifacts.chip.finding": "Artefakt wird gesucht…",
   "artifacts.chip.more": "+{count} weitere",

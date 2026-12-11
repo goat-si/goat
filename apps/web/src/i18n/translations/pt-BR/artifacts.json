@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "Cancelar",
+  "artifacts.actions.delete": "Excluir",
+  "artifacts.actions.deleteConfirm": "Excluir “{title}” e suas {count} versões?",
+  "artifacts.actions.invalidTitle": "Digite um título de 1 a 200 caracteres sem caracteres de controle.",
+  "artifacts.actions.rename": "Renomear",
+  "artifacts.actions.savedFilesRemain": "Os arquivos salvos no projeto serão mantidos.",
   "artifacts.chip.created": "Criado",
   "artifacts.chip.finding": "Procurando o artefato…",
   "artifacts.chip.more": "+{count} mais",

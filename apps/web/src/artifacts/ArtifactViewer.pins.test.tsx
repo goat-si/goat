@@ -26,6 +26,7 @@ class ArtifactHost implements Transport {
     const reply = (value: Record<string, unknown>) => this.emit({ type: "command_result", reqId: (frame as { reqId: string }).reqId, ok: true, value } as HostFrame);
     if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
     else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
+    else if (frame.type === "artifact_delete") reply({ artifactDeleted: { artifact: record, replayed: false } });
     else if (frame.type === "artifact_set_pinned") {
       if (this.refusePin) {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: this.refusePin, reason: this.refusePin, message: "refused", retryable: false } } as HostFrame);
@@ -67,6 +68,29 @@ async function render(host: ArtifactHost, deleted = false) {
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("opens inline rename on double click and rejects an empty title", async () => {
+    const container = await render(new ArtifactHost());
+    act(() => { container.querySelector("[data-artifact-title]")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    const input = container.querySelector<HTMLInputElement>("[data-artifact-rename-input]");
+    expect(input).not.toBeNull();
+    act(() => { if (input) { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set; setter?.call(input, " "); input.dispatchEvent(new Event("input", { bubbles: true })); } });
+    act(() => { input?.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(container.querySelector("[data-artifact-rename-error]")).not.toBeNull();
+  });
+  it("asks for confirmation before deleting the named artifact", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-delete]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(container.querySelector("[data-artifact-delete-confirm]")?.textContent).toContain("Plan");
+    expect(host.sent.some((f) => f.type === "artifact_delete")).toBe(false);
+    const confirm = container.querySelectorAll<HTMLButtonElement>("[data-artifact-delete-confirm] button")[1];
+    act(() => { confirm?.click(); });
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_delete")).toMatchObject([{ artifactId: "art_1", expectedVersion: 2 }]);
+    expect(container.textContent).toContain("This artifact was deleted");
+  });
   it("replaces a deleted artifact with a calm status even if the cached record remains", async () => {
     const container = await render(new ArtifactHost(), true);
     expect(container.textContent).toContain("This artifact was deleted");

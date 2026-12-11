@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "Отмена",
+  "artifacts.actions.delete": "Удалить",
+  "artifacts.actions.deleteConfirm": "Удалить «{title}» и его версии ({count})?",
+  "artifacts.actions.invalidTitle": "Введите название от 1 до 200 символов без управляющих символов.",
+  "artifacts.actions.rename": "Переименовать",
+  "artifacts.actions.savedFilesRemain": "Файлы, сохранённые в проекте, останутся.",
   "artifacts.chip.created": "Создан",
   "artifacts.chip.finding": "Ищем артефакт…",
   "artifacts.chip.more": "ещё {count}",

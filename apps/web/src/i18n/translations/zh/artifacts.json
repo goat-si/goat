@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "取消",
+  "artifacts.actions.delete": "删除",
+  "artifacts.actions.deleteConfirm": "删除“{title}”及其 {count} 个版本？",
+  "artifacts.actions.invalidTitle": "请输入 1–200 个字符的标题，不可包含控制字符。",
+  "artifacts.actions.rename": "重命名",
+  "artifacts.actions.savedFilesRemain": "已保存到项目的文件将保留。",
   "artifacts.chip.created": "已创建",
   "artifacts.chip.finding": "正在查找产物…",
   "artifacts.chip.more": "+{count} 个",

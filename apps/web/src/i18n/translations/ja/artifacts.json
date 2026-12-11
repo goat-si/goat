@@ -1,4 +1,10 @@
 {
+  "artifacts.actions.cancel": "キャンセル",
+  "artifacts.actions.delete": "削除",
+  "artifacts.actions.deleteConfirm": "「{title}」とその{count}件のバージョンを削除しますか？",
+  "artifacts.actions.invalidTitle": "制御文字を除く1〜200文字のタイトルを入力してください。",
+  "artifacts.actions.rename": "名前を変更",
+  "artifacts.actions.savedFilesRemain": "プロジェクトに保存したファイルは残ります。",
   "artifacts.chip.created": "作成",
   "artifacts.chip.finding": "アーティファクトを探しています…",
   "artifacts.chip.more": "+{count} 件",
