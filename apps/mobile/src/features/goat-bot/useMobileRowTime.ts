@@ -1,4 +1,4 @@
-import { minuteTick } from "@goat/client-runtime/clock";
+import { minuteTick } from "@goat2/client/clock";
 import { goatBotRowTime } from "@goat/client-runtime/goatBot";
 import { useSyncExternalStore } from "react";
 

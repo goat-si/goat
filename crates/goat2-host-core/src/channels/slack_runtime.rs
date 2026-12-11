@@ -119,7 +119,8 @@ impl Drop for StoreRead {
 }
 
 impl SlackRuntime {
-    /// True when this host can run Slack end to end (the engine helper is there).
+    /// True when this host can run Slack end to end (natively by default; with
+    /// `GOAT2_SLACK_NATIVE=0` only when the engine helper is there).
     pub fn serves(&self) -> bool {
         self.slot.serves()
     }

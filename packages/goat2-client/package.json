@@ -388,6 +388,34 @@
       "types": "./src/forge-definitions/index.ts",
       "import": "./src/forge-definitions/index.ts"
     },
+    "./zip-directory": {
+      "types": "./src/shared/zipDirectory.ts",
+      "import": "./src/shared/zipDirectory.ts"
+    },
+    "./image-attachment-size": {
+      "types": "./src/shared/imageAttachmentSize.ts",
+      "import": "./src/shared/imageAttachmentSize.ts"
+    },
+    "./delayed-status": {
+      "types": "./src/shared/delayedStatus.ts",
+      "import": "./src/shared/delayedStatus.ts"
+    },
+    "./text-paste": {
+      "types": "./src/shared/textPaste.ts",
+      "import": "./src/shared/textPaste.ts"
+    },
+    "./clock": {
+      "types": "./src/shared/clock.ts",
+      "import": "./src/shared/clock.ts"
+    },
+    "./workspace-file-read": {
+      "types": "./src/shared/workspaceFileRead.ts",
+      "import": "./src/shared/workspaceFileRead.ts"
+    },
+    "./queued-run-edit": {
+      "types": "./src/shared/queuedRunEdit.ts",
+      "import": "./src/shared/queuedRunEdit.ts"
+    },
     "./provider-meta": {
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"

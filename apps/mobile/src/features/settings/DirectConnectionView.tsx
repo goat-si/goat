@@ -20,6 +20,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import type { ZeroDirectCause } from "../../connection/zeroDirectCause";
 import type { SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { SettingsSection } from "./components/SettingsSection";
@@ -45,6 +46,12 @@ export interface DirectConnectionViewProps {
   /** Saves a typed route; answers why it was refused, or null once saved. */
   readonly onAddRoute: (input: string) => Promise<RouteRefusal | null>;
   readonly onRemoveRoute: (route: string) => void;
+  /** Why no direct path was found, when the phone can tell (zeroDirectCause). */
+  readonly zeroDirect?: ZeroDirectCause | null;
+  /** The live session's path; null while none is live or native cannot tell. */
+  readonly activePath?: "direct" | "relay" | null;
+  /** The relay hosts this phone dials for the machine (which one carries the session is not known). */
+  readonly relays?: ReadonlyArray<string>;
 }
 
 const DIAGNOSIS_ICON: Record<DirectDiagnosis["kind"], AppSymbolName> = {
@@ -107,6 +114,19 @@ function modeLabel(gt: SafeGTFn, mode: DirectMode): string {
   if (mode === "off") return gt("Off (relay only)");
   if (mode === "tailnet") return gt("Tailnet direct");
   return gt("LAN + Tailnet");
+}
+
+function zeroDirectText(gt: SafeGTFn, cause: ZeroDirectCause, machine: string): string {
+  switch (cause) {
+    case "lan_mode_off":
+      return gt("{machine} has LAN connections off, so this phone cannot reach it on the local network. Choose LAN + Tailnet on {machine}.", { machine });
+    case "permission_denied":
+      return gt("GOAT cannot look for {machine} on this network: Local Network access is off. Turn it on in iOS Settings › GOAT.", { machine });
+    case "mdns_not_found":
+      return gt("This phone did not find {machine} on this network. Check that both are on the same Wi-Fi and that GOAT is open on {machine}.", { machine });
+    case "timeout":
+      return gt("This phone found {machine} on this network, but it did not answer in time.", { machine });
+  }
 }
 
 function noteText(gt: SafeGTFn, note: DirectModeNote, machine: string): string {
@@ -231,6 +251,24 @@ export function DirectConnectionView(props: DirectConnectionViewProps) {
             <Text className="min-w-0 flex-1 text-base font-goat-semibold text-foreground">{diagnosisTitle(gt, props.diagnosis)}</Text>
           </View>
           {detail === null ? null : <Text className="text-sm text-foreground-muted">{detail}</Text>}
+          {props.zeroDirect == null ? null : (
+            <View className="gap-1">
+              <Text className="text-sm text-foreground-muted">{zeroDirectText(gt, props.zeroDirect, machine)}</Text>
+              <Text selectable className="font-mono text-xs text-foreground-muted">
+                {gt("Cause: {code}", { code: props.zeroDirect })}
+              </Text>
+            </View>
+          )}
+          {props.activePath == null ? null : (
+            <Text className="text-sm text-foreground">
+              {gt("Active path: {path}", { path: props.activePath === "direct" ? gt("Direct") : gt("Relay") })}
+            </Text>
+          )}
+          {props.activePath == null || props.relays === undefined || props.relays.length === 0 ? null : (
+            <Text selectable className="text-xs text-foreground-muted">
+              {gt("Relays this phone dials: {relays}", { relays: props.relays.join(", ") })}
+            </Text>
+          )}
           {props.canTryDirect ? (
             <Button label={gt("Try direct connection")} icon="bolt" loading={props.tryingDirect} onPress={props.onTryDirect} />
           ) : null}

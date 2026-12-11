@@ -5,6 +5,7 @@ const native = vi.hoisted(() => ({
   closeSocket: vi.fn(async () => {}), onSocketMessage: vi.fn(), onSocketClose: vi.fn(),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   socketPath: vi.fn(async (): Promise<"direct" | "relay" | ""> => "relay"),
+  forgetNodeRelayWinner: vi.fn(async (_nodeId: string) => {}),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { penPaths } from "./penPaths";
@@ -21,6 +22,67 @@ function harness() {
 }
 
 describe("PenSocket and the machine's path (Part 8 TS-4)", () => {
+  it("answers its session's path while open, and null before it knows or after close", async () => {
+    const closes = harness();
+    native.openSocket.mockReset().mockImplementation(async () => "socket-path-read");
+    native.socketPath.mockReset().mockImplementation(async () => "relay");
+    const socket = new PenSocket({ nodeId: "node-path-read", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    expect(await socket.penPath()).toBeNull();
+    await vi.waitFor(() => expect(socket.readyState).toBe(1));
+    expect(await socket.penPath()).toBe("relay");
+    closes.at(-1)!({ socketId: "socket-path-read", code: 1000, reason: "", clean: true });
+    expect(await socket.penPath()).toBeNull();
+
+    native.openSocket.mockReset().mockImplementation(async () => "socket-path-unknown");
+    native.socketPath.mockReset().mockImplementation(async () => "");
+    const unknown = new PenSocket({ nodeId: "node-path-unknown", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(unknown.readyState).toBe(1));
+    expect(await unknown.penPath()).toBeNull();
+    unknown.close();
+  });
+
+  it("forgets the machine's relay winner before an upgrade dial (preferDirect), and never before a plain one", async () => {
+    harness();
+    const order: string[] = [];
+    native.forgetNodeRelayWinner.mockReset().mockImplementation(async (nodeId: string) => void order.push(`forget:${nodeId}`));
+    native.openSocket.mockReset().mockImplementation(async () => {
+      order.push("open");
+      return `socket-upgrade-${order.length}`;
+    });
+    const upgrade = new PenSocket({ nodeId: "node-upgrade", noisePub: "pub", relays: ["wss://relay.example"], racing: true, preferDirect: true, loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(upgrade.readyState).toBe(1));
+    expect(order).toEqual(["forget:node-upgrade", "open"]);
+    const plain = new PenSocket({ nodeId: "node-upgrade", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(plain.readyState).toBe(1));
+    expect(order).toEqual(["forget:node-upgrade", "open", "open"]);
+    upgrade.close();
+    plain.close();
+  });
+
+  it("refuses an upgrade dial while the app is in the background", async () => {
+    harness();
+    native.forgetNodeRelayWinner.mockReset().mockResolvedValue(undefined);
+    native.openSocket.mockReset().mockImplementation(async () => "socket-upgrade-background");
+    const upgrade = new PenSocket({ nodeId: "node-upgrade-bg", noisePub: "pub", relays: ["wss://relay.example"], preferDirect: true, isForeground: () => false, loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(upgrade.readyState).toBe(3));
+    // An upgrade dial never wakes the radio while the app is in the background: it fails before any native call.
+    expect(native.openSocket).not.toHaveBeenCalled();
+    expect(native.forgetNodeRelayWinner).not.toHaveBeenCalled();
+    expect(String(upgrade.failure)).toContain("background");
+    expect(getPenSocketBackoff("node-upgrade-bg").getAttempt()).toBe(0);
+  });
+
+  it("dials an upgrade anyway when forgetting the relay winner fails", async () => {
+    harness();
+    native.forgetNodeRelayWinner.mockReset().mockImplementation(async () => {
+      throw new Error("native queue busy");
+    });
+    native.openSocket.mockReset().mockImplementation(async () => "socket-upgrade-failed-forget");
+    const upgrade = new PenSocket({ nodeId: "node-upgrade-2", noisePub: "pub", relays: ["wss://relay.example"], preferDirect: true, loadNoiseKey: async () => "key" });
+    await vi.waitFor(() => expect(upgrade.readyState).toBe(1));
+    upgrade.close();
+  });
+
   it("records the winning path when a machine socket opens and clears it when it closes", async () => {
     const closes = harness();
     native.openSocket.mockReset().mockImplementation(async () => "socket-a");

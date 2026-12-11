@@ -360,6 +360,14 @@ func (s *Server) WaitUplinkSocketsDone(ctx context.Context, nodeID string) error
 	}
 }
 
+// UplinkSockets is how many uplink sockets of nodeID the relay started and has not ended yet (handler, reader and
+// writer), authenticated or not.
+func (s *Server) UplinkSockets(nodeID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nodeSockets[nodeID]
+}
+
 // NextUplinkPing returns once an uplink of nodeID sent a text message (a ping, or an ack after
 // 64 KiB of traffic) that no earlier call returned for.
 func (s *Server) NextUplinkPing(ctx context.Context, nodeID string) error {

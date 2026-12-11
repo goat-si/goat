@@ -525,3 +525,33 @@ async fn a_failed_direct_open_is_an_error_without_a_pipe() {
     assert!(matches!(open_direct(&f).await, Err(PenOpenError::Dial(_))));
     assert_eq!(f.spawns(), 0);
 }
+
+#[tokio::test]
+async fn primary_relay_open_sends_relay_and_handles_no_better_path() {
+    let f = Fixture::new("release");
+    let seen = node_answering(&f, &ready("pen-path v1 relay https://primary.example"), b"");
+    let stream =
+        open_pen_service_primary(&f.node(), &target(), "goat2", "https://fallback.example")
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(matches!(*stream.path().borrow(), Some(PenPath::Relay(_))));
+    assert_eq!(
+        seen.lock().unwrap().requests,
+        vec![
+            serde_json::json!({"op":"service.dial.primary", "nodeId":ID, "noisePub":key(), "name":"goat2", "relay":"https://fallback.example"})
+        ]
+    );
+    for answer in [
+        r#"{"t":"failed","code":"no_better_path","error":"already primary"}"#,
+        r#"{"error":"unknown op service.dial.primary"}"#,
+    ] {
+        let f = Fixture::new("release");
+        let _seen = node_answering(&f, answer, b"");
+        assert!(matches!(
+            open_pen_service_primary(&f.node(), &target(), "goat2", "https://fallback.example")
+                .await,
+            Ok(None)
+        ));
+    }
+}

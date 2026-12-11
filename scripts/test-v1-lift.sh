@@ -135,12 +135,12 @@ if lift --check; then fail "--check passes with a drifted contracts file"; else
 if lift; then fail "write mode exits 0 with a drifted contracts file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a contracts file"
 cp "$keep" "$tree/$ws"
-ws="packages/v1/client-runtime/src/clock.ts"
+ws="packages/v1/client-runtime/src/modelShortName.ts"
 cp "$tree/$ws" "$keep"
 printf '// drift
 ' >>"$tree/$ws"
 if lift --check; then fail "--check passes with a drifted client-runtime file"; else
-  grep -qF "lifted file differs from v1: packages/client-runtime/src/clock.ts (used in place at $ws" "$out" ||
+  grep -qF "lifted file differs from v1: packages/client-runtime/src/modelShortName.ts (used in place at $ws" "$out" ||
     fail "--check names the drifted client-runtime file"; fi
 if lift; then fail "write mode exits 0 with a drifted client-runtime file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a client-runtime file"

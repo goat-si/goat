@@ -34,6 +34,7 @@ export const IPC_CHANNELS = Object.freeze({
   REQUEST_COMPUTER_USE_PERMISSION: "goat2:request-computer-use-permission",
   SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
+  SET_SECRET_CAPTURE: "goat2:set-secret-capture",
   START_FILE_DRAG: "goat2:start-file-drag",
   SYSTEM_WAKE: "goat2:system-wake",
   TRACKPAD_SCROLL_END: "goat2:trackpad-scroll-end",

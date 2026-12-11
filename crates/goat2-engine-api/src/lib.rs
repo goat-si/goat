@@ -14,6 +14,7 @@ pub mod brain_deadline;
 pub mod conpty;
 pub mod fs_gate;
 pub mod install_lock;
+pub mod native_switch;
 pub mod node_inspector;
 pub mod owned_groups;
 #[cfg(windows)]

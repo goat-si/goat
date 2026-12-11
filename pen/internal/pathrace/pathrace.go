@@ -52,9 +52,29 @@ var fallbackHeadStart atomic.Int64
 // defaultFallbackHeadStart is the fallback relays' wait for the caller's relays.
 const defaultFallbackHeadStart = 250 * time.Millisecond
 
+// primaryHeadStart is how long the caller's later relays wait for its first relay, the node's primary, before they join
+// the race; they start at once when the primary has failed. A node lists its fast, dedicated relay first, and the
+// later ones as backups that may answer over a much longer path (a workers.dev relay measured at 2.4 s against 0.1 s
+// for the primary): racing them all at once let a backup that answered first on one dial hold a link for hours.
+// Atomic for tests, like directHeadStart.
+var primaryHeadStart atomic.Int64
+
+// defaultPrimaryHeadStart is the later relays' wait for the primary relay.
+const defaultPrimaryHeadStart = 150 * time.Millisecond
+
 func init() {
 	directHeadStart.Store(int64(defaultDirectHeadStart))
 	fallbackHeadStart.Store(int64(defaultFallbackHeadStart))
+	primaryHeadStart.Store(int64(defaultPrimaryHeadStart))
+}
+
+// PrimaryHeadStart is the caller's later relays' wait for its first relay.
+func PrimaryHeadStart() time.Duration { return time.Duration(primaryHeadStart.Load()) }
+
+// SetPrimaryHeadStart changes it and returns the restore (tests).
+func SetPrimaryHeadStart(d time.Duration) func() {
+	old := primaryHeadStart.Swap(int64(d))
+	return func() { primaryHeadStart.Store(old) }
 }
 
 // FallbackHeadStart is the fallback relays' wait for the caller's relays to win.
@@ -162,7 +182,10 @@ func OpenPathsWinner(ctx context.Context, direct, relays []string, nodeID string
 // direct candidate (on cellular a LAN or tailnet address goes nowhere). A fallback relay that is also a direct
 // candidate or a relay is raced once, as that.
 func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, string, error) {
-	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
+	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate; a
+	// relay given under two spellings of its origin (a phone's wss://host and a node's https://host) is one relay.
+	// Relays are told apart by origin, direct candidates by their exact URL: a direct candidate dials without
+	// credentials, redirects or tunnels, so a relay on the same host is still a path of its own.
 	isDirect := map[string]bool{}
 	var paths []string
 	for _, u := range direct {
@@ -172,18 +195,32 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 		}
 	}
 	direct = paths
-	seen := map[string]bool{}
+	relayTaken := map[string]bool{}
+	take := func(u string) bool {
+		if isDirect[u] {
+			return false
+		}
+		k := wire.RelayKey(u)
+		if relayTaken[k] {
+			return false
+		}
+		relayTaken[k] = true
+		return true
+	}
 	for _, u := range relays {
-		if !isDirect[u] && !seen[u] {
-			seen[u] = true
+		if take(u) {
 			paths = append(paths, u)
 		}
 	}
 	primaryLeft := len(paths) - len(direct)
+	// The caller's first relay is the node's primary: the caller's later relays wait PrimaryHeadStart for it.
+	primaryRelay := ""
+	if primaryLeft > 1 {
+		primaryRelay = paths[len(direct)]
+	}
 	isFallback := map[string]bool{}
 	for _, u := range fallback {
-		if !isDirect[u] && !seen[u] {
-			seen[u] = true
+		if take(u) {
 			isFallback[u] = true
 			paths = append(paths, u)
 		}
@@ -207,9 +244,14 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 		primaryFailed = make(chan struct{})
 	}
 	var failMu sync.Mutex
+	// primaryRelayFailed closes once the caller's first relay has failed.
+	primaryRelayFailed := make(chan struct{})
 	failed := func(u string) {
 		failMu.Lock()
 		defer failMu.Unlock()
+		if u == primaryRelay && primaryRelay != "" {
+			close(primaryRelayFailed)
+		}
 		switch {
 		case isDirect[u]:
 			if directLeft--; directLeft == 0 {
@@ -306,6 +348,28 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				if lost {
 					// A direct path won within its head start: this relay is never dialed.
 					results <- result{url: u, err: errLostRace}
+					return
+				}
+			}
+			if primaryRelay != "" && !isDirect[u] && !isFallback[u] && u != primaryRelay {
+				// A later relay of the caller's: the primary gets PrimaryHeadStart first, unless it has failed.
+				wait := time.NewTimer(PrimaryHeadStart())
+				select {
+				case <-wait.C:
+				case <-primaryRelayFailed:
+				case <-decidedCh:
+				case <-dctx.Done():
+				}
+				wait.Stop()
+				mu.Lock()
+				lost := decided
+				mu.Unlock()
+				if lost {
+					results <- result{url: u, err: errLostRace}
+					return
+				}
+				if err := dctx.Err(); err != nil {
+					results <- result{url: u, err: err}
 					return
 				}
 			}

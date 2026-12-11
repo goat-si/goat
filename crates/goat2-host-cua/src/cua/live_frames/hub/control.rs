@@ -1,6 +1,62 @@
 use super::*;
 
 impl LiveFramesHub {
+    /// Reconcile a viewer-free hub and wait for its existing capture worker to settle.
+    pub(crate) async fn wait_capture_idle(&self) {
+        #[cfg(test)]
+        self.capture_idle_waiting.notify_one();
+        self.reconcile().await;
+        let mut idle = self.source_idle.subscribe();
+        while !*idle.borrow_and_update() {
+            if idle.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn capture_idle_wait_started(&self) {
+        self.capture_idle_waiting.notified().await;
+    }
+
+    pub(crate) async fn abandon_capture_wait(self: &Arc<Self>) {
+        self.source.cancel_pending();
+        let old = self
+            .source_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(old) = old {
+            old.abort();
+            let _ = old.await;
+        }
+        if self.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let mut task = self
+            .source_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let pending = self
+            .pending_source_cmd
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if pending.is_none() {
+            self.source_idle.send_replace(true);
+        }
+        drop(pending);
+        let runner = Arc::downgrade(self);
+        let wake = self.source_wake.clone();
+        let shutdown = self.shutdown.clone();
+        *task = Some(tokio::spawn(async move {
+            Self::source_loop(runner, wake, shutdown).await;
+        }));
+        self.source_wake.notify_one();
+    }
+
     /// [Self::take_control] for the person at this host: see
     /// [crate::cua::live_control::DesktopLiveControl::take_control_local].
     pub async fn take_control_local(

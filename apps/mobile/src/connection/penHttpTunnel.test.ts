@@ -36,7 +36,7 @@ vi.mock("@goat/mobile-pen-native", () => ({
 
 vi.mock("./penRelays", () => ({
   loadPenRelays: mocks.allowedRelays,
-  allowedPenRelays: (allowed: readonly string[], relays: readonly string[]) =>
+  dialPenRelays: (allowed: readonly string[], relays: readonly string[]) =>
     relays.filter((relay) => allowed.includes(relay)),
 }));
 

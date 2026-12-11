@@ -744,6 +744,7 @@ ipcMain.handle(IPC_CHANNELS.REVEAL_IN_FINDER, (event, payload) => mainIpc.reveal
 ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, (event, options) => mainIpc.pickFolder(event, options));
 ipcMain.handle(IPC_CHANNELS.START_FILE_DRAG, (event, payload) => mainIpc.startFileDrag(event, payload));
 ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload) => mainIpc.setPowerSaveBlock(event, payload));
+ipcMain.handle(IPC_CHANNELS.SET_SECRET_CAPTURE, (event, active) => mainIpc.setSecretCapture(event, active));
 const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
