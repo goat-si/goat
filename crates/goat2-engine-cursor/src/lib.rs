@@ -43,4 +43,3 @@ pub mod usage;
 /// A Cursor program for every instance, read by the host's factory (otherwise [args::DEFAULT_PROGRAM]
 /// from PATH).
 pub const BIN_ENV: &str = "GOAT2_CURSOR_BIN";
-

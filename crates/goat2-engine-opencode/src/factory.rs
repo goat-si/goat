@@ -279,7 +279,7 @@ impl OpencodeFactory {
     }
 
     /// [EngineFactory::probe_instance_full] plus the engine's skills and slash commands (with
-    /// `cwd` None the machine lists, else that folder's), as `HelperFactory::probe_instance_with_catalog`.
+    /// `cwd` None the machine lists, else that folder's).
     pub async fn probe_instance_with_catalog(
         &self,
         target: &ProviderTarget,

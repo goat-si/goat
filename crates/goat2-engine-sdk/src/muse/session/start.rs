@@ -17,11 +17,11 @@ use super::stream::DeltaStage;
 use super::{Config, Inner, MuseSession};
 use crate::attachments::AttachmentResolver;
 use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
-use crate::helper::translator::Translator;
 use crate::muse::launch::{
     MuseHost, MuseLaunch, SESSION_INITIALIZE_TIMEOUT, ServeMode, spawn_and_initialize,
 };
 use crate::muse::wire::{CommandOptions, MspInbound, mint_command_id};
+use crate::translator::Translator;
 
 /// index.ts `start`: `session/start`, `session/resume` and `session/setApprovalMode` are bounded at 30 s.
 const START_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);

@@ -1,6 +1,6 @@
 //! One native Muse thread session: the `muse serve` child, its MSP client, the state machine ported from
 //! engine-helper muse/index.ts `MuseSession`, and the helper-protocol events it writes. Those events go
-//! through the same [Translator](crate::helper::translator::Translator) the engine helper's output goes
+//! through the same [Translator](crate::translator::Translator) the engine helper's output goes
 //! through, so TurnItem host fields, redaction, delta holdback, UsageLimited and Exited are the helper
 //! path's own.
 

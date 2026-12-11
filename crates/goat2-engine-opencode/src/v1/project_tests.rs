@@ -7,6 +7,24 @@ fn tool(name: &str, state: Value) -> Value {
 }
 
 #[test]
+fn oversized_tool_output_is_omitted() {
+    let oversized = "a".repeat(crate::common::items::TOOL_OUTPUT_READ_MAX_BYTES);
+    for name in ["bash", "grep"] {
+        let projected = project_tool(
+            &tool(
+                name,
+                json!({"status": "completed", "input": {}, "output": oversized}),
+            ),
+            "turn",
+            "now",
+            "opencode",
+        );
+        assert!(projected.get("output").is_none(), "{name}");
+        assert_eq!(projected["outputOmitted"], true, "{name}");
+    }
+}
+
+#[test]
 fn a_completed_edit_keeps_its_diff_or_marks_the_patch_omitted() {
     let diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
     let edited = project_tool(
