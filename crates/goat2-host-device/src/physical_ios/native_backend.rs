@@ -1117,14 +1117,16 @@ pub(super) fn native_unavailable(what: &str) -> PhysicalIosError {
     ))
 }
 
-/// Whether two observed elements are the same on-screen element: same ref, same name as an
-/// `ax_press` selects it (the label, or the text when the label is empty), same role, and the
-/// same place within a 1% tolerance of the screen. A labelled element's value may change.
+/// Whether two observed elements are the same on-screen element in the same state: same ref,
+/// same name as an `ax_press` selects it (the label, or the text when the label is empty), same
+/// text (observations never carry a secure field's value), same role, and the same place within a
+/// 1% tolerance of the screen. A changed value is context (a recipient, an amount), so it counts.
 pub(super) fn same_element(a: &ObservedElement, b: &ObservedElement) -> bool {
     const TOLERANCE: f64 = 0.01;
     let near = |x: f64, y: f64| (x - y).abs() <= TOLERANCE;
     a.ref_id == b.ref_id
         && ax_element_name(a).trim() == ax_element_name(b).trim()
+        && a.text == b.text
         && a.role == b.role
         && near(a.bbox.x, b.bbox.x)
         && near(a.bbox.y, b.bbox.y)

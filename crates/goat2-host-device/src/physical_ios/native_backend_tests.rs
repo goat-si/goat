@@ -1230,10 +1230,68 @@ async fn native_ax_press_refuses_a_changed_text_target_and_a_swapped_row() {
     assert_eq!(tapped(), 1);
 }
 
-/// An element is the same when its name (label, else text), role and place match; a labelled
-/// element's value may change, an unlabelled element's text may not.
+/// A press on an unchanged button still acts in context: when a labelled element around it shows a
+/// new value (the recipient of a "Send"), the screen is not the one the caller authorized.
+#[tokio::test]
+async fn native_ax_press_refuses_when_a_labelled_value_around_the_target_changed() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let service = PhysicalIosService::new(backend);
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    let to_alice = [
+        ("Recipient", Some("Alice"), 40.0, 100.0),
+        ("Send", None, 40.0, 300.0),
+    ];
+    driver.set_screen(&to_alice);
+    let observed = service
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    let send = || PhysicalActionRequest {
+        command: PhysicalInputCommand::AxPress {
+            label: Some("Send".to_owned()),
+            index: None,
+            ref_id: None,
+        },
+        expected_observation_id: Some(observed.observation_id.clone()),
+        control_lease_id: None,
+        call_guard: true,
+        banner_guard: false,
+        observe_after: false,
+        settle_before_observe: false,
+        observe_options: None,
+        orientation: None,
+    };
+    let tapped = || {
+        driver
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, DriverCommand::Tap { .. }))
+            .count()
+    };
+
+    driver.set_screen(&[
+        ("Recipient", Some("Bob"), 40.0, 100.0),
+        ("Send", None, 40.0, 300.0),
+    ]);
+    let changed = service.execute_action(NATIVE_UDID, "agent", send()).await;
+    assert_eq!(changed.err().map(|e| e.code()), Some("stale_screen"));
+    assert_eq!(tapped(), 0, "Send was not pressed for Bob");
+
+    driver.set_screen(&to_alice);
+    service
+        .execute_action(NATIVE_UDID, "agent", send())
+        .await
+        .unwrap();
+    assert_eq!(tapped(), 1);
+}
+
+/// An element is the same when its name (label, else text), text, role and place match; a
+/// changed value (a recipient, an amount) makes it a different element.
 #[test]
-fn same_element_ignores_a_new_value_but_not_a_moved_element() {
+fn same_element_needs_the_same_name_text_role_and_place() {
     let element = |label: &str, y: f64, text: Option<&str>| super::ObservedElement {
         ref_id: "@e1".to_owned(),
         label: label.to_owned(),
@@ -1249,17 +1307,21 @@ fn same_element_ignores_a_new_value_but_not_a_moved_element() {
         source: ElementSource::Ax,
         confidence: None,
     };
-    let chosen = element("Search", 0.2, None);
+    let chosen = element("Search", 0.2, Some("cats"));
     assert!(native_backend::same_element(
         &element("Search", 0.205, Some("cats")),
         &chosen
     ));
     assert!(!native_backend::same_element(
-        &element("Search", 0.3, None),
+        &element("Search", 0.2, Some("dogs")),
         &chosen
     ));
     assert!(!native_backend::same_element(
-        &element("Delete", 0.2, None),
+        &element("Search", 0.3, Some("cats")),
+        &chosen
+    ));
+    assert!(!native_backend::same_element(
+        &element("Delete", 0.2, Some("cats")),
         &chosen
     ));
     let unlabelled = element("", 0.2, Some("Allow"));

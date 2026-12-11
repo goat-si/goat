@@ -28,10 +28,11 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
   and detail (from `foreground_state` and `observe`; forgotten when an observation has no snapshot). Before the tap
   it requires the newest snapshot to be the authorized one, or its accessibility screen to be the same as the
   authorized one (`same_screen`: every accessibility element in order is `same_element`, meaning same ref, same name
-  as a press selects it (the label, or the text when the label is empty), same role, and same place within 1% of the
-  screen; a labelled element's value may change). Anything else fails closed: the press is refused with
+  as a press selects it (the label, or the text when the label is empty), same text (observations never carry a secure
+  field's value), same role, and same place within 1% of the screen). Anything else fails closed: the press is refused with
   `stale_screen` and nothing is tapped. Comparing the whole screen also catches a change around the target, such as
-  two rows with identical "Delete" buttons that swap. Before, the service's foreground check re-observed before each
+  two rows with identical "Delete" buttons that swap, or a recipient that changes from "Alice" to "Bob" next to an
+  unchanged "Send". Before, the service's foreground check re-observed before each
   action and native tapped the caller's old `@eN` on that newer snapshot, so a changed screen could turn "Allow" into
   "Delete". The cost: any other change on screen between the caller's observation and the press (live content, a new
   row) also gives `stale_screen`, and the caller observes again.
@@ -40,7 +41,9 @@ The owner chose option C: close the native parity gap, keep Windows and the opt-
   index press observes no more than a `refId` press (that first version took 2 observations against 1). The second
   bound the ref but still tapped it on the newer snapshot. The third compared only the target's label, role and place:
   an unlabelled button chosen by its text could change from "Allow" to "Delete", and a swapped row kept an identical
-  "Delete" at the same ref (`native_ax_press_refuses_a_changed_text_target_and_a_swapped_row` failed on it).
+  "Delete" at the same ref (`native_ax_press_refuses_a_changed_text_target_and_a_swapped_row` failed on it). The
+  fourth ignored labelled values, so a recipient could change next to an unchanged "Send"
+  (`native_ax_press_refuses_when_a_labelled_value_around_the_target_changed` failed on it).
 - Unix extraction of `bridge_script.py` needed no change. The device service factory builds `SidecarBackend` only
   when native is not selected (`device/service_build.rs`), and the script is written only by
   `SidecarBackend::ensure_installed` when the Python sidecar starts (`sidecar.rs`). The `include_str!` embedding
