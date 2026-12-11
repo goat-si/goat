@@ -293,6 +293,11 @@ export async function refreshCloudAccountStatus(opts?: {
       accountSwitch !== null &&
       accountSwitch.deviceCode === state.pendingLogin.deviceCode &&
       (data.account?.accountId ?? null) === accountSwitch.fromAccountId;
+    // Any change of identity (signed in, signed out, other account, mesh join) or a finished sign-in supersedes reads
+    // and sign-in starts begun before it; a routine poll repeating the same account must not cancel a starting sign-in.
+    if (!switchStillOnPreviousAccount && (authChanged || (data.authenticated && state.pendingLogin !== null))) {
+      accountEpoch += 1;
+    }
     if (switchStillOnPreviousAccount) {
       // The host still reports the account being switched away from: keep the new sign-in and its timers running.
       emit({
@@ -304,9 +309,6 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     } else if (data.authenticated) {
-      // Only an answer that changes the account or finishes a sign-in supersedes older reads; a routine poll that
-      // repeats the signed-in account must not cancel a sign-in that is starting.
-      if (authChanged || state.pendingLogin !== null) accountEpoch += 1;
       stopLoginTimers();
       clearMeshJoinPollTimer();
       writeSkippedLocalFlag(false);

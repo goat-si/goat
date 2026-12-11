@@ -1013,7 +1013,8 @@ describe("cloudAccountClient sign-out and account-switch races", () => {
       const pathname = new URL(typeof input === "string" ? input : input.toString()).pathname;
       if (pathname === "/api/account/status") return jsonResponse(statusBody(hostAccount));
       if (pathname === "/api/account/login") return jsonResponse(loginBody("dev_switch_b"));
-      if (pathname === "/api/account/login/complete") return jsonResponse({ error: "authorization_pending" }, 428);
+      // login/complete long-polls while the browser is open, so only the status polls below answer.
+      if (pathname === "/api/account/login/complete") return new Promise<Response>(() => undefined);
       return jsonResponse({}, 404);
     });
     __resetCloudAccountStoreForTests({ snapshot: signedInSnapshot("acct_a"), config: CONFIG, fetchImpl: fetchMock });
@@ -1028,8 +1029,6 @@ describe("cloudAccountClient sign-out and account-switch races", () => {
 
     // The browser finishes as Account B: the switch completes.
     hostAccount = "acct_b";
-    // Let the background read started by the pending login/complete answer settle first (a silent poll skips while one is in flight).
-    await new Promise((r) => setTimeout(r, 0));
     await refreshCloudAccountStatus({ silent: true });
     expect(getCloudAccountHttpBridge().snapshot.pendingLogin).toBeNull();
     expect(getCloudAccountHttpBridge().snapshot.data?.account?.accountId).toBe("acct_b");
