@@ -120,3 +120,83 @@ async fn a_capability_change_does_not_wait_for_a_vouching_launchs_answer() {
     peer_a.host.shutdown().await;
     peer_b.host.shutdown().await;
 }
+
+/// The fence still covers the vouch from its check to the written frame: a launch held after it
+/// decided the vouch and before it wrote the frame keeps a change out (the change is refused once
+/// its bound runs out), and the frame then goes out with the vouch it was checked with.
+#[tokio::test]
+async fn the_send_fence_still_covers_the_vouch_until_its_frame_is_written() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a.clone());
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b.clone());
+    let (_, caller) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        "coord-vouch-fence",
+        "Origin",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+
+    let key = "vouch-before-write";
+    let (vouched, write) = peer_a
+        .host
+        .mesh_state()
+        .remote_dispatch()
+        .pause_at(&format!("remote-launch-vouched:{key}"));
+    let launch = tokio::spawn({
+        let host = peer_a.host.clone();
+        let caller = caller.clone();
+        async move {
+            host.mcp()
+                .thread_launch(&caller, personal_launch(key))
+                .await
+        }
+    });
+    vouched.await.expect("the launch decided its vouch");
+
+    // Between the check and the written frame the fence is held: a change cannot store a
+    // restriction there, and is refused once its bound runs out.
+    assert!(
+        peer_a
+            .host
+            .secrets_state()
+            .memory()
+            .send_fence_pause()
+            .await
+            .is_none(),
+        "a change took the send fence between the vouch check and the frame that carries it"
+    );
+
+    drop(write);
+    let launched = unwrap_ok(
+        tokio::time::timeout(Duration::from_secs(30), launch)
+            .await
+            .expect("the launch finishes once released")
+            .expect("launch task"),
+    );
+    let launched = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+    peer_b
+        .host
+        .command(mention(&launched, "mention-vouch-before-write"))
+        .await
+        .expect("the frame carries the vouch it was checked with");
+    assert!(
+        peer_a
+            .host
+            .secrets_state()
+            .memory()
+            .send_fence_pause()
+            .await
+            .is_some(),
+        "the launch released the fence"
+    );
+
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}

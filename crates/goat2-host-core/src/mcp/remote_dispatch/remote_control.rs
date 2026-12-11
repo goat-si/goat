@@ -265,7 +265,7 @@ pub async fn thread_wait_remote(
         host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
     let req_id = new_id("rpc");
     let (answer, promoted) = {
-        let rpc = rpc_round_trip_with_id(&mut client, body, deadline, req_id.clone());
+        let rpc = rpc_round_trip_with_id(&mut client, body, deadline, req_id.clone(), None);
         tokio::pin!(rpc);
         tokio::select! {
             biased;
