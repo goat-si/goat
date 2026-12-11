@@ -1448,10 +1448,13 @@ async fn memory_service_open_attaches_default_onnx_backend_when_available() {
         svc.model_manager().has_inference_backend(),
         default_available
     );
-    assert!(
-        default_available,
-        "expected goat2_memory::semantic::default_onnx_backend() to be Some when semantic-onnx is active"
-    );
+    // Feature unification can turn goat2-memory's ONNX on without this crate's pass-through.
+    if cfg!(feature = "semantic-onnx") {
+        assert!(
+            default_available,
+            "default_onnx_backend() must be Some when semantic-onnx is on"
+        );
+    }
 }
 
 #[tokio::test]
