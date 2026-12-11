@@ -62,14 +62,40 @@ async fn an_antigravity_sign_out_holds_admission_until_the_agent_answers() {
             let _ = host.providers().auth_logout(&host, "antigravity").await;
         })
     };
-    eventually("the second sign-out reached the agent", || agy.logouts() == 2).await;
+    eventually("the second sign-out reached the agent", || {
+        agy.logouts() == 2
+    })
+    .await;
     caller.abort();
     let _ = caller.await;
+    // The abandoned sign-out still runs: a new sign-in waits for it, so the old sign-out can never
+    // remove credentials the new sign-in saved or overwrite its state.
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    agy.set_provider_setup(
+        Some((vec![method], auth_state("antigravity", "waiting", None))),
+        None,
+    );
+    let signing_in = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            host.providers()
+                .auth_start(&host, "antigravity", Some("oauth-personal".into()))
+                .await
+        })
+    };
+    // discipline-allow: test-fixed-sleep negative assertion: the new sign-in gets time to reach the driver while the old sign-out is still held
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(agy.auth_starts(), 0, "a sign-in ran during a sign-out");
     hold.release();
     eventually("the barrier is released after the caller went away", || {
         !host.providers().is_auth_transition_active("antigravity")
     })
     .await;
+    signing_in.await.unwrap().unwrap();
+    assert_eq!(agy.auth_starts(), 1);
 }
 
 #[tokio::test]
