@@ -214,13 +214,7 @@ impl Doorbell {
         presence: Arc<dyn PresenceProbe>,
         timeouts: Timeouts,
     ) -> Self {
-        Self::spawn_routes(
-            Some(Relay { cfg, creds }),
-            gate,
-            presence,
-            timeouts,
-            None,
-        )
+        Self::spawn_routes(Some(Relay { cfg, creds }), gate, presence, timeouts, None)
     }
     /// The doorbell with both routes: the push relay when the host has one, and the phone alert feed (paired phones'
     /// live sockets). Without a relay every alert it lets through goes to the feed alone, with `pushed: false`.
@@ -563,7 +557,12 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         }
         let mut state = s.state.lock().unwrap();
         if ev.kind != PushKind::Dismiss {
-            publish_alert(alerts.as_ref(), &ev, &event_id, success && delivered_everywhere);
+            publish_alert(
+                alerts.as_ref(),
+                &ev,
+                &event_id,
+                success && delivered_everywhere,
+            );
         }
         if success {
             state.stats.sent += 1

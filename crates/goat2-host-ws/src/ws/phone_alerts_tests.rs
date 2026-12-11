@@ -39,27 +39,52 @@ impl WsHost for QuietHost {
     ) {
         (self.thread_tx.subscribe(), Vec::new())
     }
-    fn live_streams(&self, _id: &goat2_contracts::ThreadId, _streams: &[u64]) -> std::collections::HashSet<u64> {
+    fn live_streams(
+        &self,
+        _id: &goat2_contracts::ThreadId,
+        _streams: &[u64],
+    ) -> std::collections::HashSet<u64> {
         std::collections::HashSet::new()
     }
-    fn running_items(&self, _id: &goat2_contracts::ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+    fn running_items(
+        &self,
+        _id: &goat2_contracts::ThreadId,
+    ) -> Vec<Arc<goat2_contracts::TurnItem>> {
         Vec::new()
     }
-    fn item_is_running(&self, _id: &goat2_contracts::ThreadId, _item: &Arc<goat2_contracts::TurnItem>) -> bool {
+    fn item_is_running(
+        &self,
+        _id: &goat2_contracts::ThreadId,
+        _item: &Arc<goat2_contracts::TurnItem>,
+    ) -> bool {
         false
     }
     async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
-        Err(crate::api::command_error(crate::api::Reason::NotAvailable, "unused"))
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "unused",
+        ))
     }
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A verified client's socket on a phone router with these options, and its phone_hello capabilities.
-async fn phone_socket(options: WsOptions) -> (Socket, Vec<String>, tokio::task::JoinHandle<()>, tempfile::TempDir) {
+async fn phone_socket(
+    options: WsOptions,
+) -> (
+    Socket,
+    Vec<String>,
+    tokio::task::JoinHandle<()>,
+    tempfile::TempDir,
+) {
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open_unsynced(tmp.path()).unwrap().0);
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
     let host: Arc<dyn WsHost> = Arc::new(QuietHost {
         store,
         cards_tx: tokio::sync::broadcast::channel(4).0,
@@ -70,21 +95,29 @@ async fn phone_socket(options: WsOptions) -> (Socket, Vec<String>, tokio::task::
         noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
         account_verified: true,
     });
-    let router = phone_router(host, Arc::new(Phones::in_memory()), PhoneGate::new(), options).layer(
-        axum::middleware::from_fn(move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+    let router = phone_router(
+        host,
+        Arc::new(Phones::in_memory()),
+        PhoneGate::new(),
+        options,
+    )
+    .layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
             let client = client.clone();
             async move {
                 req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
                 next.run(req).await
             }
-        }),
-    );
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
     let hello: serde_json::Value =
         serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
     assert_eq!(hello["type"], "phone_hello");
@@ -101,7 +134,9 @@ async fn phone_socket(options: WsOptions) -> (Socket, Vec<String>, tokio::task::
 async fn next_frame(socket: &mut Socket) -> serde_json::Value {
     loop {
         let message = socket.next().await.unwrap().unwrap();
-        let Ok(text) = message.into_text() else { continue };
+        let Ok(text) = message.into_text() else {
+            continue;
+        };
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         if value["type"] != "ping" {
             return value;
@@ -123,9 +158,17 @@ fn alert(event_id: &str) -> PhoneAlert {
 #[tokio::test]
 async fn a_phone_gets_the_hosts_alerts_once_it_sent_presence() {
     let hub = PhoneAlertHub::default();
-    let (mut socket, capabilities, server, _tmp) =
-        phone_socket(WsOptions { phone_alerts: Some(hub.clone()), ..WsOptions::default() }).await;
-    assert!(capabilities.iter().any(|c| c == goat2_contracts::PHONE_ALERTS_CAPABILITY), "{capabilities:?}");
+    let (mut socket, capabilities, server, _tmp) = phone_socket(WsOptions {
+        phone_alerts: Some(hub.clone()),
+        ..WsOptions::default()
+    })
+    .await;
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::PHONE_ALERTS_CAPABILITY),
+        "{capabilities:?}"
+    );
     // Nothing before presence: no forwarder runs yet, so an alert now reaches no one.
     hub.publish(alert("evt_before"));
     use futures_util::SinkExt as _;
@@ -148,7 +191,9 @@ async fn a_phone_gets_the_hosts_alerts_once_it_sent_presence() {
             }
         })
     };
-    let frame = tokio::time::timeout(Duration::from_secs(10), next_frame(&mut socket)).await.unwrap();
+    let frame = tokio::time::timeout(Duration::from_secs(10), next_frame(&mut socket))
+        .await
+        .unwrap();
     publisher.abort();
     assert_eq!(frame["type"], "phone_alert", "{frame}");
     assert_eq!(frame["eventId"], "evt_1");
@@ -164,6 +209,11 @@ async fn a_phone_gets_the_hosts_alerts_once_it_sent_presence() {
 #[tokio::test]
 async fn a_router_without_the_feed_neither_lists_the_capability_nor_sends_alerts() {
     let (_socket, capabilities, server, _tmp) = phone_socket(WsOptions::default()).await;
-    assert!(!capabilities.iter().any(|c| c == goat2_contracts::PHONE_ALERTS_CAPABILITY), "{capabilities:?}");
+    assert!(
+        !capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::PHONE_ALERTS_CAPABILITY),
+        "{capabilities:?}"
+    );
     server.abort();
 }

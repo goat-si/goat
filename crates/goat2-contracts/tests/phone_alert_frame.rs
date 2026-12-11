@@ -16,7 +16,12 @@ fn needs_you_round_trips_with_its_request() {
     });
     let frame: HostFrame = serde_json::from_value(wire.clone()).unwrap();
     match &frame {
-        HostFrame::PhoneAlert { kind, request_id, pushed, .. } => {
+        HostFrame::PhoneAlert {
+            kind,
+            request_id,
+            pushed,
+            ..
+        } => {
             assert_eq!(*kind, PhoneAlertKind::NeedsYou);
             assert_eq!(request_id.as_ref().map(|r| r.as_str()), Some("req_1"));
             assert!(!pushed);

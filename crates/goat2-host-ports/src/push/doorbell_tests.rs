@@ -651,7 +651,8 @@ async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_unpu
     assert_eq!(d.stats().skipped_creds, 0);
 }
 #[tokio::test]
-async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop() {
+async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop()
+ {
     let hub = PhoneAlertHub::default();
     let mut rx = hub.subscribe();
     let gate = Arc::new(Gate::allow(true));
@@ -662,7 +663,10 @@ async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_per
     assert!(rx.try_recv().is_err());
     // An ask still reaches the phone (no desktop hold configured by this gate).
     d.ring(event(PushKind::NeedsYou));
-    assert_eq!(next_alert(&mut rx).await.kind, goat2_contracts::PhoneAlertKind::NeedsYou);
+    assert_eq!(
+        next_alert(&mut rx).await.kind,
+        goat2_contracts::PhoneAlertKind::NeedsYou
+    );
     // The output gate refuses: nothing reaches the phone.
     let refused = phone_only(Arc::new(Gate::allow(false)), None, &hub);
     refused.ring(event(PushKind::NeedsYou));
@@ -670,7 +674,8 @@ async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_per
     assert!(rx.try_recv().is_err());
 }
 #[tokio::test]
-async fn without_a_relay_a_held_ask_reaches_the_phone_only_when_the_person_leaves_and_never_once_answered() {
+async fn without_a_relay_a_held_ask_reaches_the_phone_only_when_the_person_leaves_and_never_once_answered()
+ {
     use goat2_contracts::HostNotificationSettings;
     struct HoldingGate;
     impl OutputGate for HoldingGate {
@@ -723,7 +728,8 @@ async fn without_a_relay_a_held_ask_reaches_the_phone_only_when_the_person_leave
 async fn with_a_relay_the_phone_feed_says_whether_every_device_got_the_push() {
     let hub = PhoneAlertHub::default();
     let mut rx = hub.subscribe();
-    let (url, mut relay_rx, task) = relay(vec![accepted(ALL_ACCEPTED), accepted(RATE_LIMITED)]).await;
+    let (url, mut relay_rx, task) =
+        relay(vec![accepted(ALL_ACCEPTED), accepted(RATE_LIMITED)]).await;
     let d = Doorbell::spawn_routes(
         Some(Relay {
             cfg: PushRelayConfig {

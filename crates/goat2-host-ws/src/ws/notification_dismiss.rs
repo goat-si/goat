@@ -38,7 +38,11 @@ pub(super) async fn forward_alerts(mut rx: Receiver<PhoneAlert>, tx: Tx) {
 }
 
 /// Dismissals for every presence connection, and phone alerts too for a paired phone.
-pub(super) async fn forward_all(dismissals: Option<DismissReceiver>, alerts: Option<Receiver<PhoneAlert>>, tx: Tx) {
+pub(super) async fn forward_all(
+    dismissals: Option<DismissReceiver>,
+    alerts: Option<Receiver<PhoneAlert>>,
+    tx: Tx,
+) {
     let dismissals = async {
         if let Some(rx) = dismissals {
             forward(rx, tx.clone()).await;
