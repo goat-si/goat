@@ -4,6 +4,7 @@
 //! the caller's provider and G9c's cross-provider model refusal stays.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -205,10 +206,10 @@ async fn codex_parent(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let grant = w.host.grant(&token).expect("token valid");
+    let grant = w.host.mcp().grant(&token).expect("token valid");
     let start = Instant::now();
     let caller = loop {
-        match w.host.caller(&grant).await {
+        match w.host.mcp().caller(&grant).await {
             Ok(caller) => break caller,
             Err(_) if start.elapsed() < Duration::from_secs(30) => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -244,6 +245,7 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
     let (_parent, me) = codex_parent(&w, None).await;
     let started = w
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -293,6 +295,7 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
     // A model named with the provider is that provider's (no G9c refusal when it is explicit).
     let named = w
         .host
+        .mcp()
         .thread_start(
             &me,
             ThreadStartMcpInput {
@@ -321,14 +324,19 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
         ..thread_start_input("")
     };
     assert_eq!(
-        refusal(w.host.thread_start(&me, start("nope", None)).await),
+        refusal(w.host.mcp().thread_start(&me, start("nope", None)).await),
         (
             "provider_unavailable".to_owned(),
             "Provider instance nope is not registered.".to_owned()
         )
     );
     assert_eq!(
-        refusal(w.host.thread_start(&me, start("codex-off", None)).await),
+        refusal(
+            w.host
+                .mcp()
+                .thread_start(&me, start("codex-off", None))
+                .await
+        ),
         (
             "provider_unavailable".to_owned(),
             "Provider codex-off cannot run a child task: Provider instance is disabled.".to_owned()
@@ -337,6 +345,7 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
     assert_eq!(
         refusal(
             w.host
+                .mcp()
                 .thread_start(&me, start("antigravity", Some("gpt-6.1-terra")))
                 .await
         ),
@@ -349,6 +358,7 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
     // Inheriting keeps G9c: another provider's model without naming that provider is refused.
     let (reason, _) = refusal(
         w.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -365,6 +375,7 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
     // Named with its provider, the same model starts a Claude child.
     let claude = w
         .host
+        .mcp()
         .thread_start(&me, start("claudeAgent", Some("claude-sonnet-5-5")))
         .await;
     let card = w.host.store().card(&child_of(&claude)).unwrap();
@@ -388,14 +399,19 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
         ..thread_start_input("x")
     };
     assert_eq!(
-        refusal(w.host.thread_start(&me, with_model("gpt-unlisted")).await),
+        refusal(
+            w.host
+                .mcp()
+                .thread_start(&me, with_model("gpt-unlisted"))
+                .await
+        ),
         (
             "model_unavailable".to_owned(),
             "Model gpt-unlisted is not advertised by provider codex.".to_owned()
         )
     );
     assert_eq!(
-        refusal(w.host.thread_start(&me, with_model("  ")).await).0,
+        refusal(w.host.mcp().thread_start(&me, with_model("  ")).await).0,
         "invalid_params"
     );
     // continueFrom requires role='review'; unknown continueFrom and unreachable remote machine are
@@ -403,7 +419,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     let no_role_continue: ThreadStartMcpInput =
         serde_json::from_value(serde_json::json!({"task": "x", "continueFrom": "thr_x"})).unwrap();
     assert_eq!(
-        refusal(w.host.thread_start(&me, no_role_continue).await).0,
+        refusal(w.host.mcp().thread_start(&me, no_role_continue).await).0,
         "invalid_params"
     );
     let missing_continue: ThreadStartMcpInput = serde_json::from_value(
@@ -411,7 +427,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     )
     .unwrap();
     assert_eq!(
-        refusal(w.host.thread_start(&me, missing_continue).await).0,
+        refusal(w.host.mcp().thread_start(&me, missing_continue).await).0,
         "thread_not_found"
     );
     let unreachable_machine: ThreadStartMcpInput = serde_json::from_value(
@@ -419,7 +435,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
     )
     .unwrap();
     assert_eq!(
-        refusal(w.host.thread_start(&me, unreachable_machine).await).0,
+        refusal(w.host.mcp().thread_start(&me, unreachable_machine).await).0,
         "peer_unreachable"
     );
     assert_eq!(w.host.store().cards().len(), before, "no child was created");
@@ -428,7 +444,7 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
         serde_json::json!({"task": "review diff", "role": "review", "isolation": "worktree"}),
     )
     .unwrap();
-    let review_res = w.host.thread_start(&me, review_worktree).await;
+    let review_res = w.host.mcp().thread_start(&me, review_worktree).await;
     let review_tid = child_of(&review_res);
     let review_child = w.host.store().card(&review_tid).unwrap();
     assert_eq!(
@@ -455,8 +471,8 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
         client_request_id: Some("retry-1".into()),
         ..thread_start_input("x")
     };
-    let first = w.host.thread_start(&me, keyed.clone()).await;
-    let again = w.host.thread_start(&me, keyed).await;
+    let first = w.host.mcp().thread_start(&me, keyed.clone()).await;
+    let again = w.host.mcp().thread_start(&me, keyed).await;
     for (result, retry) in [(first, false), (again, true)] {
         let SurfaceResult::Ok { value, .. } = result else {
             panic!("{result:?}");
@@ -506,11 +522,12 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     let card = |r: &SurfaceResult| w.host.store().card(&child_of(r)).unwrap();
     let high = vec![("reasoningEffort".to_owned(), "high".to_owned())];
     // Inherited on the same instance and model.
-    let r = w.host.thread_start(&me, start(None)).await;
+    let r = w.host.mcp().thread_start(&me, start(None)).await;
     assert_eq!(options_of(&card(&r)), high);
     // One id replaced, given as an object (v1 accepts a map or a list).
     let r = w
         .host
+        .mcp()
         .thread_start(
             &me,
             start(Some(ThreadStartMcpTarget {
@@ -531,6 +548,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     // [] clears.
     let r = w
         .host
+        .mcp()
         .thread_start(
             &me,
             start(Some(ThreadStartMcpTarget {
@@ -543,6 +561,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     // Another provider: nothing inherited.
     let r = w
         .host
+        .mcp()
         .thread_start(&me, start(target(Some("claudeAgent"), None)))
         .await;
     assert!(options_of(&card(&r)).is_empty());
@@ -550,6 +569,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     let before = w.host.store().cards().len();
     let (reason, message) = refusal(
         w.host
+            .mcp()
             .thread_start(
                 &me,
                 start(Some(ThreadStartMcpTarget {
@@ -573,6 +593,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     // Antigravity's thinking suffix.
     let r = w
         .host
+        .mcp()
         .thread_start(
             &me,
             start(target(Some("antigravity"), Some("gemini-3-pro-high"))),
@@ -587,6 +608,7 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     // The model is named once.
     let (reason, _) = refusal(
         w.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
@@ -616,11 +638,12 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
         runtime_mode: mode,
         ..thread_start_input("")
     };
-    let r = w.host.thread_start(&me, start(None)).await;
+    let r = w.host.mcp().thread_start(&me, start(None)).await;
     let card = w.host.store().card(&child_of(&r)).unwrap();
     assert_eq!(card.engine.runtime_mode, goat2_contracts::RuntimeMode::Auto);
     let r = w
         .host
+        .mcp()
         .thread_start(
             &me,
             start(Some(goat2_contracts::RuntimeMode::ApprovalRequired)),
@@ -633,6 +656,7 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
     );
     let (reason, message) = refusal(
         w.host
+            .mcp()
             .thread_start(&me, start(Some(goat2_contracts::RuntimeMode::FullAccess)))
             .await,
     );
@@ -669,7 +693,7 @@ async fn task_create_reads_target_instance_id_as_the_provider() {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let mcp: Arc<dyn McpHost> = Arc::new(w.host.clone());
+    let mcp: Arc<dyn McpHost> = Arc::new(goat2_host_mcp_dispatch::McpSurface(w.host.clone()));
     tokio::spawn(axum::serve(listener, goat2_host::mcp::router(mcp)).into_future());
     let call = |path: &'static str, args: serde_json::Value| {
         let (url, token) = (url.clone(), token.clone());

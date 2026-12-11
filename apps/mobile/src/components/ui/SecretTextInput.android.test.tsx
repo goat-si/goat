@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("expo", () => ({ requireNativeView: () => state.native }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   processColor: () => 1,
   useWindowDimensions: () => ({ fontScale: 1 }),
@@ -70,6 +71,7 @@ it("masks the native field when it stops being editable and when the window lose
   vi.resetModules();
   vi.doUnmock("./SecretRevealButton");
   vi.doMock("react-native", () => ({
+    Platform: { OS: "android" },
     View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     processColor: () => 1,
     useWindowDimensions: () => ({ fontScale: 1 }),

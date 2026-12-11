@@ -355,7 +355,7 @@ pub(super) async fn deliver_remote_wake(
     }
 }
 
-pub(super) fn spawn_local_completion_watcher(
+pub fn spawn_local_completion_watcher(
     host: Host,
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
@@ -832,7 +832,7 @@ pub(super) fn remote_send_ceiling(
     host: &Host,
     caller: &Caller,
 ) -> Result<RuntimeMode, SurfaceResult> {
-    if let Some(client) = crate::core::mcp_ops::outside_client_for_caller(caller) {
+    if let Some(client) = goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
         return client.runtime_mode_ceiling().ok_or_else(|| {
             SurfaceResult::err(
                 ErrorCode::PermissionDenied,

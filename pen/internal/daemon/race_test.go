@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
+	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -197,6 +198,9 @@ func TestANodesRefusalOnOneRelayEndsTheRace(t *testing.T) {
 	defer ra.Close()
 	defer rb.Close()
 	a := founderOn(t, ctx, "a", ra, rb)
+	// Both relays race from the start (no primary head start), so rb's socket is in flight when ra's refusal ends the
+	// race; with the head start the refusal ends it before rb is dialed at all.
+	defer pathrace.SetPrimaryHeadStart(0)()
 	// rb reaches the node only once released, after the race ended.
 	release := rb.HoldForwarding()
 	defer release()

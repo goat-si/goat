@@ -479,7 +479,17 @@ pub(super) async fn open_thread(
                 &thread.resume_params(&engine_ref.id),
             )
             .await
-            .map_err(|e| ("thread/resume", e.to_string()))?,
+            .map_err(|e| {
+                let msg = match &e {
+                    CallError::Rpc(rpc) => {
+                        crate::retry::active_writer_message(rpc.code, &rpc.message)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| e.to_string())
+                    }
+                    _ => e.to_string(),
+                };
+                ("thread/resume", msg)
+            })?,
         None => conn
             .request(methods::THREAD_START, &thread.start_params())
             .await

@@ -3,6 +3,7 @@
 //! wiring, and `docs/structure/71` I-3 redaction / zero-dedupe invariants.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -164,8 +165,8 @@ async fn start_running_thread(h: &Harness, title: &str) -> (ThreadId, Caller) {
                 _ => None,
             });
             if let Some(token) = token
-                && let Some(grant) = h.host.grant(&token)
-                && let Ok(caller) = h.host.caller(&grant).await
+                && let Some(grant) = h.host.mcp().grant(&token)
+                && let Ok(caller) = h.host.mcp().caller(&grant).await
             {
                 return caller;
             }
@@ -217,7 +218,7 @@ fn answer_frame(
 }
 
 async fn open_wait_false(host: &Host, caller: &Caller, input: RequestSecretInput) -> RequestId {
-    match host.handoff_create(caller, input).await {
+    match host.mcp().handoff_create(caller, input).await {
         SurfaceResult::NeedsHuman { handoff, .. } => RequestId::new(handoff.handoff_id),
         other => panic!("expected needs_human, got {other:?}"),
     }
@@ -255,6 +256,7 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
     let (host_c, caller_c) = (h.host.clone(), caller.clone());
     let waiting = tokio::spawn(async move {
         host_c
+            .mcp()
             .handoff_create(
                 &caller_c,
                 secret_input(
@@ -388,7 +390,7 @@ async fn wait_false_file_delivery_and_decline_work_end_to_end() {
         ))
         .await
         .unwrap();
-    let file_path = match h.host.handoff_create(&caller, file_req).await {
+    let file_path = match h.host.mcp().handoff_create(&caller, file_req).await {
         SurfaceResult::Ok { value, .. } => {
             assert_eq!(value["status"], "saved", "{value}");
             assert!(!value.to_string().contains(file_canary));
@@ -410,6 +412,7 @@ async fn wait_false_file_delivery_and_decline_work_end_to_end() {
     let (host_c, caller_c) = (h.host.clone(), caller.clone());
     let waiting = tokio::spawn(async move {
         host_c
+            .mcp()
             .handoff_create(
                 &caller_c,
                 secret_input(
@@ -740,6 +743,7 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
     let (host_c, caller_c) = (h.host.clone(), caller.clone());
     let dropped_wait = tokio::spawn(async move {
         host_c
+            .mcp()
             .handoff_create(
                 &caller_c,
                 secret_input(
@@ -1005,6 +1009,7 @@ async fn canary_secret_values_never_leak_to_logs_thread_store_inbox_or_replies()
     for view in [None, Some("activity"), Some("summary")] {
         let read = h
             .host
+            .mcp()
             .thread_read(
                 &reader,
                 goat2_host::api::ThreadReadArgs {
@@ -1373,7 +1378,7 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
     );
     let exp_id = open_wait_false(&h.host, &caller, exp_input.clone()).await;
     h.clock.fetch_add(5_001, Ordering::SeqCst);
-    match h.host.handoff_create(&caller, exp_input).await {
+    match h.host.mcp().handoff_create(&caller, exp_input).await {
         SurfaceResult::Ok { value, .. } => assert_eq!(value["status"], "timed_out", "{value}"),
         other => panic!("expected timed_out on expired wait:false collect, got {other:?}"),
     }
@@ -1411,6 +1416,7 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
     .await;
     let short_retry = h
         .host
+        .mcp()
         .handoff_create(
             &caller,
             secret_input(
@@ -1471,7 +1477,7 @@ async fn p1_3_handoff_create_expiry_on_wait_false_and_wait_true_retries() {
     h.clock.fetch_add(4_980, Ordering::SeqCst);
     let bounded = tokio::time::timeout(
         Duration::from_secs(2),
-        h.host.handoff_create(
+        h.host.mcp().handoff_create(
             &caller,
             secret_input(
                 SecretRequestKindKnown::Secret,

@@ -226,7 +226,7 @@ mod tests {
             buckets: vec![],
             observed_at_ms: None,
             pauses: vec![],
-            refusals: vec![crate::forge::helper::Refusal {
+            refusals: vec![crate::forge::quota::Refusal {
                 sequence: 1,
                 operation: "getIssue".into(),
                 status: 403,
@@ -254,8 +254,8 @@ mod tests {
 
     #[test]
     fn forge_quota_shows_spend_by_operation_and_unavailable_for_an_older_helper() {
-        use crate::forge::helper::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
         use crate::forge::host::ForgeSpend;
+        use crate::forge::spend::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
         let start = 1_796_734_800_000;
         let op = |name: &str, points: u64, rest: u64| SpendOperation {
             operation: name.into(),
@@ -345,8 +345,8 @@ mod tests {
     /// id, a fingerprint or a token; a short tag tells credentials apart.
     #[test]
     fn forge_spend_log_line_names_no_host_account_or_url_for_an_enterprise_credential() {
-        use crate::forge::helper::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
         use crate::forge::host::ForgeSpend;
+        use crate::forge::spend::{SpendOperation, SpendReport, SpendRoute, SpendWindow};
         let start = 1_796_734_800_000;
         let report = |points| SpendReport {
             windows: vec![SpendWindow {

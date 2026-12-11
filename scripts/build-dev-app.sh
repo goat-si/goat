@@ -898,11 +898,6 @@ pnpm --filter @goat2/desktop build
 echo "==> apps/engine-helper (tsc, pnpm deploy --prod, prune)"
 HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
 "$REPO/scripts/stage-engine-helper.sh" "$HELPER_DEPLOY"
-# Wave A-3: the forge helper (apps/forge-helper) ships as package.json + dist/ + production
-# node_modules, slimmed and checked by scripts/stage-forge-helper.sh (zero *.map, size budget).
-echo "==> apps/forge-helper (vite build, pnpm deploy --prod, prune)"
-FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
-"$REPO/scripts/stage-forge-helper.sh" "$FORGE_HELPER_DEPLOY"
 # Stage the native engine for the host's speech worker.
 echo "==> native speech engine"
 SPEECH_ENGINE_DEPLOY="$REPO/build/speech-engine-deploy"
@@ -1131,10 +1126,6 @@ mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
 ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
-mkdir -p "$RES/forge-helper"
-cp "$FORGE_HELPER_DEPLOY/package.json" "$RES/forge-helper/package.json"
-ditto "$FORGE_HELPER_DEPLOY/dist" "$RES/forge-helper/dist"
-ditto "$FORGE_HELPER_DEPLOY/node_modules" "$RES/forge-helper/node_modules"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
 # Use the same pinned, checksum-verified Node distribution as the server release.
 node --input-type=module -e '
@@ -1234,15 +1225,6 @@ ENGINE_LOAD_CHECK='
 (cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" \
   "$RES/node/bin/node" --input-type=module -e "$ENGINE_LOAD_CHECK") \
   || { echo "the bundled engine helper does not load on the shipped Node: not installing $APP_NAME" >&2; exit 1; }
-echo "==> checks: forge helper initializes and shuts down in the signed app"
-FORGE_CHECK="$(printf '%s\n%s\n' \
-  '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
-  '{"id":2,"method":"shutdown"}' | \
-  env -i PATH=/usr/bin:/bin HOME="$HOME" \
-    "$RES/node/bin/node" "$RES/forge-helper/dist/main.js")" \
-  || { echo "the bundled forge helper failed to run: not installing $APP_NAME" >&2; exit 1; }
-[[ "$FORGE_CHECK" == *'"driver":"v1"'* ]] \
-  || { echo "the bundled forge helper did not initialize with driver v1: not installing $APP_NAME" >&2; exit 1; }
 echo "==> checks: speech worker loads the signed native engine"
 SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
   env -i PATH=/usr/bin:/bin HOME="$HOME" "$RES/bin/goat2-host" --speech-worker "$RES/bin/speech-engine")" \
@@ -1302,9 +1284,6 @@ cu_helper_check "$APP" || exit 1
 # shellcheck disable=SC2015 # the message must run when either the file check or the verify fails
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
-# The bundled forge helper must carry no sourcemaps.
-[[ -z "$(find "$RES/forge-helper" -name '*.js.map' -print -quit)" ]] \
-  || { echo "the bundled forge helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
 # The bundle must carry no .dSYM (AGENTS.md disk hygiene).
 [[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
   || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }

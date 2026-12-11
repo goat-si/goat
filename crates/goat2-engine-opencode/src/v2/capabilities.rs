@@ -16,7 +16,7 @@ fn base() -> Value {
         "threads": {"canCreateEmptyThread": true, "canReadThreadSnapshot": true, "canRollbackThread": true, "canForkThread": true, "canForkFromTurn": true, "canForkFromSubagentThread": false, "exposesNativeThreadId": true},
         "turns": {"exposesNativeTurnId": false, "emitsTurnStarted": true, "emitsTurnCompleted": true, "supportsInterrupt": true, "supportsNativeResume": true, "supportsActiveSteering": true, "supportsSteeringByInterruptRestart": true, "supportsQueuedMessages": true, "terminalStatusQuality": "strong"},
         "streaming": {"streamsAssistantText": true, "streamsReasoning": true, "streamsToolOutput": false, "streamsPlanText": false, "emitsMessageCompleted": true},
-        "tools": {"exposesToolItemIds": true, "emitsToolStarted": true, "emitsToolCompleted": true, "emitsToolOutput": true, "supportsMcpTools": false, "supportsDynamicToolCallbacks": false},
+        "tools": {"exposesToolItemIds": true, "emitsToolStarted": true, "emitsToolCompleted": true, "emitsToolOutput": true, "supportsMcpTools": true, "supportsDynamicToolCallbacks": false},
         "approvals": {"supportsCommandApproval": true, "supportsFileReadApproval": true, "supportsFileChangeApproval": true, "supportsApplyPatchApproval": true, "approvalsHaveNativeRequestIds": true, "approvalCallbacksAreLiveOnly": true, "approvalsCanOriginateFromSubagents": true},
         "planning": {"emitsPlanUpdated": true, "emitsTodoList": true, "emitsProposedPlan": false, "supportsStructuredQuestions": true, "planDeltasHaveItemIds": false},
         "subagents": {"supportsSubagents": true, "exposesSubagentThreadIds": true, "emitsSubagentLifecycle": true, "canWaitForSubagents": true, "canCloseSubagents": false, "canForkSubagentThread": false},

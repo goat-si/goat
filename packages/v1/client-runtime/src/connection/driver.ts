@@ -9,6 +9,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
+import type * as Stream from "effect/Stream";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -71,6 +72,19 @@ export interface RouteConnection {
    * ready. Pen routes offer it for the resume race; the caller's scope owns the new socket.
    */
   readonly openReplacement?: Effect.Effect<RouteConnection, ConnectionAttemptError, Scope.Scope>;
+  /**
+   * Pen routes on a platform that can tell: the path this session's socket took ("direct" or
+   * "relay"), null while unknown. The lease monitor treats a direct session as a LAN route and runs
+   * its upgrade probe on a relay one.
+   */
+  readonly penPath?: Effect.Effect<ClientCapabilities.Goat2PenPath | null>;
+  /**
+   * Pen routes: like openReplacement, but the dial gives the machine's direct candidates their
+   * head start (the upgrade probe). The caller's scope owns the new socket.
+   */
+  readonly openUpgrade?: Effect.Effect<RouteConnection, ConnectionAttemptError, Scope.Scope>;
+  /** Pen routes on a platform with LAN discovery: emits when a new direct candidate resolves. */
+  readonly directCandidates?: Stream.Stream<void>;
 }
 
 export interface EnvironmentConnectionLease extends RouteConnection {
@@ -90,6 +104,9 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 // wait the full probe timeout for a LAN the device has already left. A route
 // that misses it connects over relay, then upgrades with a second reconnect.
 const ROUTE_CHECK_HEAD_START_MS = 500;
+
+/** Each open Pen session's path reader (the socket's penPath), found again when its route connection is built. */
+const penSessionPaths = new WeakMap<RpcSession.RpcSession, () => Promise<ClientCapabilities.Goat2PenPath | null>>();
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -341,12 +358,30 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                 onNone: () => Effect.fail(new ConnectionBlockedError({ reason: "unsupported", detail: "Pen connections are unavailable on this client." })),
                 onSome: (gateway) => {
                   const target = route.target as import("./model.ts").Goat2PenConnectionTarget;
-                  const connect = (connection: PreparedConnection, recordIdentity = true, replacement = false) => {
-                    const socket = replacement ? gateway.open(target, { replacement: true }) : gateway.open(target);
-                    const session = makeGoat2RpcSession(connection, socket, { recordIdentity });
+                  const connect = (
+                    connection: PreparedConnection,
+                    recordIdentity = true,
+                    openOptions?: ClientCapabilities.Goat2PenSocketOpenOptions,
+                  ) => {
+                    const socket = openOptions === undefined ? gateway.open(target) : gateway.open(target, openOptions);
+                    const session = makeGoat2RpcSession(connection, socket, { recordIdentity }).pipe(
+                      Effect.tap((opened) =>
+                        Effect.sync(() => {
+                          // Called on the socket: a platform's penPath may be a class method that reads the socket's
+                          // own state (apps/mobile PenSocket), and a bare call would throw and read as an unknown path.
+                          if (socket.penPath !== undefined) penSessionPaths.set(opened, () => socket.penPath!());
+                        }),
+                      ),
+                    );
                     return Option.isSome(penIdentity) ? session.pipe(Effect.provideService(Goat2MachineIdentity, penIdentity.value)) : session;
                   };
-                  return Effect.succeed({ connect, connectReplacement: (connection: PreparedConnection) => connect(connection, true, true), openProbe: (connection: PreparedConnection) => connect(connection, false).pipe(
+                  return Effect.succeed({
+                    connect,
+                    connectReplacement: (connection: PreparedConnection) => connect(connection, true, { replacement: true }),
+                    connectUpgrade: (connection: PreparedConnection) =>
+                      connect(connection, true, { replacement: true, preferDirect: true }),
+                    directCandidates: gateway.directCandidates?.(target.nodeId),
+                    openProbe: (connection: PreparedConnection) => connect(connection, false).pipe(
                     Effect.match({ onFailure: (error) => ({ probe: Effect.fail(error), drainIo: Effect.void }), onSuccess: (session) => ({ probe: session.probe, drainIo: Effect.void }) }),
                   ) });
                 },
@@ -431,20 +466,46 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
             );
           });
           const connectReplacement = "connectReplacement" in routeSessions ? routeSessions.connectReplacement : undefined;
-          const routeConnectionFor = (session: RpcSession.RpcSession): RouteConnection => ({
-            prepared,
-            session,
-            openProbeSocket: openProbeSocketFor(session),
-            ...(connectReplacement === undefined
-              ? {}
-              : {
-                  openReplacement: Effect.gen(function* () {
-                    const next = yield* connectReplacement(prepared);
-                    yield* next.ready;
-                    return routeConnectionFor(next);
+          const connectUpgrade = "connectUpgrade" in routeSessions ? routeSessions.connectUpgrade : undefined;
+          const directCandidates = "directCandidates" in routeSessions ? routeSessions.directCandidates : undefined;
+          const routeConnectionFor = (session: RpcSession.RpcSession): RouteConnection => {
+            const penPath = penSessionPaths.get(session);
+            return {
+              prepared,
+              session,
+              openProbeSocket: openProbeSocketFor(session),
+              ...(connectReplacement === undefined
+                ? {}
+                : {
+                    openReplacement: Effect.gen(function* () {
+                      const next = yield* connectReplacement(prepared);
+                      yield* next.ready;
+                      return routeConnectionFor(next);
+                    }),
                   }),
-                }),
-          });
+              ...(connectUpgrade === undefined
+                ? {}
+                : {
+                    openUpgrade: Effect.gen(function* () {
+                      const next = yield* connectUpgrade(prepared);
+                      yield* next.ready;
+                      return routeConnectionFor(next);
+                    }),
+                  }),
+              ...(penPath === undefined
+                ? {}
+                : {
+                    penPath: Effect.promise(async () => {
+                      try {
+                        return await penPath();
+                      } catch {
+                        return null;
+                      }
+                    }),
+                  }),
+              ...(directCandidates === undefined ? {} : { directCandidates }),
+            };
+          };
           return routeConnectionFor(session);
         },
         (effect, route) =>

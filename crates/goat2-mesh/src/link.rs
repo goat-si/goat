@@ -45,8 +45,8 @@ pub const DIRECT_UPGRADE_INTERVAL: Duration = Duration::from_secs(60);
 /// A random extra wait before each upgrade attempt, so links that connected together do not try together.
 pub const UPGRADE_JITTER: Duration = Duration::from_secs(5);
 
-/// An upgrade attempt (a direct-only open and its subscription) that has not answered after this long is given up;
-/// the relayed connection runs on meanwhile and afterwards.
+/// Each open of an upgrade attempt (the direct-only open, then the primary-relay open, each with its subscription) that
+/// has not answered after this long is given up; the relayed connection runs on meanwhile and afterwards.
 pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
@@ -97,6 +97,19 @@ pub trait CardSource: Send + Sync + 'static {
         std::future::ready(None)
     }
 
+    /// Opens a candidate connection on the dialing node's primary relay only, subscribed from `after`, for a link whose
+    /// connection runs on another relay (`current_relay`, [CardConn::relay]): a link that fell onto a slow fallback
+    /// relay while the primary blinked moves back once the primary carries it again. Like [CardSource::open_direct]
+    /// the candidate changes nothing until [CardSource::commit_upgrade] takes it. None when the link already runs on
+    /// the primary, the primary does not answer, or the source cannot tell (the default).
+    fn open_primary_relay(
+        &self,
+        _after: (Epoch, u64),
+        _current_relay: String,
+    ) -> impl Future<Output = Option<Self::Conn>> + Send {
+        std::future::ready(None)
+    }
+
     /// Makes `candidate`, from [CardSource::open_direct], the link's connection; the relayed one is dropped right
     /// after. False when the link moved on meanwhile: the candidate is then dropped and the relayed connection stays.
     fn commit_upgrade(&self, _candidate: &mut Self::Conn) -> bool {
@@ -140,6 +153,12 @@ pub trait CardConn: Send {
     fn relayed(&self) -> bool {
         false
     }
+
+    /// The URL of the relay this connection runs on, as its path named it; None when it is direct or not known (the
+    /// default), and such a connection never tries to move to the primary relay.
+    fn relay(&self) -> Option<String> {
+        None
+    }
 }
 
 /// One dial attempt, times in ms since the Unix epoch (lane D cross-checks them with its accept times).
@@ -163,7 +182,7 @@ pub struct DialRecord {
 pub struct LinkStats {
     pub dials: u64,
     pub connected: bool,
-    /// Attempts to move a relayed connection onto a direct path ([DIRECT_UPGRADE_INTERVAL]), and how many moved it.
+    /// Attempts to move a relayed connection to a direct path or primary relay, and how many moved it.
     /// They hold no dial gate slot and are not in `history`, which counts the link's own dials.
     pub upgrade_attempts: u64,
     pub upgrades: u64,
@@ -430,8 +449,9 @@ type Attempt<'a, C> = (
 /// link then reconnects without a cursor).
 ///
 /// While the connection runs through a relay it also tries, every [DIRECT_UPGRADE_INTERVAL], to move onto a direct
-/// path (PERF-P1-08). The attempt runs beside the connection, which keeps delivering frames and answering pings, and
-/// subscribes from the projection's cursor at that moment. Its candidate replaces the connection only when the
+/// path (PERF-P1-08), or, when none answers and the connection runs on another relay than the dialing node's primary,
+/// onto the primary relay. The attempt runs beside the connection, which keeps delivering frames and answering pings,
+/// and subscribes from the projection's cursor at that moment. Its candidate replaces the connection only when the
 /// projection still resumes under that cursor's epoch (no replay or reset began meanwhile) and the source commits it;
 /// frames the old connection delivered after that cursor arrive again on the new one and the per-card fences drop the
 /// repeats. Anything else drops the candidate and the relayed connection runs on.
@@ -461,8 +481,23 @@ async fn pump<S: CardSource>(
                 };
                 stats.lock().unwrap_or_else(|p| p.into_inner()).upgrade_attempts += 1;
                 let epoch = after.0.clone();
-                let open = tokio::time::timeout(UPGRADE_TIMEOUT, source.open_direct(after));
-                attempt = Some((Box::pin(async move { open.await.ok().flatten() }), epoch));
+                let relay = conn.relay();
+                // Direct first; the primary relay only when no direct path answered. Each gets its own bound, so a
+                // direct candidate that stalls (a blackholed LAN or Tailnet address) never keeps the primary from
+                // being asked.
+                let open = async move {
+                    if let Ok(Some(candidate)) =
+                        tokio::time::timeout(UPGRADE_TIMEOUT, source.open_direct(after.clone())).await
+                    {
+                        return Some(candidate);
+                    }
+                    let relay = relay?;
+                    tokio::time::timeout(UPGRADE_TIMEOUT, source.open_primary_relay(after, relay))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                attempt = Some((Box::pin(open), epoch));
                 continue;
             }
             candidate = async {

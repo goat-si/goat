@@ -10,14 +10,16 @@ import {
 } from "@goat2/client";
 import type { LanConnectionsStatus } from "@goat2/client";
 import type { EnvironmentId } from "@goat/contracts";
+import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
 import { AsyncResult } from "effect/reactivity";
 import * as Network from "expo-network";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { MAX_MANUAL_DIRECT_NAMES, penMachineDirect, type PenMachine } from "../../connection/penMachines";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
-import { readPhoneTailnet, tryDirectNow } from "../../connection/penDirectNative";
+import { readLanDiscovery, readPhoneTailnet, tryDirectNow } from "../../connection/penDirectNative";
 import { penPaths } from "../../connection/penPaths";
+import { zeroDirectCause } from "../../connection/zeroDirectCause";
 import { useSafeGT } from "../../i18n/safeGT";
 import { readHostLanConnectionsCommand } from "../../state/hostLanConnections";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -37,6 +39,15 @@ function defaultPort(machine: PenMachine): number {
   return 47021;
 }
 
+/** A relay URL's host for display (wss://relay.example -> relay.example); the text itself when it does not parse. */
+function relayHost(relay: string): string {
+  try {
+    return new URL(relay).host || relay;
+  } catch {
+    return relay;
+  }
+}
+
 export function DirectConnectionSection(props: {
   readonly environmentId: EnvironmentId;
   readonly machineLabel: string;
@@ -47,6 +58,7 @@ export function DirectConnectionSection(props: {
   const [machine, setMachine] = useState<PenMachine | null>(null);
   const [hostLan, setHostLan] = useState<LanConnectionsStatus | null | undefined>(undefined);
   const [phoneTailnet, setPhoneTailnet] = useState<boolean | null>(null);
+  const [lanDiscovery, setLanDiscovery] = useState<LanDiscoveryStatus | null>(null);
   const [tryingDirect, setTryingDirect] = useState(false);
   const network = Network.useNetworkState();
   const readLan = useAtomCommand(readHostLanConnectionsCommand, { reportFailure: false });
@@ -73,6 +85,11 @@ export function DirectConnectionSection(props: {
   const lanReads = useRef(0);
   const refreshLan = useCallback(() => {
     const read = ++lanReads.current;
+    if (nodeId !== null) {
+      void readLanDiscovery(nodeId).then((status) => {
+        if (read === lanReads.current) setLanDiscovery(status);
+      });
+    }
     void readLan({ environmentId: props.environmentId, input: {} }).then(
       (result) => {
         if (read !== lanReads.current) return;
@@ -83,7 +100,7 @@ export function DirectConnectionSection(props: {
         if (read === lanReads.current) setHostLan(undefined);
       },
     );
-  }, [props.environmentId, readLan]);
+  }, [props.environmentId, readLan, nodeId]);
   useFocusedForegroundInterval(refreshLan, HOST_STATUS_REREAD_MS, props.connected);
   useEffect(() => {
     let live = true;
@@ -95,10 +112,16 @@ export function DirectConnectionSection(props: {
     void readPhoneTailnet().then((value) => {
       if (live) setPhoneTailnet(value);
     });
+    // While disconnected the interval above is off: LAN discovery's view still explains why no direct path answered.
+    if (!props.connected && nodeId !== null) {
+      void readLanDiscovery(nodeId).then((status) => {
+        if (live) setLanDiscovery(status);
+      });
+    }
     return () => {
       live = false;
     };
-  }, [props.connected, pathAt, refreshLan]);
+  }, [props.connected, pathAt, refreshLan, nodeId]);
 
   if (machine === null || path === null) return null;
   const candidates = penMachineDirect(machine);
@@ -114,6 +137,8 @@ export function DirectConnectionSection(props: {
   });
   const manual = machine.manualDirect ?? [];
   const routes: DirectRoute[] = candidates.map((route) => ({ route, added: manual.includes(route) }));
+  const activePath = props.connected && path.connected ? path.path : null;
+  const zeroDirect = zeroDirectCause({ path: activePath, hostMode: directModeOf(hostLan ?? null), lan: lanDiscovery });
 
   const save = async (next: readonly string[]): Promise<RouteRefusal | null> => {
     try {
@@ -153,6 +178,9 @@ export function DirectConnectionSection(props: {
       diagnosis={diagnosis}
       hostLan={hostLan}
       routes={routes}
+      zeroDirect={zeroDirect}
+      activePath={activePath}
+      relays={machine.relays.map(relayHost)}
       canTryDirect={props.connected && path.connected && path.path === "relay" && candidates.length > 0}
       tryingDirect={tryingDirect}
       onTryDirect={onTryDirect}

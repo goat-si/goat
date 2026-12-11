@@ -58,7 +58,7 @@ use crate::flavor::{
     AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, BackgroundStatus, ConfigWrite, ExtAnswer,
     ExtRequest, FlavorEvent, IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite,
     NativeElicitationForm, PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine,
-    StdoutLine, TranscriptSettlementPolicy,
+    StdoutLine, SubagentIdleWatch, TranscriptSettlementPolicy,
 };
 use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
@@ -221,6 +221,8 @@ pub struct AcpEngineFactory {
     idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
     /// Optional test override for [AcpFlavor::transcript_settlement] (`None` uses the flavor's).
     transcript_settlement: Option<Option<TranscriptSettlementPolicy>>,
+    /// Optional test override for [AcpFlavor::subagent_idle_watch] (`None` uses the flavor's).
+    subagent_idle_watch: Option<Option<SubagentIdleWatch>>,
     /// How long a probe waits for the model catalog and the command list (v1 probe.ts:500-516;
     /// [crate::probe::MODEL_ADVERTISEMENT_GRACE], [crate::probe::COMMAND_ADVERTISEMENT_GRACE]).
     pub(crate) advertisement_graces: (Duration, Duration),
@@ -232,6 +234,13 @@ pub struct AcpEngineFactory {
     /// Sees each line written to the agent's stdin right after its write and flush (tests: what
     /// a gated write held when it went out, P0-01.8).
     write_hook: Option<WriteHook>,
+    /// A native fork run ([EngineFactory::fork], src/engine/fork.rs): the handshake sends
+    /// session/fork for its source instead of opening a session.
+    fork: Option<Arc<fork::ForkRun>>,
+    /// Set once an initialize of this agent advertised a session fork it can reopen
+    /// ([crate::capabilities::native_fork_backed]); clones share it, so the factory's
+    /// capabilities offer native fork only where the runtime backs it.
+    fork_advertised: Arc<AtomicBool>,
 }
 
 /// [AcpEngineFactory::with_write_hook].
@@ -457,6 +466,8 @@ struct State {
     available_commands: Option<Vec<Value>>,
     /// Agent-native subagents (see [crate::subagents]).
     subagents: SubagentTracker,
+    /// The subagent idle watch of this session runs (see `shared_subagent_idle`).
+    subagent_idle_watch: bool,
     /// A `config_option_update` arrived; it replaces the setup response's options even when it
     /// is handled first (v1 probe.ts:545-547 prefers the update).
     config_options_from_update: bool,
@@ -564,6 +575,7 @@ struct Shared {
     background_command_hold: Duration,
     idle_turn_settlement: Option<IdleTurnSettlement>,
     transcript_settlement: Option<TranscriptSettlementPolicy>,
+    subagent_idle_watch: Option<SubagentIdleWatch>,
     cwd: String,
     /// The workspace's canonical path and folder identity, pinned when the session started: a
     /// read row's image is read below it without resolving the path again, and only while the
@@ -617,6 +629,7 @@ mod shared_questions;
 mod shared_requests;
 mod shared_rpc;
 mod shared_settle;
+mod shared_subagent_idle;
 mod shared_teardown;
 
 /// The session controller handed to the host.
@@ -633,6 +646,7 @@ pub struct StartedAcp {
 mod factory;
 mod factory_handshake;
 mod factory_start;
+mod fork;
 mod idle;
 mod launch;
 mod session;

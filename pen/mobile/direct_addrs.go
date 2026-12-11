@@ -266,13 +266,13 @@ func (c *DirectAddrCache) RelayHints(nodeID, noisePub string) string {
 }
 
 // DialRelays is the relay list for a dial to the node: the relays the node itself told this phone (RelayHints, contract
-// "Relay refresh") first, then saved (newline-separated, the pairing QR's), each once (a trailing slash ignored), so a
-// host that moved relays is raced on its current one from the start.
+// "Relay refresh") first, then saved (newline-separated, the pairing QR's), each origin once (the QR's wss://host and
+// the node's https://host are one relay), so a host that moved relays is raced on its current one from the start.
 func (c *DirectAddrCache) DialRelays(nodeID, noisePub, saved string) string {
 	var out []string
 	seen := map[string]bool{}
 	for _, u := range append(parseLines(c.RelayHints(nodeID, noisePub)), parseLines(saved)...) {
-		if k := strings.TrimRight(u, "/"); !seen[k] {
+		if k := wire.RelayKey(u); !seen[k] {
 			seen[k] = true
 			out = append(out, u)
 		}

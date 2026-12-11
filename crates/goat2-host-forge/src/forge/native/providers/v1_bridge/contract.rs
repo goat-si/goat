@@ -6,8 +6,7 @@
 //! Recorded differences the seam forces (lane devlog, "Known divergences"):
 //! - `redirect-*`: the helper followed a same-origin redirect; [ForgeHttpClient] never does, so the
 //!   native call must fail where the helper answered.
-//! - `forge.providers`: the helper listed every registry kind; the native backend answers its own
-//!   kind, so only that entry is compared.
+//! - `forge.providers`: compare the credentialed provider entry independently of local CLI probes.
 //! - `pr.list` fixtures carry a fixed `scopeId`; the host derives it from the credential, so the
 //!   driver hands the recorded one to the provider and applies the same page checks.
 //!
@@ -327,7 +326,15 @@ where
             let backend = V1Backend::new(provider, Clock::fixed(NOW));
             let params = target.params;
             let method = method.clone();
-            async move { run_rpc(&backend, &method, &params).await }
+            async move {
+                let mut result = run_rpc(&backend, &method, &params).await?;
+                if method == "forge.providers"
+                    && let Value::Array(entries) = &mut result
+                {
+                    entries.retain(|entry| entry["kind"] == kind);
+                }
+                Ok(result)
+            }
         })
         .await;
         if let Err(problem) = outcome {
@@ -347,6 +354,79 @@ mod tests {
     };
     use crate::forge::native::providers::forgejo::{ForgejoProvider, MAX_BODY_BYTES as FORGEJO};
     use crate::forge::native::providers::gitcafe::{GitCafeProvider, MAX_BODY_BYTES as GITCAFE};
+
+    async fn provider_list<P: super::V1Provider>(
+        fixture_path: &str,
+        kind: &str,
+        make: impl Fn(&str) -> P,
+    ) {
+        use super::{Clock, NOW, TOKEN, V1Backend, run_rpc};
+        use crate::forge::native::providers::v1_wire::statuses::test_support::{
+            Scripted, assert_list,
+        };
+        use crate::forge::native::replay::{ContractFixture, run_contract};
+        for installed in [false, true] {
+            let mut fixture = ContractFixture::load(fixture_path);
+            fixture.rpc.result = fixture
+                .rpc
+                .result
+                .as_ref()
+                .map(|value| super::normalize_expected("forge.providers", kind, value));
+            let make = &make;
+            let result = run_contract(&fixture, TOKEN, |target| async move {
+                let backend = V1Backend::new(make(&target.origin), Clock::fixed(NOW))
+                    .with_prober(Arc::new(Scripted(installed)));
+                let mut answer = run_rpc(&backend, "forge.providers", &target.params).await?;
+                assert!(!answer.to_string().contains(TOKEN));
+                assert_list(&answer, kind, installed);
+                answer
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|entry| entry["kind"] == kind);
+                Ok(answer)
+            })
+            .await;
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn forgejo_full_provider_list() {
+        provider_list(
+            "forgejo/forge-providers-success.json",
+            "forgejo",
+            |origin| ForgejoProvider::new(pool(origin, FORGEJO)),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn gitcafe_full_provider_list() {
+        provider_list(
+            "gitcafe/forge-providers-success.json",
+            "gitcafe",
+            |origin| {
+                GitCafeProvider::with_request_id(
+                    pool(origin, GITCAFE),
+                    Arc::new(|| RECORDED_UUID.to_owned()),
+                )
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cursor_origin_full_provider_list() {
+        provider_list(
+            "cursor-origin/forge-providers-missing-cli.json",
+            "cursor-origin",
+            |origin| {
+                CursorOriginProvider::new(pool(origin, ORIGIN))
+                    .with_program("/nonexistent/goat-test-origin")
+            },
+        )
+        .await;
+    }
 
     /// The recorder froze `Math.random`, so every `crypto.randomUUID()` it saw was this one.
     const RECORDED_UUID: &str = "40404040-4040-4040-8040-404040404040";

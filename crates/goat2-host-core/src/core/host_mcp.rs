@@ -7,7 +7,7 @@ use super::*;
 /// (`tokens`, `turn_code_task_counts`, `reply_inbox`, `keys`, `keys_refusal`) are private to
 /// this module: only the grant, turn counter and reply inbox methods below and [Host::keys] take
 /// them. The rest of the crate goes through the accessors.
-pub(crate) struct McpState {
+pub struct McpState {
     mcp_url: OnceLock<String>,
     tokens: Mutex<HashMap<String, McpGrant>>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
@@ -89,7 +89,7 @@ impl McpState {
     }
 
     /// The grant filed under `token`, if any.
-    pub(super) fn grant(&self, token: &str) -> Option<McpGrant> {
+    pub fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.tokens.lock().expect("tokens");
         // Scan all registered tokens without short-circuiting so map position does not leak via timing.
         let mut matched: Option<McpGrant> = None;
@@ -102,20 +102,17 @@ impl McpState {
     }
 
     /// The Remote MCP Connect controller.
-    pub(super) fn remote_mcp(&self) -> &Arc<remote_mcp_tunnel::RemoteMcpController> {
+    pub fn remote_mcp(&self) -> &Arc<remote_mcp_tunnel::RemoteMcpController> {
         &self.remote_mcp
     }
 
     /// Code Mode capability probes and frozen `tools/list` decisions.
-    pub(super) fn code_mode_probes(&self) -> &Arc<crate::mcp::code_mode::CodeModeProbeStore> {
+    pub fn code_mode_probes(&self) -> &Arc<crate::mcp::code_mode::CodeModeProbeStore> {
         &self.code_mode_probes
     }
 
     /// The thread's shared `goat.task` counter for its current turn.
-    pub(super) fn turn_code_task_count(
-        &self,
-        thread_id: &ThreadId,
-    ) -> Arc<std::sync::atomic::AtomicU32> {
+    pub fn turn_code_task_count(&self, thread_id: &ThreadId) -> Arc<std::sync::atomic::AtomicU32> {
         self.turn_code_task_counts
             .lock()
             .expect("turn_code_task_counts")
@@ -134,36 +131,33 @@ impl McpState {
 
     /// Runs `f` on the outside MCP clients' reply inboxes while holding their lock (a poisoned
     /// lock is taken over, as every caller did).
-    pub(super) fn with_reply_inbox<R>(
-        &self,
-        f: impl FnOnce(&mut crate::api::ReplyInbox) -> R,
-    ) -> R {
+    pub fn with_reply_inbox<R>(&self, f: impl FnOnce(&mut crate::api::ReplyInbox) -> R) -> R {
         let mut inbox = self.reply_inbox.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut inbox)
     }
 
     /// The clock the reply inboxes run on.
-    pub(super) fn reply_inbox_clock(&self) -> &Instant {
+    pub fn reply_inbox_clock(&self) -> &Instant {
         &self.reply_inbox_clock
     }
 
     /// Durable external MCP mailboxes.
-    pub(crate) fn external_mailboxes(&self) -> &Arc<external_mailbox::ExternalMailboxStore> {
+    pub fn external_mailboxes(&self) -> &Arc<external_mailbox::ExternalMailboxStore> {
         &self.external_mailboxes
     }
 
     /// Live hydration and recovery of code and screen cell rows.
-    pub(super) fn cell_recovery(&self) -> &crate::mcp::cell_recover::CellRecovery {
+    pub fn cell_recovery(&self) -> &crate::mcp::cell_recover::CellRecovery {
         &self.cell_recovery
     }
 
     /// The external MCP server store, or why it could not be opened.
-    pub(crate) fn mcp_servers(&self) -> &Result<Arc<crate::mcp_servers::McpServerStore>, String> {
+    pub fn mcp_servers(&self) -> &Result<Arc<crate::mcp_servers::McpServerStore>, String> {
         &self.mcp_servers
     }
 
     /// The MCP OAuth broker, when it opened.
-    pub(crate) fn oauth(&self) -> Option<&Arc<goat2_host_mcp::oauth::McpOAuthBroker>> {
+    pub fn oauth(&self) -> Option<&Arc<goat2_host_mcp::oauth::McpOAuthBroker>> {
         self.oauth.as_ref()
     }
 
@@ -194,7 +188,7 @@ impl Host {
     /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
     /// (one file, one privacy check, one prune), opened on first use and kept for this host
     /// start; an open that failed is tried again on the next use.
-    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
+    pub fn keys(&self) -> crate::mcp::keys::KeysHandle {
         use crate::mcp::keys::{Keys, KeysHandle, open_handle_explained};
         let mut cached = self.inner.mcp.keys.lock().expect("keys");
         // A store that could not be opened (no data dir yet, a passing filesystem error) is

@@ -14,6 +14,7 @@ import {
 } from "@goat2/client";
 import { useEffect, useState } from "react";
 import * as ReactNative from "react-native";
+import { acquireSecretCaptureGuard, hasSecretCaptureGuard } from "./secretCaptureGuard";
 
 function readAppState(): typeof ReactNative.AppState | null {
   try {
@@ -141,6 +142,7 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     return active && tracker.focused;
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [approved, setApproved] = useState<ProtectedSecretState | null>(null);
 
   if (state.revealed && !editable) {
     setState((prev) => maskProtectedSecret(prev, Date.now()));
@@ -219,7 +221,23 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     };
   }, [maskOnWindowBlur]);
 
-  const revealed = editable && appForeground && state.revealed;
+  const requested = editable && appForeground && state.revealed;
+  const needsProtection = ReactNative.Platform.OS === "android" && hasSecretCaptureGuard();
+  const revealed = requested && (!needsProtection || approved === state);
+  // oxlint-disable-next-line goat/react-effect-budget -- Holds the secure window flag while this secret is visible.
+  useEffect(() => {
+    if (!requested || !needsProtection) return;
+    const release = acquireSecretCaptureGuard();
+    let live = true;
+    void release.ready.then(() => {
+      if (live) setApproved(state);
+    }, () => {
+      if (!live) return;
+      console.warn("Could not enable screen capture protection.");
+      setState((prev) => maskProtectedSecret(prev, Date.now()));
+    });
+    return () => { live = false; release(); };
+  }, [requested, needsProtection, state]);
   const armed = editable && appForeground && state.phase !== "arming";
   const remainingAutoHideSeconds = revealed
     ? Math.max(1, Math.ceil(remainingAutoHideMs(state, nowMs) / 1000))

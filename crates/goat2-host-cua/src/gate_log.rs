@@ -565,6 +565,7 @@ impl<S: Selector> LogViews<S> {
 /// Test fixtures shared by the gates' equivalence tests (grants, control, scheduled): a long
 /// thread history for one gate and a decision taken from a warm view and from the whole log.
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used)] // Test fixture: a bad literal fails the test that built it.
 pub mod fixture {
     use goat2_contracts::{
         InputId, LogEvent, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome,

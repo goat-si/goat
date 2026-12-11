@@ -52,6 +52,13 @@ const ServiceDialDirectFeature = "service.dial.direct/1"
 // address this node may dial.
 const noDirectPathCode = "no_direct_path"
 
+// ServiceDialPrimaryFeature is the status feature naming op service.dial.primary.
+const ServiceDialPrimaryFeature = "service.dial.primary/1"
+
+// noBetterPathCode is the code of a service.dial.primary that had nothing better to dial: the caller's session already
+// runs on this node's primary relay (or it named none), or this node has no configured relay.
+const noBetterPathCode = "no_better_path"
+
 // Version is the running build's version, set by main; the status op answers it.
 var Version = "dev"
 
@@ -61,7 +68,13 @@ func (b boundedConn) release() { b.closed() }
 // With direct (op service.dial.direct, v1.20) the session races only the member's direct candidates, never a relay: a
 // host asks this to learn whether a link it holds through a relay can move to a direct path, so a member without a
 // direct address costs nothing (answered at once, nothing dialed) and a ready answer is always a direct path.
-func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Reader, req Request, reply func(any), fail func(error), direct bool) {
+//
+// With primary (op service.dial.primary) the session runs only on this node's primary relay, its first configured one:
+// a host whose link runs on another relay (req.Relay, as that link's path line named it) asks this to move the link
+// back once the primary carries sessions again, since a link that fell onto a slow fallback relay during a blip of the
+// primary would otherwise stay there for hours. Nothing is dialed when the link already runs on the primary (answered
+// no_better_path at once), so the host's periodic probe is free while the link is where it should be.
+func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Reader, req Request, reply func(any), fail func(error), direct, primary bool) {
 	if !ValidServiceName(req.Name) {
 		fail(errors.New("a service name is 1 to 32 of a-z 0-9 -, starts with a letter, and is not pen"))
 		return
@@ -84,6 +97,16 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	if direct {
 		if m, err := exactMember(d.view(), req.NodeID, req.NoisePub); err == nil && len(directURLs(m)) == 0 {
 			reply(map[string]string{"t": "failed", "code": noDirectPathCode, "error": fmt.Sprintf("node %s publishes no direct address", m.NodeID)})
+			return
+		}
+	}
+	var primaryRelay string
+	if primary {
+		if configured := d.relayPlan().configured; len(configured) > 0 {
+			primaryRelay = configured[0]
+		}
+		if primaryRelay == "" || req.Relay == "" || sameRelay(primaryRelay, req.Relay) {
+			reply(map[string]string{"t": "failed", "code": noBetterPathCode, "error": "the session already runs on this node's primary relay"})
 			return
 		}
 	}
@@ -145,9 +168,12 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	}
 	var sec *session.Secure
 	var used, winner string
-	if direct {
+	switch {
+	case direct:
 		sec, used, winner, err = openServicePathFallback(dctx, nil, nil, d.id, m, req.Name)
-	} else {
+	case primary:
+		sec, used, winner, err = openServiceRelaysOnly(relay.WithEntitlement(dctx, tok), []string{primaryRelay}, d.id, m, req.Name)
+	default:
 		plan := d.relayPlan()
 		sec, used, winner, err = openServicePathFallback(relay.WithEntitlement(dctx, tok), plan.mesh(), plan.fallback, d.id, m, req.Name)
 	}
@@ -225,6 +251,17 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	// both sides sent FIN and the socket is done too.
 	_ = stream.Splice(sctx, link, fr, raw, closeWrite)
 	raw.Close()
+}
+
+// sameRelay reports whether a and b name the same relay origin (scheme, host and port; a trailing slash or path does
+// not tell two relays apart). Unparsable URLs are the same only when equal as text.
+func sameRelay(a, b string) bool {
+	oa, errA := wire.RelayOrigin(a)
+	ob, errB := wire.RelayOrigin(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return oa == ob
 }
 
 // exactMember is the member with exactly nodeID and exactly the Noise key text noise.

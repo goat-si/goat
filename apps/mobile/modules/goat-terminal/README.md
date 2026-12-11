@@ -44,7 +44,7 @@ sets its write callback after the replay.
 Checks that run without Xcode or an emulator:
 
 ```bash
-apps/mobile/modules/goat-terminal/scripts/test-ios-input-mirror.sh   # Swift mirror, Command Line Tools only
+apps/mobile/modules/goat-terminal/scripts/test-ios-input-mirror.sh   # Swift mirror and surface visibility, Command Line Tools only
 ```
 
 The Android watcher has Robolectric tests in `android/src/test` (run through `scripts/android-build.sh

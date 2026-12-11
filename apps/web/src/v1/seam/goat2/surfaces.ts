@@ -61,6 +61,7 @@ import { installProviderPort as installPort, type ProviderPort } from "./provide
 import {
   isDefaultKeybindingCommand as isDefaultKeybindingCommandFn,
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
+  unmodifiedKeybindingCommands as unmodifiedKeybindingCommandsFn,
 } from "./keybindingsStore";
 import { connectKeybindingsHost as connectKeybindingsHostFn } from "./keybindingsHostSync";
 import {
@@ -314,6 +315,7 @@ export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (ev
   );
 export const isDefaultKeybindingCommand: typeof Api.isDefaultKeybindingCommand = (command) =>
   isDefaultKeybindingCommandFn(command as never);
+export const unmodifiedKeybindingCommands: typeof Api.unmodifiedKeybindingCommands = unmodifiedKeybindingCommandsFn;
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;

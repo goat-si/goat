@@ -1,16 +1,17 @@
 //! Capability flags equal to GOAT v1 `CodexProviderCapabilitiesV2`
 //! (`apps/server/src/orchestration-v2/Adapters/CodexCapabilities.ts:3-101`, goat origin/dev 916b5ccc).
 //!
-//! The flags describe Codex itself, as v1 declares them. Part 1's driver implements a subset of
-//! the operations they imply; callers check [IMPLEMENTED_OPERATIONS] before using one, and the
-//! host never infers an operation from a flag alone (fork, rollback, snapshot reads and dynamic
-//! tool callbacks are not implemented in Part 1).
+//! The flags describe Codex itself, as v1 declares them. The driver implements a subset of the
+//! operations they imply; callers check [IMPLEMENTED_OPERATIONS] before using one, and the host
+//! never infers an operation from a flag alone. Native fork (`canForkThread`, `canForkFromTurn`,
+//! `forkHonorsTargetCwd`) is backed by `thread/fork` (src/engine/fork.rs); rollback, snapshot
+//! reads and dynamic tool callbacks are not implemented.
 
 use serde_json::json;
 
 use crate::contract::ProviderCapabilities;
 
-/// Operations the Part 1 driver implements.
+/// Operations the driver implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operation {
     ThreadStart,
@@ -20,6 +21,8 @@ pub enum Operation {
     TurnInterrupt,
     AnswerRequest,
     Shutdown,
+    /// [goat2_engine_api::EngineFactory::fork] through `thread/fork`.
+    ThreadFork,
 }
 
 pub const IMPLEMENTED_OPERATIONS: &[Operation] = &[
@@ -30,6 +33,7 @@ pub const IMPLEMENTED_OPERATIONS: &[Operation] = &[
     Operation::TurnInterrupt,
     Operation::AnswerRequest,
     Operation::Shutdown,
+    Operation::ThreadFork,
 ];
 
 /// v1 `CodexProviderCapabilitiesV2`.

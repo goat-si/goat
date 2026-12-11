@@ -173,7 +173,7 @@ pub(super) async fn carry_agent_files(
 /// An agent's files with an operation (lane AT, docs/design/agent-attachments.md): the grant they
 /// were uploaded under and the owner's uploads the operation names.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct AgentFiles {
+pub struct AgentFiles {
     pub grant: Option<String>,
     pub attachments: Vec<goat2_contracts::ChatAttachment>,
 }

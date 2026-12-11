@@ -145,6 +145,7 @@ impl Default for CodexEngineOptions {
 mod diagnostics;
 mod events;
 mod factory;
+mod fork;
 mod session;
 mod start;
 pub(crate) use diagnostics::diagnostic_ref;
@@ -360,13 +361,24 @@ struct WaitingSteer {
 }
 
 enum PendingKind {
-    Command,
+    Command {
+        allow_session: bool,
+        available_decisions: Option<Vec<crate::protocol::server::CommandDecision>>,
+    },
     FileChange,
-    Permissions { requested: Value },
-    UserInput { ids: Vec<(String, String)> },
-    Elicitation { raw: Value },
+    Permissions {
+        requested: Value,
+    },
+    UserInput {
+        ids: Vec<(String, String)>,
+    },
+    Elicitation {
+        raw: Value,
+    },
     ElicitationUrl,
-    ElicitationForm { raw: Value },
+    ElicitationForm {
+        raw: Value,
+    },
 }
 
 struct Pending {

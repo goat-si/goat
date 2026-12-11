@@ -630,3 +630,105 @@ fn late_aborted_streaming_after_steers_settled_finishes_turn() {
         "aborted_streaming after all steers settled must finish turn as Interrupted instead of stalling"
     );
 }
+
+#[test]
+fn ui_push_and_ui_request_control_subtypes_succeed_without_protocol_error() {
+    let inner = Arc::new(tool_redaction_tests::test_inner("goat-tok-ui", &[]));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Outgoing>();
+    *inner.writer.lock().unwrap() = Some(tx);
+    inner.on_control_request(
+        "req-push-1",
+        &json!({ "subtype": "ui_push", "kind": "toast", "message": "ok" }),
+    );
+    inner.on_control_request(
+        "req-ui-2",
+        &json!({ "subtype": "ui_request", "kind": "dialog", "title": "Confirm" }),
+    );
+    let push_frame: Value =
+        serde_json::from_str(&rx.try_recv().expect("ui_push reply").line).unwrap();
+    assert_eq!(push_frame["type"], "control_response");
+    assert_eq!(push_frame["response"]["subtype"], "success");
+    assert_eq!(push_frame["response"]["request_id"], "req-push-1");
+
+    let req_frame: Value =
+        serde_json::from_str(&rx.try_recv().expect("ui_request reply").line).unwrap();
+    assert_eq!(req_frame["type"], "control_response");
+    assert_eq!(req_frame["response"]["subtype"], "success");
+    assert_eq!(req_frame["response"]["request_id"], "req-ui-2");
+    assert_eq!(req_frame["response"]["response"]["action"], "cancel");
+}
+
+#[test]
+fn scheduled_cron_tasks_hold_background_work_and_block_generation_bump() {
+    let inner = Arc::new(tool_redaction_tests::test_inner("goat-tok-cron", &[]));
+    let session = ClaudeSession {
+        inner: Arc::clone(&inner),
+    };
+    {
+        let mut state = inner.state.lock().unwrap();
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "cron-job-1",
+                "task_type": "cron"
+            }),
+        );
+    }
+    assert!(
+        session.has_pending_background_work(),
+        "active cron task must count as pending background work"
+    );
+    assert!(
+        inner.bump_generation_unless_background().is_none(),
+        "active cron task must prevent generation bump"
+    );
+    {
+        let mut state = inner.state.lock().unwrap();
+        inner.on_system(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": "cron-job-1",
+                "task_type": "cron",
+                "patch": { "status": "completed" }
+            }),
+        );
+    }
+    assert!(!session.has_pending_background_work());
+    assert!(inner.bump_generation_unless_background().is_some());
+}
+
+#[test]
+fn cross_account_resume_refusal_surfaces_actionable_guidance() {
+    let (inner, mut events) = tool_redaction_tests::test_inner_with_events("goat-tok-acct", &[]);
+    {
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(Turn::new("turn-acct".into(), None, None, None));
+        inner.finish(
+            &mut state,
+            &json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "result": "Cannot resume session created by a different account. Pass --allow-account-switch to continue."
+            }),
+        );
+    }
+    let reason = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|ev| match ev {
+            EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { reason },
+                ..
+            } => Some(reason),
+            _ => None,
+        })
+        .expect("TurnFinished::Failed");
+    let lower = reason.to_ascii_lowercase();
+    assert!(
+        lower.contains("another claude account") && lower.contains("new thread"),
+        "expected actionable cross-account guidance, got: {reason}"
+    );
+}

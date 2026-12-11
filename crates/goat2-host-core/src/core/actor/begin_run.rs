@@ -410,7 +410,7 @@ impl Actor {
                 &start_stop_notify,
             )
             .await;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::core::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
         // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, after this
         // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
@@ -452,7 +452,7 @@ impl Actor {
                 pending.withhold_notes_in(first);
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         crate::core::commands::pause_test_memory(&format!("session-check-pause:{}", self.id)).await;
         // After the turn's check: a change that lands between the two is seen here, and one
         // after this by the gate below (whatever the turn check found, the session's own memory

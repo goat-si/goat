@@ -26,7 +26,7 @@ pub(super) fn spawn_detached_start(host: &Host, start: DetachedStart) {
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if !pause_test_start(&owned_host, &key).await {
             return;
         }
@@ -164,13 +164,13 @@ pub(super) async fn warm_thread_folders(host: &Host) {
     }
 }
 
-#[cfg(test)]
-pub(crate) static MEMORY_TEST_PAUSE: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static MEMORY_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
-pub(in crate::core) async fn pause_test_memory(key: &str) {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pause_test_memory(key: &str) {
     let pause = MEMORY_TEST_PAUSE.lock().unwrap().remove(key);
     if let Some(pause) = pause {
         let _ = pause.entered.send(());
@@ -178,13 +178,13 @@ pub(in crate::core) async fn pause_test_memory(key: &str) {
     }
 }
 
-#[cfg(test)]
-pub(super) static START_TEST_PAUSE: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static START_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
-pub(super) async fn pause_test_start(host: &Host, key: &str) -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pause_test_start(host: &Host, key: &str) -> bool {
     let pause = START_TEST_PAUSE.lock().unwrap().remove(key);
     if let Some(pause) = pause {
         let shutdown = host.inner.merge_shutdown.notified();
@@ -199,29 +199,29 @@ pub(super) async fn pause_test_start(host: &Host, key: &str) -> bool {
     true
 }
 
-#[cfg(test)]
-pub(super) static MERGE_TEST_PAUSE: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static MERGE_TEST_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
-pub(super) static MERGE_TEST_ADMIT_PAUSE: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static MERGE_TEST_ADMIT_PAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, MergeTestPause>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-#[cfg(test)]
-pub(super) static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
+#[cfg(any(test, feature = "test-support"))]
+pub static MERGE_TEST_FAIL_SETTLEMENT: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<String>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(test)]
-pub(crate) struct MergeTestPause {
-    pub(crate) entered: tokio::sync::oneshot::Sender<()>,
-    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
+#[cfg(any(test, feature = "test-support"))]
+pub struct MergeTestPause {
+    pub entered: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
 }
 
-#[cfg(test)]
-pub(super) async fn pause_test_merge(host: &Host, key: &str) -> bool {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn pause_test_merge(host: &Host, key: &str) -> bool {
     let pause = {
         let mut slot = MERGE_TEST_PAUSE.lock().unwrap();
         slot.remove(key)

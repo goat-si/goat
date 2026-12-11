@@ -116,13 +116,6 @@ impl EngineSession for PiSession {
                     reason: "Pi has unowned native activity".into(),
                 };
             }
-            let wake = state.wake.take();
-            if let Some((key, _)) = &wake {
-                state.unowned = false;
-                let _ = self
-                    .events
-                    .send(EngineEvent::ContinuationWithdrawn { key: key.clone() });
-            }
             state.translator.start_turn();
             state.turn = Some(turn.clone());
             state.last_turn = Some(turn.clone());
@@ -152,11 +145,21 @@ impl EngineSession for PiSession {
             // The writer holds the permit across the prompt's write and flush.
             let sent = self.client.send_under(&request, permit).await;
             if let Err(error) = sent {
+                state.turn = None;
+                state.pending_prompts.remove(&id);
+                if matches!(error, CallError::SendRefused) {
+                    return TurnStartResult::Declined {
+                        reason: error.to_string(),
+                    };
+                }
                 return TurnStartResult::Unknown {
                     reason: error.to_string(),
                 };
             }
-            if let Some((_, records)) = wake {
+            let wake = state.wake.take();
+            if let Some((key, records)) = wake {
+                state.unowned = false;
+                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
                 for record in records {
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
@@ -328,7 +331,7 @@ impl EngineSession for PiSession {
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let _guard = self.command_lock.lock().await;
-        {
+        let abort_gen = {
             let mut state = self.shared.lock().await;
             if state.turn.as_deref() != Some(turn_id) {
                 return Err(EngineError::Transport("Pi turn is not active".into()));
@@ -359,11 +362,73 @@ impl EngineSession for PiSession {
                 return Ok(());
             }
             state.abort_pending = true;
+            state.abort_generation = state.abort_generation.wrapping_add(1);
             state.idle_probe = None;
+            state.abort_generation
+        };
+        struct AbortPendingGuard {
+            shared: Arc<Mutex<Shared>>,
+            client: Arc<Client>,
+            events: mpsc::UnboundedSender<EngineEvent>,
+            turn_id: String,
+            abort_gen: u64,
+            disarmed: bool,
         }
+        impl Drop for AbortPendingGuard {
+            fn drop(&mut self) {
+                if self.disarmed {
+                    return;
+                }
+                let mut needs_probe = false;
+                let mut locked = false;
+                if let Ok(mut state) = self.shared.try_lock() {
+                    locked = true;
+                    if state.turn.as_deref() != Some(self.turn_id.as_str())
+                        || state.abort_generation != self.abort_gen
+                    {
+                        return;
+                    }
+                    state.abort_pending = false;
+                    needs_probe = state.settled.is_some()
+                        && state.pending_prompts.is_empty()
+                        && state.idle_probe.is_none();
+                }
+                if !locked || needs_probe {
+                    let shared = Arc::clone(&self.shared);
+                    let client = Arc::clone(&self.client);
+                    let events = self.events.clone();
+                    let turn_id = self.turn_id.clone();
+                    let abort_gen = self.abort_gen;
+                    tokio::spawn(async move {
+                        let mut state = shared.lock().await;
+                        if state.turn.as_deref() != Some(turn_id.as_str())
+                            || state.abort_generation != abort_gen
+                        {
+                            return;
+                        }
+                        state.abort_pending = false;
+                        if state.settled.is_some()
+                            && state.pending_prompts.is_empty()
+                            && state.idle_probe.is_none()
+                        {
+                            start_probe(&mut state, shared.clone(), client, events).await;
+                        }
+                    });
+                }
+            }
+        }
+        let mut abort_guard = AbortPendingGuard {
+            shared: Arc::clone(&self.shared),
+            client: Arc::clone(&self.client),
+            events: self.events.clone(),
+            turn_id: turn_id.to_owned(),
+            abort_gen,
+            disarmed: false,
+        };
         if let Err(error) = self.client.call(json!({"type":"abort"})).await {
             self.finish_abort(turn_id, matches!(error, CallError::Remote(_)))
                 .await;
+            abort_guard.disarmed = true;
             return Err(err(error));
         }
         let cleared = self
@@ -372,6 +437,7 @@ impl EngineSession for PiSession {
             .await
             .map_err(err);
         self.finish_abort(turn_id, false).await;
+        abort_guard.disarmed = true;
         cleared.map(|_| ())
     }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {

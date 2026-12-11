@@ -83,3 +83,16 @@ func TestAllowedKeepsListedRelaysInTheListsSpelling(t *testing.T) {
 		t.Fatalf("Allowed(nil) = %q", got)
 	}
 }
+
+// A node started with this build's default relays (goat2-pen up --default-relays: startconfig sets the list as is)
+// takes the first as its primary, which races first and gets the head start: the dedicated relay, about 0.1 s away,
+// ahead of the workers.dev relays, which are kept as backups for nodes and phones already on them.
+func TestTheDedicatedRelayIsTheDefaultPrimaryInReleaseAndDev(t *testing.T) {
+	const dedicated = "https://158-180-76-7.sslip.io"
+	for name, text := range map[string]string{"release.txt": release, "dev.txt": dev} {
+		list := Parse(text)
+		if len(list) < 2 || list[0] != dedicated {
+			t.Fatalf("%s starts with %q, want the dedicated relay %s first with the workers.dev relays after it", name, list, dedicated)
+		}
+	}
+}

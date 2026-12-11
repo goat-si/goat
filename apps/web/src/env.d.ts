@@ -333,7 +333,13 @@ export type DesktopTrayAction =
   | { readonly kind: "open-thread"; readonly threadId: string }
   | { readonly kind: "open-bot"; readonly botId: string; readonly threadId: string };
 
+/** Perf-R1: view changes reported to the desktop app's idle memory reclaim (apps/desktop/src/window/idleMemoryReclaim.ts). */
+export type DesktopRendererActivity = "thread-switch" | "panel-close" | "stream-busy" | "stream-idle";
+
 export interface Goat2DesktopBridge {
+  /** Perf-R1: tells main this page released a view or a stream changed state; given only to a page main trusts. */
+  noteRendererActivity?(kind: DesktopRendererActivity): void;
+  setSecretCapture?: (active: boolean, token: string) => Promise<{ applied: boolean }>;
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;

@@ -186,7 +186,7 @@ impl ForgeBackend for MockForgeBackend {
             PrReadParams::Deployments => ForgeRead::Deployments(Box::new(goat2_contracts::PullRequestDeployments { head_sha: "a".repeat(40), deployments: vec![], pending_reviews: vec![], truncated: false })),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[{"id":"thread","path":"a","line":2,"side":"right","isResolved":false,"isOutdated":true,"comments":[{"id":"comment","author":null,"body":"suggestion","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"@@ -1 +1 @@\n-old\n+new\n","originalStartLine":2,"originalLine":2}]}],"commits":[]})).unwrap()),
             PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
-            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
+            PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None, merge_proof: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
         })
     }
@@ -989,7 +989,6 @@ async fn start_ws_host(
         data_dir,
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
-            helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
             gitea_credentials: None,
@@ -4006,7 +4005,6 @@ async fn repository_list_uses_origin_without_project_identity() {
         data.path(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::with_credentials(backend.clone())),
-            helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
             gitea_credentials: None,
@@ -4092,7 +4090,6 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
         data.path(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
-            helper: None,
             pr_driver: Some(MockPrDriver::new()),
             credential_source: None,
             gitea_credentials: None,
@@ -4308,7 +4305,6 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
         data.path(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::with_credentials(scoped_backend.clone())),
-            helper: None,
             pr_driver: Some(pr_driver.clone()),
             credential_source: None,
             gitea_credentials: None,
@@ -4789,7 +4785,6 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
         data.path(),
         Some(ForgeHostConfig {
             service: Some(ForgeService::new(backend)),
-            helper: None,
             pr_driver: Some(pr_driver),
             credential_source: None,
             gitea_credentials: None,

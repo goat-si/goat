@@ -851,50 +851,75 @@ async fn child_stderr_tail_is_captured_and_bounded_on_crash() {
 }
 
 #[tokio::test]
-async fn clean_exit_zero_stays_stopped_and_does_not_respawn() {
+async fn unmarked_exit_zero_restarts_after_backoff() {
     let dir = tempfile::tempdir().unwrap();
     let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::ExitImmediately(
         PenExitInfo {
             code: Some(0),
-            reason: "exited cleanly".into(),
+            reason: "unexpected clean exit".into(),
             stderr_tail: None,
         },
     )]));
-
     let mut cfg = SupervisorConfig::new(
         PathBuf::from("/nonexistent/goat2-pen"),
         dir.path().join("pen"),
         PenChannel::Release,
     );
-    cfg.initial_backoff = Duration::from_millis(15);
-    cfg.max_backoff = Duration::from_millis(60);
-    cfg.health_probe_interval = Duration::from_millis(15);
-
+    cfg.initial_backoff = Duration::from_millis(200);
     let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
     let mut rx = sup.subscribe();
+    let backoff =
+        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| s.last_exit.is_some()).await;
+    assert_eq!(
+        backoff.state,
+        PenHealthState::Backoff,
+        "unmarked clean exit must restart"
+    );
+    assert_eq!(backoff.restart_count, 1);
+    wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| s.pid == Some(9999)).await;
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 2);
+    sup.stop().await;
+}
 
-    let stopped = wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+#[tokio::test]
+async fn marked_exit_zero_stays_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    std::fs::create_dir_all(&pen_home).unwrap();
+    let (tx, rx_exit) = oneshot::channel();
+    let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilExit {
+        pid: 5101,
+        exit_rx: rx_exit,
+        terminated: Arc::new(AtomicBool::new(false)),
+    }]));
+    let mut cfg = SupervisorConfig::new(
+        PathBuf::from("/nonexistent/goat2-pen"),
+        pen_home.clone(),
+        PenChannel::Release,
+    );
+    cfg.health_probe_interval = Duration::from_millis(20);
+    let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
+    let mut rx = sup.subscribe();
+    wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| s.pid == Some(5101)).await;
+    std::fs::write(pen_home.join("down"), "manual\n").unwrap();
+    tx.send(PenExitInfo {
+        code: Some(0),
+        reason: "stopped".into(),
+        stderr_tail: None,
+    })
+    .unwrap();
+    wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
         s.state == PenHealthState::Stopped && s.last_exit.is_some()
     })
     .await;
-    assert_eq!(stopped.pid, None);
-    assert_eq!(stopped.restart_count, 0);
-    assert_eq!(stopped.consecutive_failures, 0);
-    assert_eq!(stopped.last_exit.as_ref().and_then(|e| e.code), Some(0));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), rx.changed())
+            .await
+            .is_err()
+    );
     assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
-
-    // Stay Stopped across multiple probe/backoff intervals without respawning.
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let still_stopped = sup.snapshot();
-    assert_eq!(still_stopped.state, PenHealthState::Stopped);
-    assert_eq!(still_stopped.pid, None);
-    assert_eq!(still_stopped.restart_count, 0);
-    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
-
     sup.stop().await;
-    assert_eq!(rx.borrow().state, PenHealthState::Stopped);
 }
-
 #[tokio::test]
 async fn down_and_left_markers_prevent_spawn_and_resume_when_cleared() {
     let dir = tempfile::tempdir().unwrap();

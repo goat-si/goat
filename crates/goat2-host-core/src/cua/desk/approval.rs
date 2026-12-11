@@ -51,11 +51,7 @@ impl CuaProvenanceHost for Host {
     }
 }
 
-pub(crate) async fn is_full_access_cua_run(
-    host: &Host,
-    thread_id: &ThreadId,
-    run_id: &RunId,
-) -> bool {
+pub async fn is_full_access_cua_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) -> bool {
     let views = host.cua_desk().map(|desk| &desk.views);
     is_full_access_cua_run_with_views(host, views, thread_id, run_id).await
 }

@@ -4,6 +4,7 @@
 //! `provider.set_default`, `provider.check` with `host`).
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -250,6 +251,7 @@ async fn open_host_with_extra_drivers(
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     };
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
@@ -358,7 +360,7 @@ impl McpMesh {
         a.host.set_peer_dialer(dialer.clone());
 
         let router = goat2_host::mcp::router_with_challenge_store(
-            Arc::new(a.host.clone()),
+            Arc::new(goat2_host_mcp_dispatch::McpSurface(a.host.clone())),
             Arc::new(McpChallengeStore::new()),
             false,
         );
@@ -432,8 +434,8 @@ impl McpMesh {
                     } if thread_id == tid => Some(mcp_token),
                     _ => None,
                 })
-                && let Some(grant) = self.a.host.grant(&t)
-                && self.a.host.caller(&grant).await.is_ok()
+                && let Some(grant) = self.a.host.mcp().grant(&t)
+                && self.a.host.mcp().caller(&grant).await.is_ok()
             {
                 break t;
             }

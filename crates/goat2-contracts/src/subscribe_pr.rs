@@ -170,6 +170,7 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
         Option<String>,
         Option<String>,
         Option<crate::PullRequestDiffRevision>,
+        Option<bool>,
         Option<ThreadId>,
         Option<crate::MachineRef>,
     ),
@@ -213,6 +214,12 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
             skip_serializing_if = "Option::is_none",
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
+        merge_proof: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
         thread_id: Option<ThreadId>,
         #[serde(
             default,
@@ -225,7 +232,7 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&r.pull_request) {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
-    let mut args = serde_json::json!({"reference": r.pull_request.clone(), "commit": r.commit.clone(), "cursor": r.cursor.clone(), "path": r.path.clone(), "revision": r.revision.clone()});
+    let mut args = serde_json::json!({"reference": r.pull_request.clone(), "commit": r.commit.clone(), "cursor": r.cursor.clone(), "path": r.path.clone(), "revision": r.revision.clone(), "mergeProof": r.merge_proof});
     if let Some(obj) = args.as_object_mut() {
         obj.retain(|_, value| !value.is_null());
     }
@@ -240,6 +247,7 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
         r.commit,
         r.path,
         r.revision,
+        r.merge_proof,
         r.thread_id,
         r.machine,
     ))

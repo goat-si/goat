@@ -1,7 +1,7 @@
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { URL, type ForgeUrl } from "../url.ts";
 import {
   parseGitRemoteHost,
-  recognizeRemoteWith,
 } from "../definition.ts";
 import { describe, expect, it } from "vitest";
 

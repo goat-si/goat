@@ -3,6 +3,7 @@
 //! fields never recomputes it, and an unchanged list is never published.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
@@ -147,10 +148,10 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
             _ => None,
         })
         .unwrap();
-    let grant = t.host.grant(&token).unwrap();
+    let grant = t.host.mcp().grant(&token).unwrap();
     let start = Instant::now();
     loop {
-        if let Ok(c) = t.host.caller(&grant).await {
+        if let Ok(c) = t.host.mcp().caller(&grant).await {
             return c;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -161,6 +162,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
 async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
     let started = t
         .host
+        .mcp()
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
@@ -426,7 +428,10 @@ async fn the_first_list_is_there_when_the_host_starts() {
     say(&t, &id, "s-1", "go").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    t.host.request_ask(&me, decision_args("Still open?")).await;
+    t.host
+        .mcp()
+        .request_ask(&me, decision_args("Still open?"))
+        .await;
     let t = reopen(t).await;
     let rx = t.host.watch_inbox().unwrap();
     let titles: Vec<String> = rx
@@ -458,7 +463,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
 
     // A card change: the bot's own ask.
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("Mine?")).await,
+        t.host.mcp().request_ask(&me, decision_args("Mine?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     let items = next(&mut rx).await;
@@ -472,7 +477,10 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
     assert!(matches!(
-        t.host.request_ask(&wme, decision_args("Ship today?")).await,
+        t.host
+            .mcp()
+            .request_ask(&wme, decision_args("Ship today?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     let routed = |items: &InboxItems| {
@@ -504,6 +512,7 @@ async fn the_feed_publishes_the_inbox_and_one_list_per_change() {
         .clone();
     let done = t
         .host
+        .mcp()
         .decision_escalate(
             &me,
             goat2_contracts::DecisionEscalateInput {
@@ -593,7 +602,10 @@ async fn a_cancelled_parent_wake_routes_the_item_to_the_person() {
     let worker = start_worker(&t, &me, "Prepare it").await;
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
-    t.host.request_ask(&wme, decision_args("Ship today?")).await;
+    t.host
+        .mcp()
+        .request_ask(&wme, decision_args("Ship today?"))
+        .await;
     let routed = |items: &InboxItems| items.first().and_then(|i| i.routed_to);
     eventually("routed to the bot", || {
         routed(rx.borrow().as_ref().unwrap()) == Some(goat2_contracts::DecisionRoute::Parent)
@@ -658,7 +670,7 @@ async fn a_usage_limit_closing_under_a_later_ask_leaves_the_list() {
         rx.borrow().as_ref().unwrap().len() == 1
     })
     .await;
-    t.host.request_ask(&me, decision_args("Mine?")).await;
+    t.host.mcp().request_ask(&me, decision_args("Mine?")).await;
     eventually("both listed", || rx.borrow().as_ref().unwrap().len() == 2).await;
     settled_recomputes(&t).await;
     rx.borrow_and_update();
@@ -771,8 +783,11 @@ async fn the_attention_feed_serves_a_bots_question() {
     say(&t, &id, "a-1", "go").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    let SurfaceResult::NeedsHuman { handoff, .. } =
-        t.host.request_ask(&me, decision_args("Ship it?")).await
+    let SurfaceResult::NeedsHuman { handoff, .. } = t
+        .host
+        .mcp()
+        .request_ask(&me, decision_args("Ship it?"))
+        .await
     else {
         panic!("no ask")
     };
@@ -833,7 +848,7 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
             consequence: "Long it is".into(),
         },
     ];
-    let asked = t.host.request_ask(&wme, args).await;
+    let asked = t.host.mcp().request_ask(&wme, args).await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
         "{asked:?}"
@@ -868,6 +883,7 @@ async fn inbox_items_are_clamped_on_the_wire_and_answered_against_the_stored_req
     assert!(options.iter().any(|o| o.id == long_id) && options[0].label == long_label);
     let answered = t
         .host
+        .mcp()
         .decision_answer(
             &me,
             goat2_contracts::DecisionAnswerInput {
@@ -906,7 +922,7 @@ async fn a_burst_of_changes_is_coalesced() {
     say(&t, &id, "c-1", "go").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    t.host.request_ask(&me, decision_args("Mine?")).await;
+    t.host.mcp().request_ask(&me, decision_args("Mine?")).await;
     eventually("listed", || rx.borrow().as_ref().unwrap().len() == 1).await;
     let before = settled_recomputes(&t).await;
     rx.borrow_and_update();
@@ -1157,7 +1173,7 @@ async fn an_expired_ask_leaves_the_feed_when_the_timer_closes_it() {
         let mut ask = decision_args(&summary);
         ask.expires_at = Some(at.clone());
         if !matches!(
-            t.host.request_ask(&me, ask).await,
+            t.host.mcp().request_ask(&me, ask).await,
             SurfaceResult::NeedsHuman { .. }
         ) {
             continue;
@@ -1239,7 +1255,7 @@ async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it(
     let mut ask = decision_args("Before noon?");
     ask.expires_at = Some(at.clone());
     assert!(matches!(
-        t.host.request_ask(&me, ask).await,
+        t.host.mcp().request_ask(&me, ask).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     until_past(&at).await;
@@ -1248,7 +1264,10 @@ async fn an_expired_ask_is_left_out_of_the_next_list_before_the_timer_closes_it(
 
     // Another change recomputes the list.
     assert!(matches!(
-        t.host.request_ask(&me, decision_args("After lunch?")).await,
+        t.host
+            .mcp()
+            .request_ask(&me, decision_args("After lunch?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     let items = tokio::time::timeout(Duration::from_secs(30), async {
@@ -1364,6 +1383,7 @@ async fn a_failed_first_read_is_a_failure_not_an_empty_inbox_and_heals() {
     let me = caller(&t, &id).await;
     assert!(matches!(
         t.host
+            .mcp()
             .request_ask(&me, question_args("Which branch?"))
             .await,
         SurfaceResult::NeedsHuman { .. }
@@ -1420,6 +1440,7 @@ async fn a_failed_later_read_publishes_the_failure_once_then_the_next_list() {
     let me = caller(&t, &id).await;
     assert!(matches!(
         t.host
+            .mcp()
             .request_ask(&me, question_args("Which branch?"))
             .await,
         SurfaceResult::NeedsHuman { .. }
@@ -1485,11 +1506,14 @@ async fn damaged_threads_are_named_in_the_published_list() {
     eventually("worker running", || running(&t, &worker)).await;
     let wme = caller(&t, &worker).await;
     assert!(matches!(
-        t.host.request_ask(&me, question_args("Bot's?")).await,
+        t.host.mcp().request_ask(&me, question_args("Bot's?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     assert!(matches!(
-        t.host.request_ask(&wme, question_args("Worker's?")).await,
+        t.host
+            .mcp()
+            .request_ask(&wme, question_args("Worker's?"))
+            .await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("both listed", || {

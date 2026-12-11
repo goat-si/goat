@@ -50,6 +50,7 @@ async fn an_unknown_send_mode_is_refused_and_the_thread_keeps_taking_sends() {
     // Another thread's thread.send with the same mode.
     let refused = t
         .host
+        .mcp()
         .thread_send(&me, mcp_send(&target, "bm-2", unknown()))
         .await;
     assert_eq!(
@@ -71,6 +72,7 @@ async fn an_unknown_send_mode_is_refused_and_the_thread_keeps_taking_sends() {
     eventually("target runs", || turns_of(&t, &target) == 1).await;
     let sent = t
         .host
+        .mcp()
         .thread_send(&me, mcp_send(&target, "bm-4", InputMode::Collect))
         .await;
     assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
@@ -110,6 +112,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
     let me = caller(&t, &parent).await;
     let child = child_id(
         &t.host
+            .mcp()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {

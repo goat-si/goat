@@ -714,9 +714,13 @@ async fn run_supervisor_loop(
             }
         };
 
-        // A clean exit 0 signals a deliberate stop (`goat2-pen down` / `leave` or `--service`
-        // refused start). Stay Stopped rather than crash-looping or undoing the user's stop.
-        if exit_info.code == Some(0) {
+        // A clean exit 0 with a stop marker (`goat2-pen down` / `leave`) or an installed service (`--service`
+        // refused start) is a deliberate stop: stay Stopped rather than crash-looping or undoing it. An exit 0 with
+        // neither is unexpected and restarts with backoff below; waiting for a marker that never comes left the host's
+        // Pen Stopped until the host restarted.
+        if exit_info.code == Some(0)
+            && (stop_marker_present(&config.pen_home) || external_service_installed(&config))
+        {
             consecutive_failures = 0;
             backoff.reset();
             last_exit = Some(exit_info);

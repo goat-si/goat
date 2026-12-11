@@ -207,6 +207,15 @@ impl CursorAuth {
         ))
     }
     pub async fn logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
+        self.logout_with(target, None).await
+    }
+    /// [Self::logout] that also removes GOAT's stored browser sign-in under `data_dir`
+    /// (crate::stored_sign_in), as the engine helper's sign-out did (auth.ts `logout`).
+    pub async fn logout_with(
+        &self,
+        target: &ProviderTarget,
+        data_dir: Option<&std::path::Path>,
+    ) -> Result<ProviderAuthState, EngineError> {
         if api_key(target) {
             return Err(EngineError::NotAllowed(
                 "Remove CURSOR_API_KEY from this provider's environment to disconnect it.".into(),
@@ -220,6 +229,11 @@ impl CursorAuth {
             }
         }
         drop(active);
+        if let Some(path) = crate::stored_sign_in::path(data_dir, target) {
+            crate::stored_sign_in::clear(&path).map_err(|_| {
+                EngineError::Transport("Could not clear the Cursor sign-in. Try again.".into())
+            })?;
+        }
         let launch =
             crate::args::instance_command(target, "logout").map_err(EngineError::StartFailed)?;
         let mut child = ChildProcess::spawn(&launch)

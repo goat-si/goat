@@ -68,11 +68,13 @@ goat2-host-ports = { path = "crates/goat2-host-ports" }
 goat2-host-core = { path = "crates/goat2-host-core" }
 goat2-host-ws = { path = "crates/goat2-host-ws" }
 goat2-host-mcp = { path = "crates/goat2-host-mcp" }
+goat2-host-mcp-dispatch = { path = "crates/goat2-host-mcp-dispatch" }
 goat2-host-cli = { path = "crates/goat2-host-cli" }
 # External crates (goat2-host's versions and features).
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22.1"
+ref-cast = "1.0.27"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, taken from the release commit of the driver binary the host runs

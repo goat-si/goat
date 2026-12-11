@@ -559,6 +559,51 @@ describe("mobile 1-hop connection demand (D6)", () => {
     }),
   );
 
+  it.effect("background releases peer and active cancels or restores", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE });
+      const demand = createMobileOneHopDemand({ ...manualTimers().options, readConfiguredHome: () => env(1) });
+      let change: (state: "background" | "active") => void = () => {};
+      let unsubscribed = false;
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, {
+          governor,
+          subscribeBackground: (listener: (state: "background" | "active") => void) => {
+            change = listener;
+            return () => { unsubscribed = true; };
+          },
+        }));
+        demand.setHome(env(1));
+        demand.setSurface({ routeEnvironmentId: env(5) });
+        yield* awaitPhase(registry, env(5), (state) => state.phase === "connected");
+        change("background");
+        vi.advanceTimersByTime(5_000);
+        change("active");
+        vi.advanceTimersByTime(5_000);
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+        change("background");
+        vi.advanceTimersByTime(9_999);
+        expect(demand.activePeer()).not.toBeNull();
+        vi.advanceTimersByTime(1);
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        change("active");
+        yield* awaitPhase(registry, env(5), (state) => state.desired && state.phase === "connected");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+        change("background");
+      }).pipe(Effect.provide(harness.registryLayer), Effect.scoped, Effect.ensuring(Effect.sync(() => {
+        governor.dispose();
+        vi.useRealTimers();
+      })));
+      expect(unsubscribed).toBe(true);
+    }),
+  );
+
   it.effect("hybrid cap: focus picks alone own the peer, so no visible socket is closed as switched away", () =>
     Effect.gen(function* () {
       // The governor's close timers run on setTimeout; Effect's scheduler and TestClock do not.

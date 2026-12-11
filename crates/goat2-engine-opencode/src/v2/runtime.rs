@@ -236,6 +236,7 @@ pub(super) struct Runtime {
     pub http: Http,
     pub version: String,
     inner: Arc<Inner>,
+    #[cfg_attr(not(test), allow(dead_code))]
     startup_timeout: Duration,
     stream: Option<PumpedEvents>,
     /// A stream was opened at least once.
@@ -548,6 +549,7 @@ impl Runtime {
     }
 
     /// [Runtime::reconnect_with] bounded by the startup timeout.
+    #[cfg(test)]
     pub(super) async fn reconnect(&mut self) -> Result<(), String> {
         self.reconnect_with(self.startup_timeout, None).await
     }
@@ -574,6 +576,21 @@ impl Runtime {
         }
         self.opened = true;
         self.reconnect_allowed = false;
+        struct ReconnectGuard<'a> {
+            flag: &'a mut bool,
+            disarmed: bool,
+        }
+        impl Drop for ReconnectGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    *self.flag = true;
+                }
+            }
+        }
+        let mut guard = ReconnectGuard {
+            flag: &mut self.reconnect_allowed,
+            disarmed: false,
+        };
         let mut life = self.inner.life.subscribe();
         let attempt = tokio::select! {
             biased;
@@ -584,11 +601,13 @@ impl Runtime {
         };
         match attempt {
             Some(stream) if self.inner.life() == Life::Running => {
+                guard.disarmed = true;
+                drop(guard);
                 self.stream = Some(stream.pump(Some(SILENCE)));
                 Ok(())
             }
             _ => {
-                self.reconnect_allowed = true;
+                drop(guard);
                 Err(if self.inner.life() == Life::Exited {
                     EXITED
                 } else {

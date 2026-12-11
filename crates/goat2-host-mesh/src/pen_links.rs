@@ -64,6 +64,7 @@ mod mux_conn;
 mod peers;
 mod reconcile;
 mod relay;
+mod relay_uplink;
 mod tasks;
 mod transport;
 mod usage;
@@ -83,6 +84,15 @@ const OPEN_MACHINE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bounded wait for a single Pen 2 `host.status` peer RPC (strict per-peer deadline so dead peers never stall callers).
 pub const HOST_STATUS_RPC_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The budget for opening a peer's stream before a status request can run: a cold Pen dial through a relay plus the
+/// mesh hello routinely takes longer than [HOST_STATUS_RPC_TIMEOUT], and spending the round-trip budget on it timed
+/// healthy relayed peers out to `MachineState::GoatOff`. A request's whole budget is this plus the round trip.
+pub const HOST_STATUS_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Consecutive unreachable status outcomes before a member shows `MachineState::GoatOff`: one lost round trip on a
+/// relayed path is not a host that stopped serving.
+const UNREACHABLE_AFTER_FAILURES: u32 = 2;
 
 /// Minimum post-gate remote wait required before a caller timeout on `fetch_host_status_for_member`
 /// may mark the peer `host_unreachable`. Prevents local `DialGate` / `dial_lock` waits, retries,
@@ -493,6 +503,8 @@ struct Member {
     /// (not on clean LRU/interest detach), so an unlinked Pen-online peer whose GOAT host is down
     /// reports `MachineState::GoatOff` instead of `MachineState::Online` with stale counters.
     host_unreachable: bool,
+    /// Unreachable status outcomes in a row since the last applied status or connect ([UNREACHABLE_AFTER_FAILURES]).
+    rpc_failures: u32,
     /// Monotonic observation sequence allocated from `PenLinks::next_gen` on every authoritative
     /// reachability transition (connect, disconnect, card unreachable) and applied status/probe
     /// outcome, fencing out-of-order stale RPC replies and timeouts within the same `member_gen`.

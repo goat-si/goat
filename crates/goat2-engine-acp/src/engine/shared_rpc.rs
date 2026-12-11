@@ -154,6 +154,7 @@ impl Shared {
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
+                self.ensure_subagent_idle_watch();
             }
             "elicitation/complete" | "session/elicitation/complete" => {
                 if let Some(id) = text_field(&params, "elicitationId") {
@@ -178,8 +179,8 @@ impl Shared {
                 for event in events {
                     self.on_flavor_event(event);
                 }
-                self.rearm_deferred_finalize();
                 if had_events {
+                    self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
@@ -521,7 +522,7 @@ impl Shared {
             .unwrap_or_default();
         // Extract standard ACP v2 subagent_update / session_message frames for any ACP v2 agent,
         // decoupled from follows_agent_work_state() (which stays scoped to provisional tool rows).
-        let subagent_event = negotiated_v2
+        let subagent_event = (negotiated_v2 || flavor.reports_subagent_sessions())
             .then(|| flavor.extract_subagent_session_event(params))
             .flatten();
         let mut counts_as_activity = true;

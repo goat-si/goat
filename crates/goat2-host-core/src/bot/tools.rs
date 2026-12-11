@@ -106,7 +106,7 @@ pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -
 /// cancelled there the same way: the cancels are written down first, tried at once and retried
 /// with backoff until their machine answers ([crate::mcp::remote_dispatch::run_pending_cancels]);
 /// a launch still in flight is cancelled when it answers. Returns the local threads it cancelled.
-pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts::ThreadId> {
+pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts::ThreadId> {
     let reason = stopped_reason(bot);
     let owned: Vec<ThreadCard> = host
         .inner
@@ -159,7 +159,7 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
 }
 
 /// Retire active and idle provider sessions when the owning bot's capabilities narrow.
-pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Result<(), String> {
+pub async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Result<(), String> {
     let reason = format!("Stopped: {}'s capabilities changed", bot.name);
     let mut owned: Vec<(usize, ThreadCard)> = host
         .inner

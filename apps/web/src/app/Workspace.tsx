@@ -20,7 +20,8 @@ import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemSho
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
-import { dispatchDailyShortcut, dispatchForwardedCommand } from "../ui-state/v1ShortcutsDispatch.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
+import { mayMatchDailyShortcutEvent } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
@@ -47,7 +48,8 @@ import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
 import { SETTINGS_ABOUT_PATH } from "../settings/AboutSettingsPage.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
-import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/types.ts";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -81,6 +83,7 @@ const UsageMode = lazy(() => import("../usage/UsageMode.tsx").then((m) => ({ def
 const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
+const MediaStudioMode = lazy(() => import("../media-gen/MediaStudioMode.tsx").then((m) => ({ default: m.MediaStudioMode })));
 
 export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const dreamReview = useMemoryDreamReview();
@@ -96,6 +99,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
+  // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Media-Studio requests for the app's lifetime.
+  useEffect(() => onOpenMediaStudio(() => setUi({ mode: "media" })), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
@@ -244,6 +250,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
+      // Plain typing skips the state snapshot (and the DOM reads inside dispatchDailyShortcut) entirely.
+      if (!mayMatchDailyShortcutEvent(e, liveDailyShortcutLookup)) return;
       dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
@@ -704,6 +712,15 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         projectTitle={(machine, projectId) => (machine ? null : projects?.find((p) => p.id === projectId)?.title ?? null)}
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
+    );
+  } else if (ui.mode === "media") {
+    screen = (
+      <LazyRouteBoundary route="media-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><MediaStudioMode
+        top={renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp)}
+        rail={rail}
+        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
+        onConnectKey={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_SECRETS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      /><LazyRouteLoaded route="media-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "pulls") {
     screen = (

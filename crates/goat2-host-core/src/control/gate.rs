@@ -368,7 +368,7 @@ impl CodeCellGateScope {
 
 /// Request id for one policy scope in one thread and run; retries after a non-decisive close
 /// append `_<attempt>`.
-pub(crate) fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) -> RequestId {
+pub fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) -> RequestId {
     RequestId::new(format!(
         "{PREFIX}{}",
         crate::util::stable_id(&[thread.as_str(), "grant", scope, run.as_str()])
@@ -736,7 +736,7 @@ fn standing_or_open(
 /// Returns the held fence guard on authorization so the caller's write commits atomically within
 /// the active run.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn fence_and_authorize_write(
+pub async fn fence_and_authorize_write(
     host: &Host,
     caller: &Caller,
     path: &str,
@@ -788,7 +788,7 @@ pub(crate) async fn fence_and_authorize_write(
 impl Host {
     /// Pre-key authorization check for control-plane mutations.
     #[allow(clippy::result_large_err)]
-    pub(crate) async fn authorize_control_write(
+    pub async fn authorize_control_write(
         &self,
         caller: &Caller,
         path: &str,

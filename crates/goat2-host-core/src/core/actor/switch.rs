@@ -146,6 +146,24 @@ impl Actor {
                 "A steer is currently in flight; switch providers once it settles.",
             ));
         }
+        // Non-engine runless open requests are not closed by stopping the engine session, so
+        // refuse before interrupting an active run or tearing down the live session.
+        if fold.open_requests.iter().any(|r| {
+            r.run_id.is_none()
+                && !matches!(r.kind, RequestKind::Resend | RequestKind::UsageLimit)
+                && !matches!(r.origin, Some(goat2_contracts::RequestOrigin::Agent))
+                && !self.session_signins.contains(&r.request_id)
+                && !self.preserved_signins.contains(&r.request_id)
+                && !self
+                    .session_requests
+                    .iter()
+                    .any(|(_, id)| id == &r.request_id)
+        }) {
+            return Err(Refusal::new(
+                Reason::InvalidRequest,
+                "Answer the open request before switching providers.",
+            ));
+        }
         // Cleanly stop any in-flight start or active run before writing `provider.switched`,
         // deferring `maybe_start()` until after the switch is durable so queued work starts on
         // the new provider with the handoff context.

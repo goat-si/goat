@@ -5,8 +5,6 @@
 use goat2_contracts::ArtifactKind;
 use serde::{Deserialize, Serialize};
 
-pub use super::artifact_read::*;
-
 pub const ARTIFACT_PATHS: &[&str] = &[
     "artifact.create",
     "artifact.update",

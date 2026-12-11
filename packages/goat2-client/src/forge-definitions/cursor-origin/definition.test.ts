@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { URL } from "../url.ts";
-import { recognizeRemoteWith } from "../definition.ts";
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { definition } from "./definition.ts";
 
 describe("Cursor Origin", () => {

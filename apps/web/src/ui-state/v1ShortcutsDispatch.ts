@@ -18,6 +18,7 @@ import {
   openPathInFavoriteEditor,
   reopenClosedRightPanelView,
   resolveKeybindingCommand,
+  unmodifiedKeybindingCommands,
   requestThreadRename,
   shortcutActionToast,
   toggleThreadDiffPanel,
@@ -33,6 +34,7 @@ import { canGoBackInUiHistory, canGoForwardInUiHistory } from "./history.ts";
 import {
   deriveSidebarThreadIds,
   hasMountedSidebarThreadList,
+  mayMatchDailyShortcutEvent,
   readDomShortcutContext,
   resolveAdjacentThreadId,
   resolveDailyShortcut,
@@ -90,6 +92,7 @@ export function requestToggleModelPicker(options?: {
 export const liveDailyShortcutLookup: DailyShortcutLookup = {
   resolveCommand: resolveKeybindingCommand,
   isDefaultCommandBinding: isDefaultKeybindingCommand,
+  unmodifiedKeyCommands: unmodifiedKeybindingCommands,
 };
 
 export interface DailyShortcutStateSnapshot {
@@ -199,6 +202,9 @@ export function dispatchDailyShortcut(
   event: DispatchableKeyboardEvent,
   deps: DailyShortcutDispatchDeps,
 ): boolean {
+  const lookup = deps.lookup ?? liveDailyShortcutLookup;
+  // Plain typing never reaches the DOM context reads below (Perf-R4).
+  if (!mayMatchDailyShortcutEvent(event, lookup, deps.platform)) return false;
   const cur = deps.state;
   const activeThreadId =
     cur.ui.mode === "threads"
@@ -215,7 +221,7 @@ export function dispatchDailyShortcut(
     ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
     doc,
   });
-  const action = resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
+  const action = resolveDailyShortcut(event, ctx, lookup);
   if (!action) return false;
 
   const notifyError =

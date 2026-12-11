@@ -12,7 +12,8 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 
 use super::Inner;
-use super::state::{State, Turn};
+use super::state::{State, Turn, Wake};
+use crate::jsonl::WriteCancel;
 use crate::muse::attachments::{build_input_parts, build_text_parts};
 use crate::muse::wire::{MspError, mint_command_id};
 
@@ -124,10 +125,17 @@ pub(super) async fn start_turn(
             return declined("Runtime mode changes require a fresh Muse host");
         }
         state.starting = true;
+        state.start_stopped = false;
+        // A fresh write cancel for this start (the previous one may be cancelled).
+        if let Ok(mut cancel) = inner.start_cancel.lock() {
+            *cancel = Arc::new(WriteCancel::new());
+        }
         state.preamble.clone()
     };
     let result = admit(inner, &inputs, settings, gate, preamble).await;
-    inner.lock().starting = false;
+    let mut state = inner.lock();
+    state.starting = false;
+    state.start_stopped = false;
     result
 }
 
@@ -165,9 +173,14 @@ async fn admit(
     let id = mint_command_id();
     {
         let mut state = inner.lock();
+        // The host stopped this start before anything carrying it went out: nothing reaches Muse.
+        if state.start_stopped {
+            return declined("Muse turn was stopped before it started");
+        }
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         if let Some(wake) = state.wake.take() {
             inner.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
+            turn.adopted_wake = Some(wake.id.clone());
             turn.joined.insert(wake.id);
             turn.queue.extend(wake.events);
         }
@@ -198,7 +211,13 @@ async fn admit(
         params.insert("reasoningEffort".into(), effort);
     }
     let answer = inner
-        .command("turn/start", params, Some(id.clone()), gate)
+        .command_until(
+            "turn/start",
+            params,
+            Some(id.clone()),
+            gate,
+            Some(start_cancel(inner)),
+        )
         .await;
     let ack = match answer {
         Ok(ack) => ack,
@@ -214,24 +233,67 @@ async fn admit(
     }
     state.preamble.clear();
     state.preamble_sent = true;
+    let stopped = state.start_stopped;
     if let Some(turn) = state.active.as_mut() {
         turn.admitted = true;
     }
     drain(inner, &mut state, &id);
+    drop(state);
+    if stopped {
+        // The host's stop raced the admission: the start it held is interrupted now.
+        stop_admitted(inner, &id);
+    }
     TurnStartResult::Accepted { turn_id: id }
+}
+
+/// Interrupt an admitted turn in the background (an unnamed interrupt answers at once).
+fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
+    let inner = Arc::clone(inner);
+    let turn_id = turn_id.to_string();
+    tokio::spawn(async move {
+        let _ = interrupt(&inner, &turn_id).await;
+    });
 }
 
 /// index.ts `startTurn` `catch`: a refusal is declined, anything else may have reached Muse.
 fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnStartResult {
+    let never_sent = matches!(
+        error,
+        MspError::Cancelled | MspError::SendRefused | MspError::NotSent(_)
+    );
     {
         let mut state = inner.lock();
-        state.active = None;
+        let turn = state.active.take();
+        // Nothing reached Muse: a held wake this start adopted is offered again (its native turn still
+        // runs), and what arrived meanwhile is handled as if no turn were starting.
+        if never_sent && let Some(turn) = turn {
+            if let Some(id) = turn.adopted_wake.clone()
+                && state.wake.is_none()
+                && !state.closed
+            {
+                let offer = format!("continuation:{}", uuid::Uuid::new_v4());
+                state.wake = Some(Wake {
+                    id,
+                    offer: offer.clone(),
+                    events: Vec::new(),
+                });
+                inner.emit(json!({
+                    "type": "continuation_requested",
+                    "key": offer,
+                    "text": "Background work completed",
+                }));
+            }
+            for (method, params) in turn.queue {
+                inner.notify(&mut state, &method, params);
+            }
+        }
     }
     if error.looks_like_auth() {
         inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
     }
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
+        MspError::Cancelled => return declined("Muse turn was stopped before it started"),
         MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
         MspError::NotSent(reason) => return declined(reason),
         _ => {}
@@ -243,6 +305,15 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
         inner.lock().uncertain = true;
         unknown("Muse turn admission is unknown")
     }
+}
+
+/// The current start's write cancel.
+fn start_cancel(inner: &Arc<Inner>) -> Arc<WriteCancel> {
+    inner
+        .start_cancel
+        .lock()
+        .map(|cancel| Arc::clone(&cancel))
+        .unwrap_or_else(|poisoned| Arc::clone(&poisoned.into_inner()))
 }
 
 /// index.ts `startContinuation`: run the held wake turn under a GOAT turn id.
@@ -351,6 +422,32 @@ pub(super) async fn steer(
 
 /// index.ts `interrupt`: stop joined turns, then the turn itself, and wait for its end.
 pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), EngineError> {
+    // goat2-host-core host_runs.rs `spawn_start_interrupt`: an interrupt that names no turn applies to the
+    // start the engine holds when it lands.
+    if turn_id.is_empty() {
+        let mut state = inner.lock();
+        if !state.starting {
+            return Ok(());
+        }
+        let admitted = state
+            .active
+            .as_ref()
+            .filter(|turn| turn.admitted)
+            .map(|turn| turn.id.clone());
+        match admitted {
+            // Admitted just now, before the start returned: interrupt that turn.
+            Some(id) => {
+                drop(state);
+                stop_admitted(inner, &id);
+            }
+            None => {
+                state.start_stopped = true;
+                // A turn/start still waiting for its write (a send permit, a retry pause) is given up.
+                start_cancel(inner).cancel();
+            }
+        }
+        return Ok(());
+    }
     let (joined, native, mut done) = {
         let mut state = inner.lock();
         let Some(turn) = state.active.as_mut().filter(|turn| turn.id == turn_id) else {

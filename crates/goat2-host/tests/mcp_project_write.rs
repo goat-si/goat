@@ -1,4 +1,5 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use goat2_contracts::{ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadId, ThreadKind};
@@ -51,66 +52,78 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     std::fs::create_dir(&folder2).unwrap();
     let input = json!({"title":"one", "workspaceRoot":folder, "clientRequestId":"same"});
     assert_eq!(
-        value(host.project_create(&worker, args(input.clone())).await)["error"]["reason"],
+        value(
+            host.mcp()
+                .project_create(&worker, args(input.clone()))
+                .await
+        )["error"]["reason"],
         "bots_only"
     );
-    let first = value(host.project_create(&bot, args(input.clone())).await);
+    let first = value(host.mcp().project_create(&bot, args(input.clone())).await);
     assert_eq!(first["status"], "ok", "{first}");
-    assert_eq!(first, value(host.project_create(&bot, args(input)).await));
+    assert_eq!(
+        first,
+        value(host.mcp().project_create(&bot, args(input)).await)
+    );
     let second = value(
-        host.project_create(
-            &other,
-            args(json!({"title":"two", "workspaceRoot":folder2, "clientRequestId":"same"})),
-        )
-        .await,
+        host.mcp()
+            .project_create(
+                &other,
+                args(json!({"title":"two", "workspaceRoot":folder2, "clientRequestId":"same"})),
+            )
+            .await,
     );
     assert_eq!(second["status"], "ok", "{second}");
     assert_ne!(first["value"]["id"], second["value"]["id"]);
     let list = value(
-        host.project_list(
-            &bot,
-            ProjectListInput {
-                host: None,
-                cursor: None,
-                limit: None,
-            }
-            .into(),
-        )
-        .await,
+        host.mcp()
+            .project_list(
+                &bot,
+                ProjectListInput {
+                    host: None,
+                    cursor: None,
+                    limit: None,
+                }
+                .into(),
+            )
+            .await,
     );
     assert_eq!(list["value"]["projects"].as_array().unwrap().len(), 2);
     let read = value(
-        host.project_read(
-            &bot,
-            ProjectReadInput {
-                project_id: ProjectId::new(first["value"]["id"].as_str().unwrap()),
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .project_read(
+                &bot,
+                ProjectReadInput {
+                    project_id: ProjectId::new(first["value"]["id"].as_str().unwrap()),
+                    host: None,
+                },
+            )
+            .await,
     );
     assert_eq!(read["value"]["id"], first["value"]["id"]);
     let title = value(
-        host.project_create(
-            &bot,
-            args(json!({"title":"missing", "clientRequestId":"title"})),
-        )
-        .await,
+        host.mcp()
+            .project_create(
+                &bot,
+                args(json!({"title":"missing", "clientRequestId":"title"})),
+            )
+            .await,
     );
     assert_eq!(title["status"], "ok", "{title}");
     assert_eq!(title["value"]["title"], "missing");
     assert_eq!(
         title,
         value(
-            host.project_create(
-                &bot,
-                args(json!({"title":"missing", "clientRequestId":"title"})),
-            )
-            .await
+            host.mcp()
+                .project_create(
+                    &bot,
+                    args(json!({"title":"missing", "clientRequestId":"title"})),
+                )
+                .await
         )
     );
     let title_extra = value(
-        host.project_create(
+        host.mcp().project_create(
             &bot,
             args(json!({"title":"extra", "createWorkspaceRootIfMissing":true, "clientRequestId":"title-extra"})),
         )
@@ -120,7 +133,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
         title_extra["error"]["reason"], "project_invalid",
         "{title_extra}"
     );
-    let model = value(host.project_create(&bot, args(json!({"title":"model", "workspaceRoot":root, "clientRequestId":"model", "defaultModelSelection":{"instanceId":"codex", "model":"x"}}))).await);
+    let model = value(host.mcp().project_create(&bot, args(json!({"title":"model", "workspaceRoot":root, "clientRequestId":"model", "defaultModelSelection":{"instanceId":"codex", "model":"x"}}))).await);
     assert_eq!(model["error"]["reason"], "project_invalid");
 }
 
@@ -137,8 +150,8 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &str) -> Caller {
                 } if id == thread_id => Some(mcp_token),
                 _ => None,
             });
-            if let Some(grant) = token.as_deref().and_then(|token| host.grant(token))
-                && let Ok(caller) = host.caller(&grant).await
+            if let Some(grant) = token.as_deref().and_then(|token| host.mcp().grant(token))
+                && let Ok(caller) = host.mcp().caller(&grant).await
             {
                 break caller;
             }
@@ -204,17 +217,22 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let other = live_caller(&host, &fake, "other").await;
     let worker = caller("worker", ThreadKind::Worker);
     let created = value(
-        host.project_create(
-            &bot,
-            args(json!({"title":"one", "workspaceRoot":root, "clientRequestId":"create"})),
-        )
-        .await,
+        host.mcp()
+            .project_create(
+                &bot,
+                args(json!({"title":"one", "workspaceRoot":root, "clientRequestId":"create"})),
+            )
+            .await,
     );
     assert_eq!(created["status"], "ok", "{created}");
     let id = created["value"]["id"].as_str().unwrap();
     let update = json!({"projectId":id, "title":"renamed", "pinned":true, "archived":true, "clientRequestId":"same"});
     let decode = |v: Value| serde_json::from_value(v).unwrap();
-    let denied = value(host.project_update(&worker, decode(update.clone())).await);
+    let denied = value(
+        host.mcp()
+            .project_update(&worker, decode(update.clone()))
+            .await,
+    );
     assert_eq!(denied["error"]["reason"], "not_allowed");
     let ended = Caller {
         run_id: "run:ended".into(),
@@ -224,44 +242,58 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
         project_id: ProjectId::new(id),
         host: None,
     };
-    let before = value(host.project_read(&bot, read_input()).await);
-    let refused = value(host.project_update(&ended, decode(update.clone())).await);
+    let before = value(host.mcp().project_read(&bot, read_input()).await);
+    let refused = value(
+        host.mcp()
+            .project_update(&ended, decode(update.clone()))
+            .await,
+    );
     assert_eq!(refused["error"]["reason"], "no_active_run", "{refused}");
-    assert_eq!(value(host.project_read(&bot, read_input()).await), before);
-    let first = value(host.project_update(&bot, decode(update.clone())).await);
+    assert_eq!(
+        value(host.mcp().project_read(&bot, read_input()).await),
+        before
+    );
+    let first = value(
+        host.mcp()
+            .project_update(&bot, decode(update.clone()))
+            .await,
+    );
     assert_eq!(first["status"], "ok", "{first}");
     assert_eq!(
         first,
-        value(host.project_update(&bot, decode(update)).await)
+        value(host.mcp().project_update(&bot, decode(update)).await)
     );
     let second = value(
-        host.project_update(
-            &other,
-            decode(json!({"projectId":id,"title":"other","clientRequestId":"same"})),
-        )
-        .await,
+        host.mcp()
+            .project_update(
+                &other,
+                decode(json!({"projectId":id,"title":"other","clientRequestId":"same"})),
+            )
+            .await,
     );
     assert_eq!(second["status"], "ok", "{second}");
     assert_eq!(second["value"]["title"], "other");
     let read = value(
-        host.project_read(
-            &bot,
-            ProjectReadInput {
-                project_id: ProjectId::new(id),
-                host: None,
-            },
-        )
-        .await,
+        host.mcp()
+            .project_read(
+                &bot,
+                ProjectReadInput {
+                    project_id: ProjectId::new(id),
+                    host: None,
+                },
+            )
+            .await,
     );
     assert_eq!(read["value"]["title"], "other");
     assert!(read["value"]["pinnedAt"].is_string());
     assert!(read["value"]["archivedAt"].is_string());
     let missing = value(
-        host.project_update(
-            &bot,
-            decode(json!({"projectId":"missing","title":"x","clientRequestId":"missing"})),
-        )
-        .await,
+        host.mcp()
+            .project_update(
+                &bot,
+                decode(json!({"projectId":"missing","title":"x","clientRequestId":"missing"})),
+            )
+            .await,
     );
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
 }

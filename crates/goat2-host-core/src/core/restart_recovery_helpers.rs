@@ -22,7 +22,7 @@ pub(super) fn restart_questions(item: Option<&TurnItem>) -> Option<Vec<UserInput
 
 /// A newer question closes recovered message questions explicitly, so replay, old readers and the
 /// web mirror all see the same durable request history.
-pub(super) fn supersede_message_questions(open_requests: &[RequestOpened]) -> Vec<LogEvent> {
+pub fn supersede_message_questions(open_requests: &[RequestOpened]) -> Vec<LogEvent> {
     open_requests
         .iter()
         .filter(|request| {

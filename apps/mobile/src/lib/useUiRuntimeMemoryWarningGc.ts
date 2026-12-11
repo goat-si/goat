@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { trimDefaultGoat2ThreadCursorStore } from "@goat/client-runtime/connection";
 import { AppState } from "react-native";
 import { scheduleOnUI } from "react-native-worklets";
 
@@ -19,6 +20,7 @@ function collectUiRuntimeGarbage() {
  */
 export function useUiRuntimeMemoryWarningGc() {
   useEffect(() => {
+    let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
     const onMemoryWarning = () => {
       evictOnMemoryWarning();
       const gc = (globalThis as { gc?: () => void }).gc;
@@ -28,12 +30,21 @@ export function useUiRuntimeMemoryWarningGc() {
     const onAppStateChange = (state: string) => {
       if (state === "background") {
         scheduleOnUI(collectUiRuntimeGarbage);
+        if (backgroundTimer !== undefined) clearTimeout(backgroundTimer);
+        backgroundTimer = setTimeout(() => {
+          backgroundTimer = undefined;
+          trimDefaultGoat2ThreadCursorStore();
+        }, 30_000);
+      } else if (state === "active" && backgroundTimer !== undefined) {
+        clearTimeout(backgroundTimer);
+        backgroundTimer = undefined;
       }
     };
     const subscription = AppState.addEventListener("memoryWarning", onMemoryWarning);
     const appStateSubscription = AppState.addEventListener("change", onAppStateChange);
     const androidPressure = subscribeAndroidMemoryPressure(onMemoryWarning);
     return () => {
+      if (backgroundTimer !== undefined) clearTimeout(backgroundTimer);
       subscription.remove();
       appStateSubscription.remove();
       androidPressure?.remove();

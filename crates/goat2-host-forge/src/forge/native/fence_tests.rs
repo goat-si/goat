@@ -389,7 +389,6 @@ async fn the_router_fences_every_native_dispatch() {
     let resolver = Resolver::new(server.addr, true);
     let backend = Arc::new(Unfenced(client(&server, resolver.clone())));
     let router = Arc::new(RouterForgeBackend::with_backends(
-        None,
         Ok(NativeSelection::all()),
         [(
             NativeProvider::Github,

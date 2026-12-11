@@ -330,7 +330,7 @@ async fn recheck_grant(
 
 /// Pre-key-reservation authorization for the 5 keyed `terminal.*` mutations.
 #[allow(clippy::result_large_err)]
-pub(crate) async fn authorize_operate(
+pub async fn authorize_operate(
     host: &Host,
     caller: &Caller,
     path: &str,
@@ -358,7 +358,7 @@ pub(crate) async fn authorize_operate(
     Ok(())
 }
 
-pub(crate) async fn list(host: &Host, caller: &Caller, _args: TerminalListArgs) -> SurfaceResult {
+pub async fn list(host: &Host, caller: &Caller, _args: TerminalListArgs) -> SurfaceResult {
     if let Err(refusal) = require_grant(host, caller, Grant::TerminalRead, "terminal.list").await {
         return refusal;
     }
@@ -392,7 +392,7 @@ pub(crate) async fn list(host: &Host, caller: &Caller, _args: TerminalListArgs) 
     }))
 }
 
-pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -> SurfaceResult {
+pub async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -> SurfaceResult {
     let max_bytes = match args.max_bytes {
         Some(n) if (1..=MAX_READ_BYTES as u32).contains(&n) => n as usize,
         Some(_) => return invalid("Invalid terminal read position or byte budget."),
@@ -514,7 +514,7 @@ pub(crate) async fn read(host: &Host, caller: &Caller, args: TerminalReadArgs) -
     }))
 }
 
-pub(crate) async fn open(host: &Host, caller: &Caller, _args: TerminalOpenArgs) -> SurfaceResult {
+pub async fn open(host: &Host, caller: &Caller, _args: TerminalOpenArgs) -> SurfaceResult {
     if let Err(refusal) = require_grant(host, caller, Grant::TerminalOperate, "terminal.open").await
     {
         return refusal;
@@ -588,7 +588,7 @@ async fn load_owned_for_mutation(
     Ok((permit, info))
 }
 
-pub(crate) async fn write(host: &Host, caller: &Caller, args: TerminalWriteArgs) -> SurfaceResult {
+pub async fn write(host: &Host, caller: &Caller, args: TerminalWriteArgs) -> SurfaceResult {
     if args.data.is_empty() || args.data.len() > MAX_WRITE_BYTES {
         return invalid(
             "Invalid terminal operation or input; input must be between 1 byte and 16 KiB.",
@@ -614,11 +614,7 @@ pub(crate) async fn write(host: &Host, caller: &Caller, args: TerminalWriteArgs)
     SurfaceResult::ok(result_json(host, caller, &permit, &info, None))
 }
 
-pub(crate) async fn clear(
-    host: &Host,
-    caller: &Caller,
-    args: TerminalHandleKeyedArgs,
-) -> SurfaceResult {
+pub async fn clear(host: &Host, caller: &Caller, args: TerminalHandleKeyedArgs) -> SurfaceResult {
     let (permit, info) =
         match load_owned_for_mutation(host, caller, "terminal.clear", &args.handle).await {
             Ok(pair) => pair,
@@ -630,11 +626,7 @@ pub(crate) async fn clear(
     SurfaceResult::ok(result_json(host, caller, &permit, &info, None))
 }
 
-pub(crate) async fn restart(
-    host: &Host,
-    caller: &Caller,
-    args: TerminalHandleKeyedArgs,
-) -> SurfaceResult {
+pub async fn restart(host: &Host, caller: &Caller, args: TerminalHandleKeyedArgs) -> SurfaceResult {
     let (permit, info) =
         match load_owned_for_mutation(host, caller, "terminal.restart", &args.handle).await {
             Ok(pair) => pair,
@@ -659,11 +651,7 @@ pub(crate) async fn restart(
     SurfaceResult::ok(result_json(host, caller, &permit, &restarted, None))
 }
 
-pub(crate) async fn close(
-    host: &Host,
-    caller: &Caller,
-    args: TerminalHandleKeyedArgs,
-) -> SurfaceResult {
+pub async fn close(host: &Host, caller: &Caller, args: TerminalHandleKeyedArgs) -> SurfaceResult {
     let (permit, info) =
         match load_owned_for_mutation(host, caller, "terminal.close", &args.handle).await {
             Ok(pair) => pair,

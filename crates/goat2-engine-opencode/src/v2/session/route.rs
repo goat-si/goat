@@ -712,7 +712,12 @@ impl Inner {
                     return true;
                 }
                 let name = field(event, "name").unwrap_or_default().to_owned();
-                if name != "question" {
+                if name == "question" {
+                    // Question tools surface via `form.created`; mark the tool id handled so
+                    // later `session.tool.called`/`success`/`failed` frames are ignored cleanly
+                    // instead of tripping the missing-start session error.
+                    turn.completed_tools.insert(tool_id);
+                } else {
                     let message_id = js_text(data(event).get("assistantMessageID"));
                     let subagent = name == "subagent";
                     turn.set_tool(

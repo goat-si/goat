@@ -13,7 +13,7 @@ static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 
 /// The next time code under `scope` (a host data folder) reaches `point`, it notifies the
 /// first value and waits for the second.
-pub(crate) fn pause_next(point: &'static str, scope: &Path) -> Notifies {
+pub fn pause_next(point: &'static str, scope: &Path) -> Notifies {
     let pair = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -41,13 +41,13 @@ pub(crate) async fn reach(point: &str, scope: &Path) {
 
 /// A gate on one write: `entered` fires when the write reaches it; sending `true` on
 /// `release` fails the write, `false` lets it go on.
-pub(crate) struct WriteGate {
+pub struct WriteGate {
     pub entered: mpsc::Receiver<()>,
     pub release: mpsc::Sender<bool>,
 }
 
 /// The next write to `path` waits at a gate.
-pub(crate) fn gate_next(path: &Path) -> WriteGate {
+pub fn gate_next(path: &Path) -> WriteGate {
     let (entered_tx, entered) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     GATES
@@ -58,11 +58,11 @@ pub(crate) fn gate_next(path: &Path) -> WriteGate {
 }
 
 /// The next write to `path` fails.
-pub(crate) fn fail_next(path: &Path) {
+pub fn fail_next(path: &Path) {
     NEXT.lock().expect("write faults").push(path.to_path_buf());
 }
 
-pub(crate) fn check(path: &Path) -> std::io::Result<()> {
+pub fn check(path: &Path) -> std::io::Result<()> {
     let gate = {
         let mut gates = GATES.lock().expect("write gates");
         gates

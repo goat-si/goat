@@ -46,11 +46,11 @@ pub use goat2_host_ports::bot::watchdog::*;
 mod catch_up;
 mod rows;
 
-#[cfg(test)]
-pub(crate) use catch_up::FAIL_LOG_READS;
+#[cfg(any(test, feature = "test-support"))]
+pub use catch_up::FAIL_LOG_READS;
 use catch_up::catch_up;
-#[cfg(test)]
-pub(crate) use catch_up::{RunEnd, fill_starts};
+#[cfg(any(test, feature = "test-support"))]
+pub use catch_up::{RunEnd, fill_starts};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
@@ -111,7 +111,7 @@ fn run_of(card: &ThreadCard) -> Option<work_ledger::RunWatch> {
 /// `run` only by its time, so it counts only when the run's start is exact
 /// ([work_ledger::RunWatch::start_exact]) and it was written (`at_ms`) before the worker's next
 /// run started ([work_ledger::RunWatch::until_ms]); otherwise only the run-id wake does.
-pub(crate) fn is_final_report(
+pub fn is_final_report(
     a: &goat2_contracts::InputAccepted,
     run: Option<&work_ledger::RunWatch>,
     at_ms: Option<i64>,
@@ -627,7 +627,7 @@ pub async fn flush(host: &Host, now_ms: i64) {
 }
 
 /// [flush] through `send` (tests make delivery fail).
-pub(crate) async fn flush_with<F, Fut>(host: &Host, now_ms: i64, mut send: F)
+pub async fn flush_with<F, Fut>(host: &Host, now_ms: i64, mut send: F)
 where
     F: FnMut(Outgoing) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
@@ -840,7 +840,7 @@ pub fn stall_wait(host: &Host, thread: &ThreadId, run_id: &RunId, last_activity_
 }
 
 /// Whether the notice still names an unacknowledged stalled run and quiet stretch.
-pub(crate) fn stall_can_stop(
+pub fn stall_can_stop(
     host: &Host,
     thread: &ThreadId,
     run_id: &RunId,
@@ -869,7 +869,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 /// Follow the cards stream and scan every [TICK].
-pub(crate) fn start_supervisor(host: &Host) {
+pub fn start_supervisor(host: &Host) {
     use tokio::sync::broadcast::error::RecvError;
 
     use crate::api::CardUpdate;

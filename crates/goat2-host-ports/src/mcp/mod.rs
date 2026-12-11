@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 
 use crate::api::{self, ErrorCode, SurfaceResult};
 
-pub mod artifact_read;
 pub mod artifacts;
 pub mod cell_recover;
 pub mod code_mode;
@@ -42,28 +41,45 @@ pub fn signature(e: &Value) -> String {
     s
 }
 
-/// `invalid_params` with the expected signature of `e`.
+/// `invalid_params` with the expected signature of `e` and its compact input schema
+/// (`details.inputSchema`: structure only, at most
+/// [goat2_host_mcp_catalog::shapes::COMPACT_SCHEMA_BUDGET] bytes; `inputSchemaTruncated` when
+/// depth or values were left out), so a caller fixes its call without a goat_describe round trip.
 pub fn invalid(e: &Value, message: String) -> SurfaceResult {
     let mut err =
         api::SurfaceError::new(ErrorCode::InvalidRequest, "invalid_params", message, false);
-    err.details = Some(json!({"expectedSignature":signature(e)}));
+    let mut details = json!({"expectedSignature":signature(e)});
+    if let Some((schema, truncated)) = goat2_host_mcp_catalog::shapes::compact_schema(
+        &e["inputSchema"],
+        goat2_host_mcp_catalog::shapes::COMPACT_SCHEMA_BUDGET,
+    ) {
+        details["inputSchema"] = schema;
+        if truncated {
+            details["inputSchemaTruncated"] = json!(true);
+        }
+    }
+    err.details = Some(details);
     err.into()
 }
 
 /// [invalid] naming the first argument that does not fit the entry's schema and the shape it needs
-/// (`details.argument`, `details.expectedShape`; docs/lanes/MCP-T3.md S3).
+/// (`details.argument`, `details.expectedShape`; docs/lanes/MCP-T3.md S3), and the values it may
+/// take when it is an enum or a union of constants (`details.allowedValues`, JSON literals).
 pub fn invalid_args(e: &Value, args: &Value, message: String) -> SurfaceResult {
     let mut result = invalid(e, message);
     // Screen and code cells never echo what the caller sent (their arguments may hold secrets).
     if matches!(e["path"].as_str(), Some("screen.run" | "code.run")) {
         return result;
     }
-    let misfit = goat2_host_mcp_catalog::shapes::misfit(&e["inputSchema"], args);
-    if let (SurfaceResult::Error { error }, Some((arg, want))) = (&mut result, misfit)
+    let misfit = goat2_host_mcp_catalog::shapes::misfit_detail(&e["inputSchema"], args);
+    if let (SurfaceResult::Error { error }, Some(misfit)) = (&mut result, misfit)
         && let Some(details) = error.details.as_mut()
     {
-        details["argument"] = json!(arg);
-        details["expectedShape"] = json!(want);
+        details["argument"] = json!(misfit.argument);
+        details["expectedShape"] = json!(misfit.expected_shape);
+        if let Some(values) = misfit.allowed_values {
+            details["allowedValues"] = Value::Array(values);
+        }
     }
     result
 }

@@ -41,6 +41,7 @@ export function Pressable(props: AnyProps) {
     <button
       type="button"
       {...domProps({ ...props, style: style as AnyProps })}
+      disabled={props.disabled === true ? true : undefined}
       onClick={props.onPress as () => void}
       onDoubleClick={props.onLongPress as () => void}
     >

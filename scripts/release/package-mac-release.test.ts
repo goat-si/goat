@@ -45,7 +45,7 @@ import {
   packagePlatformRelease,
   parsePackagePlatformArgs,
 } from "./package-platform-release.ts";
-import { LEGACY_BROWSER_HELPER_ENTRIES } from "./server-archive-layout.ts";
+import { LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES } from "./server-archive-layout.ts";
 import {
   buildMinimalElfBuffer,
   buildMinimalNsisPeBuffer,
@@ -586,10 +586,6 @@ describe("packagePlatformRelease", () => {
       const { publicKeyFile: _key, ...withoutKey } = options;
       await assert.rejects(() => packagePlatformRelease(withoutKey, runner), /needs the release public key/u);
 
-      await rm(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
-      await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
-
       await rm(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /Missing required file for speech-engine\/libtranscribe\.so/u);
       await writeFile(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"), "lib\n");
@@ -745,7 +741,7 @@ describe("packagePlatformRelease", () => {
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
           await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
-          for (const entry of LEGACY_BROWSER_HELPER_ENTRIES) {
+          for (const entry of [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES]) {
             assert.ok(await lstat(join(src, entry)), `Windows ARM64 archive lacks ${entry}`);
           }
           await writeFile(dst, "PK-zip");

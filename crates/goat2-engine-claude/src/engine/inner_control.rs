@@ -24,6 +24,18 @@ impl Inner {
             }
             // Bridge MCP elicitations into the standard interactive request flow (matching ACP).
             "elicitation" => self.on_elicitation(request_id, request),
+            // Advisory CLI UI push notifications require an empty success acknowledgement.
+            "ui_push" => {
+                self.write(&protocol::control_success(request_id, json!({})));
+            }
+            // Interactive CLI UI requests without a dedicated bridge are cancelled cleanly rather
+            // than returning a hard protocol error.
+            "ui_request" => {
+                self.write(&protocol::control_success(
+                    request_id,
+                    json!({"action": "cancel"}),
+                ));
+            }
             other => {
                 self.write(&protocol::control_error(
                     request_id,

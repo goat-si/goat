@@ -1,3 +1,4 @@
+import { useRouteFocused } from "../../lib/screenActivity";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
@@ -244,10 +245,11 @@ export function ThreadMcpApp(props: {
   const [closed, setClosed] = useState(false);
   const [presentedFullscreen, setPresentedFullscreen] = useState(false);
   const feedVisibility = useContext(ThreadWidgetVisibilityContext);
+  const routeFocused = useRouteFocused();
   const lruEnabled = !fullscreen && !presentedFullscreen && !closed && !navigatedAway;
   const slotActive = useWidgetWebViewSlot(slotId, {
     enabled: lruEnabled,
-    visible: lruEnabled && (feedVisibility?.visible ?? true),
+    visible: lruEnabled && routeFocused && (feedVisibility?.visible ?? true),
     streaming: false,
     sizeVisible: lruEnabled ? feedVisibility?.sizeVisible : undefined,
   });

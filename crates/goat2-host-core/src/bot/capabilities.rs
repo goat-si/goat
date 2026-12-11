@@ -3,10 +3,7 @@ use goat2_contracts::{ThreadId, ThreadKind};
 
 use crate::core::Host;
 
-pub(crate) fn try_vault_access(
-    host: &Host,
-    thread: &ThreadId,
-) -> crate::screen::supervisor::VaultAccess {
+pub fn try_vault_access(host: &Host, thread: &ThreadId) -> crate::screen::supervisor::VaultAccess {
     let Some(permit) = host.inner.secrets.memory().try_send_fence_read() else {
         return crate::screen::supervisor::VaultAccess::Busy;
     };
@@ -17,7 +14,7 @@ pub(crate) fn try_vault_access(
     }
 }
 
-pub(crate) fn install_vault_policy(host: &Host) {
+pub fn install_vault_policy(host: &Host) {
     let inner = std::sync::Arc::downgrade(&host.inner);
     host.inner
         .screen
@@ -223,7 +220,7 @@ pub(crate) fn is_local_owner_delegated_worker_message(
 }
 
 /// A bot may still use its own notes when shared account memory is isolated.
-pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
+pub fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
     let Some(card) = host.inner.store.card(thread_id) else {
         return false;
     };
@@ -239,10 +236,7 @@ pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool 
         crate::core::actor::OwningBotResolution::OrphanedBot => false,
     }
 }
-pub(crate) fn stored_spawn_ceiling(
-    host: &Host,
-    thread_id: &ThreadId,
-) -> Option<BotSessionCapabilities> {
+pub fn stored_spawn_ceiling(host: &Host, thread_id: &ThreadId) -> Option<BotSessionCapabilities> {
     let (lines, _) = host.inner.store.read_page(thread_id, 2, 1).ok()?;
     match &lines.first()?.event {
         goat2_contracts::LogEvent::ThreadCreated(created) => created.capability_ceiling,

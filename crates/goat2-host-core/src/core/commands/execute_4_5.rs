@@ -518,7 +518,7 @@ pub(super) async fn execute_5(
                     }
                 }
                 if let Some(selection) = applied {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     pause_test_memory(&format!("bot-profile-pause:{thread_id}")).await;
                     // The person's pick, even when it equals the host's own (no silent move).
                     crate::bot::registry::update_bot_selecting(host, &bot.bot_id, true, |b| {

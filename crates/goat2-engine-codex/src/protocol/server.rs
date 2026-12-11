@@ -604,6 +604,9 @@ pub struct CommandApprovalParams {
     pub command: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Optional command approval subtype (e.g. `"humanCommand"`, `"writeStdin"`).
+    #[serde(default)]
+    pub kind: Option<String>,
     /// Present (even `{}`) means a network approval; v1 never auto-accepts it.
     #[serde(default)]
     pub network_approval_context: Option<Value>,

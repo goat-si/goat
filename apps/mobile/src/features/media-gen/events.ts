@@ -1,52 +1,25 @@
-import { useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat/contracts";
-import type { MediaOperation } from "@goat2/client";
+import { EMPTY_MEDIA_STUDIO_DRAFT, mediaStudioDraftFromItem, type MediaLibraryItem, type MediaStudioDraft, type MediaStudioItemIntent } from "@goat2/client";
 
-export interface MobileMediaGenStudioRequest {
-  readonly nonce: number;
-  readonly environmentId: EnvironmentId;
-  readonly threadId: string;
-  readonly operation: MediaOperation;
-  readonly prompt?: string | undefined;
-  readonly model?: string | undefined;
-  readonly aspectRatio?: string | undefined;
-  readonly resolution?: string | undefined;
-  readonly referenceImage?: string | undefined;
+const drafts = new Map<EnvironmentId, MediaStudioDraft>();
+const listeners = new Map<EnvironmentId, Set<() => void>>();
+let navigate: ((id: EnvironmentId) => void) | null = null;
+export function registerMobileMediaStudioNavigation(handler: (id: EnvironmentId) => void): void { navigate = handler; }
+export function getMobileMediaStudioDraft(id: EnvironmentId): MediaStudioDraft { return drafts.get(id) ?? EMPTY_MEDIA_STUDIO_DRAFT; }
+export function subscribeMobileMediaStudioDraft(id: EnvironmentId, listener: () => void): () => void {
+  let set = listeners.get(id);
+  if (!set) { set = new Set(); listeners.set(id, set); }
+  set.add(listener);
+  return () => { set.delete(listener); };
 }
-
-const listeners = new Set<() => void>();
-let activeRequest: MobileMediaGenStudioRequest | null = null;
-let nextNonce = 1;
-
-function emit(): void {
-  for (const listener of listeners) listener();
+export function updateMobileMediaStudioDraft(id: EnvironmentId, update: (draft: MediaStudioDraft) => MediaStudioDraft): void {
+  drafts.set(id, update(getMobileMediaStudioDraft(id)));
+  for (const listener of listeners.get(id) ?? []) listener();
 }
-
-export function openMobileMediaGenStudio(
-  prefill: Omit<MobileMediaGenStudioRequest, "nonce">,
-): void {
-  activeRequest = { ...prefill, nonce: nextNonce };
-  nextNonce += 1;
-  emit();
-}
-
-export function closeMobileMediaGenStudio(): void {
-  if (!activeRequest) return;
-  activeRequest = null;
-  emit();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getSnapshot(): MobileMediaGenStudioRequest | null {
-  return activeRequest;
-}
-
-export function useMobileMediaGenStudioRequest(): MobileMediaGenStudioRequest | null {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+export function openMobileMediaStudio(input: { readonly environmentId: EnvironmentId; readonly item?: MediaLibraryItem; readonly intent?: MediaStudioItemIntent; readonly prompt?: string; readonly model?: string; readonly aspectRatio?: string; readonly mode?: MediaStudioDraft["mode"] }): void {
+  updateMobileMediaStudioDraft(input.environmentId, (draft) => {
+    const next = input.item ? mediaStudioDraftFromItem(draft, input.item, input.intent ?? "reuse") : draft;
+    return { ...next, ...(input.prompt !== undefined ? { prompt: input.prompt } : {}), ...(input.model !== undefined ? { modelId: input.model } : {}), ...(input.aspectRatio !== undefined ? { aspectRatio: input.aspectRatio } : {}), ...(input.mode !== undefined ? { mode: input.mode } : {}) };
+  });
+  navigate?.(input.environmentId);
 }

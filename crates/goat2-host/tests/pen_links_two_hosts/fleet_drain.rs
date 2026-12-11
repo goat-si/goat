@@ -7,6 +7,7 @@
 //! every path. A hidden machine leaves `host.status`, placement and the `thread.list` fan-out on that hub only.
 
 use super::*;
+use goat2_host_mcp_dispatch::HostMcp as _;
 
 use async_trait::async_trait;
 use goat2_contracts::{HostFrame, MeshHello};
@@ -215,11 +216,12 @@ async fn hub_a_drains_peer_b_and_hub_c_excludes_it_then_uncordon_restores_every_
         process_generation: 0,
         kind: ThreadKind::User,
     };
-    let ranked =
-        ok(
-            goat2_host::api::McpHost::machine_placement(&hub_c.host, &caller, Default::default())
-                .await,
-        );
+    let ranked = ok(goat2_host::api::McpHost::machine_placement(
+        hub_c.host.mcp(),
+        &caller,
+        Default::default(),
+    )
+    .await);
     assert!(
         !ranked["eligible"]
             .as_array()

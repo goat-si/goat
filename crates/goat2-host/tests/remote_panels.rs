@@ -192,7 +192,8 @@ async fn open_test_host_with_forge(
 ) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     opts.forge = forge;
     #[cfg(unix)]
@@ -3632,7 +3633,6 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     };
     let forge_b = ForgeHostConfig {
         service: Some(ForgeService::new(Arc::new(RemoteWatchBackend(detail)))),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,
@@ -3903,7 +3903,6 @@ fn pr_worktree_forge(
         github_app: None,
         gh_program: None,
         service: Some(ForgeService::new(backend.clone())),
-        helper: None,
         pr_driver: None,
         text_generator: None,
         credential_source: None,

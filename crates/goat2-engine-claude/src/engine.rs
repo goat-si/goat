@@ -284,6 +284,8 @@ struct State {
     async_subagents: HashMap<String, BackgroundSubagent>,
     /// Background shell commands Claude runs (v1 local_bash roster, ClaudeBackgroundTasks.ts).
     background_commands: std::collections::BTreeSet<String>,
+    /// Process-bound scheduled/cron tasks active in this Claude CLI session.
+    scheduled_tasks: std::collections::BTreeSet<String>,
     /// Subagent tasks Claude started and has not finished, by task id, whatever order the launch
     /// acknowledgement, root result and notification arrive in (v1 sessionSubagentsByTaskId).
     live_subagent_tasks: std::collections::BTreeSet<String>,
@@ -681,6 +683,7 @@ async fn start_session_parts(
             tasks: HashMap::new(),
             async_subagents: HashMap::new(),
             background_commands: std::collections::BTreeSet::new(),
+            scheduled_tasks: std::collections::BTreeSet::new(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
             subagent_traces: HashMap::new(),

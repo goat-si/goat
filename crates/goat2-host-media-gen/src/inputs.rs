@@ -1,8 +1,10 @@
 //! Symlink-safe anchored input reader for reference images, masks, keyframes, and source videos.
 //!
 //! Walks every path component with `O_NOFOLLOW` on Unix (using `openat` + `O_DIRECTORY` for
-//! intermediate folders) and canonical-root containment on Windows, explicitly blocking
-//! `<data_dir>` (except the thread's own `blobs/` folder), `.git/`, and secret dotfiles.
+//! intermediate folders) and canonical-root containment on Windows. Under `<data_dir>`, a thread
+//! caller reads only its own thread's `blobs/`; the thread-less studio caller (no
+//! `thread_blobs_dir`, owner scope) may also read library blobs and previews, uploaded media inputs
+//! and any thread's blobs. Secret dotfiles and `.git/` remain blocked.
 //! Computes SHA-256 on the original bytes BEFORE any vendor compression.
 
 use std::fs::File;
@@ -115,6 +117,29 @@ fn read_bounded_file(
     roots: &InputRoots,
     max_bytes: usize,
 ) -> Result<(String, Vec<u8>), MediaGenError> {
+    let (display_name, mut file, len) = open_bounded_file(raw_path, roots, max_bytes)?;
+    let mut buf = Vec::with_capacity(len as usize);
+    let mut handle = file.by_ref().take(max_bytes as u64 + 1);
+    handle
+        .read_to_end(&mut buf)
+        .map_err(|_| MediaGenError::Storage("Failed to read media input file.".into()))?;
+    if buf.len() > max_bytes {
+        return Err(MediaGenError::InvalidRequest(format!(
+            "Media input exceeds maximum size of {} MiB.",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok((display_name, buf))
+}
+
+/// Open a media file under `roots` with the same anchored, link-refusing walk and size bound as
+/// the readers above, without reading it: returns its display name, the open file at offset 0 and
+/// its length.
+pub fn open_bounded_file(
+    raw_path: &str,
+    roots: &InputRoots,
+    max_bytes: usize,
+) -> Result<(String, File, u64), MediaGenError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty()
         || trimmed.contains('\0')
@@ -137,7 +162,7 @@ fn read_bounded_file(
         }
     }
 
-    let mut file = open_anchored_nofollow(&root, &segments)?;
+    let file = open_anchored_nofollow(&root, &segments)?;
     let meta = file
         .metadata()
         .map_err(|_| MediaGenError::PathDenied("Could not inspect media input file.".into()))?;
@@ -157,23 +182,11 @@ fn read_bounded_file(
             max_bytes / (1024 * 1024)
         )));
     }
-
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    let mut handle = file.by_ref().take(max_bytes as u64 + 1);
-    handle
-        .read_to_end(&mut buf)
-        .map_err(|_| MediaGenError::Storage("Failed to read media input file.".into()))?;
-    if buf.len() > max_bytes {
-        return Err(MediaGenError::InvalidRequest(format!(
-            "Media input exceeds maximum size of {} MiB.",
-            max_bytes / (1024 * 1024)
-        )));
-    }
     let display_name = segments
         .last()
         .cloned()
         .unwrap_or_else(|| "input".to_owned());
-    Ok((display_name, buf))
+    Ok((display_name, file, meta.len()))
 }
 
 fn resolve_anchored(
@@ -190,8 +203,51 @@ fn resolve_anchored(
         return Ok((root.clone(), segments));
     }
 
-    // Absolute path must stay inside either thread_blobs_dir or workspace_root.
-    // Explicitly block data_dir outside thread_blobs_dir.
+    // Data-directory paths are anchored at the data root, with only media blobs and uploads admitted.
+    if let Some(data_dir) = &roots.data_dir {
+        let canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.clone());
+        if let Ok(rel) = candidate
+            .strip_prefix(data_dir)
+            .or_else(|_| candidate.strip_prefix(&canonical))
+        {
+            let segments = collect_relative_segments(rel)?;
+            // A thread caller is confined to its own thread's blobs; only the studio caller (no
+            // thread) reaches the library, uploads and other threads' blobs.
+            let studio_scope = roots.thread_blobs_dir.is_none();
+            let own_blobs = |id: &str| {
+                roots
+                    .thread_blobs_dir
+                    .as_ref()
+                    .is_some_and(|dir| dir == &data_dir.join("threads").join(id).join("blobs"))
+            };
+            let allowed = match segments.as_slice() {
+                [media, library, blobs, _]
+                    if media == "media-gen"
+                        && library == "library"
+                        && (blobs == "blobs" || blobs == "thumbs") =>
+                {
+                    studio_scope
+                }
+                [media, inputs, _] => studio_scope && media == "media-gen" && inputs == "inputs",
+                [threads, id, blobs, _] => {
+                    threads == "threads"
+                        && blobs == "blobs"
+                        && crate::service::validate_thread_id(&goat2_contracts::ThreadId::new(
+                            id.clone(),
+                        ))
+                        .is_ok()
+                        && (studio_scope || own_blobs(id))
+                }
+                _ => false,
+            };
+            if allowed {
+                return Ok((canonical, segments));
+            }
+            return Err(MediaGenError::PathDenied(
+                "Media inputs may not read host state under the data directory.".into(),
+            ));
+        }
+    }
     let mut allowed: Vec<PathBuf> = Vec::new();
     if let Some(blobs) = &roots.thread_blobs_dir {
         allowed.push(blobs.clone());
@@ -206,14 +262,6 @@ fn resolve_anchored(
         }
         if let Ok(rel) = candidate.strip_prefix(&canon_root) {
             return Ok((canon_root, collect_relative_segments(rel)?));
-        }
-    }
-    if let Some(data_dir) = &roots.data_dir {
-        let canon_data = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.clone());
-        if candidate.starts_with(data_dir) || candidate.starts_with(&canon_data) {
-            return Err(MediaGenError::PathDenied(
-                "Media inputs may not read host state under GOAT's data directory.".into(),
-            ));
         }
     }
     Err(MediaGenError::PathDenied(

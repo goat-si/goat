@@ -15,7 +15,7 @@ use goat2_contracts::{InputMode, InputSource, LogEvent, ThreadId};
 use std::collections::HashSet;
 
 // The refusal reasons, the input text and the delivery record live in goat2-host-forge (Wave F).
-pub(crate) use goat2_host_forge::pr_watch::delivery::{BUSY, HELD, SPLIT, is_block};
+pub use goat2_host_forge::pr_watch::delivery::{BUSY, HELD, SPLIT, is_block};
 use goat2_host_forge::pr_watch::delivery::{compose, record};
 
 /// What one send did.
@@ -30,7 +30,7 @@ enum Sent {
 
 /// Sends the thread's pending updates soon, from outside its actor (the actor calls this when it
 /// is idle again after it held one).
-pub(crate) fn flush_soon(host: &Host, thread: &ThreadId) {
+pub fn flush_soon(host: &Host, thread: &ThreadId) {
     let host_for_task = host.clone();
     let thread = thread.clone();
     let task = tokio::spawn(async move {

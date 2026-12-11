@@ -156,6 +156,39 @@ it("shows the terminal's scrollbar while its scrollback keys scroll it", async (
   expect(mount.hasAttribute(SCROLLING_ATTRIBUTE), "plain PageUp goes to the program").toBe(false);
 });
 
+it("keeps a scrollbar-on-hover list's children at one scrollbar-color while focus is inside it, as on hover", async () => {
+  install();
+  const away = awayButton();
+  // The utility only exists inside GOAT 1 boundaries (the lift scopes v1 index.css to :where([data-v1])).
+  const boundary = document.createElement("div");
+  boundary.setAttribute("data-v1", "");
+  document.body.append(boundary);
+  cleanup.push(() => boundary.remove());
+  const list = scroller({}, boundary);
+  list.classList.add("scrollbar-on-hover");
+  const row = list.firstElementChild as HTMLElement;
+  const field = document.createElement("input");
+  row.append(field);
+  const nested = scroller({ height: "40px" }, list);
+  nested.classList.add("scrollbar-on-hover");
+  const thumb = "rgb(217, 217, 217) rgba(0, 0, 0, 0)";
+  const children = () => [color(row), color(field), color(nested)];
+
+  await userEvent.hover(away);
+  expect(color(list)).toBe(HIDDEN);
+  const atRest = children();
+  expect(atRest).toEqual(["auto", "auto", HIDDEN]);
+
+  field.focus();
+  expect(color(list), "focus inside shows the utility's thumb").toBe(thumb);
+  expect(children(), "direct child, its descendant and a nested list keep their value with focus inside").toEqual(atRest);
+  field.blur();
+
+  await userEvent.hover(row);
+  expect(color(list)).toBe(thumb);
+  expect(children(), "and while the list is hovered").toEqual(atRest);
+});
+
 it("shows a GOAT 1 scrollbar-on-hover list's bar while it scrolls with the pointer elsewhere", async () => {
   install();
   const boundary = document.createElement("div");

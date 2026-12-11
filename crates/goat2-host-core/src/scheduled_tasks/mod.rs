@@ -8,7 +8,7 @@
 //! The model (records, `ScheduleStore`, time) lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the CLI,
 //! the MCP router and the runner all use it. The runner and its gate stay here.
 
-pub(crate) mod gate;
+pub mod gate;
 pub(crate) mod quiet;
 pub mod runner;
 

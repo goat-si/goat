@@ -63,6 +63,7 @@ pub(super) fn test_inner_with_events(
             tasks: HashMap::new(),
             async_subagents: HashMap::new(),
             background_commands: std::collections::BTreeSet::new(),
+            scheduled_tasks: std::collections::BTreeSet::new(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
             subagent_traces: HashMap::new(),

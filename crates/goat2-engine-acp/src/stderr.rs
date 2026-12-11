@@ -75,6 +75,12 @@ pub fn sanitize_stderr_excerpt(text: &str, homes: &[String]) -> String {
     clean_text(text, homes, &[]).trim().to_owned()
 }
 
+/// Scrub NULs, explicit session secrets, sign-in/pairing URLs, and arbitrary provider credentials
+/// from a formatted JSON-RPC or diagnostic error string.
+pub fn sanitize_error_text(text: &str, extra_secrets: &[String]) -> String {
+    clean_text(text, &[], extra_secrets).trim().to_owned()
+}
+
 /// A credential key whose value may follow on the next piece.
 fn dangling_key() -> &'static Regex {
     static KEY: OnceLock<Regex> = OnceLock::new();

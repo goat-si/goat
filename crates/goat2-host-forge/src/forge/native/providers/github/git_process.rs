@@ -3,8 +3,8 @@
 //! only as an `http.<remote>.extraheader` in their own environment, never in argv, a URL or git
 //! config on disk.
 //!
-//! The child environment follows the helper's process boundary: only the variables the host lets
-//! the helper see (`helper::ALLOWED_ENV_VARS`), then the helper's git rules
+//! The child environment follows the retired helper's process boundary: only the variables the host
+//! let the helper see (now [crate::forge::child_env::ALLOWED_ENV_VARS]), then the helper's git rules
 //! (`apps/forge-helper/src/host/process.ts` `processEnvironment`): no repository selectors, no
 //! prompts or askpass, `LANGUAGE=C`, `GIT_OPTIONAL_LOCKS=0`, and `safe.bareRepository=explicit`,
 //! `maintenance.auto=false`, `gc.auto=0` appended after the caller's config entries.
@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use super::transport::{Ctx, GhError};
 use crate::forge::DispatchFence;
-use crate::forge::helper::ALLOWED_ENV_VARS;
+use crate::forge::child_env::ALLOWED_ENV_VARS;
 
 #[cfg(test)]
 #[path = "git_process_tests.rs"]

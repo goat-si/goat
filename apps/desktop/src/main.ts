@@ -44,7 +44,6 @@ import type { parseTrayMenuPayload, TrayAction, TrayComputerUse } from "./tray/t
 import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv, engineHelperRuntime } from "./backend/engineHelperEnv.ts";
-import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
@@ -92,6 +91,9 @@ import {
 import { createMainWindowNavigationGuard, isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
+import { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
+import { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
+import { startMainCompileCache } from "./runtime/compileCache.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import {
   PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
@@ -141,14 +143,11 @@ import { createAppWindowLoader } from "./window/appWindowLoader.ts";
 
 // SB-02 (P4-A2): the subsystems that serve windows, the tray, the built-in browser and later requests (updates,
 // snapshot, passkeys, screen relay, computer-use safety, permission guide, editors, CLI links, the login-shell probe)
-// load from their own chunk (mainSubsystems.ts), so the boot chunk stays small. The import starts here, while
-// Electron initialises; whenReady awaits it and runs installSubsystems() before the tray, the menu or any window
+// load from their own chunk (mainSubsystems.ts), so the boot chunk stays small. The import starts below, as soon as the
+// compile cache is on (Perf-R1), while Electron initialises; whenReady awaits it and runs installSubsystems() before the tray, the menu or any window
 // exists, so every IPC handler the installers register is in place before a renderer can call it
 // (startupImportGraph.test.ts, scripts/bundle-main.test.ts).
 type Subsystems = typeof import("./mainSubsystems.ts");
-const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
-// Handled here until whenReady awaits it; a failed load is reported there.
-subsystemsLoading.catch(() => undefined);
 /** True once installSubsystems() ran: the objects below exist. Before that no window, tray or host start exists. */
 let subsystemsInstalled = false;
 /** Set when the app quits before the subsystems were installed: whenReady then installs nothing and opens no window. */
@@ -205,6 +204,12 @@ const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
+// Perf-R1: Node's compile cache is on before the first lazy chunk loads, so later launches reuse its code (runtime/compileCache.ts).
+const compileCache = startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
+  userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env });
+const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
+// Handled here until whenReady awaits it; a failed load is reported there.
+subsystemsLoading.catch(() => undefined);
 let versionLabel = versionLabelOf(build);
 const startedInBackground = backgroundRelaunch(process.argv);
 const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
@@ -246,6 +251,7 @@ mkdirSync(logsDir, { recursive: true });
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
+log(compileCache.summary);
 if (droppedSshSessionNames.length > 0) {
   log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
 }
@@ -305,7 +311,6 @@ delete hostEnv.GOAT2_HOST_TOKEN;
 const helperLocation = { packaged: app.isPackaged, resourcesPath: process.resourcesPath, execPath: process.execPath, exists: existsSync };
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, helperLocation);
 const engineHelperRuntimeKind = engineHelperRuntime(hostEnv);
-const forgeHelperEntry = applyForgeHelperEnv(hostEnv, helperLocation);
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
 
@@ -329,6 +334,7 @@ const afterFirstPaint = createAfterFirstPaint({
   defer: (callback) => setImmediate(callback),
   log,
 });
+afterFirstPaint.run("compile-cache prune", () => compileCache.prune(log));
 /**
  * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
  * binaries (packaged macOS only; Dev never takes links from Nightly or Release, regular files and a running service
@@ -593,6 +599,7 @@ function createWindow(): BrowserWindow {
   afterFirstPaint.arm();
   attachDevToolsCloseShortcut(win.webContents, process.platform);
   backgroundThrottling.attachWindow(win, { observeClose: false });
+  idleReclaim.attach(win);
   const contentsId = win.webContents.id;
   win.once("closed", () => {
     appWindows.delete(win);
@@ -704,6 +711,11 @@ const trustedInvoke = (event: {
     return false;
   }
 };
+// Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
+const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
+  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
+ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
+ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
 const mainIpc = createMainIpcHandlers({
   trustedInvoke,
   log,
@@ -746,6 +758,7 @@ ipcMain.handle(IPC_CHANNELS.REVEAL_IN_FINDER, (event, payload) => mainIpc.reveal
 ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, (event, options) => mainIpc.pickFolder(event, options));
 ipcMain.handle(IPC_CHANNELS.START_FILE_DRAG, (event, payload) => mainIpc.startFileDrag(event, payload));
 ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload) => mainIpc.setPowerSaveBlock(event, payload));
+ipcMain.handle(IPC_CHANNELS.SET_SECRET_CAPTURE, (event, active) => mainIpc.setSecretCapture(event, active));
 const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
@@ -844,7 +857,7 @@ const boot = () => {
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,
-      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry,
+      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind,
     });
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
@@ -907,7 +920,9 @@ const boot = () => {
   });
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
-if (existsSync(sl) || existsSync(join(ud, "SingletonLock"))) {
+// GOAT2_WARM_COMPILE_CACHE=1 (packaging hooks): fill the compile cache and exit; no window, tray or host.
+if (compileCache.warmRequested) void compileCache.warm(HERE, log).then((code) => app.exit(code));
+else if (existsSync(sl) || existsSync(join(ud, "SingletonLock"))) {
   void import("./updates/swapBootGuardBoot.ts")
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
     .catch(() => go(existsSync(sl)));

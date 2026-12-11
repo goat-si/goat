@@ -3,7 +3,7 @@
 //! The branch's upstream remote (else origin) decides the forge. A remote the provider recognizer
 //! calls Forgejo (codeberg.org, a gitea/forgejo host label) or a host the user's tea login or
 //! Gitea environment names (the wired `GiteaCredentials`) is read through the helper's `pr.list` with `head:<branch>`, which runs
-//! the admitted branch lookup (apps/forge-helper/src/drivers/gitea-branch.ts). Any other remote
+//! the admitted branch lookup (apps/forge-helper/src/drivers/gitea-branch.ts @ 82fda87602). Any other remote
 //! keeps the gh path. A Gitea remote never falls back to gh.
 
 use std::path::Path;
