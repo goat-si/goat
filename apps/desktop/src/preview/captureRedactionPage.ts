@@ -244,12 +244,19 @@ export function captureRedactionPage(
     }
     return false;
   };
-  const maskText = (node: Node) => {
+  const maskSingleText = (node: Node) => {
     const parent = node.parentNode;
     const target = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
     if (!target || isSkippedElement(target)) return;
     if (node.nodeType === Node.TEXT_NODE) maskedTextNodes.add(node as Text);
     maskedElements.add(target);
+  };
+  const maskText = (node: Node, maskBlockSiblings = false) => {
+    maskSingleText(node);
+    if (maskBlockSiblings && isLive) {
+      const block = blockContainerOf(node);
+      if (block) eachText(block, (sibling) => { maskSingleText(sibling); });
+    }
   };
   const eachText = (root: Node, visit: (text: Text) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -270,10 +277,7 @@ export function captureRedactionPage(
       const raw = node.nodeValue ?? "";
       const block = blockContainerOf(node);
       if (block !== prevBlock) { prevBlock = block; pendingSep = ""; }
-      if (raw.trim().length === 0) {
-        if (pendingSep.length < 16) pendingSep = (pendingSep + raw).slice(0, 16);
-        continue;
-      }
+      if (raw.trim().length === 0) { pendingSep += raw; continue; }
       const sep = pendingSep;
       pendingSep = "";
       if (visit(node as Text, sep, block) === false) return;
@@ -294,7 +298,7 @@ export function captureRedactionPage(
         domMutatedSinceFreeze = true;
       }
       if (record.type === "characterData") {
-        maskText(record.target);
+        maskText(record.target, true);
         dirty = true;
       } else if (record.type === "childList") {
         for (const added of record.addedNodes) {
@@ -303,11 +307,11 @@ export function captureRedactionPage(
             domMutatedSinceFreeze = true;
           }
           if (added.nodeType === Node.TEXT_NODE) {
-            maskText(added);
+            maskText(added, true);
             dirty = true;
           } else if (added instanceof Element || added instanceof DocumentFragment) {
             dirty = true;
-            eachText(added, (text) => { maskText(text); });
+            eachText(added, (text) => { maskText(text, true); });
           }
         }
       } else if (record.type === "attributes" && record.target instanceof Element) {
@@ -954,42 +958,23 @@ export function captureRedactionPage(
     },
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
-      holdFrame = 0;
-      resumeAnimations();
-      captureFrozen = null;
-      domMutatedSinceFreeze = false;
-      viewportShiftedSinceFreeze = false;
-      animDriftedSinceFreeze = false;
-      knownTopLayer.clear();
-      topLayerPromotionFailed = false;
+      holdFrame = 0; resumeAnimations();
+      captureFrozen = null; domMutatedSinceFreeze = false; viewportShiftedSinceFreeze = false; animDriftedSinceFreeze = false;
+      knownTopLayer.clear(); topLayerPromotionFailed = false;
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        window.removeEventListener("scroll", onViewportEvent, true);
-        window.removeEventListener("resize", onViewportEvent, true);
+        window.removeEventListener("scroll", onViewportEvent, true); window.removeEventListener("resize", onViewportEvent, true);
       }
       if (isLive && typeof document.removeEventListener === "function") {
-        document.removeEventListener("beforetoggle", onTopLayerEvent, true);
-        document.removeEventListener("toggle", onTopLayerEvent, true);
+        document.removeEventListener("beforetoggle", onTopLayerEvent, true); document.removeEventListener("toggle", onTopLayerEvent, true);
       }
       observer.disconnect();
       for (const root of roots) {
-        root.removeEventListener("input", onInput, true);
-        root.removeEventListener("change", onInput, true);
-        if (isLive && Array.isArray(root.adoptedStyleSheets)) {
-          root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
-        }
+        root.removeEventListener("input", onInput, true); root.removeEventListener("change", onInput, true);
+        if (isLive && Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((a) => !isPending(a));
       }
-      if (overlayHost && overlayHost.parentNode) {
-        overlayHost.parentNode.removeChild(overlayHost);
-      }
-      overlayHost = null;
-      overlayShadow = null;
-      overlayLayer = null;
-      overlayBoxes.length = 0;
-      ownerByFrameId.clear();
-      maskedTextNodes.clear();
-      maskedElements.clear();
-      shownValues.clear();
-      roots.clear();
+      if (overlayHost && overlayHost.parentNode) overlayHost.parentNode.removeChild(overlayHost);
+      overlayHost = null; overlayShadow = null; overlayLayer = null; overlayBoxes.length = 0;
+      ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear(); roots.clear();
       delete scope[key];
       return true;
     },

@@ -2,6 +2,16 @@
 use super::*;
 use crate::screen;
 
+pub(in crate::screen) fn clipboard_paste_blocked_error() -> Value {
+    json!({
+        "code": "permission_denied",
+        "detail": "clipboard_paste_blocked",
+        "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
+        "effectStarted": false,
+        "nothingSent": true,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabClipboardChord {
     Copy,
@@ -314,8 +324,11 @@ impl CellState<'_> {
                 &frame,
                 bindings,
                 images,
-                engine.as_deref(),
-                is_clipboard_paste,
+                if is_clipboard_paste {
+                    screen::tabs::TabClipboardPaste::Paste(engine.as_deref())
+                } else {
+                    screen::tabs::TabClipboardPaste::NotPaste
+                },
             ) => outcome,
         };
         drop(vault_permit);

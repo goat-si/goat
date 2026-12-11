@@ -175,9 +175,19 @@ pub(super) struct TabCallReply {
     pub(super) delivered_site_note_origin: Option<String>,
 }
 
+/// Pre-dispatch clipboard ownership check for tab paste chords.
+pub(super) enum TabClipboardPaste<'a> {
+    NotPaste,
+    Paste(Option<&'a dyn super::app_port::AppEngine>),
+}
+
+struct CallDelivery<'a> {
+    clipboard_paste: TabClipboardPaste<'a>,
+    delivered_site_note_origin: Option<String>,
+}
+
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
 /// delivery origin awaiting frame write confirmation.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn call_with_delivery(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -185,26 +195,18 @@ pub(super) async fn call_with_delivery(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
-    clipboard_paste_engine: Option<&dyn super::app_port::AppEngine>,
-    is_clipboard_paste: bool,
+    clipboard_paste: TabClipboardPaste<'_>,
 ) -> TabCallReply {
-    let mut delivered_site_note_origin = None;
-    let (body, may_have_landed) = call_impl(
-        port,
-        ctx,
-        method,
-        frame,
-        tabs,
-        images,
-        clipboard_paste_engine,
-        is_clipboard_paste,
-        &mut delivered_site_note_origin,
-    )
-    .await;
+    let mut delivery = CallDelivery {
+        clipboard_paste,
+        delivered_site_note_origin: None,
+    };
+    let (body, may_have_landed) =
+        call_impl(port, ctx, method, frame, tabs, images, &mut delivery).await;
     TabCallReply {
         body,
         may_have_landed,
-        delivered_site_note_origin,
+        delivered_site_note_origin: delivery.delivered_site_note_origin,
     }
 }
 
@@ -217,11 +219,19 @@ pub(super) async fn call(
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
 ) -> (Value, bool) {
-    let reply = call_with_delivery(port, ctx, method, frame, tabs, images, None, false).await;
-    (reply.body, reply.may_have_landed)
+    let r = call_with_delivery(
+        port,
+        ctx,
+        method,
+        frame,
+        tabs,
+        images,
+        TabClipboardPaste::NotPaste,
+    )
+    .await;
+    (r.body, r.may_have_landed)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn call_impl(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -229,9 +239,7 @@ async fn call_impl(
     frame: &Value,
     tabs: &Mutex<super::child::Bindings>,
     images: &Mutex<Vec<AppImage>>,
-    clipboard_paste_engine: Option<&dyn super::app_port::AppEngine>,
-    is_clipboard_paste: bool,
-    delivered_site_note_origin: &mut Option<String>,
+    delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
     // A person turned agent browser use off (Settings switch or the browser skill): refuse before
     // touching the tab table, site notes or any browser. Read live, so a mid-cell change applies
@@ -570,25 +578,14 @@ async fn call_impl(
             ..
         }
     );
-    if is_clipboard_paste {
-        // Re-check clipboard ownership right before handing the paste request to the tab port so
-        // an external clipboard write between admission and dispatch never pastes the person's
-        // clipboard. Missing engine fails closed.
-        let still_owned = match clipboard_paste_engine {
+    if let TabClipboardPaste::Paste(engine) = delivery.clipboard_paste {
+        let still_owned = match engine {
             Some(app) => app.cell_owns_clipboard(&thread, ctx.cell_id).await,
             None => false,
         };
         if !still_owned {
             return (
-                json!({
-                    "error": {
-                        "code": "permission_denied",
-                        "detail": "clipboard_paste_blocked",
-                        "message": "Paste would insert the person's clipboard. Copy within this cell first, or use type() to insert text.",
-                        "effectStarted": false,
-                        "nothingSent": true,
-                    }
-                }),
+                json!({"error": super::child::tab_call::clipboard_paste_blocked_error()}),
                 false,
             );
         }
@@ -1002,7 +999,7 @@ async fn call_impl(
         };
         return (body, effecting);
     }
-    *delivered_site_note_origin = match pending_site_note.take() {
+    delivery.delivered_site_note_origin = match pending_site_note.take() {
         Some(mut pending)
             if result_payload["v"]
                 .get("siteNote")

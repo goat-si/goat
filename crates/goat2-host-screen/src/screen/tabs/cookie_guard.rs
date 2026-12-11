@@ -1,15 +1,19 @@
 //! The evaluate guard for `evaluate` and `waitForFunction`: an O(N) JS tokenizer + alias/dynamic
 //! member analyzer that refuses expressions reading or modifying browser cookies, Web Storage,
 //! IndexedDB, Cache Storage, `navigator.credentials`, or `performance.getEntries*` (including
-//! object aliasing, template-literal and dynamic bracket obfuscation, reflection, and dynamic eval).
+//! object aliasing, container/function return flow, template-literal and dynamic bracket
+//! obfuscation, reflection, and dynamic eval).
 
+mod aliases;
 mod tokenizer;
 
-use std::collections::HashSet;
-
+use self::aliases::{
+    HostKind, classify_host_expr, collect_sensitive_aliases, find_expr_end,
+    find_matching_bracket_end, find_matching_paren_end, is_dot, match_method_after,
+    match_simple_member_name, skip_opt_dot, slice_mentions_sensitive_target, split_top_level_args,
+};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
 
-const GLOBAL_HOSTS: &[&str] = &["window", "self", "globalThis", "top", "parent", "frames"];
 const BLOCKED_GLOBALS: &[&str] = &[
     "cookieStore",
     "localStorage",
@@ -37,197 +41,6 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "getEntriesByType",
     "getEntriesByName",
 ];
-const DOC_PROTOTYPE_TARGETS: &[&str] = &["document", "Document", "HTMLDocument"];
-const SENSITIVE_PROTO_TARGETS: &[&str] = &[
-    "document",
-    "Document",
-    "HTMLDocument",
-    "Storage",
-    "Navigator",
-    "Performance",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HostKind {
-    Doc,
-    Global,
-    Nav,
-    Perf,
-}
-
-struct SensitiveAliases {
-    doc: HashSet<String>,
-    global: HashSet<String>,
-    nav: HashSet<String>,
-    perf: HashSet<String>,
-    doc_props: HashSet<String>,
-    global_props: HashSet<String>,
-    nav_props: HashSet<String>,
-    perf_props: HashSet<String>,
-}
-
-impl SensitiveAliases {
-    fn new() -> Self {
-        Self {
-            doc: HashSet::from(["document".to_string()]),
-            global: GLOBAL_HOSTS.iter().map(|s| (*s).to_string()).collect(),
-            nav: HashSet::from(["navigator".to_string()]),
-            perf: HashSet::from(["performance".to_string()]),
-            doc_props: HashSet::from(["ownerDocument".to_string(), "contentDocument".to_string()]),
-            global_props: HashSet::from([
-                "contentWindow".to_string(),
-                "defaultView".to_string(),
-                "opener".to_string(),
-            ]),
-            nav_props: HashSet::new(),
-            perf_props: HashSet::new(),
-        }
-    }
-
-    fn insert(&mut self, kind: HostKind, name: &str, as_prop: bool) -> bool {
-        let target = match (kind, as_prop) {
-            (HostKind::Doc, false) => &mut self.doc,
-            (HostKind::Global, false) => &mut self.global,
-            (HostKind::Nav, false) => &mut self.nav,
-            (HostKind::Perf, false) => &mut self.perf,
-            (HostKind::Doc, true) => &mut self.doc_props,
-            (HostKind::Global, true) => &mut self.global_props,
-            (HostKind::Nav, true) => &mut self.nav_props,
-            (HostKind::Perf, true) => &mut self.perf_props,
-        };
-        target.insert(name.to_string())
-    }
-}
-
-fn is_dot(tok: Option<&EvalTok>) -> bool {
-    matches!(tok, Some(EvalTok::Dot | EvalTok::OptDot))
-}
-
-fn skip_opt_dot(tokens: &[EvalTok], pos: usize) -> usize {
-    if tokens.get(pos) == Some(&EvalTok::OptDot) {
-        pos + 1
-    } else {
-        pos
-    }
-}
-
-fn find_matching_delim_end(
-    tokens: &[EvalTok],
-    open_pos: usize,
-    open: &EvalTok,
-    close: &EvalTok,
-) -> Option<usize> {
-    if tokens.get(open_pos) != Some(open) {
-        return None;
-    }
-    let mut depth = 0usize;
-    for (idx, tok) in tokens.iter().enumerate().skip(open_pos) {
-        if tok == open {
-            depth += 1;
-        } else if tok == close {
-            depth -= 1;
-            if depth == 0 {
-                return Some(idx + 1);
-            }
-        }
-    }
-    None
-}
-
-fn find_matching_paren_end(tokens: &[EvalTok], open_paren: usize) -> Option<usize> {
-    find_matching_delim_end(tokens, open_paren, &EvalTok::LParen, &EvalTok::RParen)
-}
-
-fn find_matching_bracket_end(tokens: &[EvalTok], open_bracket: usize) -> Option<usize> {
-    find_matching_delim_end(tokens, open_bracket, &EvalTok::LBracket, &EvalTok::RBracket)
-}
-
-fn find_matching_brace_end(tokens: &[EvalTok], open_brace: usize) -> Option<usize> {
-    find_matching_delim_end(tokens, open_brace, &EvalTok::LBrace, &EvalTok::RBrace)
-}
-
-fn split_top_level_args(tokens: &[EvalTok], open_paren: usize) -> Option<Vec<(usize, usize)>> {
-    let close = find_matching_paren_end(tokens, open_paren)?;
-    let mut args = Vec::new();
-    let mut depth = 0usize;
-    let mut seg_start = open_paren + 1;
-    for (i, tok) in tokens
-        .iter()
-        .enumerate()
-        .take(close.saturating_sub(1))
-        .skip(open_paren + 1)
-    {
-        match tok {
-            EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace => depth += 1,
-            EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace => {
-                depth = depth.saturating_sub(1);
-            }
-            EvalTok::Comma if depth == 0 => {
-                args.push((seg_start, i));
-                seg_start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    if seg_start < close.saturating_sub(1) {
-        args.push((seg_start, close - 1));
-    }
-    Some(args)
-}
-
-fn match_simple_member_name(tokens: &[EvalTok], pos: usize) -> Option<(&str, usize)> {
-    if is_dot(tokens.get(pos))
-        && let Some(EvalTok::Ident(name)) = tokens.get(pos + 1)
-    {
-        return Some((name.as_str(), pos + 2));
-    }
-    let p = skip_opt_dot(tokens, pos);
-    if tokens.get(p) == Some(&EvalTok::LBracket)
-        && let Some(EvalTok::Str(name)) = tokens.get(p + 1)
-        && tokens.get(p + 2) == Some(&EvalTok::RBracket)
-    {
-        return Some((name.as_str(), p + 3));
-    }
-    None
-}
-
-fn match_method_after(tokens: &[EvalTok], pos: usize, names: &[&str]) -> Option<usize> {
-    let (name, next) = match_simple_member_name(tokens, pos)?;
-    names.contains(&name).then_some(next)
-}
-
-fn slice_mentions_any_ident(
-    tokens: &[EvalTok],
-    start: usize,
-    end: usize,
-    targets: &[&str],
-) -> bool {
-    tokens
-        .get(start..end)
-        .unwrap_or(&[])
-        .iter()
-        .any(|tok| matches!(tok, EvalTok::Ident(id) if targets.contains(&id.as_str())))
-}
-
-fn slice_mentions_sensitive_target(
-    tokens: &[EvalTok],
-    start: usize,
-    end: usize,
-    aliases: &SensitiveAliases,
-) -> bool {
-    tokens.get(start..end).unwrap_or(&[]).iter().any(|tok| {
-        matches!(tok, EvalTok::Ident(id) if
-            SENSITIVE_PROTO_TARGETS.contains(&id.as_str())
-            || aliases.doc.contains(id.as_str())
-            || aliases.global.contains(id.as_str())
-            || aliases.nav.contains(id.as_str())
-            || aliases.perf.contains(id.as_str())
-            || aliases.doc_props.contains(id.as_str())
-            || aliases.global_props.contains(id.as_str())
-            || aliases.nav_props.contains(id.as_str())
-            || aliases.perf_props.contains(id.as_str()))
-    })
-}
 
 fn slice_contains_any_str(tokens: &[EvalTok], start: usize, end: usize, targets: &[&str]) -> bool {
     tokens
@@ -245,316 +58,6 @@ fn is_safe_const_string_slice(
 ) -> bool {
     end == start + 1
         && matches!(tokens.get(start), Some(EvalTok::Str(s)) if !blocked.contains(&s.as_str()))
-}
-
-fn classify_host_expr(
-    tokens: &[EvalTok],
-    start: usize,
-    mut end: usize,
-    aliases: &SensitiveAliases,
-) -> Option<HostKind> {
-    let mut pos = start;
-    while pos < end && tokens.get(pos) == Some(&EvalTok::LParen) {
-        if find_matching_paren_end(tokens, pos) == Some(end) {
-            pos += 1;
-            end -= 1;
-            continue;
-        }
-        break;
-    }
-    if pos >= end {
-        return None;
-    }
-    let mut depth = 0usize;
-    let mut last_comma = None;
-    for (i, tok) in tokens.iter().enumerate().take(end).skip(pos) {
-        match tok {
-            EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace => depth += 1,
-            EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace => {
-                depth = depth.saturating_sub(1);
-            }
-            EvalTok::Comma if depth == 0 => last_comma = Some(i),
-            _ => {}
-        }
-    }
-    if let Some(comma) = last_comma {
-        return classify_host_expr(tokens, comma + 1, end, aliases);
-    }
-
-    let mut kind: Option<HostKind> = None;
-    let mut cur = pos;
-    if let Some(EvalTok::Ident(first)) = tokens.get(pos) {
-        if aliases.doc.contains(first.as_str()) {
-            kind = Some(HostKind::Doc);
-            cur = pos + 1;
-        } else if aliases.global.contains(first.as_str()) {
-            kind = Some(HostKind::Global);
-            cur = pos + 1;
-        } else if aliases.nav.contains(first.as_str()) {
-            kind = Some(HostKind::Nav);
-            cur = pos + 1;
-        } else if aliases.perf.contains(first.as_str()) {
-            kind = Some(HostKind::Perf);
-            cur = pos + 1;
-        } else if first == "Document" || first == "HTMLDocument" {
-            if let Some(("prototype", next)) = match_simple_member_name(tokens, pos + 1) {
-                kind = Some(HostKind::Doc);
-                cur = next;
-            }
-        } else if first == "Navigator" {
-            if let Some(("prototype", next)) = match_simple_member_name(tokens, pos + 1) {
-                kind = Some(HostKind::Nav);
-                cur = next;
-            }
-        } else if first == "Performance" {
-            if let Some(("prototype", next)) = match_simple_member_name(tokens, pos + 1) {
-                kind = Some(HostKind::Perf);
-                cur = next;
-            }
-        } else if (first == "Object" || first == "Reflect")
-            && let Some(proto_paren) = match_method_after(tokens, pos + 1, &["getPrototypeOf"])
-            && let Some(close) = find_matching_paren_end(tokens, proto_paren)
-            && close <= end
-        {
-            if let Some(inner) = classify_host_expr(tokens, proto_paren + 1, close - 1, aliases) {
-                kind = Some(inner);
-                cur = close;
-            } else if slice_mentions_any_ident(
-                tokens,
-                proto_paren + 1,
-                close - 1,
-                DOC_PROTOTYPE_TARGETS,
-            ) {
-                kind = Some(HostKind::Doc);
-                cur = close;
-            }
-        }
-    }
-
-    if let Some(mut resolved) = kind {
-        while cur < end {
-            let (name, next) = match_simple_member_name(tokens, cur)?;
-            if name == "__proto__" {
-                cur = next;
-            } else if resolved == HostKind::Global && name == "document" {
-                resolved = HostKind::Doc;
-                cur = next;
-            } else if resolved == HostKind::Global && name == "navigator" {
-                resolved = HostKind::Nav;
-                cur = next;
-            } else if resolved == HostKind::Global && name == "performance" {
-                resolved = HostKind::Perf;
-                cur = next;
-            } else if resolved == HostKind::Global && GLOBAL_HOSTS.contains(&name) {
-                cur = next;
-            } else if aliases.doc_props.contains(name) {
-                resolved = HostKind::Doc;
-                cur = next;
-            } else if aliases.global_props.contains(name) {
-                resolved = HostKind::Global;
-                cur = next;
-            } else if aliases.nav_props.contains(name) {
-                resolved = HostKind::Nav;
-                cur = next;
-            } else if aliases.perf_props.contains(name) {
-                resolved = HostKind::Perf;
-                cur = next;
-            } else {
-                return None;
-            }
-        }
-        return Some(resolved);
-    }
-
-    if end >= pos + 2
-        && is_dot(tokens.get(end - 2))
-        && let Some(EvalTok::Ident(tail)) = tokens.get(end - 1)
-    {
-        if aliases.doc_props.contains(tail.as_str()) {
-            return Some(HostKind::Doc);
-        }
-        if aliases.global_props.contains(tail.as_str()) {
-            return Some(HostKind::Global);
-        }
-        if aliases.nav_props.contains(tail.as_str()) {
-            return Some(HostKind::Nav);
-        }
-        if aliases.perf_props.contains(tail.as_str()) {
-            return Some(HostKind::Perf);
-        }
-    }
-    None
-}
-
-fn find_expr_end(tokens: &[EvalTok], start: usize) -> usize {
-    let mut depth = 0usize;
-    let mut i = start;
-    while i < tokens.len() {
-        match tokens[i] {
-            EvalTok::LParen | EvalTok::LBracket | EvalTok::LBrace => depth += 1,
-            EvalTok::RParen | EvalTok::RBracket | EvalTok::RBrace => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            EvalTok::Comma | EvalTok::Other | EvalTok::Colon | EvalTok::Eq | EvalTok::Arrow
-                if depth == 0 =>
-            {
-                break;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    i
-}
-
-fn collect_param_idents(tokens: &[EvalTok]) -> Vec<String> {
-    let mut params = Vec::new();
-    for i in 0..tokens.len() {
-        match &tokens[i] {
-            EvalTok::Arrow => {
-                if i > 0
-                    && let Some(EvalTok::Ident(id)) = tokens.get(i - 1)
-                {
-                    params.push(id.clone());
-                } else if i > 0 && tokens.get(i - 1) == Some(&EvalTok::RParen) {
-                    let mut depth = 1usize;
-                    let mut j = i - 1;
-                    while j > 0 && depth > 0 {
-                        j -= 1;
-                        match &tokens[j] {
-                            EvalTok::RParen => depth += 1,
-                            EvalTok::LParen => depth -= 1,
-                            EvalTok::Ident(id) if depth == 1 => params.push(id.clone()),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            EvalTok::Ident(id) if id == "function" => {
-                let p_start = if tokens.get(i + 1) == Some(&EvalTok::LParen) {
-                    Some(i + 1)
-                } else if tokens.get(i + 2) == Some(&EvalTok::LParen) {
-                    Some(i + 2)
-                } else {
-                    None
-                };
-                if let Some(ps) = p_start
-                    && let Some(pe) = find_matching_paren_end(tokens, ps)
-                {
-                    for tok in tokens.get(ps + 1..pe.saturating_sub(1)).unwrap_or(&[]) {
-                        if let EvalTok::Ident(param) = tok {
-                            params.push(param.clone());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    params
-}
-
-fn collect_sensitive_aliases(tokens: &[EvalTok]) -> SensitiveAliases {
-    let mut aliases = SensitiveAliases::new();
-    let fn_params = collect_param_idents(tokens);
-
-    for _ in 0..6 {
-        let mut changed = false;
-        for i in 0..tokens.len() {
-            match &tokens[i] {
-                EvalTok::Eq if i > 0 => {
-                    if let Some(EvalTok::Ident(lhs)) = tokens.get(i - 1) {
-                        let as_prop = i >= 2 && is_dot(tokens.get(i - 2));
-                        let rhs_end = find_expr_end(tokens, i + 1);
-                        if let Some(kind) = classify_host_expr(tokens, i + 1, rhs_end, &aliases)
-                            && aliases.insert(kind, lhs, as_prop)
-                        {
-                            changed = true;
-                        }
-                    }
-                }
-                EvalTok::Colon if i > 0 => {
-                    if let Some(EvalTok::Ident(prop) | EvalTok::Str(prop)) = tokens.get(i - 1) {
-                        let rhs_end = find_expr_end(tokens, i + 1);
-                        if let Some(kind) = classify_host_expr(tokens, i + 1, rhs_end, &aliases)
-                            && aliases.insert(kind, prop, true)
-                        {
-                            changed = true;
-                        }
-                    }
-                }
-                EvalTok::LBracket => {
-                    if let Some(b_end) = find_matching_bracket_end(tokens, i)
-                        && tokens.get(b_end) == Some(&EvalTok::Eq)
-                        && tokens.get(b_end + 1) == Some(&EvalTok::LBracket)
-                        && let Some(rhs_end) = find_matching_bracket_end(tokens, b_end + 1)
-                        && let Some(rhs_kind) =
-                            classify_host_expr(tokens, b_end + 2, rhs_end - 1, &aliases)
-                    {
-                        for tok in tokens.get(i + 1..b_end.saturating_sub(1)).unwrap_or(&[]) {
-                            if let EvalTok::Ident(id) = tok
-                                && aliases.insert(rhs_kind, id, false)
-                            {
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-                EvalTok::LBrace => {
-                    if let Some(brace_end) = find_matching_brace_end(tokens, i)
-                        && tokens.get(brace_end) == Some(&EvalTok::Eq)
-                    {
-                        let rhs_end = find_expr_end(tokens, brace_end + 1);
-                        if classify_host_expr(tokens, brace_end + 1, rhs_end, &aliases)
-                            == Some(HostKind::Global)
-                        {
-                            for j in (i + 1)..brace_end.saturating_sub(1) {
-                                let key = match tokens.get(j) {
-                                    Some(EvalTok::Ident(s) | EvalTok::Str(s)) => s.as_str(),
-                                    _ => continue,
-                                };
-                                let target_kind = match key {
-                                    "document" => Some(HostKind::Doc),
-                                    "navigator" => Some(HostKind::Nav),
-                                    "performance" => Some(HostKind::Perf),
-                                    k if GLOBAL_HOSTS.contains(&k) => Some(HostKind::Global),
-                                    _ => None,
-                                };
-                                if let Some(kind) = target_kind
-                                    && tokens.get(j + 1) == Some(&EvalTok::Colon)
-                                    && let Some(EvalTok::Ident(alias_name)) = tokens.get(j + 2)
-                                    && aliases.insert(kind, alias_name, false)
-                                {
-                                    changed = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                EvalTok::LParen if !fn_params.is_empty() => {
-                    if let Some(args) = split_top_level_args(tokens, i) {
-                        for (start, end) in args {
-                            if let Some(kind) = classify_host_expr(tokens, start, end, &aliases) {
-                                for p in &fn_params {
-                                    if aliases.insert(kind, p, false) {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    aliases
 }
 
 fn matches_cookie_member_access(tokens: &[EvalTok], pos: usize) -> bool {
@@ -676,6 +179,36 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
                     }
                     _ => {}
                 }
+            }
+            EvalTok::Ident(id)
+                if !preceded_by_dot
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen)
+                    && let Some(fn_kind) = aliases.fn_kind(id.as_str())
+                    && let Some(close) = find_matching_paren_end(&tokens, i + 1)
+                    && is_sensitive_host_member_blocked(&tokens, close, fn_kind) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !preceded_by_dot
+                    && is_dot(tokens.get(i + 1))
+                    && matches!(tokens.get(i + 2), Some(EvalTok::Ident(m)) if m == "get" || m == "at" || m == "pop" || m == "shift")
+                    && tokens.get(i + 3) == Some(&EvalTok::LParen)
+                    && let Some(ck) = aliases.var_kind(id.as_str())
+                    && let Some(close) = find_matching_paren_end(&tokens, i + 3)
+                    && is_sensitive_host_member_blocked(&tokens, close, ck) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !preceded_by_dot
+                    && tokens.get(i + 1) == Some(&EvalTok::LBracket)
+                    && let Some(ck) = aliases.var_kind(id.as_str())
+                    && ck != HostKind::Doc
+                    && let Some(b_end) = find_matching_bracket_end(&tokens, i + 1)
+                    && is_sensitive_host_member_blocked(&tokens, b_end, ck) =>
+            {
+                return true;
             }
             EvalTok::Ident(id)
                 if (!preceded_by_dot && aliases.global.contains(id.as_str()))

@@ -29,7 +29,7 @@ mod goat_call;
 mod goat_done;
 mod phone_call;
 mod replies;
-mod tab_call;
+pub(super) mod tab_call;
 mod wire;
 mod write_task;
 pub(super) use self::bindings::Bindings;

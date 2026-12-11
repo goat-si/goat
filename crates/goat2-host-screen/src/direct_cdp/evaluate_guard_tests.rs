@@ -93,6 +93,13 @@ fn typescript_cases() {
         "eval('document.cookie')",
         "Function('return document.cookie')()",
         "({}).constructor.constructor('return document.cookie')()",
+        // R2 P1-1: long reverse alias chains, function return values, and container smuggling
+        "let a,b,c,d,e,f,g,h; a=b; b=c; c=d; d=e; e=f; f=g; g=h; h=document; a.cookie",
+        "const getD = () => document; getD().cookie",
+        "function getW() { return window; } getW().localStorage",
+        "const arr = [document]; arr[0].cookie",
+        "const arr = []; arr.push(window); arr.pop().localStorage",
+        "const m = new Map(); m.set('d', document); m.get('d').cookie",
     ];
     for expr in cases {
         let v = check_blocked_evaluate_expression(expr);

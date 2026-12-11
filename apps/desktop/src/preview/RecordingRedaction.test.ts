@@ -350,23 +350,34 @@ describe("prepareRecordingRedaction", () => {
       ],
     });
     const clock = makeClock();
+    const secretListeners = new Set<() => void>();
+    const privateTransitions: boolean[] = [];
     const held = await prepareRecordingRedaction({
       debuggee: cdp.debuggee,
       tabId: "tab_1",
       webContentsId: 42,
       log: () => {},
       timers: clock,
-      onPrivate: () => {},
+      onPrivate: (isPrivate) => privateTransitions.push(isPrivate),
       token: "t0",
       getFilledSecrets: () => liveSecrets,
+      subscribeFilledSecrets: (listener) => {
+        secretListeners.add(listener);
+        return () => secretListeners.delete(listener);
+      },
     } as Parameters<typeof prepareRecordingRedaction>[0]);
     const initialApply = cdp.helperCalls.find((call) => call.method === "apply");
     assert.deepEqual(initialApply?.args[0], { show: [1], mask: [0], maskAllText: false });
 
-    // A secret filled mid-recording must trigger an immediate remask (apply(..., true)) of
-    // already-shown fields/texts AND stay masked on subsequent clearRound.
+    // A secret filled mid-recording must synchronously mark private BEFORE any tick advances,
+    // immediately trigger apply(decision, true) remask of already-shown fields, and stay masked.
     liveSecrets.push("ordinary");
     liveSecrets.push("late-secret-beta-5678");
+    for (const listener of secretListeners) listener();
+    assert.equal(held.isPrivate(), true, "recording must go private synchronously when a filled secret is added");
+    await flush(50);
+    assert.equal(held.isPrivate(), false, "recording leaves private once remask completes");
+    assert.deepEqual(privateTransitions.slice(0, 2), [true, false]);
     held.startHold();
     await run(clock, 500);
     const remaskApply = cdp.helperCalls.find((call) => call.method === "apply" && call.args[1] === true);
@@ -379,6 +390,7 @@ describe("prepareRecordingRedaction", () => {
     const clearCall = cdp.helperCalls.find((call) => call.method === "clear");
     assert.deepEqual(clearCall?.args[0], { show: [1], unmask: [1] });
     await held.cleanup();
+    assert.equal(secretListeners.size, 0, "cleanup must unsubscribe filled-secret listener");
   });
 
   it("B4 R1-P1-3: decideLive never clears split-secret spans piece-by-piece when groupTexts form a secret", () => {

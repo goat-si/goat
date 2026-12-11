@@ -8,6 +8,7 @@
 #[cfg(any(target_os = "linux", test))]
 pub(super) mod wayland_wire {
     use std::io::{self, Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
     use std::sync::mpsc;
@@ -282,6 +283,7 @@ pub(super) mod wayland_wire {
                 let mut slot = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
                 *slot = None;
                 self.alive.store(false, Ordering::Release);
+                self.shutdown_stream();
                 return None;
             }
             match rx.recv_timeout(timeout) {
@@ -290,9 +292,22 @@ pub(super) mod wayland_wire {
                     let mut slot = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
                     *slot = None;
                     self.alive.store(false, Ordering::Release);
+                    self.shutdown_stream();
                     None
                 }
             }
+        }
+
+        fn shutdown_stream(&self) {
+            let stream = self.write_stream.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    impl Drop for WaylandSyncClient {
+        fn drop(&mut self) {
+            self.alive.store(false, Ordering::Release);
+            self.shutdown_stream();
         }
     }
 
@@ -349,6 +364,7 @@ pub(super) mod wayland_wire {
 #[cfg(target_os = "linux")]
 mod platform {
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -436,7 +452,7 @@ mod platform {
         const XFIXES_SELECTION_NOTIFY_MASK: c_ulong = 0x7;
 
         pub(super) struct X11SyncClient {
-            wake_fd: c_int,
+            wake_fd: Arc<OwnedFd>,
             sync_tx: Mutex<mpsc::SyncSender<mpsc::SyncSender<Option<i64>>>>,
             sync_lock: Mutex<()>,
             alive: Arc<AtomicBool>,
@@ -462,7 +478,7 @@ mod platform {
                 let one: u64 = 1;
                 let wrote = unsafe {
                     libc::write(
-                        self.wake_fd,
+                        self.wake_fd.as_raw_fd(),
                         (&one as *const u64).cast::<c_void>(),
                         std::mem::size_of::<u64>(),
                     )
@@ -487,7 +503,7 @@ mod platform {
                 let one: u64 = 1;
                 let _ = unsafe {
                     libc::write(
-                        self.wake_fd,
+                        self.wake_fd.as_raw_fd(),
                         (&one as *const u64).cast::<c_void>(),
                         std::mem::size_of::<u64>(),
                     )
@@ -600,10 +616,13 @@ mod platform {
                 return None;
             }
             let lib = Lib::load()?;
-            let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-            if wake_fd < 0 {
+            let raw_wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            if raw_wake_fd < 0 {
                 return None;
             }
+            // SAFETY: raw_wake_fd is a freshly created, non-negative eventfd owned exclusively here.
+            let wake_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(raw_wake_fd) });
+            let thread_wake_fd = wake_fd.clone();
             let counter = Arc::new(AtomicI64::new(initial));
             let alive = Arc::new(AtomicBool::new(true));
             let thread_counter = counter.clone();
@@ -617,7 +636,6 @@ mod platform {
                     if display.is_null() {
                         let _ = ready_tx.send(false);
                         thread_alive.store(false, Ordering::Release);
-                        unsafe { libc::close(wake_fd) };
                         return;
                     }
                     OUR_DISPLAYS
@@ -649,7 +667,6 @@ mod platform {
                                 drop(Box::from_raw(lost));
                             }
                         }
-                        unsafe { libc::close(wake_fd) };
                         return;
                     }
                     unsafe {
@@ -661,11 +678,11 @@ mod platform {
                         unsafe {
                             (lib.close_display)(display);
                             drop(Box::from_raw(lost));
-                            libc::close(wake_fd);
                         }
                         return;
                     }
                     let fd = unsafe { (lib.connection_number)(display) };
+                    let wake_raw = thread_wake_fd.as_raw_fd();
                     let mut pfds = [
                         libc::pollfd {
                             fd,
@@ -673,7 +690,7 @@ mod platform {
                             revents: 0,
                         },
                         libc::pollfd {
-                            fd: wake_fd,
+                            fd: wake_raw,
                             events: libc::POLLIN,
                             revents: 0,
                         },
@@ -737,7 +754,7 @@ mod platform {
                             let mut buf: u64 = 0;
                             let _ = unsafe {
                                 libc::read(
-                                    wake_fd,
+                                    wake_raw,
                                     (&mut buf as *mut u64).cast::<c_void>(),
                                     std::mem::size_of::<u64>(),
                                 )
@@ -758,10 +775,8 @@ mod platform {
                             drop(Box::from_raw(lost));
                         }
                     }
-                    unsafe { libc::close(wake_fd) };
                 });
             if spawned.is_err() {
-                unsafe { libc::close(wake_fd) };
                 return None;
             }
             match ready_rx.recv_timeout(Duration::from_secs(2)) {

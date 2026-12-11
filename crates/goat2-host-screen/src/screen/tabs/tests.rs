@@ -4558,8 +4558,7 @@ async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_bu
         &json!({"method": "open_tab", "args": [{"url": "https://tiny-reply.example/page"}]}),
         &tabs,
         &images,
-        None,
-        false,
+        super::TabClipboardPaste::NotPaste,
     )
     .await;
     let target_ref = open_reply.body["result"]["v"]["targetRef"].clone();
@@ -4581,8 +4580,7 @@ async fn site_notes_write_marks_landed_and_preserves_possible_commit_on_small_bu
         }),
         &tabs,
         &images,
-        None,
-        false,
+        super::TabClipboardPaste::NotPaste,
     )
     .await;
     assert!(

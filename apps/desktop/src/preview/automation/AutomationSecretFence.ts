@@ -186,6 +186,8 @@ export interface SecretFence {
   secretsForThread(threadKey: string): ReadonlyArray<string>;
   /** Every secret filled in any thread this session (the hibernation poster matches them all: fail closed). */
   allFilledSecrets(): ReadonlyArray<string>;
+  /** Fires synchronously whenever a new filled secret is registered so live recordings go private immediately. */
+  onSecretsChanged(listener: () => void): () => void;
   clear(): void;
 }
 
@@ -250,6 +252,7 @@ const originKey = (threadKey: string, origin: string): string => `${threadKey}\u
 export function createSecretFence(): SecretFence {
   const tabFences = new Map<string, TabFenceRecord>();
   const threadSecrets = new Map<string, Set<string>>();
+  const secretListeners = new Set<() => void>();
   const taintedByOrigin = new Map<string, Map<string, DocRecord>>();
   const taintedByTab = new Map<string, DocRecord>();
   const gates = new Map<string, Promise<void>>();
@@ -330,14 +333,25 @@ export function createSecretFence(): SecretFence {
           set = new Set();
           threadSecrets.set(input.threadKey, set);
         }
+        let addedAny = false;
         for (const secret of input.secrets) {
           if (secret.length === 0) continue;
+          if (!set.has(secret)) addedAny = true;
           set.delete(secret);
           set.add(secret);
           while (set.size > MAX_FILLED_SECRETS_PER_THREAD) {
             const oldest = set.values().next().value;
             if (typeof oldest === "string") set.delete(oldest);
             else break;
+          }
+        }
+        if (addedAny) {
+          for (const listener of [...secretListeners]) {
+            try {
+              listener();
+            } catch {
+              // Listener errors never block secret fencing.
+            }
           }
         }
       }
@@ -472,9 +486,17 @@ export function createSecretFence(): SecretFence {
       return [...new Set([...threadSecrets.values()].flatMap((set) => [...set]))];
     },
 
+    onSecretsChanged(listener: () => void): () => void {
+      secretListeners.add(listener);
+      return () => {
+        secretListeners.delete(listener);
+      };
+    },
+
     clear(): void {
       tabFences.clear();
       threadSecrets.clear();
+      secretListeners.clear();
       taintedByOrigin.clear();
       taintedByTab.clear();
       gates.clear();

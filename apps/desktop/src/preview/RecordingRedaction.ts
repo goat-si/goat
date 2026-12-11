@@ -182,6 +182,8 @@ export const prepareRecordingRedaction = async (input: {
   readonly filledSecrets?: ReadonlyArray<string>;
   /** Live provider for filled secrets so secrets filled mid-recording are also masked immediately. */
   readonly getFilledSecrets?: () => ReadonlyArray<string>;
+  /** Synchronous change notifier fired when a new filled secret is registered; holds private until re-masked. */
+  readonly subscribeFilledSecrets?: (listener: () => void) => () => void;
   /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
   /** Test seam: the per-recording random token. */
@@ -450,6 +452,19 @@ export const prepareRecordingRedaction = async (input: {
       }
     }
   };
+
+  let filledSecretPendingSeq = 0;
+  const onFilledSecretAdded = () => {
+    if (stopped) return;
+    const seq = (filledSecretPendingSeq += 1);
+    // Synchronously mark private so no unmasked frame leaks before CDP remask completes.
+    mark("filled-secret");
+    queue(async () => {
+      await reapplyFilledSecretsIfChanged();
+      if (seq === filledSecretPendingSeq) unmark("filled-secret");
+    });
+  };
+  let unsubscribeFilledSecrets: (() => void) | undefined;
 
   const clearRound = async (frame: FrameRecord): Promise<void> => {
     await reapplyFilledSecretsIfChanged();
@@ -742,6 +757,8 @@ export const prepareRecordingRedaction = async (input: {
       if (tickTimer !== undefined) timers.clearTimeout(tickTimer);
       tickTimer = undefined;
       await Promise.allSettled([...attaching]);
+      unsubscribeFilledSecrets?.();
+      unsubscribeFilledSecrets = undefined;
       await work.run(async () => {
         for (const frame of frames.values()) {
           try {
@@ -797,6 +814,7 @@ export const prepareRecordingRedaction = async (input: {
   };
 
   debuggee.on("message", onMessage as never);
+  unsubscribeFilledSecrets = input.subscribeFilledSecrets?.(onFilledSecretAdded);
   const top: SessionRecord = {
     sessionId: undefined,
     parentSessionId: undefined,
