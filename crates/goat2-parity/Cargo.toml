@@ -36,6 +36,10 @@ name = "goat2-parity-fake-acp"
 path = "src/bin/fake_acp.rs"
 
 [[bin]]
+name = "goat2-parity-fake-claude"
+path = "src/bin/fake_claude.rs"
+
+[[bin]]
 name = "goat2-parity-goat2-runner"
 path = "src/bin/goat2_runner.rs"
 

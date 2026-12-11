@@ -1,4 +1,24 @@
 {
+  "claude": {
+    "engine": "claude",
+    "transcript": "transcripts/claude.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/claude.ndjson",
+      "commit": "none",
+      "sourceSha256": "4d969bb8fd2e0f7585165c27d2f437b71900db674066f140078af3ccec0bd35d",
+      "sha256": "4d969bb8fd2e0f7585165c27d2f437b71900db674066f140078af3ccec0bd35d",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-claude/src/launch/build.rs:214",
+          "crates/goat2-engine-claude/src/engine/inner_messages.rs:6",
+          "crates/goat2-engine-claude/src/engine/results.rs:6",
+          "crates/goat2-engine-claude/src/engine/session.rs:426"
+        ],
+        "reason": "No recorded claude session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's claude driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
   "antigravity": {
     "engine": {
       "acp": {

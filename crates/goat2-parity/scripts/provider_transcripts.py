@@ -168,3 +168,72 @@ for scenario, script in SCRIPTS.items():
             f"{scenario} over the {provider} ACP driver: the provider's session setup, then the scenario's turns.",
             spec["setup"](s) + acp_turns(script, s, spec["restarts_after_interrupt"]),
         )
+
+
+# Claude Code over stream-json (goat2-engine-claude): the driver initializes the CLI and hands it
+# GOAT's MCP server by control requests, then writes each turn as a user line; Claude answers
+# system init (first turn), the assistant message and a result line that ends the turn.
+CLAUDE_SESSION = "claude-parity-1"
+CLAUDE_FOLLOWS = [
+    "crates/goat2-engine-claude/src/launch/build.rs:214",
+    "crates/goat2-engine-claude/src/engine/inner_messages.rs:6",
+    "crates/goat2-engine-claude/src/engine/results.rs:6",
+    "crates/goat2-engine-claude/src/engine/session.rs:426",
+]
+
+
+def claude_request(label):
+    return expect(label, {"type": "control_request", "request_id": "<any>", "request": "<any>"})
+
+
+def claude_answer(subtype):
+    return emit(subtype, {"type": "control_response", "response": {"subtype": "success", "request_id": f"$request:{subtype}", "response": {}}})
+
+
+def claude_user(text):
+    return expect("user", {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "uuid": "<any>"})
+
+
+def claude_assistant(n, text):
+    return emit("assistant", {
+        "type": "assistant", "session_id": CLAUDE_SESSION, "parent_tool_use_id": None,
+        "message": {"id": f"msg-parity-{n}", "type": "message", "role": "assistant", "model": MODEL,
+                    "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 10, "output_tokens": 4}},
+    })
+
+
+def claude_result(text, interrupted=False):
+    frame = {"type": "result", "subtype": "success", "is_error": False, "result": text,
+             "session_id": CLAUDE_SESSION, "num_turns": 1, "duration_ms": 10,
+             "usage": {"input_tokens": 10, "output_tokens": 4}}
+    if interrupted:
+        frame.update({"subtype": "error_during_execution", "is_error": True, "result": "", "terminal_reason": "aborted_streaming"})
+    return emit("result", frame)
+
+
+def claude_records(script):
+    out = [claude_request("initialize"), claude_answer("initialize"),
+           claude_request("mcp_set_servers"), claude_answer("mcp_set_servers")]
+    for n, step in enumerate(script, 1):
+        out.append(claude_user(step[1]))
+        if n == 1:
+            out.append(emit("init", {"type": "system", "subtype": "init", "session_id": CLAUDE_SESSION, "model": MODEL, "tools": [], "mcp_servers": []}))
+        if step[0] == "turn":
+            out += [claude_assistant(n, step[2]), claude_result(step[2])]
+        elif step[0] == "interrupt":
+            out += [
+                claude_request("interrupt"),
+                {"type": "process_may_stop", "reason": "the driver closes Claude once it answers the interrupt (interruptUnlessClosed), so the turn's result may never be written"},
+                claude_answer("interrupt"),
+                claude_result("", interrupted=True),
+            ]
+    return out
+
+
+for scenario, script in SCRIPTS.items():
+    write(
+        scenario, "claude", "claude.stream-json", "2.1.332 (written for GOAT 2)", "claude", CLAUDE_FOLLOWS,
+        f"{scenario} over the Claude stream-json driver: initialize, GOAT's MCP server, then the scenario's turns.",
+        claude_records(script),
+    )

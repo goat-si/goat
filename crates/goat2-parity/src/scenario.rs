@@ -80,7 +80,12 @@ pub struct Recording {
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Codex,
-    Acp { flavor: AcpFlavor },
+    Acp {
+        flavor: AcpFlavor,
+    },
+    /// Claude Code over its stream-json stdio protocol, replayed by crate::fake_claude as the
+    /// program `GOAT2_CLAUDE_BIN` names.
+    Claude,
 }
 /// GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines
 /// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`, and the replay agent learns
@@ -117,6 +122,7 @@ impl Engine {
         match self {
             Self::Codex => "codex",
             Self::Acp { flavor } => flavor.instance_id(),
+            Self::Claude => "claudeAgent",
         }
     }
 }
@@ -812,8 +818,10 @@ impl LoadedScenario {
                         "a written session is neither a transform nor a recording: {name}"
                     ));
                 }
-                if !matches!(stream.engine, Engine::Acp { .. }) {
-                    return Err(format!("only ACP sessions are written by hand: {name}"));
+                if matches!(stream.engine, Engine::Codex) {
+                    return Err(format!(
+                        "Codex sessions are recorded, never written by hand: {name}"
+                    ));
                 }
                 let own = format!(
                     "crates/goat2-parity/scenarios/{}/{}",
@@ -869,8 +877,14 @@ impl LoadedScenario {
                 .map_err(|e| e.to_string())?;
             }
             let records = transcript::parse(&bytes).map_err(|e| e.to_string())?;
-            if let Engine::Acp { .. } = stream.engine {
-                crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+            match stream.engine {
+                Engine::Acp { .. } => {
+                    crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+                }
+                Engine::Claude => {
+                    crate::fake_claude::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+                }
+                Engine::Codex => {}
             }
             outbound_counts.insert(name.clone(), transcript::outbound_count(&records));
             outbound_may_skip.insert(
