@@ -136,11 +136,13 @@ fn read_handle(
     tab_id: &str,
     deadline: tokio::time::Instant,
 ) -> Option<TabHandle> {
-    let session_id = browser.with_tab(tab_id, |t| t.session_id.clone())?;
+    let (session_id, external_tab_id) =
+        browser.with_tab(tab_id, |t| (t.session_id.clone(), t.external_tab_id))?;
     Some(TabHandle {
         browser: browser.clone(),
         tab_id: tab_id.to_owned(),
         session_id,
+        external_tab_id,
         request_id: String::new(),
         deadline,
     })
