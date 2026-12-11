@@ -351,6 +351,7 @@ async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
     host.spawn_disk_monitor(tokio::time::Instant::now());
     assert_eq!(rx.recv().await.unwrap(), home, "the monitor's first pass");
     // The paused clock moves only once every task is idle: the monitor is parked.
+    // discipline-allow: test-fixed-sleep paused clock, it returns only when every task is idle
     tokio::time::sleep(Duration::from_secs(1)).await;
     let interval = Duration::from_secs(60);
     let read = |path: &std::path::Path, free: u64| {
@@ -371,6 +372,7 @@ async fn overflow_onset_wakes_the_idle_disk_monitor_for_one_pass() {
     assert!(host.disk_overflow_active());
     assert!(host.pressure().hard_hold);
     // Well inside the 30 s cadence of a hard hold: only the onset pass may run.
+    // discipline-allow: test-fixed-sleep paused clock, it returns only when every task is idle
     tokio::time::sleep(Duration::from_secs(10)).await;
     let mut passes = 0;
     while let Ok(path) = rx.try_recv() {
