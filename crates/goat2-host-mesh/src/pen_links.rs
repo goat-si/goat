@@ -484,6 +484,11 @@ pub struct PenLinks {
     stopped: AtomicBool,
     /// Every bound machine's live heads (Plane ①), pulled only when a status announces a hash this hub lacks.
     live_heads: live_heads::LiveHeadsHub,
+    /// Background-loop timer wakeups and relay sample attempts (Perf-R7 idle tests count them).
+    #[cfg(test)]
+    timer_wakes: AtomicU64,
+    #[cfg(test)]
+    relay_samples: AtomicU64,
 }
 
 struct Member {
@@ -637,6 +642,10 @@ impl PenLinks {
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
             live_heads: live_heads::LiveHeadsHub::default(),
+            #[cfg(test)]
+            timer_wakes: AtomicU64::new(0),
+            #[cfg(test)]
+            relay_samples: AtomicU64::new(0),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let interval = config
@@ -659,6 +668,7 @@ impl PenLinks {
                 DEFAULT_UNLINKED_PROBE_INTERVAL,
                 probe_wake,
                 this.links.hub().watch_subscribers(),
+                this.observer_tx.subscribe(),
             ));
             *this
                 .unlinked_probe_task
@@ -688,6 +698,7 @@ impl PenLinks {
                 interval,
                 wake,
                 self.links.hub().watch_subscribers(),
+                self.observer_tx.subscribe(),
             )));
         }
     }

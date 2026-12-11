@@ -6,12 +6,65 @@ use super::*;
 #[path = "relay_sample_s3_tests.rs"]
 mod relay_sample_s3_tests;
 
-/// Pen reports traffic every two minutes; sample once per session, immediately and thereafter.
+#[cfg(test)]
+#[path = "idle_timer_tests.rs"]
+mod idle_timer_tests;
+
+/// Pen reports traffic every two minutes.
+const RELAY_SAMPLE_INTERVAL: Duration = Duration::from_secs(120);
+
+/// Samples Pen's relay traffic at once and every [RELAY_SAMPLE_INTERVAL] while someone can see the
+/// figure: it is only served on fleet feeds, which hold an observer ([PenLinks::has_active_observer]).
+/// With no observer the loop waits on the observer, subscriber and state signals with no timer
+/// (Perf-R7); an observer that arrives after a skipped sample gets one at once.
 pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
-    let mut tick = tokio::time::interval(Duration::from_secs(120));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let Some((mut observer_rx, mut subscriber_rx, mut state_rx)) = links.upgrade().map(|l| {
+        (
+            l.observer_tx.subscribe(),
+            l.links.hub().watch_subscribers(),
+            l.state_tx.subscribe(),
+        )
+    }) else {
+        return;
+    };
+    let mut due = tokio::time::Instant::now();
     loop {
-        tick.tick().await;
+        loop {
+            observer_rx.borrow_and_update();
+            subscriber_rx.borrow_and_update();
+            state_rx.borrow_and_update();
+            {
+                let Some(this) = links.upgrade() else { return };
+                if this.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                if this.has_active_observer() {
+                    break;
+                }
+            }
+            let closed = tokio::select! {
+                res = observer_rx.changed() => res.is_err(),
+                res = subscriber_rx.changed() => res.is_err(),
+                res = state_rx.changed() => res.is_err(),
+            };
+            if closed {
+                return;
+            }
+        }
+        if tokio::time::Instant::now() < due {
+            tokio::time::sleep_until(due).await;
+            let Some(this) = links.upgrade() else { return };
+            #[cfg(test)]
+            this.timer_wakes.fetch_add(1, Ordering::Relaxed);
+            if !this.has_active_observer() {
+                continue;
+            }
+        }
+        due = tokio::time::Instant::now() + RELAY_SAMPLE_INTERVAL;
+        #[cfg(test)]
+        if let Some(this) = links.upgrade() {
+            this.relay_samples.fetch_add(1, Ordering::Relaxed);
+        }
         let timed = tokio::time::timeout(
             Duration::from_secs(5),
             goat2_mesh::pen::relay_bytes_24h(&node),
@@ -47,6 +100,8 @@ pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
 ///
 /// It also re-checks which machines are working (fleet scale F1): at once when a status starts or stops showing
 /// running or waiting threads (`work_wake`), and on every tick for machines whose [WORK_GRACE] ran out.
+/// The tick is armed only while [PenLinks::reaper_has_work] (Perf-R7); a new link or pooled stream
+/// notifies `work_wake`, which arms it at once.
 pub(super) async fn idle_reaper(
     links: Weak<PenLinks>,
     interval: Duration,
@@ -54,11 +109,21 @@ pub(super) async fn idle_reaper(
     mut subscriber_rx: watch::Receiver<u64>,
     mut observer_rx: watch::Receiver<u64>,
 ) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick_at: Option<tokio::time::Instant> = None;
     loop {
+        {
+            let Some(this) = links.upgrade() else {
+                return;
+            };
+            tick_at = this
+                .reaper_has_work()
+                .then(|| tick_at.unwrap_or_else(|| tokio::time::Instant::now() + interval));
+        }
         let ticked = tokio::select! {
-            _ = tick.tick() => true,
+            () = sleep_until_armed(tick_at), if tick_at.is_some() => {
+                tick_at = None;
+                true
+            }
             _ = work_wake.notified() => false,
             res = subscriber_rx.changed() => {
                 if res.is_err() {
@@ -76,6 +141,10 @@ pub(super) async fn idle_reaper(
         let Some(links) = links.upgrade() else {
             return;
         };
+        #[cfg(test)]
+        if ticked {
+            links.timer_wakes.fetch_add(1, Ordering::Relaxed);
+        }
         links.reconcile_working();
         if ticked {
             let _ = links.evict_idle_links();
@@ -85,19 +154,54 @@ pub(super) async fn idle_reaper(
 
 /// Periodically refreshes live [PeerHostStatus] while a remote machine has elevated UI interest.
 /// Holds only a [Weak] reference so it never prevents [PenLinks] from dropping when a Pen session ends.
+///
+/// While the member is not connected there is nothing to refresh, so the loop waits on the state
+/// signal with no timer (Perf-R7). A connect fetches the status itself, so the next refresh comes
+/// one [STATUS_REFRESH_INTERVAL] after it.
 pub(super) async fn status_monitor(links: Weak<PenLinks>, pen_node_id: String, device_id: String) {
-    let mut tick = tokio::time::interval(STATUS_REFRESH_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let Some(mut state_rx) = links.upgrade().map(|l| l.state_tx.subscribe()) else {
+        return;
+    };
+    let mut due = tokio::time::Instant::now();
+    let mut was_connected = true;
     loop {
-        tick.tick().await;
-        let Some(links) = links.upgrade() else {
+        state_rx.borrow_and_update();
+        let Some(this) = links.upgrade() else {
             return;
         };
-        if links.is_member_connected(&pen_node_id) {
-            let _ = links
+        if !this.is_member_connected(&pen_node_id) {
+            drop(this);
+            was_connected = false;
+            if state_rx.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let now = tokio::time::Instant::now();
+        if !was_connected {
+            was_connected = true;
+            due = due.max(now + STATUS_REFRESH_INTERVAL);
+        }
+        if now >= due {
+            let _ = this
                 .fetch_host_status_for_member_inner(&pen_node_id, &device_id, false)
                 .await;
+            due = tokio::time::Instant::now() + STATUS_REFRESH_INTERVAL;
         }
+        drop(this);
+        tokio::time::sleep_until(due).await;
+        #[cfg(test)]
+        if let Some(this) = links.upgrade() {
+            this.timer_wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Sleeps until an armed deadline; an unarmed one never fires (its select arm is also disabled).
+async fn sleep_until_armed(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -127,18 +231,51 @@ pub(super) async fn unlinked_probe_loop(
     interval: Duration,
     wake: Arc<tokio::sync::Notify>,
     mut subscriber_rx: watch::Receiver<u64>,
+    mut observer_rx: watch::Receiver<u64>,
 ) {
-    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let Some(mut state_rx) = links.upgrade().map(|l| l.state_tx.subscribe()) else {
+        return;
+    };
+    let mut sweep_at: Option<tokio::time::Instant> = None;
     loop {
+        // Client-Gated Star (P0-2) with no timer (Perf-R7): periodic sweeps are armed only while
+        // someone observes; an observer, a subscriber or a state change (a host hold) re-checks at once.
+        state_rx.borrow_and_update();
+        {
+            let Some(this) = links.upgrade() else {
+                return;
+            };
+            let armed = !this.config.client_gated || this.has_active_observer();
+            sweep_at =
+                armed.then(|| sweep_at.unwrap_or_else(|| tokio::time::Instant::now() + interval));
+        }
         let full_sweep = tokio::select! {
-            _ = tick.tick() => true,
+            () = sleep_until_armed(sweep_at), if sweep_at.is_some() => {
+                sweep_at = None;
+                #[cfg(test)]
+                if let Some(this) = links.upgrade() {
+                    this.timer_wakes.fetch_add(1, Ordering::Relaxed);
+                }
+                true
+            }
             _ = wake.notified() => false,
             res = subscriber_rx.changed() => {
                 if res.is_err() {
                     return;
                 }
                 true
+            }
+            res = observer_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                true
+            }
+            res = state_rx.changed(), if sweep_at.is_none() => {
+                if res.is_err() {
+                    return;
+                }
+                continue;
             }
         };
         let Some(links) = links.upgrade() else {
