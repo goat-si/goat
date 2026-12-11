@@ -29,12 +29,19 @@ vi.mock("react-native", () => ({
 
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage.android";
+import { sharedWidgetPresenceGate } from "../connection/background-ergonomics";
 
 const openURL = vi.mocked(Linking.openURL);
+const presence = vi.hoisted(() => ({ placed: true }));
+(globalThis as { expo?: unknown }).expo = {
+  modules: { GoatWidgetExpiry: { hasInstalledWidgets: async (_name: string) => presence.placed } },
+};
 
 describe("publishSubscriptionUsage.android", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    presence.placed = true;
+    sharedWidgetPresenceGate.invalidate();
     mocks.requireOptionalNativeModule.mockImplementation((name: string) => {
       if (name === "ExpoWidgets") return {};
       if (name === "GoatWidgetExpiry") return { schedule: mocks.schedule };
@@ -77,5 +84,23 @@ describe("publishSubscriptionUsage.android", () => {
     onInteraction({ source: "SubscriptionUsage" });
     await Promise.resolve();
     expect(openURL).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing and schedules no expiry alarm while no widget is placed, then fills a widget placed later", async () => {
+    presence.placed = false;
+    sharedWidgetPresenceGate.invalidate();
+    const snapshot = {
+      url: "goat2://settings/usage?tab=limits",
+      updatedAt: 1,
+      providers: [{ expiresAt: 5 }],
+    } as unknown as SubscriptionUsageSnapshot;
+    await publishSubscriptionUsage(snapshot);
+    expect(mocks.updateSnapshot).not.toHaveBeenCalled();
+    expect(mocks.schedule).not.toHaveBeenCalled();
+
+    presence.placed = true;
+    sharedWidgetPresenceGate.invalidate();
+    await vi.waitFor(() => expect(mocks.updateSnapshot).toHaveBeenCalledWith(snapshot));
+    expect(mocks.schedule).toHaveBeenCalledWith("SubscriptionUsage", [5]);
   });
 });

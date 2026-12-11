@@ -152,6 +152,8 @@ export interface WidgetPresenceGateDeps {
 export interface WidgetPresenceGateController {
   readonly shouldPublish: (widgetName: string) => Promise<boolean>;
   readonly invalidate: (widgetName?: string) => void;
+  /** Called after each invalidation (with its widget name, or undefined for all); returns the unsubscribe. */
+  readonly onInvalidate: (listener: (widgetName: string | undefined) => void) => () => void;
 }
 
 async function queryNativeWidgetInstalled(widgetName: string): Promise<boolean> {
@@ -176,6 +178,7 @@ export function createWidgetPresenceGate(
   const cacheTtlMs = Math.max(1_000, deps.cacheTtlMs ?? DEFAULT_WIDGET_PRESENCE_CACHE_TTL_MS);
   const queryInstalled = deps.queryInstalled ?? queryNativeWidgetInstalled;
   const cache = new Map<string, { readonly installed: boolean; readonly observedAtMs: number }>();
+  const invalidationListeners = new Set<(widgetName: string | undefined) => void>();
 
   const shouldPublish = async (widgetName: string): Promise<boolean> => {
     const currentMs = now();
@@ -202,9 +205,23 @@ export function createWidgetPresenceGate(
     } else {
       cache.delete(widgetName);
     }
+    for (const listener of [...invalidationListeners]) {
+      try {
+        listener(widgetName);
+      } catch {
+        // one publisher's failure never stops the others
+      }
+    }
   };
 
-  return { shouldPublish, invalidate };
+  const onInvalidate = (listener: (widgetName: string | undefined) => void): (() => void) => {
+    invalidationListeners.add(listener);
+    return () => {
+      invalidationListeners.delete(listener);
+    };
+  };
+
+  return { shouldPublish, invalidate, onInvalidate };
 }
 
 export const sharedWidgetPresenceGate: WidgetPresenceGateController = createWidgetPresenceGate();
