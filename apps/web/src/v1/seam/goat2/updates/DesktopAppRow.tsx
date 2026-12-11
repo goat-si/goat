@@ -151,7 +151,23 @@ export function describeDesktopAppRow(
         state.availableVersion ? "download" : "check",
         state.errorDetail?.manualDownloadVersion ?? state.availableVersion,
       );
-    case "error_permission":
+    case "error_permission": {
+      const retryVersion = state.errorDetail?.manualDownloadVersion ?? state.downloadedVersion ?? state.availableVersion;
+      if (state.canRetry) {
+        return failed(
+          state.message ?? state.installationNotice ?? t("desktop.updates.errorFallback"),
+          state.downloadedVersion ? "install" : state.availableVersion ? "download" : "check",
+          retryVersion,
+        );
+      }
+      return view({
+        text: state.message ?? state.installationNotice ?? t("desktop.updates.errorFallback"),
+        tone: "error",
+        manualDownload: retryVersion
+          ? { version: retryVersion, url: desktopReleasePageUrl(retryVersion) }
+          : null,
+      });
+    }
     case "error_translocated_or_readonly":
       return view({
         text: state.message ?? state.installationNotice ?? t("desktop.updates.errorFallback"),
@@ -168,11 +184,12 @@ export function describeDesktopAppRow(
       );
     case "error":
     case "error_retryable": {
+      const retryInstall = state.errorContext === "install" && (state.stagedVersion !== null || state.downloadedVersion !== null);
       const retryDownload = state.errorContext === "download" && state.availableVersion !== null;
       return failed(
         state.message ? localizeHostError(state.message) : t("desktop.updates.errorFallback"),
-        retryDownload ? "download" : "check",
-        retryDownload ? state.availableVersion : null,
+        retryInstall ? "install" : retryDownload ? "download" : "check",
+        retryInstall ? (state.downloadedVersion ?? state.availableVersion) : retryDownload ? state.availableVersion : null,
       );
     }
     case "idle":

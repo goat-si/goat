@@ -26,6 +26,7 @@ import {
   PREVIEW_PROMPT_REQUEST_CHANNEL,
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
+import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 
@@ -250,14 +251,21 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       return true;
     },
     hasLiveWindow: () => liveAppWindows().some((win) => isAppUrl(win.webContents.getURL())),
-    forceQuitAndRelaunch: () => {
-      if (process.platform === "darwin" && app.isPackaged) {
-        app.relaunch();
-      } else if (process.platform !== "win32") {
-        app.relaunch();
-      }
-      app.exit(0);
-    },
+    forceQuitAndRelaunch: () =>
+      performForceQuitAndRelaunch({
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        execPath: process.execPath,
+        processId: process.pid,
+        env: process.env,
+        relaunchLogPath: join(app.getPath("userData"), "updates", "relaunch-helper.log"),
+        ...(supervisor.state.mode === "owned"
+          ? { stopOwnedHost: () => supervisor.stop().then(() => undefined, () => undefined) }
+          : {}),
+        relaunchApp: () => app.relaunch(),
+        exitApp: (code) => app.exit(code),
+        log,
+      }),
     quitApp: () => app.quit(),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),

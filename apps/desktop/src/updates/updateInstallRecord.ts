@@ -3,7 +3,8 @@
 // update that applied. It marks it `awaiting-workspace` and keeps it until the workspace window confirms it mounted, so
 // an update whose window stays blank leaves the record behind for diagnosis. Writes, removals and the confirmation run
 // one at a time, and a confirmation removes only a record still awaiting this version, never the next install's.
-import { readFile, writeFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { AppliedDesktopUpdateInfo, ConfirmUpdateWorkspaceResult } from "./updateMachine.ts";
@@ -61,6 +62,17 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
     queue = run.catch(() => undefined);
     return run;
   };
+  const writeAtomic = async (body: string) => {
+    await mkdir(directory, { recursive: true });
+    const tmp = join(directory, `.${DESKTOP_UPDATE_INSTALL_RECORD_FILE}.${process.pid}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(tmp, body, { encoding: "utf8", mode: 0o600 });
+      await rename(tmp, path);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  };
   const remove = async () => { await rm(path, { force: true }); };
   /** undefined: no file; null: unreadable or not a record. */
   const read = async (): Promise<InstallRecord | null | undefined> => {
@@ -91,7 +103,7 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
           targetVersion,
           ...(notes.length > 0 ? { releaseNotes: notes } : {}),
         };
-        await writeFile(path, JSON.stringify(payload));
+        await writeAtomic(JSON.stringify(payload));
       }),
     removeInstallRecord: () => serial(remove),
     readNotAppliedInstallVersion: () =>
@@ -101,7 +113,7 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
         if (record !== null && record.fromVersion === appVersion && record.targetVersion !== appVersion) return record.targetVersion;
         if (record !== null && record.targetVersion === appVersion && record.fromVersion !== appVersion) {
           if (record.phase !== "awaiting-workspace") {
-            await writeFile(path, JSON.stringify({ ...record, phase: "awaiting-workspace" }));
+            await writeAtomic(JSON.stringify({ ...record, phase: "awaiting-workspace" }));
           }
           return null;
         }

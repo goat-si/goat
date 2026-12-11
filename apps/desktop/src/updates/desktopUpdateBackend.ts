@@ -703,6 +703,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       const {
         applyVerifiedUpdateInPlace,
         createNodeInPlaceUpdateDeps,
+        disposePreparedUpdate,
         handoffPreparedUpdate,
       } = await import("./applyVerifiedUpdate.ts");
       const inPlaceDeps = options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps();
@@ -723,6 +724,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
       };
 
+      const handoffGen = prepareGen;
       const existingHandle =
         preparedHandle !== null &&
         preparedHandle.downloadedFile === downloadedFile &&
@@ -739,6 +741,13 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
           : await applyVerifiedUpdateInPlace(inPlaceReq, inPlaceDeps);
 
       if (applied.kind === "deferred") {
+        if (existingHandle !== null) {
+          if (prepareGen === handoffGen && preparedHandle === null) {
+            preparedHandle = existingHandle;
+          } else {
+            await disposePreparedUpdate(existingHandle);
+          }
+        }
         return deferred();
       } else if (applied.kind === "helper-spawned") {
         handedOff = true;

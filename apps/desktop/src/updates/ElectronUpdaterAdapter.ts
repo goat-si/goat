@@ -652,9 +652,11 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         this.options.requireSignature === true ||
         offer.signature !== null ||
         preflightTrustedKeys.length > 0;
+      const preflightSigAlg = (offer.signatureAlgorithm ?? "").trim().toLowerCase();
       if (
         preflightMustVerifySignature &&
         offer.signature !== null &&
+        preflightSigAlg !== "ed25519-sha512" &&
         totalBytes > this.maxEd25519Bytes &&
         keysRequireInMemoryEd25519(preflightTrustedKeys)
       ) {

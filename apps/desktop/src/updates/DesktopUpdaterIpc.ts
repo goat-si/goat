@@ -203,7 +203,11 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
       assertTrusted(event);
       const request = parseInstallRequest(rawRequest);
       if (options.beforeInstall !== undefined && request?.mode !== "cancel") {
-        await options.beforeInstall();
+        try {
+          await options.beforeInstall();
+        } catch (error) {
+          options.log?.(`updates: beforeInstall refresh failed (continuing fail-closed): ${String(error)}`);
+        }
       }
       return updates.install(request);
     },

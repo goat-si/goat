@@ -93,6 +93,9 @@ export function describeLastInstallFailure(state: DesktopUpdateState | null, loc
         return webT("desktop.updates.lastInstallSetupMissing", { version }, locale);
       case "installed-missing":
         return webT("desktop.updates.lastInstallInstalledMissing", { version }, locale);
+      case "installer-timeout":
+        if (failure.detail) return webT("desktop.updates.lastInstallHelperError", { version, detail: failure.detail }, locale);
+        break;
       case "helper-error":
         if (failure.detail) return webT("desktop.updates.lastInstallHelperError", { version, detail: failure.detail }, locale);
         break;
@@ -275,7 +278,23 @@ function describeStatus(
         canOpenLog: true,
         ...manualDownload(state.errorDetail?.manualDownloadVersion ?? state.availableVersion),
       };
-    case "error_permission":
+    case "error_permission": {
+      const retryKind: DesktopUpdateActionKind | null = !state.canRetry
+        ? null
+        : state.downloadedVersion
+          ? "install"
+          : state.availableVersion
+            ? "download"
+            : "check";
+      return {
+        description: state.message ?? state.installationNotice ?? webT("desktop.updates.errorFallback", undefined, locale),
+        actionLabel: retryKind ? webT("desktop.updates.retryAction", undefined, locale) : null,
+        actionKind: retryKind,
+        busy: false,
+        canOpenLog: true,
+        ...manualDownload(state.errorDetail?.manualDownloadVersion ?? state.downloadedVersion ?? state.availableVersion),
+      };
+    }
     case "error_translocated_or_readonly":
       return {
         description: state.message ?? state.installationNotice ?? webT("desktop.updates.errorFallback", undefined, locale),
@@ -411,11 +430,11 @@ export function createDesktopUpdatesStore(
     localCounter += 1;
     const prev = state;
     state = next;
-    // Clear optimistic restart lock once authoritative state advances out of ready/downloaded.
+    // Clear optimistic restart lock once authoritative state advances out of ready/downloaded or reports an install failure.
     if (
       pendingAction !== null &&
       (!isReadyDesktopUpdateStatus(next.status) ||
-        (nextSeq !== null && nextSeq > pendingAction.baselineSeq && !isReadyDesktopUpdateStatus(next.status)))
+        (nextSeq !== null && nextSeq > pendingAction.baselineSeq && next.errorContext === "install"))
     ) {
       pendingAction = null;
     }
