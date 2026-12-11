@@ -1,5 +1,5 @@
 // GOAT 2 usage time-series chart ($dev-design: neutral chrome, color strictly in data & focus, zero side-accent bars,
-// crisp tabular-nums Y-axis & tooltip): stacked bars or one line per provider, by day (7D, 90D) or by hour (1D).
+// crisp tabular-nums Y-axis & tooltip): stacked bars or stacked lines per provider, by day (7D, 90D) or by hour (1D).
 import { useState } from "react";
 import type { UsageProviderKind } from "@goat2/contracts";
 import { formatDayShort, type DailyTotals } from "@goat2/usage-model";
@@ -10,7 +10,7 @@ import { cn } from "../lib/utils";
 import { formatTokens, formatUsd } from "./usageNumberFormat";
 
 export type DailyChartMetric = "tokens" | "cost";
-/** Stacked bars or one line per provider. */
+/** Stacked bars or vertically stacked lines, one per provider. */
 export type UsageChartKind = "bar" | "line";
 
 export interface UsageDailyChartProps {
@@ -40,17 +40,12 @@ interface StackedDayColumn {
 const TICK_COUNT = 4;
 
 /**
- * A smooth SVG path through `points` (x ascending): monotone cubic interpolation (Fritsch-Carlson), so the curve
- * bends between readings without overshooting them, never dips below zero and stays flat where two readings are equal.
+ * Fritsch-Carlson tangents of the monotone cubic through (xs, ys): the curve bends between readings without
+ * overshooting them, never leaves the range of its two end readings and stays flat where two readings are equal.
  */
-export function smoothLinePath(points: ReadonlyArray<readonly [number, number]>): string {
-  const n = points.length;
-  const first = points[0];
-  if (first === undefined) return "";
-  const round = (value: number) => Math.round(value * 1000) / 1000;
-  if (n === 1) return `M${round(first[0])},${round(first[1])}`;
-  const xs = points.map((p) => p[0]);
-  const ys = points.map((p) => p[1]);
+function monotoneTangents(xs: readonly number[], ys: readonly number[]): number[] {
+  const n = xs.length;
+  if (n < 2) return xs.map(() => 0);
   const slopes: number[] = [];
   for (let i = 0; i < n - 1; i += 1) {
     const dx = (xs[i + 1] ?? 0) - (xs[i] ?? 0);
@@ -79,7 +74,15 @@ export function smoothLinePath(points: ReadonlyArray<readonly [number, number]>)
       tangents[i + 1] = scale * b * slope;
     }
   }
-  let path = `M${round(first[0])},${round(first[1])}`;
+  return tangents;
+}
+
+/** The cubic Hermite path through (xs, ys) with the given tangents, as SVG Bezier segments. */
+function hermitePath(xs: readonly number[], ys: readonly number[], tangents: readonly number[]): string {
+  const n = xs.length;
+  if (n === 0) return "";
+  const round = (value: number) => Math.round(value * 1000) / 1000;
+  let path = `M${round(xs[0] ?? 0)},${round(ys[0] ?? 0)}`;
   for (let i = 0; i < n - 1; i += 1) {
     const x0 = xs[i] ?? 0;
     const x1 = xs[i + 1] ?? 0;
@@ -89,6 +92,33 @@ export function smoothLinePath(points: ReadonlyArray<readonly [number, number]>)
     path += ` C${c1} ${c2} ${round(x1)},${round(ys[i + 1] ?? 0)}`;
   }
   return path;
+}
+
+/**
+ * Vertically stacked smooth lines (monotone cubic, Fritsch-Carlson), bottom layer first: `bands[k][i]` is layer k's
+ * own height (percent of the plot) at `xs[i]`, and line k is drawn at the sum of layers 0..k. Each band is smoothed on
+ * its own (a monotone curve through non-negative readings stays non-negative) and the curves are added, so line k lands
+ * on the stacked total at every reading and never dips below line k-1 between readings. SVG y runs down.
+ */
+export function stackedSmoothLinePaths(
+  xs: readonly number[],
+  bands: ReadonlyArray<readonly number[]>,
+): string[] {
+  const heights = xs.map(() => 0);
+  const slopes = xs.map(() => 0);
+  return bands.map((band) => {
+    const values = xs.map((_, i) => band[i] ?? 0);
+    const tangents = monotoneTangents(xs, values);
+    for (let i = 0; i < xs.length; i += 1) {
+      heights[i] = (heights[i] ?? 0) + (values[i] ?? 0);
+      slopes[i] = (slopes[i] ?? 0) + (tangents[i] ?? 0);
+    }
+    return hermitePath(
+      xs,
+      heights.map((height) => 100 - height),
+      slopes.map((slope) => -slope),
+    );
+  });
 }
 
 function niceScale(peak: number, count: number): { max: number; ticks: readonly number[] } {
@@ -177,13 +207,24 @@ export function UsageDailyChart({
   if (hourly) {
     while (lastFilled > 0 && (rawColumns[lastFilled]?.total ?? 0) <= 0) lastFilled -= 1;
   }
-  const linePath = (provider: UsageProviderKind) =>
-    smoothLinePath(
-      rawColumns.slice(0, lastFilled + 1).map((column, index) => {
-        const value = column.items.find((item) => item.provider === provider)?.value ?? 0;
-        return [index + 0.5, 100 - heightPct(value)] as const;
-      }),
-    );
+  // Lines stack vertically like the bars: each provider is drawn on top of the providers listed before it.
+  const lineColumns = rawColumns.slice(0, lastFilled + 1);
+  const stackedPaths = stackedSmoothLinePaths(
+    lineColumns.map((_, index) => index + 0.5),
+    activeProviders.map((provider) =>
+      lineColumns.map((column) => heightPct(column.items.find((item) => item.provider === provider)?.value ?? 0)),
+    ),
+  );
+  const linePaths = new Map(activeProviders.map((provider, index) => [provider, stackedPaths[index] ?? ""] as const));
+  /** Top of a provider's layer in a column: its own value plus every provider stacked below it. */
+  const stackedTop = (column: StackedDayColumn, provider: UsageProviderKind) => {
+    let top = 0;
+    for (const segment of column.segments) {
+      top += segment.value;
+      if (segment.provider === provider) break;
+    }
+    return top;
+  };
   const safeActiveIndex =
     activeIndex !== null && activeIndex >= 0 && activeIndex < columns.length ? activeIndex : null;
   const activeColumn = safeActiveIndex !== null ? columns[safeActiveIndex] : undefined;
@@ -300,7 +341,7 @@ export function UsageDailyChart({
                 <path
                   key={provider}
                   data-usage-chart-line={provider}
-                  d={linePath(provider)}
+                  d={linePaths.get(provider) ?? ""}
                   fill="none"
                   stroke={PROVIDER_PRESENTATION[provider].color}
                   strokeWidth={1.75}
@@ -359,7 +400,7 @@ export function UsageDailyChart({
                           data-usage-chart-point={segment.provider}
                           className="pointer-events-none absolute left-1/2 size-1.5 -translate-x-1/2 translate-y-1/2 rounded-full ring-2 ring-background"
                           style={{
-                            bottom: `${heightPct(segment.value)}%`,
+                            bottom: `${heightPct(stackedTop(column, segment.provider))}%`,
                             backgroundColor: PROVIDER_PRESENTATION[segment.provider].color,
                           }}
                         />
