@@ -87,6 +87,28 @@ Observed separately: `pen_dial::tests::a_short_write_can_be_followed_by_shutdown
 machine when run alone; this branch does not touch `pen_dial*`. The rest of the crate's lib tests
 pass with it skipped (256 passed, 1 ignored).
 
+## Review round 2 (2026-12-11)
+
+Same reviewer, head `12957b8bd52`: CHANGES REQUIRED. Accepted: the sequential wipe crash case, the
+revoke fence and the Go commit-before-replay. Rejected or new P1s, all fixed on the following commit:
+
+1. A revocation that neither the journal nor the database took lived only in memory while
+   `phones.json` was saved without the phone, so a restart lost it; a retry that still failed
+   reported success. Fix: `phones.json` carries `offline_unrevoked` in the same atomic write as the
+   removal (older builds ignore the field), `Phones::load` retries it and clears it once it lands, and
+   `remove` returns `NotSaved` while it is pending. Red-first observed: the new restart test failed on
+   the round-1 code (the retry reported success) and passes now.
+2. Concurrent mobile wipes could interleave so a stale inactive write cleared an active revocation.
+   Fix: every store operation is serialized per environment. Red-first observed: the interleaving test
+   (a stalled forget-machine wipe, then a 4401 wipe) failed on the round-1 store and passes now.
+3. New: a store-open replay could delete a revocation another caller journaled after the replay read
+   the file. Fix: journal reads, writes and clears run under a process mutex plus an exclusive OS file
+   lock, and a replay forgets only the entries it committed. Proof: a test injects the other caller's
+   write between the replay's read and its commit; the entry survives and the next open commits it.
+   That test uses a test hook the round-1 code did not have, so it has no failing-before run.
+
+Per the two-round review rule, no third round ran; the fixes are proven by the tests above.
+
 ## Open Gaps
 
 1. The host engine is not yet called from the phone WebSocket routes or the approval executor:
