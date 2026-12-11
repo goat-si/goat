@@ -43,6 +43,13 @@ impl CardConn for PenCardConn {
             .as_ref()
             .is_some_and(|p| matches!(*p.borrow(), Some(PenPath::Relay(_))))
     }
+
+    fn relay(&self) -> Option<String> {
+        match self.path.as_ref()?.borrow().as_ref()? {
+            PenPath::Relay(Some(url)) => Some(url.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl CardSource for PenCardSource {
@@ -205,6 +212,49 @@ impl CardSource for PenCardSource {
                 Ok(hello) => hello,
                 Err(error) => {
                     tracing::warn!(node = %target.node_id, ?error, "a direct card stream failed its hello: the relayed link stays");
+                    return None;
+                }
+            };
+            let inner = start_cards(socket, Some(after)).await.ok()?;
+            Some(PenCardConn {
+                inner,
+                pen_links,
+                pen_node_id: target.node_id,
+                link_gen,
+                conn_gen: None,
+                path_task: None,
+                path: Some(path),
+                candidate_hello: Some(hello),
+            })
+        }
+    }
+
+    fn open_primary_relay(
+        &self,
+        after: (goat2_contracts::Epoch, u64),
+        current_relay: String,
+    ) -> impl std::future::Future<Output = Option<PenCardConn>> + Send {
+        let transport = self.transport.clone();
+        let target = self.target.clone();
+        let device = self.device.clone();
+        let pen_links = self.pen_links.clone();
+        let link_gen = self.link_gen;
+        async move {
+            let (stream, path) = transport
+                .open_primary_relay(target.clone(), current_relay.clone())
+                .await?;
+            if !matches!(&*path.borrow(), Some(PenPath::Relay(Some(url))) if url != &current_relay)
+            {
+                return None;
+            }
+            let mut socket = upgrade(stream, PEER_CARDS_PATH).await.ok()?;
+            let check = HelloCheck {
+                expect_device: Some(device),
+            };
+            let hello = match read_hello(&mut socket, &check).await {
+                Ok(hello) => hello,
+                Err(error) => {
+                    tracing::warn!(node = %target.node_id, ?error, "a primary-relay card stream failed its hello: the relayed link stays");
                     return None;
                 }
             };

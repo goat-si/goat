@@ -23,6 +23,21 @@ permission shape). Registry agents are off (their MCP call shapes vary and none 
 permission request); each can be enabled with a recorded shape and a test. Codex and Claude keep
 discovery. The screen runtime itself is not yet attached.
 
+**Native Cursor is on (2026-12-11).** `cursor-agent acp` reports an MCP call as a `tool_call` with
+`kind: "other"`, `title: "<server>: <tool>"` and `rawInput: {providerIdentifier, toolName, args}`; its
+`session/request_permission` repeats the `toolCallId` with only `title: "<name>: <tool>"`, `kind` and the
+arguments as fenced JSON text in `content`, and offers `allow-once` / `allow-always` / `reject-once`.
+The shapes come from the installed cursor-agent 2026.09.18's ACP server source
+(`src/acp/tool-call-presentation.ts`, `src/acp/session-resources.ts` `formatOperation`); a live
+signed-in run was not possible on the recording machine. The Cursor flavor rewrites the call's input into
+the driver's marked MCP wrapper and reads the permission's argument text
+(`crates/goat2-engine-cursor/src/mcp_identity.rs`), so the record names the server and tool and a
+`goat_call` approval has its target. Without the rewrite another server's `goat_screen_run` opened an
+approval card (RED in `crates/goat2-engine-cursor/tests/screen_identity.rs`, which also proves
+discovery over the shipped stdio bridge code, the screen approval naming
+`goat.goat_screen_run`, no `allow-always` for GOAT's screen tool or `goat_call`, and a named
+ordinary approval for another server's tool).
+
 The Pi SDK extension's browser and screen-code instructions follow MCP discovery of `goat_screen_run`. A synthetic MCP catalog test covers both capability states; a real Pi runtime test remains outstanding.
 
 Approval text scrubbing covers host-held values only. The host has an exact-value registry and a typed registration seam for a future per-turn screen-token issuer; no issuer is wired yet. P3-V `SecretRequests` is currently standalone and is not connected to this host registry. Legacy references and files outside the host data directory are not inventoried or invalidated. The owner accepted that residual; it must not block approvals. The executable `standalone_p3v_value_is_an_explicit_approval_scrubbing_residual` test keeps this boundary visible.

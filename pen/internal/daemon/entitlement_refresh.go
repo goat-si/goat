@@ -73,6 +73,7 @@ func EntitlementRefusesRelay(rawJWT string) bool {
 }
 
 func (d *Daemon) pokeEntitlementRefresh() {
+	d.entRefreshPokes.Add(1)
 	if d.entRefreshCh == nil {
 		return
 	}
@@ -236,8 +237,16 @@ func (d *Daemon) applyRefreshedEntitlement(accountID, loginURL, token string) bo
 	d.localAcct.EntitlementRaw = []byte(token)
 	d.mu.Unlock()
 	d.acctSave.Unlock()
-	// Avoid thrashing uplinks when transitioning waitlist/pre-register -> waitlist (false -> false).
-	if entitlementAllowsRelay(prevTok) || entitlementAllowsRelay(token) {
+	prevAllows, nextAllows := entitlementAllowsRelay(prevTok), entitlementAllowsRelay(token)
+	switch {
+	case prevAllows && nextAllows:
+		// The routine renewal before expiry: keep every relay's uplink up and move them to the new token one relay
+		// at a time, make-before-break (uplink_renew.go). Redialing them all at once took the node offline on every
+		// relay at the same moment, every 25 minutes.
+		d.reconcileAccountUplinks(false)
+		d.renewUplinks()
+	case prevAllows || nextAllows:
+		// Relaying turned on or off: every uplink follows at once. Waitlist -> waitlist (false -> false) leaves them be.
 		d.reconcileAccountUplinks(true)
 	}
 	return true

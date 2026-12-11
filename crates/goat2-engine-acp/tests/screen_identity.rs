@@ -391,6 +391,22 @@ fn minimal_custom_acp_flavor_defaults_screen_approval_identity_to_false() {
     assert!(!AcpEngineFactory::new(Arc::new(MinimalCustomFlavor)).screen_approval_identity());
 }
 
+/// A flavor reads child-session events on ACP v1 only when it opts in (Cursor does).
+#[test]
+fn acp_flavors_read_v1_subagent_session_events_only_when_they_opt_in() {
+    assert!(!MinimalCustomFlavor.reports_subagent_sessions());
+    let command = LaunchCommand::new(MOCK, Vec::<String>::new());
+    let flavors: Vec<Arc<dyn AcpFlavor>> = vec![
+        Arc::new(Antigravity::default()),
+        Arc::new(Grok::default()),
+        Arc::new(Fx::default()),
+        Arc::new(RegistryAgentFlavor::new("claude-acp", command, false)),
+    ];
+    for flavor in flavors {
+        assert!(!flavor.reports_subagent_sessions(), "{}", flavor.driver());
+    }
+}
+
 /// Run one approval-required turn with custom permission `options` and return
 /// `(shown ApprovalDecision list, raw JSON response received by mock agent)`.
 async fn run_permission_choice(

@@ -279,6 +279,7 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 			return openResult{err: err}
 		}
 		socket.setPath(stream.Path())
+		socket.watchPrimary(node, stream.Path())
 		return openResult{value: socket, close: func() { socket.closeNow() }}
 	})
 	if err != nil {
