@@ -173,10 +173,13 @@ async fn fake_pen_with_outage(
                     let sent = r.get_mut().write_all(lines.concat().as_bytes()).await;
                     if close && n == 0 && outage.is_some() && sent.is_ok() {
                         // the host registers on this watch's first snapshot; only then does the socket go away
-                        tokio::time::timeout(Duration::from_secs(10), registered_rx.wait_for(|r| *r))
-                            .await
-                            .expect("the host registered")
-                            .unwrap();
+                        tokio::time::timeout(
+                            Duration::from_secs(10),
+                            registered_rx.wait_for(|r| *r),
+                        )
+                        .await
+                        .expect("the host registered")
+                        .unwrap();
                         let (gone_tx, gone) = tokio::sync::oneshot::channel();
                         let _ = outage_tx.send(gone_tx);
                         let _ = gone.await;
@@ -343,6 +346,43 @@ async fn a_watch_that_cannot_be_opened_again_at_once_keeps_the_run() {
     )
     .await;
     assert_eq!(watches, 2);
+}
+
+/// A watch opened again that connects but never sends a snapshot leaves the member list stale: the run ends after
+/// SNAPSHOT_STALE_LIMIT and its registration closes (every stream it admitted closes with it), so a member removed
+/// meanwhile keeps no access.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_list_that_stays_stale_ends_the_run() {
+    let (_dir, data, mut events) = fake_pen_with_outage(
+        |n| match n {
+            0 => (vec![snapshot_line(1, "https://first.example")], true),
+            _ => (Vec::new(), false),
+        },
+        None,
+    )
+    .await;
+    let run = spawn(
+        scratch_host(&data),
+        data.clone(),
+        WsOptions::default(),
+        scratch_mesh(&data, None),
+    );
+    let started = tokio::time::Instant::now();
+    let ended = tokio::time::timeout(SNAPSHOT_STALE_LIMIT + Duration::from_secs(10), async {
+        while let Some(e) = events.recv().await {
+            if e == "register_closed" {
+                return;
+            }
+        }
+    })
+    .await;
+    run.abort();
+    ended.expect("the run ended once its member list stayed stale");
+    assert!(
+        started.elapsed() >= SNAPSHOT_STALE_LIMIT,
+        "not before the limit: a reopen keeps the run"
+    );
 }
 
 /// A snapshot whose node (this one alone) has these relays, (url, uplink) each.

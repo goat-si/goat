@@ -34,6 +34,10 @@ pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node, should_supervise}
 pub use goat2_host_peer::pen_retry::RaftReconnectPolicy;
 use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_restart};
 
+/// The longest a run serves on a member list it cannot refresh (its watch ended and is being opened again, or opened
+/// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
+pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
+
 pub(crate) fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
     let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
     let credentials = goat2_host_core::push::credentials::load(
@@ -389,6 +393,8 @@ async fn session(
     let mut reopen_at: Option<tokio::time::Instant> = None;
     let mut reopen_task: AbortTaskOnDrop<Result<SnapshotWatch, ControlError>> =
         AbortTaskOnDrop(None);
+    // Set when the watch ends, cleared by the next snapshot (SNAPSHOT_STALE_LIMIT).
+    let mut stale_until: Option<tokio::time::Instant> = None;
     if first.mesh.is_empty() || first.self_id.is_empty() {
         return Err("this node is in no mesh".into());
     }
@@ -708,8 +714,10 @@ async fn session(
                     };
                     tracing::debug!(?stale, wait_ms = wait.as_millis() as u64, "pen snapshot watch ended; opening it again");
                     reopen_at = Some(tokio::time::Instant::now() + wait);
+                    stale_until.get_or_insert(tokio::time::Instant::now() + SNAPSHOT_STALE_LIMIT);
                     continue;
                 };
+                stale_until = None;
                 if snapshot.mesh != first.mesh || snapshot.self_id != first.self_id {
                     // another mesh or node identity: every stream of this run ends and the service starts over
                     return Ok("the node's mesh or identity changed".into());
@@ -740,6 +748,12 @@ async fn session(
                     &mesh.bindings,
                     pen_links.as_deref(),
                 );
+            }
+            () = sleep_until_opt(stale_until), if stale_until.is_some() => {
+                return Ok(format!(
+                    "no fresh snapshot within {} s: the member list is stale",
+                    SNAPSHOT_STALE_LIMIT.as_secs()
+                ));
             }
             () = sleep_until_opt(reopen_at), if reopen_at.is_some() && !reopening => {
                 reopen_at = None;
