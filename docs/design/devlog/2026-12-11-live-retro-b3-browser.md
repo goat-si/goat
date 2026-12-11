@@ -70,13 +70,29 @@ need a readback, and window closes go in their own cell. Loopback origin pinning
   `checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop` (both calls `unverifiable`).
 - Electron 45.5.0 probes on this Linux machine (scratch, not in the repo) proved the reload cause and fix and the shadow
   wait in real Chromium for both copies of the page wait.
-- `node --test "src/**/*.test.ts"` in `apps/desktop`: 1571 pass, 5 skipped. The only failures are the four swap-helper
+- `node --test "src/**/*.test.ts"` in `apps/desktop`: 1573 pass, 5 skipped. The only failures are the four swap-helper
   cases in `src/updates/applyVerifiedUpdate.test.ts` (real `/bin/sh`), which import nothing this branch touches and
   fail the same way in the 2026-12-11 browser devlog.
-- `packages/secret-redaction` vitest 512 pass. `cargo test -p goat2-host-skills` passes. `cargo test -p goat2-host-screen`
+- `packages/secret-redaction` vitest 517 pass. `cargo test -p goat2-host-skills` passes. `cargo test -p goat2-host-screen`
   522 pass; the 45 failures are all `direct_cdp` real-browser tests.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:parity` (0 findings), `pnpm check:i18n`,
   `node scripts/check-discipline.ts` (0 findings), `cargo fmt --all --check`: pass.
 - NOT RUN: the `direct_cdp` real-browser tests (Chromium here aborts with "No usable sandbox": AppArmor restricts
   unprivileged user namespaces, and the launcher rightly never passes `--no-sandbox`); live runs in the packaged GOAT app
   on macOS.
+
+## Review
+
+- Round 1 (Codex `gpt-6.1-terra` high, on `6956fe0d42`): two P1s and two P2s, all fixed in `f60aee9a86`, each with a test
+  that fails on the earlier code. (1) On budget timeout the checked-click retry left its lease live, so a step waiting in
+  the input wake could still send its press after the answer. The retry's lease now ends on timeout (the lease refuses a
+  step that has not gone out), and a step already handed to the lease counts as possibly landed (`unknown`)
+  (`ScreenTabCheckedClickBound.test.ts`: a fourth mouse event reached the page before). (2) The text wait's sensitivity
+  check did not climb `assignedSlot`, so light text slotted into a credential region of a shadow tree counted. That gap
+  also exists for slotted text on `origin/goat2`. Both copies now climb it (`pageWaitShadow.test.ts` runs the desktop
+  and direct-CDP copies; also checked in Chromium). P2: a checked click read back opposite but not retried stays
+  unverified with that state (B097 navigation case), and a reload whose commit wait gives up still moves the surface
+  generation on (`ScreenTabReload.test.ts`).
+- GOAT 1 (`916b5ccc1b2` `apps/desktop/src/preview/DesktopBrowserHost.ts:544-549`, `GuestInput.ts:408-413`) intercepted
+  root CDP `Page.reload` and reloaded the guest's webContents; this branch restores that behavior by removing
+  `Page.reload` from the lease.
