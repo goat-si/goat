@@ -16,7 +16,7 @@ pub use goat2_host_core::appearance;
 pub use goat2_host_core::artifacts;
 pub use goat2_host_core::assets;
 pub mod auth;
-pub use goat2_host_core::bot;
+pub use goat2_host_bot::bot;
 pub use goat2_host_core::channels;
 pub use goat2_host_core::checkpoint;
 pub mod cli;

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProviderDriverKind } from "@goat2/contracts";
 import {
-  GOAT_VIZ_BOOTSTRAP_HTML,
+  goatVizBootstrapHtml,
   goatVizThemeMessage,
   htmlRenderTheme,
 } from "@goat2/shared/htmlRender";
@@ -20,6 +20,9 @@ import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../../li
 import { READABLE_LIGHT_THEME_NAME } from "../../../lib/readableSyntaxTheme";
 import { ProjectIconBadge } from "../../../../settings/projects/ProjectIconBadge";
 import { ProviderInstanceIcon, renderProviderGlyph } from "../../../components/chat/ProviderInstanceIcon";
+
+const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
+const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

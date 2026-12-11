@@ -198,7 +198,31 @@ ALTER TABLE blobs ADD COLUMN unreferenced_at_ms INTEGER;
 
 /// Forward-only migrations, each in one transaction. Index `i` moves `user_version` from `i` to
 /// `i + 1`.
-const MIGRATIONS: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+const SCHEMA_V4: &str = "ALTER TABLE artifacts ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;";
+const MIGRATIONS: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
+
+#[cfg(test)]
+mod migration_v4_tests {
+    use super::*;
+
+    #[test]
+    fn schema_three_rows_gain_an_unstarred_default() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for step in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch("INSERT INTO artifacts (artifact_id, title, kind, status, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms) VALUES ('a', 'kept', 'html', 'active', 1, 'v1', '{}', 1, 1); PRAGMA user_version = 3;").unwrap();
+        migrate(&mut conn).unwrap();
+        let row: (String, bool) = conn
+            .query_row(
+                "SELECT title, starred FROM artifacts WHERE artifact_id = 'a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("kept".to_owned(), false));
+    }
+}
 
 /// Brings the schema to [ARTIFACT_SCHEMA_VERSION]. A newer database was already refused.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), ArtifactStoreError> {

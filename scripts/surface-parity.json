@@ -223,16 +223,16 @@
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): approving a setup script or Git hook runs repository code on this computer, so the person reviews the file there"
       },
       "client:artifact_create": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): creating an artifact from scratch or from a project file stays with the local UI; a phone views, renames, stars, edits, restores, pins and deletes artifacts"
       },
       "client:artifact_promote": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): creating an artifact from scratch or from a project file stays with the local UI; a phone views, renames, stars, edits, restores, pins and deletes artifacts"
       },
       "client:artifact_render_open": {
         "mobile": "tracked:baseline"
       },
-      "client:artifact_restore": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
+      "client:artifact_save_to_workspace": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): writing a file into a project folder happens at that computer; a phone renames, stars, edits, restores and deletes artifacts"
       },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"

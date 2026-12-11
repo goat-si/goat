@@ -219,6 +219,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+,", command: "settings.open", when: "!terminalFocus" },
   { key: "mod+shift+/", command: "shortcuts.help", when: "!terminalFocus" },
   { key: "mod+u", command: "usage.open", when: "!terminalFocus" },
+  // GOAT 2: the Artifacts Studio. mod+shift+a stays composer.mode.
+  { key: "mod+alt+l", command: "artifacts.open", when: "!terminalFocus" },
   { key: "mod+shift+u", command: "workspace.nextNeedsAnswer", when: "!terminalFocus" },
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },
   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },

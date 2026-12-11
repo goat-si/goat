@@ -1,4 +1,4 @@
-import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentation.ts";
+import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentationBase.ts";
 
 // The threads a turn started or messaged, read from its thread_created items and its GOAT tool calls, as one card per
 // thread after the turn's answer. Mobile reads it (apps/mobile TurnThreadCards); the web keeps its own lifted copy

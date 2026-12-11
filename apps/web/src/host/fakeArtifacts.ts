@@ -18,6 +18,8 @@ interface Scope {
   readonly subs: Set<string>;
   /** clientRequestId -> the write it made (the store's request ledger). */
   readonly ledger: Map<string, { readonly args: string; readonly artifactId: string; readonly version: number }>;
+  readonly deleted: Map<string, { readonly args: string; readonly artifact: ArtifactRecord }>;
+  readonly files: Map<string, string>;
 }
 
 /** The dev server route that keeps a demo frame's text and serves it with the render route's headers (vite.config.ts):
@@ -69,7 +71,7 @@ export class FakeArtifacts {
     const key = machine ? machine.nodeId : "";
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { artifacts: new Map(), subs: new Set(), ledger: new Map() };
+      scope = { artifacts: new Map(), subs: new Set(), ledger: new Map(), deleted: new Map(), files: new Map() };
       this.scopes.set(key, scope);
     }
     return scope;
@@ -96,7 +98,7 @@ export class FakeArtifacts {
       ...(seed.threadId ? { threadId: seed.threadId } : {}),
       latestVersion: latest.record.version, latestVersionId: latest.record.versionId,
       capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false },
-      origin: "local", createdAtMs: seed.createdAtMs, updatedAtMs: latest.record.createdAtMs,
+      origin: "local", createdAtMs: seed.createdAtMs, updatedAtMs: latest.record.createdAtMs, versionCount: stored.versions.length, pinnedCount: 0,
     };
     scope.artifacts.set(artifactId, stored);
   }
@@ -115,8 +117,8 @@ export class FakeArtifacts {
     return false;
   }
 
-  private publish(scope: Scope, artifact: ArtifactRecord) {
-    for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact });
+  private publish(scope: Scope, artifact: ArtifactRecord, deleted = false) {
+    for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) });
   }
 
   /** ART-UX (scene "artifacts-fleet"): how another machine answers through the connected host: after delayMs, or with
@@ -171,7 +173,45 @@ export class FakeArtifacts {
       case "artifact_create":
       case "artifact_promote":
       case "artifact_restore":
+      case "artifact_update":
         return this.write(scope, frame);
+      case "artifact_rename":
+      case "artifact_set_starred": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        if (frame.type === "artifact_rename") {
+          const title = typeof frame.title === "string" ? frame.title.trim() : "";
+          if (!title || [...title].length > 200 || /\p{Cc}/u.test(title)) return { ok: false, code: "invalid_request", reason: "invalid_title", message: "Invalid title." };
+          a.record = { ...a.record, title, updatedAtMs: this.now() };
+        } else a.record = { ...a.record, starred: frame.starred === true };
+        this.publish(scope, a.record);
+        return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
+      }
+      case "artifact_delete": {
+        const args = JSON.stringify({ artifactId: frame.artifactId, expectedVersion: frame.expectedVersion });
+        const prior = frame.clientRequestId ? scope.deleted.get(frame.clientRequestId) : undefined;
+        if (prior) return prior.args === args ? { ok: true, value: { artifactDeleted: { artifact: prior.artifact, replayed: true } } } : { ok: false, code: "conflict", reason: "idempotency_conflict", message: "This request key was used for another delete." };
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        if (frame.expectedVersion !== a.record.latestVersion) return { ok: false, code: "conflict", reason: "version_conflict", message: "The artifact changed; open its latest version and try again." };
+        scope.artifacts.delete(a.record.artifactId);
+        if (frame.clientRequestId) scope.deleted.set(frame.clientRequestId, { args, artifact: a.record });
+        this.publish(scope, a.record, true);
+        return { ok: true, value: { artifactDeleted: { artifact: a.record, replayed: false } } };
+      }
+      case "artifact_save_to_workspace": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        const path = typeof frame.path === "string" ? frame.path : "";
+        if (!path || path.startsWith("/") || path.split(/[\\/]/).some((part) => !part || part === ".." || part === ".git") || typeof frame.threadId !== "string" || !frame.threadId) return { ok: false, code: "invalid_request", reason: "invalid_path", message: "Invalid workspace path." };
+        const v = typeof frame.version === "number" ? a.versions.find((x) => x.record.version === frame.version) : a.versions.at(-1);
+        if (!v) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        const key = frame.threadId + "\u0000" + path;
+        const overwritten = scope.files.has(key);
+        if (overwritten && frame.overwrite !== true) return { ok: false, code: "conflict", reason: "file_exists", message: "The file already exists." };
+        scope.files.set(key, v.text);
+        return { ok: true, value: { artifactSaved: { artifactId: a.record.artifactId, version: v.record.version, path, bytes: new TextEncoder().encode(v.text).length, overwritten } } };
+      }
       case "artifact_set_pinned": {
         // The host's retention pin (goat2-host-store artifacts): at most 25 pinned versions per artifact.
         const a = find(frame.artifactId);
@@ -184,6 +224,8 @@ export class FakeArtifacts {
           return { ok: false, code: "conflict", reason: "pinned_version_limit_exceeded", message: "This artifact already has 25 pinned versions." };
         }
         a.versions[index] = { text: target.text, record: { ...target.record, pinned } };
+        a.record = { ...a.record, pinnedCount: a.versions.filter((x) => x.record.pinned).length };
+        this.publish(scope, a.record);
         return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
       }
       case "artifact_render_open": {
@@ -222,14 +264,18 @@ export class FakeArtifacts {
     const at = this.now();
     let stored: StoredArtifact;
     let version: { readonly record: ArtifactVersionRecord; readonly text: string };
-    if (frame.type === "artifact_restore") {
+    if (frame.type === "artifact_restore" || frame.type === "artifact_update") {
       const a = typeof frame.artifactId === "string" ? scope.artifacts.get(frame.artifactId) : undefined;
       if (!a) return { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
       if (frame.expectedVersion !== a.record.latestVersion) return { ok: false, code: "conflict", reason: "version_conflict", message: "The artifact changed; open its latest version and try again." };
       const from = a.versions.find((x) => x.record.version === frame.version);
-      if (!from) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
       stored = a;
-      version = { text: from.text, record: this.versionRecord(a.record.artifactId, a.record.latestVersion + 1, from.text, "restore", at) };
+      let text: string;
+      if (frame.type === "artifact_restore") {
+        if (!from) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
+        text = from.text;
+      } else text = String(frame.text ?? "");
+      version = { text, record: this.versionRecord(a.record.artifactId, a.record.latestVersion + 1, text, frame.type === "artifact_restore" ? "restore" : "replace", at) };
       a.versions.push(version);
     } else {
       const text = frame.type === "artifact_promote" ? "<!doctype html><html><body><p>" + String(frame.path ?? "") + "</p></body></html>" : String(frame.text ?? "");
@@ -247,7 +293,7 @@ export class FakeArtifacts {
       };
       scope.artifacts.set(artifactId, stored);
     }
-    stored.record = { ...stored.record, latestVersion: version.record.version, latestVersionId: version.record.versionId, updatedAtMs: at };
+    stored.record = { ...stored.record, latestVersion: version.record.version, latestVersionId: version.record.versionId, updatedAtMs: at, versionCount: stored.versions.length, pinnedCount: stored.versions.filter((v) => v.record.pinned).length };
     if (key) scope.ledger.set(key, { args, artifactId: stored.record.artifactId, version: version.record.version });
     this.publish(scope, stored.record);
     return { ok: true, value: { artifactWrite: { artifact: stored.record, version: version.record, replayed: false } } };

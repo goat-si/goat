@@ -9578,6 +9578,217 @@
     },
     {
       "additionalProperties": false,
+      "description": "Delete an artifact for good, every version with it (pinned ones too). `expectedVersion`\nmust be the latest version; a version held by a share or offline snapshot keeps the\nartifact (`invalid_request`). Files saved to a workspace stay. Answer: `command_result`\nwith `artifactDeleted`; subscribers get `artifact_updated` with `deleted`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_delete",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "expectedVersion"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Rename an artifact (trimmed, 1-200 characters, no control characters). No new version.\nAnswer: `command_result` with `artifactDetail`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_rename",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "title"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Save a person's edit of the text as a new version made from `expectedVersion` (the\nlatest, else `version_conflict`). Answer: `command_result` with `artifactWrite`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "expectedVersion",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Star or unstar the whole artifact (a bookmark, apart from version pins). Answer:\n`command_result` with `artifactDetail`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "starred": {
+          "type": "boolean"
+        },
+        "type": {
+          "const": "artifact_set_starred",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "starred"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Write one version's text (none = the latest) to `path`, relative to the workspace of\n`threadId`: the reverse of `artifact_promote`. A path that leaves the workspace,\npasses through a link or names `.git` is refused; an existing file is replaced only\nwith `overwrite` (else `conflict` / `file_exists`). Local UI only. Answer:\n`command_result` with `artifactSaved`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "artifact_save_to_workspace",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "threadId",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability\n[crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,\nserved with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks\nfor a bridge the artifact declared, a bridge handle for `/api/artifacts/storage/{op}` bound to\nthis connection, the artifact, the version, the granted bridges and a new frame generation.\nAnswer: `command_result` with `artifactRender`; `not_available` with the store off. With\n`machine` the artifact lives on that machine and is read over Pen 2 and verified against its\nSHA-256 before anything is served. Local UI connections only. Never replayed: every open is a\nnew frame generation.",
       "properties": {
         "artifactId": {

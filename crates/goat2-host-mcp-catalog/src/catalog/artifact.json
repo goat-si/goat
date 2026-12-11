@@ -362,6 +362,33 @@
     "idempotencyReason": "The artifact request ledger keeps each clientRequestId (per calling thread and operation) with its committed answer in the same transaction as the write, so a retry after a lost answer or a host restart replays it; nothing is recorded for a refused write."
   },
   {
+    "path": "artifact.rename",
+    "name": "goat_artifact_rename",
+    "summary": "Rename an artifact",
+    "description": "Change an artifact's title without creating a version.",
+    "guide": "The title is trimmed and must contain 1 to 200 characters with no control characters.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Writes only this host's private artifact store.",
+    "requires": "thread",
+    "hostRoutable": false,
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "artifact.list",
+    "annotations": {"title": "Rename artifact", "idempotentHint": false, "openWorldHint": false},
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "artifactId": {"type": "string", "minLength": 1, "maxLength": 64},
+        "title": {"type": "string", "minLength": 1, "maxLength": 200},
+        "clientRequestId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$"}
+      },
+      "required": ["artifactId", "title", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [{"title": "Rename a draft", "args": {"artifactId": "art_0123456789abcdef0123456789abcdef", "title": "Final", "clientRequestId": "rename-1"}}]
+  },
+  {
     "path": "artifact.promote",
     "name": "goat_artifact_promote",
     "summary": "Save a workspace file as an artifact",

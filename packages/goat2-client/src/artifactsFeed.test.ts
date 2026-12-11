@@ -8,6 +8,7 @@ import {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
   artifactsScopeKey,
+  hasPinnedVersions,
   type ArtifactListRequest,
   type ArtifactsFeed,
   type HostStatusFeedEvent,
@@ -53,6 +54,21 @@ describe("ArtifactsFeedController", () => {
     expect(artifactsScopeKey(null)).toBe("local");
     expect(artifactsScopeKey(REMOTE)).toBe("m:studio-node");
   });
+  it("retries an unavailable scope without dropping its subscribers", () => {
+    const h = harness([]);
+    h.controller.onOpen(); h.status({ artifacts: true });
+    h.controller.use(null);
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "offline", message: "offline" } as unknown as HostFrame);
+    expect(h.feed().scopes.local?.status).toBe("unavailable");
+    h.controller.retry(null);
+    expect(h.sent.filter((frame) => frame.type === "subscribe_artifacts")).toHaveLength(2);
+  });
+
+  it("derives pinned-version presence from the count, including old hosts", () => {
+    expect(hasPinnedVersions(record("a", 1))).toBe(false);
+    expect(hasPinnedVersions({ ...record("a", 1), pinnedCount: 0 })).toBe(false);
+    expect(hasPinnedVersions({ ...record("a", 1), pinnedCount: 2 })).toBe(true);
+  });
 
   it("sends nothing before host_status says the host has artifacts", () => {
     const h = harness([]);
@@ -91,6 +107,48 @@ describe("ArtifactsFeedController", () => {
     expect(h.sent.filter((f) => f.type === "subscribe_artifacts")).toHaveLength(2);
     await h.answerList();
     expect(h.feed().scopes.local).toBe(before);
+  });
+
+  it("publishes star and retained version counts even when updatedAtMs stays unchanged", async () => {
+    const h = harness([{ artifacts: [record("a", 1)] }]);
+    h.controller.onOpen(); h.status({ artifacts: true }); h.controller.use(null);
+    await h.answerList();
+    h.controller.onFrame(updated(subIdOf(h.sent)!, { ...record("a", 1), starred: true, versionCount: 3, pinnedCount: 1 }));
+    expect(h.feed().scopes.local?.artifacts[0]).toMatchObject({ starred: true, versionCount: 3, pinnedCount: 1 });
+  });
+
+  it("keeps deleted identities visible to open viewers and clears them on a later update", async () => {
+    const h = harness([{ artifacts: [record("a", 1)] }]);
+    h.controller.onOpen(); h.status({ artifacts: true }); h.controller.use(null);
+    await h.answerList();
+    const sub = subIdOf(h.sent)!;
+    h.controller.onFrame(updated(sub, record("a", 1), true));
+    expect(h.feed().scopes.local?.artifacts).toEqual([]);
+    expect(h.feed().scopes.local?.deletedArtifactIds).toContain("a");
+    h.controller.onFrame(updated(sub, record("a", 1, 2)));
+    expect(h.feed().scopes.local?.deletedArtifactIds).not.toContain("a");
+  });
+
+  it("tombstones an artifact a complete re-list no longer has, and only a complete one", async () => {
+    // Deleted while this client was away: no artifact_updated ever arrives, only its absence from the re-list.
+    const h = harness([
+      { artifacts: [record("a", 2), record("b", 1)] },
+      { artifacts: [record("b", 1)] },
+    ]);
+    h.controller.onOpen(); h.status({ artifacts: true }); h.controller.use(null);
+    await h.answerList();
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    await h.answerList();
+    expect(h.feed().scopes.local?.artifacts.map((a) => a.artifactId)).toEqual(["b"]);
+    expect(h.feed().scopes.local?.deletedArtifactIds).toEqual(["a"]);
+
+    // A re-list cut short by the page cap proves nothing about absence: no tombstone.
+    const capped = harness([{ artifacts: [record("a", 2)] }, ...Array.from({ length: 20 }, (_, i) => ({ artifacts: [record("x" + i, 1)], nextCursor: "c" + i }))]);
+    capped.controller.onOpen(); capped.status({ artifacts: true }); capped.controller.use(null);
+    await capped.answerList();
+    capped.controller.onFrame({ type: "error", subId: subIdOf(capped.sent)!, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    for (let i = 0; i < 20; i += 1) await capped.answerList();
+    expect(capped.feed().scopes.local?.deletedArtifactIds).toEqual([]);
   });
 
   it("serves another machine only when the host forwards artifacts, and stops watching status when unused", () => {

@@ -3,6 +3,7 @@
 //! control record (as two machines of one Pool); the receiver answers over a real `/mesh/rpc`
 //! WebSocket through [handle_peer_rpc].
 use crate::HostMcp as _;
+use goat2_host_bot::bot::HostBots as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,11 +18,6 @@ use crate::api::McpHost;
 use crate::api::ReportDeliveryMode;
 use crate::api::SurfaceResult;
 use crate::api::ThreadWaitArgs;
-use crate::bot::pool::PoolRole;
-use crate::bot::pool::{self, LocalMain};
-use crate::bot::pool_brain::{
-    BrainCtx, BrainPermit, HeldBrain, NodeBrain, held, keep_once, set_held, set_permit,
-};
 use crate::core::Host;
 use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -31,6 +27,11 @@ use crate::ws::peer::MESH_CAP_REMOTE_DISPATCH_INTERACTION;
 use crate::ws::peer::MESH_CAP_REMOTE_DISPATCH_LINEAGE;
 use crate::ws::peer::Peer;
 use async_trait::async_trait;
+use goat2_host_bot::bot::pool::PoolRole;
+use goat2_host_bot::bot::pool::{self, LocalMain};
+use goat2_host_bot::bot::pool_brain::{
+    BrainCtx, BrainPermit, HeldBrain, NodeBrain, held, keep_once, set_held, set_permit,
+};
 use serde_json::json;
 use std::path::Path;
 
@@ -40,7 +41,12 @@ const RECEIVER: &str = "m-b";
 async fn open_host(dir: &Path, machine: &str) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string()),
+        {
+            let mut opts =
+                HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string());
+            opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript {
             auto_finish: false,
@@ -567,8 +573,7 @@ async fn pair(fence_cap: bool) -> Pair {
             .is_ok()
     );
     for h in [&sender, &receiver] {
-        h.bot_state()
-            .state()
+        h.bot_services()
             .pool_on
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -856,8 +861,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     assert_eq!(error_reason(&stale).as_deref(), Some("brain_fenced"));
     assert!(!stale.error.as_ref().unwrap().retryable);
     p.receiver
-        .bot_state()
-        .state()
+        .bot_services()
         .pool_on
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let off = handle_peer_rpc(
@@ -870,8 +874,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     assert_eq!(p.receiver_cards(), before, "no refused request ran");
 
     p.receiver
-        .bot_state()
-        .state()
+        .bot_services()
         .pool_on
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let live = handle_peer_rpc(

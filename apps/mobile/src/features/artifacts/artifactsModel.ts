@@ -12,6 +12,9 @@ export interface ArtifactRecord {
   readonly latestVersionId: string;
   readonly updatedAtMs: number;
   readonly createdAtMs: number;
+  readonly starred?: boolean;
+  readonly versionCount?: number;
+  readonly pinnedCount?: number;
 }
 
 export interface ArtifactVersionRecord {
@@ -37,6 +40,17 @@ export interface ArtifactText {
   readonly text: string;
 }
 
+export interface ArtifactWrite {
+  readonly artifact: ArtifactRecord;
+  readonly version: ArtifactVersionRecord;
+  readonly replayed: boolean;
+}
+
+export interface ArtifactDeleted {
+  readonly artifact: ArtifactRecord;
+  readonly replayed: boolean;
+}
+
 // The pin rule (the host's cap and which control a version offers) is @goat2/client's, shared with the web viewer.
 export { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle as pinToggle, type ArtifactPinToggle as PinToggle } from "@goat2/client";
 
@@ -55,15 +69,17 @@ export function groupArtifacts(
   records: ReadonlyArray<ArtifactRecord>,
   pinnedIds: ReadonlySet<string>,
   query: string,
+  kind: ArtifactKind | "all" = "all",
 ): ArtifactListGroups {
   const needle = query.trim().toLowerCase();
   const matching = records
     .filter((r) => needle.length === 0 || r.title.toLowerCase().includes(needle))
+    .filter((r) => kind === "all" || r.kind === kind)
     .slice()
     .sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.title.localeCompare(b.title));
   return {
-    pinned: matching.filter((r) => pinnedIds.has(r.artifactId)),
-    recent: matching.filter((r) => !pinnedIds.has(r.artifactId)),
+    pinned: matching.filter((r) => (r.pinnedCount ?? 0) > 0 || (r.pinnedCount === undefined && pinnedIds.has(r.artifactId))),
+    recent: matching.filter((r) => !((r.pinnedCount ?? 0) > 0 || (r.pinnedCount === undefined && pinnedIds.has(r.artifactId)))),
   };
 }
 

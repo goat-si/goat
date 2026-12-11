@@ -31,12 +31,12 @@ import {
   WIDGET_STATE_MAX_BYTES,
   type GoatVizStateWriteMessage,
 } from "@goat2/client/html-render";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePalettes.ts";
+import type { ThemeColors } from "@goat2/client/theme-palettes";
 import { EVENT_CODE_SHORTCUT_KEYS } from "./keybindings.ts";
 
 // The protocol and theme moved to @goat2/client (Cut 2B): the web seam imports them from there; v1 callers keep this
-// path. Frame fitting stays here with the contract's height ceiling, and the frame document stays here because the web
-// answers this file's ./themePalettes.ts with its own default palettes (seam/packages/shared/src/themePalettes.ts).
+// path. Frame fitting stays here with the contract's height ceiling, and so does the frame document, which takes the
+// default palettes from its caller (HtmlRenderDefaultPalettes): the web's code well differs from the phone's.
 export * from "@goat2/client/html-render";
 export { HTML_RENDER_COLUMN_WIDTH };
 
@@ -147,9 +147,21 @@ const GOAT_VIZ_KIT_CSS = [
   "#goat-viz-tooltip{position:fixed;z-index:9999;pointer-events:none;max-width:260px;padding:5px 8px;font-size:12px;line-height:1.35;color:var(--popover-foreground);background:var(--popover);border:1px solid var(--border);border-radius:6px;display:none}",
 ].join("");
 
-const DEFAULT_DARK_THEME = htmlRenderTheme(GOAT_DARK_THEME_COLORS, "dark");
-const DEFAULT_LIGHT_THEME = htmlRenderTheme(GOAT_LIGHT_THEME_COLORS, "light");
-const DEFAULT_THEME_CSS = `${rootRule(DEFAULT_DARK_THEME)}@media (prefers-color-scheme: light){${rootRule(DEFAULT_LIGHT_THEME)}}${GOAT_VIZ_KIT_CSS}`;
+/**
+ * The palettes a frame shows before its host sends a theme, dark by default and light under prefers-color-scheme.
+ * Each client passes its own: the web's GOAT palettes use DESIGN.md's --surface-code-well as the code background,
+ * the phone keeps @goat2/shared/themePalettes until its Phase 2 design pass (DESIGN.md 10.2).
+ */
+export interface HtmlRenderDefaultPalettes {
+  readonly dark: ThemeColors;
+  readonly light: ThemeColors;
+}
+
+function defaultThemeCss(palettes: HtmlRenderDefaultPalettes): string {
+  const dark = htmlRenderTheme(palettes.dark, "dark");
+  const light = htmlRenderTheme(palettes.light, "light");
+  return `${rootRule(dark)}@media (prefers-color-scheme: light){${rootRule(light)}}${GOAT_VIZ_KIT_CSS}`;
+}
 
 /**
  * Canonical GOAT 2 Visualize Bootstrap v2 runtime script.
@@ -206,19 +218,26 @@ const GOAT_VIZ_BOOTSTRAP_SCRIPT = [
   "})();",
 ].join("\n");
 
-export const GOAT_VIZ_BOOTSTRAP_HTML = `<style id="goat-theme">${DEFAULT_THEME_CSS}</style><script>${GOAT_VIZ_BOOTSTRAP_SCRIPT}</script>`;
+/** The frame's theme style and bootstrap script, themed with the caller's default palettes. */
+export function goatVizBootstrapHtml(palettes: HtmlRenderDefaultPalettes): string {
+  return `<style id="goat-theme">${defaultThemeCss(palettes)}</style><script>${GOAT_VIZ_BOOTSTRAP_SCRIPT}</script>`;
+}
 
 /**
  * Builds the 1-time opaque-origin `srcdoc` HTML shell for `LiveVisualFrame`.
  * Never reassigned per streaming token — incremental fragments stream over `MessageChannel` (`goat/patch`).
+ * Without an initial theme it starts with the caller's default palettes.
  */
-export function buildLiveVisualShellHtml(initialTheme?: HtmlRenderTheme): string {
+export function buildLiveVisualShellHtml(
+  initialTheme: HtmlRenderTheme | undefined,
+  defaultPalettes: HtmlRenderDefaultPalettes,
+): string {
   const mode = initialTheme?.appearance === "light" ? "light" : "dark";
   const hcAttr = initialTheme?.highContrast === true ? ' data-high-contrast="true"' : "";
   const rmAttr = initialTheme?.reducedMotion === true ? ' data-reduced-motion="true"' : "";
   const initialStyle = initialTheme
     ? `<style id="goat-theme">${rootRule(initialTheme)}${GOAT_VIZ_KIT_CSS}</style><script>${GOAT_VIZ_BOOTSTRAP_SCRIPT}</script>`
-    : GOAT_VIZ_BOOTSTRAP_HTML;
+    : goatVizBootstrapHtml(defaultPalettes);
   return [
     "<!doctype html>",
     `<html class="${mode}" data-theme="${mode}"${hcAttr}${rmAttr}>`,

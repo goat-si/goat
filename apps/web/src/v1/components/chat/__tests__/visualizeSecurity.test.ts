@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, MessageId, RunId } from "@goat2/contracts";
 import { deriveMessagesTimelineRows } from "../MessagesTimeline.logic.ts";
 import {
-  GOAT_VIZ_BOOTSTRAP_HTML,
+  goatVizBootstrapHtml,
   GOAT_VIZ_CSP,
   LIVE_VISUAL_HEIGHT_DEBOUNCE_MS,
   LIVE_VISUAL_HEIGHT_STEP_PX,
@@ -32,6 +32,10 @@ import {
   __resetWidgetViewportLruForTests,
   createWidgetViewportLru,
 } from "../../../seam/goat2/timeline/widgetViewportLru.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/shared/themePalettes";
+
+const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
+const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

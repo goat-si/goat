@@ -1,4 +1,5 @@
 {
+  "shortcuts.command.artifactsOpen": "Artefakte: Studio öffnen",
   "shortcuts.command.settingsOpen": "Einstellungen: Öffnen",
   "shortcuts.command.shortcutsHelp": "Tastenkürzel: Übersicht anzeigen",
   "shortcuts.help.builtin.browserHardReload": "Browserseite vollständig neu laden",

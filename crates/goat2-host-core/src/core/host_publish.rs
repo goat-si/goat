@@ -709,7 +709,7 @@ impl Host {
     }
 
     /// An item of the thread is streaming text now.
-    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+    pub fn is_streaming(&self, id: &ThreadId) -> bool {
         self.inner
             .live
             .lock()

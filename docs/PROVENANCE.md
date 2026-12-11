@@ -21,13 +21,16 @@ where each file came from.
 | `scripts/v1-lift.d/*.txt` (63 lift lists) | `0d48946567d` | `96178d5f2f` | none: the files are GOAT 2 code; this file keeps their provenance |
 | `docs/v1-lift-inventory.md` (1375 lifted files, 244 bridges, 57 externals) | `3a26fb44951` | `96178d5f2f` | none |
 
-`apps/web/src/v1/aliases.json`, `apps/web/src/v1/workspace-bridges.json` and `apps/web/tsconfig.v1.paths.json` were written by
-the lift; they are now hand-maintained config, and `check-v1-graph.mjs` checks that `tsconfig.v1.paths.json` equals what
-`aliases.json` + `seam/npm-aliases.json` produce, that alias and bridge targets exist, that every import of the v1 graph
-resolves under `apps/web/vite-plugin-v1.ts`'s rules (side-effect imports and CSS `@import` / `url()` included; npm subpaths
-against the installed exports wherever `node_modules` exists) and every other source file of the in-place packages resolves
-from its own package, that the `@v1/*` entries the plugin answers itself exist and agree with `seam/npm-aliases.json`, that no
-Base UI part with a Portal is imported without its `seam/base-ui` shim, and that no bridge re-export is stale or orphaned.
+`apps/web/src/v1/aliases.json` and `apps/web/tsconfig.v1.paths.json` were written by the lift (with
+`apps/web/src/v1/workspace-bridges.json`, which Stage 3 PR-5 retired); they are now hand-maintained config, and
+`check-v1-graph.mjs` checks that `tsconfig.v1.paths.json` equals what `aliases.json` + `seam/npm-aliases.json` produce,
+that alias targets exist and `workspace-bridges.json` stays retired, that every import of the v1 tree resolves under
+`apps/web/vite-plugin-v1.ts`'s rules (side-effect imports and CSS `@import` / `url()` included; npm subpaths against the
+installed exports wherever `node_modules` exists) and every source file of the in-place packages resolves from its own
+package, that no package file imports a specifier the alias map answers with another file than Node does (a hidden
+bridge: tsc applies the map to package files, Vite does not), that the `@v1/*` entries the plugin answers itself exist and
+agree with `seam/npm-aliases.json`, that no Base UI part with a Portal is imported without its `seam/base-ui` shim, and
+that no bridge re-export is stale or orphaned.
 The code-budget and i18n exemptions the lift lists fed now name their files directly: `MIGRATED_LIFT_SEAM_FILES` and
 `LIFT_SPLIT_SEAM_FOLDERS` in `scripts/lib/ratchet-source.ts`, `LIFT_SPLIT_FOLDERS` in `scripts/lib/web-i18n-hardcoded.ts`.
 
@@ -4835,7 +4838,7 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/composer/modelShortName.ts` (used by `composer/composerUnifiedMentions.ts`, `composer/useComposerTriggerSources.ts`) | `packages/client-runtime/src/modelShortName.ts:1-96` @ `916b5ccc1b2` (in this repo `packages/client-runtime/src/modelShortName.ts`) | Copied without changing the labels. Only `resolveModelShortName` is exported; `modelShortName` stays private and `stripModelQualifier` (`:98-111`), which the seam does not call, is left out. A parity test compares both modules. |
 | `apps/web/src/v1/seam/goat2/pathLinkTarget.ts` (used by `rightPanel/V1ThreadRightPanel.tsx`, `forge/V1GitActionControlsParts.tsx`, `files/FileMarkdownWysiwyg.tsx`) | `packages/shared/src/fileLinks.ts:8-10,31-105`, `packages/shared/src/path.ts:1-7,23-25,218-220` @ `916b5ccc1b2` (in this repo `packages/shared/src/{fileLinks,path}.ts`) | Copied without changing the rules: `resolvePathLinkTarget` with private copies of the position split/format helpers and the four path checks it uses. Lifted v1 files and other seam callers of `@goat/shared/path` keep the v1 modules. A parity test compares both modules over 2,600 path, suffix and cwd inputs. |
-| `apps/web/src/v1/seam/goat2/themeCssErrors.ts` (used by `themeCss.ts`, `themeFileImport.ts`) | `packages/shared/src/themeCssErrors.ts:8-10` @ `916b5ccc1b2` (in this repo `packages/shared/src/themeCssErrors.ts`) | Copied unchanged. The check reads the error's name, so it still matches the `ThemeCssResourceError` thrown by the v1 sanitizer, which `themeFileImport.ts` keeps loading from packages/v1. |
+| `apps/web/src/v1/seam/goat2/themeCssErrors.ts` (used by `themeCss.ts`, `themeFileImport.ts`) | `packages/shared/src/themeCssErrors.ts:8-10` @ `916b5ccc1b2` (in this repo `apps/web/src/v1/seam/packages/shared/src/themeCssErrors.ts`, moved out of `packages/shared` by Stage 3 PR-5) | Copied unchanged. The check reads the error's name, so it still matches the `ThemeCssResourceError` thrown by the v1 sanitizer, which `themeFileImport.ts` loads from `seam/packages/shared/src/themeCssSanitizer.ts`. |
 
 ## Pure forge definitions extraction
 

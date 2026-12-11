@@ -10,8 +10,8 @@ use goat2_contracts::{
     ARTIFACT_MAX_TEXT_BYTES, ArtifactErrorCode, ArtifactKind, ArtifactOrigin, ThreadId,
 };
 use goat2_host_store::artifacts::{
-    ArtifactEdit, ArtifactStore, ArtifactStoreError, CreateArtifact, ListArtifacts, RequestKey,
-    UpdateArtifact, WriteOutcome,
+    ArtifactEdit, ArtifactStore, ArtifactStoreError, CreateArtifact, DeleteArtifact, ListArtifacts,
+    RequestKey, UpdateArtifact, WriteOutcome,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -127,6 +127,11 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
         | Command::ArtifactCreate { machine, .. }
         | Command::ArtifactPromote { machine, .. }
         | Command::ArtifactSetPinned { machine, .. }
+        | Command::ArtifactDelete { machine, .. }
+        | Command::ArtifactRename { machine, .. }
+        | Command::ArtifactUpdate { machine, .. }
+        | Command::ArtifactSetStarred { machine, .. }
+        | Command::ArtifactSaveToWorkspace { machine, .. }
         | Command::ArtifactRestore { machine, .. } => machine,
         _ => {
             return Err(crate::api::command_error(
@@ -266,6 +271,113 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 ..Default::default()
             }
         }
+        Command::ArtifactDelete {
+            client_request_id,
+            artifact_id,
+            expected_version,
+            ..
+        } => {
+            let request = DeleteArtifact {
+                request: Some(key(client_request_id)),
+                artifact_id,
+                expected_version: Some(expected_version),
+            };
+            let out = committed(host, move || store.delete(&request), announce_delete)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_deleted: Some(goat2_contracts::ArtifactDeletedValue {
+                    artifact: out.artifact,
+                    replayed: out.replayed,
+                }),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactRename {
+            artifact_id, title, ..
+        } => {
+            let detail = committed(
+                host,
+                move || store.rename(&artifact_id, &title),
+                |out| Some((out.artifact.clone(), false)),
+            )
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_detail: Some(detail),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactSetStarred {
+            artifact_id,
+            starred,
+            ..
+        } => {
+            let detail = committed(
+                host,
+                move || store.set_starred(&artifact_id, starred),
+                |out| Some((out.artifact.clone(), false)),
+            )
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_detail: Some(detail),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactUpdate {
+            client_request_id,
+            artifact_id,
+            expected_version,
+            text,
+            ..
+        } => {
+            let request = UpdateArtifact {
+                request: Some(key(client_request_id)),
+                artifact_id,
+                expected_version,
+                edit: ArtifactEdit::Replace { text },
+            };
+            let out = committed(host, move || store.update(request), announce_write)
+                .await
+                .map_err(convert)?;
+            CommandValue {
+                artifact_write: Some(out.into()),
+                ..Default::default()
+            }
+        }
+        Command::ArtifactSaveToWorkspace {
+            artifact_id,
+            version,
+            thread_id,
+            path,
+            overwrite,
+            ..
+        } => {
+            let candidates =
+                crate::mcp::agent_attachments::thread_root_candidates(host, &thread_id).await;
+            let owned = host.clone();
+            let saved = blocking(move || {
+                let content = store.read(&artifact_id, version).map_err(store_refusal)?;
+                let roots = crate::mcp::agent_attachments::hold_roots(&owned, &candidates);
+                let overwritten = roots
+                    .save_workspace_text(&path, &content.text, overwrite)
+                    .map_err(save_refusal)?;
+                Ok(goat2_contracts::ArtifactSavedValue {
+                    artifact_id,
+                    version: content.version.version,
+                    path: path.replace('\\', "/"),
+                    bytes: content.text.len() as u64,
+                    overwritten,
+                })
+            })
+            .await
+            .map_err(convert)?;
+            CommandValue {
+                artifact_saved: Some(saved),
+                ..Default::default()
+            }
+        }
         Command::ArtifactPromote {
             client_request_id,
             thread_id,
@@ -308,6 +420,49 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
         _ => unreachable!(),
     };
     Ok(value)
+}
+
+/// An `artifact_save_to_workspace` write refusal: a stable reason per cause, never the path.
+fn save_refusal(error: std::io::Error) -> SurfaceResult {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::AlreadyExists => refusal(
+            ErrorCode::Conflict,
+            "file_exists",
+            "The file already exists.",
+            false,
+        ),
+        K::InvalidInput => refusal(
+            ErrorCode::InvalidRequest,
+            "invalid_path",
+            "Choose a path inside the workspace, not through a link or into .git.",
+            false,
+        ),
+        K::NotFound => refusal(
+            ErrorCode::NotFound,
+            "no_workspace",
+            "This thread has no workspace folder to save into.",
+            false,
+        ),
+        K::Unsupported => refusal(
+            ErrorCode::Unavailable,
+            "unsupported_platform",
+            "Saving an artifact into a workspace is not available on this machine yet.",
+            false,
+        ),
+        _ => refusal(
+            ErrorCode::Unavailable,
+            "write_failed",
+            "The file could not be written.",
+            false,
+        ),
+    }
+}
+
+fn announce_delete(
+    out: &goat2_host_store::artifacts::DeleteOutcome,
+) -> Option<(goat2_contracts::ArtifactRecord, bool)> {
+    (!out.replayed).then(|| (out.artifact.clone(), true))
 }
 
 pub async fn promote_with_key(

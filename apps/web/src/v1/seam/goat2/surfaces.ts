@@ -7,6 +7,10 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
+import { composerDraftKeyForThread, setComposerDraftText } from "./composer/composerDraftStore.ts";
+export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft = (threadId, text) => {
+  setComposerDraftText(composerDraftKeyForThread(threadId), (existing) => existing.trim() ? existing + "\n\n" + text : text);
+};
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat2/contracts";
 import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../packages/client-runtime/src/providerSkills.ts";
@@ -90,7 +94,7 @@ export {
   useThreadFindQueryForId,
 } from "./timeline/openThreadFind.ts";
 import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { openArtifactInThreadPanel as openArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
+import { openArtifactInThreadPanel as openArtifactInPanel, replaceArtifactInThreadPanel as replaceArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/rightPanelControls.ts";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
@@ -200,6 +204,7 @@ export const isGoat2RailCustomized: typeof Api.isGoat2RailCustomized = isRailCus
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
 export { SidebarOrganizeProvider } from "./sidebar/SidebarOrganizePopover.tsx";
+export { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover.tsx";
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { launchMuxTerminal, MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, MuxTerminalPane, openTerminalInDrawer, useActiveTerminalThreadIds, useDrawerTerminalThreadIds, useMuxTerminalFolder, useMuxTerminalRows, useThreadDragPoint } from "./mux/muxSeam.tsx";
@@ -348,6 +353,7 @@ export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsPr
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const openArtifactInThreadPanel: typeof Api.openArtifactInThreadPanel = openArtifactInPanel;
+export const replaceArtifactInThreadPanel: typeof Api.replaceArtifactInThreadPanel = replaceArtifactInPanel;
 export const useThreadPanelArtifact: typeof Api.useThreadPanelArtifact = usePanelArtifact;
 export const toggleThreadRightPanel: typeof Api.toggleThreadRightPanel = toggleRightPanel;
 export const toggleThreadDiffPanel: typeof Api.toggleThreadDiffPanel = toggleDiffPanel;

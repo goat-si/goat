@@ -25,7 +25,20 @@ use crate::mcp::remote_dispatch::{
 };
 use crate::ws::peer::Peer;
 
-pub(crate) use crate::core::test_hosts::{make_host, make_host_with, selection};
+pub(crate) use crate::core::test_hosts::{make_host_with, selection};
+
+/// [crate::core::test_hosts::make_host] with the bot services installed: these tests drive bots.
+pub(crate) async fn make_host() -> (Host, tempfile::TempDir) {
+    let (host, dir, _) = make_host_with(
+        |opts| opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY),
+        crate::engine::fake::FakeScript {
+            auto_finish: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    (host, dir)
+}
 
 /// Makes `thread` an MCP caller with an active run.
 pub(crate) fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
@@ -194,7 +207,7 @@ async fn requested_capabilities_are_captured_on_local_spawn_paths() {
     let bot_id = crate::bot::registry::bot_of_thread(&host, &bot.thread_id)
         .unwrap()
         .bot_id;
-    crate::bot::work_ledger::with(&host, |ledger| ledger.set_max_lanes(&bot_id, 8));
+    goat2_host_bot::bot::work_ledger::with(&host, |ledger| ledger.set_max_lanes(&bot_id, 8));
     let requested = Caps::INCOGNITO_CAPABILITIES;
 
     let mut start_args = start("start with a ceiling", None);

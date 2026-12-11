@@ -1,0 +1,11 @@
+{
+  "type": "artifact_rename",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "title": "Launch plan",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

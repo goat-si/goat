@@ -41,9 +41,38 @@ fn record() -> ArtifactRecord {
         latest_version_id: ArtifactVersionId::new(format!("artv_{}", "b".repeat(32))),
         capabilities: ArtifactCapabilities::default(),
         origin: ArtifactOrigin::Local,
+        starred: false,
+        version_count: None,
+        pinned_count: 0,
         created_at_ms: 1,
         updated_at_ms: 2,
     }
+}
+
+#[test]
+fn record_star_and_version_counts_are_optional_on_the_wire() {
+    // A host before them sends none of the three: the record reads unstarred, with no pins and an
+    // unknown version count.
+    let plain = serde_json::to_value(record()).unwrap();
+    for key in ["starred", "versionCount", "pinnedCount"] {
+        assert!(plain.get(key).is_none(), "{key} is omitted when unset");
+    }
+    let read: ArtifactRecord = serde_json::from_value(plain).unwrap();
+    assert!(!read.starred);
+    assert_eq!(read.version_count, None);
+    assert_eq!(read.pinned_count, 0);
+    let mut marked = record();
+    marked.starred = true;
+    marked.version_count = Some(5);
+    marked.pinned_count = 2;
+    let json = serde_json::to_value(&marked).unwrap();
+    assert_eq!(json["starred"], true);
+    assert_eq!(json["versionCount"], 5);
+    assert_eq!(json["pinnedCount"], 2);
+    assert_eq!(
+        serde_json::from_value::<ArtifactRecord>(json).unwrap(),
+        marked
+    );
 }
 
 #[test]
@@ -104,6 +133,12 @@ fn ui_artifact_commands_are_closed_and_machine_is_optional() {
         serde_json::json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
         serde_json::json!({"type":"artifact_promote","threadId":"t","path":"a"}),
         serde_json::json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":2}),
+        serde_json::json!({"type":"artifact_delete","artifactId":"art_00000000000000000000000000000000","expectedVersion":2}),
+        serde_json::json!({"type":"artifact_rename","artifactId":"art_00000000000000000000000000000000","title":"New name"}),
+        serde_json::json!({"type":"artifact_update","artifactId":"art_00000000000000000000000000000000","expectedVersion":2,"text":"b"}),
+        serde_json::json!({"type":"artifact_set_starred","artifactId":"art_00000000000000000000000000000000","starred":true}),
+        serde_json::json!({"type":"artifact_save_to_workspace","artifactId":"art_00000000000000000000000000000000","threadId":"t","path":"docs/a.md"}),
+        serde_json::json!({"type":"artifact_save_to_workspace","artifactId":"art_00000000000000000000000000000000","version":1,"threadId":"t","path":"docs/a.md","overwrite":true}),
     ];
     for mut command in commands {
         command["reqId"] = serde_json::json!("r");

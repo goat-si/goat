@@ -11,6 +11,7 @@ pub const ARTIFACT_PATHS: &[&str] = &[
     "artifact.read",
     "artifact.list",
     "artifact.delete",
+    "artifact.rename",
     "artifact.promote",
 ];
 
@@ -97,6 +98,15 @@ pub struct ArtifactDeleteArgs {
     pub client_request_id: String,
 }
 
+/// `artifact.rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactRenameArgs {
+    pub artifact_id: String,
+    pub title: String,
+    pub client_request_id: String,
+}
+
 /// `artifact.promote`: one UTF-8 text file of the calling thread becomes an `imported` artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -158,6 +168,12 @@ pub fn validate(path: &str, args: &serde_json::Value) -> Option<Result<(), Strin
         }),
         "artifact.list" => decode::<ArtifactListArgs>(args).map(|_| ()),
         "artifact.delete" => decode::<ArtifactDeleteArgs>(args).and_then(|a| {
+            if !key_ok(&a.client_request_id) {
+                return Err(KEY.into());
+            }
+            Ok(())
+        }),
+        "artifact.rename" => decode::<ArtifactRenameArgs>(args).and_then(|a| {
             if !key_ok(&a.client_request_id) {
                 return Err(KEY.into());
             }

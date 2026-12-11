@@ -264,11 +264,11 @@ export function createAutomationPorts(deps: {
     }
     const url = state.navStatus.kind === "Idle" ? null : state.navStatus.url;
     const urlChanged = url !== null && url !== tab.url;
-    if (reset === undefined && urlChanged && state.navStatus.kind === "Loading") {
+    if (reset === undefined && state.navStatus.kind === "Loading" && (urlChanged || (tab.lastNavKind !== undefined && tab.lastNavKind !== "Loading"))) {
       tab.surfaceGeneration += 1;
       reset = "navigated";
     }
-    tab.url = url;
+    tab.url = url; tab.lastNavKind = state.navStatus.kind; // a same-URL main-frame load (a reload) is a new surface too
     if (state.navStatus.kind === "Success") {
       const committedLoopback = canonicalLoopbackOrigin(state.navStatus.url);
       if (tab.inFlightAgentNavOrigin !== null && committedLoopback === tab.inFlightAgentNavOrigin) tab.inFlightAgentNavOrigin = null;

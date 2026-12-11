@@ -1,6 +1,7 @@
 import type { RunId } from "@goat2/contracts";
 import { useMemo, useState } from "react";
 import { createTurnThreadTargetsCache, TurnThreadTargetsContext } from "../turnThreadCards.logic";
+import { createTurnArtifactsCache } from "../turnArtifactCards.logic";
 import { threadFeedCompactionLabels, failedFeedRunIds } from "../../../lib/threadActivity";
 import type { ThreadFeedRow } from "../pending-thread-feed";
 import { deriveMobileTurnCopyTextByTerminalId } from "./IsolatedFeedEntry";
@@ -36,11 +37,14 @@ export function useThreadFeedRowLookups(
   // Retain the previous Map identity when feed updates add unrelated rows so TurnThreadTargetsContext stays quiet.
   const [selectTurnThreadTargets] = useState(createTurnThreadTargetsCache);
   const turnThreadTargets = selectTurnThreadTargets(props.feed);
+  const [selectTurnArtifacts] = useState(createTurnArtifactsCache);
+  const turnArtifacts = selectTurnArtifacts(props.feed);
   return {
     compactionLabelsByEntryId,
     failedRunIds,
     terminalAssistantMessageIds,
     turnCopyTextByTerminalId,
     turnThreadTargets,
+    turnArtifacts,
   };
 }

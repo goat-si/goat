@@ -1,4 +1,5 @@
 {
+  "shortcuts.command.artifactsOpen": "Artefactos: Abrir Studio",
   "shortcuts.command.settingsOpen": "Ajustes: Abrir",
   "shortcuts.command.shortcutsHelp": "Atajos: Mostrar referencia",
   "shortcuts.help.builtin.browserHardReload": "Recargar por completo la página del navegador",

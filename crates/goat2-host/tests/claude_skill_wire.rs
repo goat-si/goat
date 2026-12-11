@@ -110,6 +110,7 @@ impl World {
             "token".into(),
             workspace.display().to_string(),
         );
+        opts.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
         opts.skills_home_dir = Some(root.join("host-home"));
         opts.bot_guards.ack_after = Duration::from_secs(300);
         opts.bot_guards.fixed_after = Duration::from_secs(600);

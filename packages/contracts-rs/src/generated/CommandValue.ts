@@ -4,9 +4,11 @@ import type { AcpRegistryListSessionsResult } from "./AcpRegistryListSessionsRes
 import type { AcpRegistryManagedBinaryUninstallResult } from "./AcpRegistryManagedBinaryUninstallResult.ts";
 import type { AcpRegistryPrepareResult } from "./AcpRegistryPrepareResult.ts";
 import type { AcpRegistrySearchResult } from "./AcpRegistrySearchResult.ts";
+import type { ArtifactDeletedValue } from "./ArtifactDeletedValue.ts";
 import type { ArtifactDetailValue } from "./ArtifactDetailValue.ts";
 import type { ArtifactListValue } from "./ArtifactListValue.ts";
 import type { ArtifactRender } from "./ArtifactRender.ts";
+import type { ArtifactSavedValue } from "./ArtifactSavedValue.ts";
 import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
@@ -150,7 +152,15 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue, storageMeasurement?: StorageMeasurement,
+export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
+/**
+ * `artifact_delete`: the record as it was.
+ */
+artifactDeleted?: ArtifactDeletedValue,
+/**
+ * `artifact_save_to_workspace`: the written file.
+ */
+artifactSaved?: ArtifactSavedValue, storageMeasurement?: StorageMeasurement,
 /**
  * `device_settings`: the device service's JSON for that step.
  */

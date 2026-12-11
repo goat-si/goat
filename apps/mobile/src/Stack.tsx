@@ -21,6 +21,7 @@ import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-na
 import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
+import { ArtifactNotice } from "./features/artifacts/ArtifactNotice";
 import { AndroidWorkspaceTabsProvider } from "./features/workspace/AndroidWorkspaceTabsProvider";
 import {
   RenderErrorBoundary,
@@ -476,6 +477,7 @@ function RootStackLayout(props: {
                 >
                   {props.children}
                   <HardwareKeyboardCommandOverlay />
+                  <ArtifactNotice />
                 </AdaptiveWorkspaceLayout>
               </AndroidWorkspaceTabsProvider>
             </WorkspaceConnectionStatusProvider>
@@ -554,6 +556,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
         headerBackVisible: false,
         ...getCompactBrandHeaderOptions(),
       },
+    }),
+    ArtifactViewer: createNativeStackScreen({
+      screen: Deferred.ArtifactViewerScreen,
+      options: { headerShown: false },
     }),
     MediaStudio: createNativeStackScreen({
       screen: Deferred.MobileMediaStudioScreen,

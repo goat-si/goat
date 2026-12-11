@@ -42,6 +42,8 @@ mod execute_11_13;
 mod execute_2_3;
 mod execute_4_5;
 mod execute_6_7;
+#[cfg(any(test, feature = "test-support"))]
+pub use execute_6_7::STALL_STOP_HOOK;
 mod execute_8_9_14;
 mod merge_back;
 mod providers;
@@ -60,8 +62,6 @@ pub(crate) use self::dedupe::*;
 use self::execute_0_1::*;
 pub(crate) use self::execute_2_3::*;
 use self::execute_4_5::*;
-#[cfg(any(test, feature = "test-support"))]
-pub use self::execute_6_7::STALL_STOP_HOOK;
 #[cfg(not(test))]
 use self::execute_6_7::*;
 #[cfg(test)]
@@ -1834,6 +1834,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }
         | Command::ArtifactRestore { .. }
+        | Command::ArtifactDelete { .. }
+        | Command::ArtifactRename { .. }
+        | Command::ArtifactUpdate { .. }
+        | Command::ArtifactSetStarred { .. }
+        | Command::ArtifactSaveToWorkspace { .. }
         | Command::ArtifactSetPinned { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
@@ -3201,4 +3206,20 @@ impl WsHost for Host {
     ) {
         self.inner.screen.cursor().subscribe(thread_id)
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_pause_memory(
+    key: String,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release) = tokio::sync::oneshot::channel();
+    MEMORY_TEST_PAUSE
+        .lock()
+        .unwrap()
+        .insert(key, MergeTestPause { entered, release });
+    (entered_rx, release_tx)
 }

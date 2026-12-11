@@ -3,14 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./themeCssErrors": {
-      "types": "./src/themeCssErrors.ts",
-      "import": "./src/themeCssErrors.ts"
-    },
-    "./themeCssSanitizer": {
-      "types": "./src/themeCssSanitizer.ts",
-      "import": "./src/themeCssSanitizer.ts"
-    },
     "./pairingCode": {
       "types": "./src/pairingCode.ts",
       "import": "./src/pairingCode.ts"
@@ -544,7 +536,7 @@
     "@goat2/contracts": "workspace:*",
     "@goat2/client": "workspace:*",
     "@noble/curves": "catalog:",
-    "@noble/hashes": "catalog:",
+    "@noble/hashes": "2.4.0",
     "css-tree": "3.2.1",
     "effect": "catalog:",
     "get-east-asian-width": "^1.6.0",

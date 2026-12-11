@@ -265,7 +265,7 @@ fn a_schema_1_database_migrates_with_every_artifact_local() {
     // Back to the P1-A schema, as a P1-A build left it (also without the P1-C column).
     exec(
         &store,
-        "ALTER TABLE artifacts DROP COLUMN origin; ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 1;",
+        "ALTER TABLE artifacts DROP COLUMN starred; ALTER TABLE artifacts DROP COLUMN origin; ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 1;",
     );
     drop(store);
     let store = open(dir.path());

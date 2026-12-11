@@ -74,6 +74,59 @@ fn patch(id: &ArtifactId, expected: u32, old: &str, new: &str) -> UpdateArtifact
 }
 
 #[test]
+fn retained_and_pinned_counts_follow_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.limits.max_rolling_versions = 2;
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    let created = store.create(create_req("counts", "one")).unwrap();
+    let id = created.artifact.artifact_id;
+    assert_eq!(created.artifact.version_count, Some(1));
+    store.pin_version(&id, 1).unwrap();
+    assert_eq!(store.get(&id).unwrap().pinned_count, 1);
+    store.update(replace(&id, 1, "two")).unwrap();
+    store.update(replace(&id, 2, "three")).unwrap();
+    store.update(replace(&id, 3, "four")).unwrap();
+    let record = store.get(&id).unwrap();
+    assert_eq!(record.version_count, Some(3));
+    assert_eq!(record.pinned_count, 1);
+    store.unpin_version(&id, 1).unwrap();
+    assert_eq!(store.get(&id).unwrap().pinned_count, 0);
+}
+
+#[test]
+fn rename_and_star_preserve_versions_and_star_does_not_reorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Arc::new(AtomicU64::new(10));
+    let mut cfg = config(dir.path());
+    let clock = now.clone();
+    cfg.clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    let id = store
+        .create(create_req("original", "one"))
+        .unwrap()
+        .artifact
+        .artifact_id;
+    for title in ["", "  ", "bad\u{0}title", &"x".repeat(201)] {
+        assert_eq!(
+            store.rename(&id, title).unwrap_err().code,
+            Code::InvalidRequest
+        );
+    }
+    now.store(20, Ordering::SeqCst);
+    let renamed = store.rename(&id, "  renamed  ").unwrap();
+    assert_eq!(renamed.artifact.title, "renamed");
+    assert_eq!(renamed.artifact.updated_at_ms, 20);
+    assert_eq!(renamed.versions.len(), 1);
+    now.store(30, Ordering::SeqCst);
+    let starred = store.set_starred(&id, true).unwrap();
+    assert!(starred.artifact.starred);
+    assert_eq!(starred.artifact.updated_at_ms, 20);
+    assert_eq!(starred.versions.len(), 1);
+    assert!(!store.set_starred(&id, false).unwrap().artifact.starred);
+}
+
+#[test]
 fn restore_creates_a_version_and_replays_before_checking_the_latest() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());

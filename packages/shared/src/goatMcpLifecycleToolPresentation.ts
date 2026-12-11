@@ -1,4 +1,4 @@
-import type { GoatMcpToolDefinition } from "./goatMcpToolPresentation.ts";
+import type { GoatMcpToolDefinition } from "./goatMcpToolPresentationBase.ts";
 
 export const lifecycleToolDefinitions = (
   tool: (

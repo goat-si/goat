@@ -127,7 +127,7 @@ async function waitInPage(input: {
     if (again.met) return metValue(again, now() - started);
   }
   if (now() >= deadline) return refused("expired");
-  // Text the page script cannot see (open shadow roots, frames, accessible names) gets one observe() check.
+  // Text the page script cannot see (frames, closed shadow roots, accessible names) gets one observe() check.
   if (args.text !== undefined) {
     const last = await checkCondition(port, tabRef, condition);
     if ("kind" in last) return last;

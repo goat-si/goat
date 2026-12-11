@@ -90,10 +90,29 @@ pub(crate) async fn handle_host(
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
         "artifact.delete" => delete(host, &store, caller, args).await,
+        "artifact.rename" => rename(host, &store, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
     Some(answer.unwrap_or_else(|refused| refused))
+}
+
+/// `artifact.rename`: the same title rules and `artifact_updated` as the UI's `artifact_rename`.
+async fn rename(
+    host: &Host,
+    store: &ArtifactStore,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
+    let args: ArtifactRenameArgs = decode(args)?;
+    let id = artifact_id(&args.artifact_id)?;
+    let store = store.clone();
+    let detail = committed(
+        host,
+        move || store.rename(&id, &args.title),
+        |out| Some((out.artifact.clone(), false)),
+    )
+    .await?;
+    Ok(SurfaceResult::ok(json!(detail)))
 }
 
 fn announce_delete(
