@@ -471,3 +471,7 @@ pub(crate) fn keep(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
     dispatched_ok(&handle.request_id, Some(value))
 }
+
+#[cfg(test)]
+#[path = "ops_nav_tests.rs"]
+mod tests;
