@@ -8,9 +8,9 @@
 // host_status.botStallStop): the host stops the worker only if that exact run and quiet stretch is still stalled and
 // still the active run, so a Stop from this line can never end a newer run (review P1). A host without it gets Open task
 // instead (Work Peek), never an unfenced stop_thread from here.
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { BotWorkRow, LogLine, WorkStall } from "@goat2/contracts-rs";
-import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import { shallowEqual, useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -30,6 +30,13 @@ const sameInstant = (a: string, b: string) => {
   const x = Date.parse(a), y = Date.parse(b);
   return Number.isFinite(x) && x === y;
 };
+
+/** The workers the watchdog's notices name: the only cards this dock reads. */
+function stalledThreadIds(lines: readonly LogLine[] | undefined): readonly string[] {
+  const ids = new Set<string>();
+  for (const line of lines ?? []) if (line.type === "user.notified" && line.source === "watchdog" && line.stall) ids.add(line.stall.threadId);
+  return [...ids];
+}
 
 /** The watchdog's notices whose quiet stretch still lasts: the latest notice per worker, kept while the ledger row for
  * that worker is no_progress since the notice's lastActivityAt and the worker's card (when here) is still on that run. */
@@ -68,7 +75,16 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
   const supported = useHostCapability(client, "botStallAlerts") === true;
   const fencedStop = useHostCapability(client, "botStallStop") === true;
   const rows = useHostSelector((s) => s.state.botWork?.[botId], Object.is);
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  // Only the named workers' cards: another thread's card change never re-renders the bot chat around this dock.
+  const stalledIds = useMemo(() => stalledThreadIds(lines), [lines]);
+  const cards = useHostSelector((s) => {
+    const picked: Record<string, ThreadCard> = {};
+    for (const id of stalledIds) {
+      const card = s.state.cards[id];
+      if (card) picked[id] = card;
+    }
+    return picked;
+  }, shallowEqual);
   const [handled, setHandled] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ readonly key: string; readonly message: string } | null>(null);

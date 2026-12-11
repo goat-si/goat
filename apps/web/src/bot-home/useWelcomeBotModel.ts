@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { webT } from "../i18n/index.ts";
 import type { HostClient } from "../host/client.ts";
@@ -142,6 +142,9 @@ export function useWelcomeBotModel(client: HostClient, botId: string, eligible: 
   const connection = useHostSelector((snapshot) => snapshot.connection, Object.is);
   const get = eligible ? store.get : getInert;
   const state = useSyncExternalStore(eligible ? store.subscribeFor(connection) : subscribeInert, get, get);
-  const live = store.get;
-  return { ...state, canRetry: eligible && connection === "open" && state.kind === "error" && !state.canChoose, retry: store.retry, choose: store.choose, release: store.release, isBlocked: () => eligible && live().kind !== "legacy" && live().kind !== "ready" };
+  // One object per state: BotChat's pending rows depend on it, so a new object each render rebuilt them on every render.
+  return useMemo(() => {
+    const live = store.get;
+    return { ...state, canRetry: eligible && connection === "open" && state.kind === "error" && !state.canChoose, retry: store.retry, choose: store.choose, release: store.release, isBlocked: () => eligible && live().kind !== "legacy" && live().kind !== "ready" };
+  }, [state, eligible, connection, store]);
 }

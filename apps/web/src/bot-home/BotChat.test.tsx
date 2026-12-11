@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { createElement, act, Suspense, useState, type ReactNode } from "react";
+import { createElement, act, Profiler, Suspense, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotChat } from "../App.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
+import { Face } from "./Face.tsx";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { SplitThreadPane } from "./SplitThreadPane.tsx";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
@@ -532,3 +533,61 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(panel?.querySelector("code")?.textContent).toBe("auth.ts");
   });
 });
+
+describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its face", () => {
+  function setup() {
+    const transport = new TestTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const card = makeCard("t-bot-1", { status: "idle" });
+    const worker = makeCard("t-worker", { kind: "worker", title: "Worker", parent: { threadId: "t-bot-1" } as ThreadCard["parent"], status: "idle" });
+    const other = makeCard("t-other", { kind: "user", title: "Elsewhere", status: "idle" });
+    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
+    const subId = cardsSub.type === "subscribe_cards" ? cardsSub.subId : "";
+    const emitCard = (next: ThreadCard) => transport.emit({ type: "card_changed", subId, card: next });
+    emitCard(card);
+    emitCard(worker);
+    emitCard(other);
+    transport.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e1", cardSeq: 3 } });
+    const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "idle", line: "", updatedAt: card.updatedAt };
+    return { transport, client, card, worker, other, bot, emitCard };
+  }
+
+  it("BotChat and Face commit 0 times for another thread's card change, and still follow their own worker", async () => {
+    const { client, worker, other, bot, emitCard } = setup();
+    const commits = { chat: 0, face: 0 };
+    mount(client, <>
+      <Profiler id="chat" onRender={() => { commits.chat++; }}><BotChat bot={bot} onOpenTask={vi.fn()} /></Profiler>
+      <Profiler id="face" onRender={() => { commits.face++; }}><Face bot={bot} size={20} /></Profiler>
+    </>);
+    await act(async () => {});
+    commits.chat = 0;
+    commits.face = 0;
+    for (let i = 2; i <= 6; i++) {
+      await act(async () => { emitCard({ ...other, status: i % 2 === 0 ? "running" : "idle", updatedAt: `2026-11-30T00:00:0${i}Z`, cardSeq: i + 2 }); });
+    }
+    expect(commits).toEqual({ chat: 0, face: 0 });
+    // The bot's own worker starting still reaches both (the face shows the work).
+    await act(async () => { emitCard({ ...worker, status: "running", updatedAt: "2026-11-30T00:00:09Z", cardSeq: 20 }); });
+    expect(commits.chat).toBeGreaterThan(0);
+    expect(commits.face).toBeGreaterThan(0);
+  });
+
+  it("Face reads its workers from the shared card index, never scanning every card on a store notify", async () => {
+    const { transport, client, bot } = setup();
+    const faces = Array.from({ length: 12 }, (_, i) => <Face key={i} bot={bot} size={20} />);
+    mount(client, <>{faces}</>);
+    await act(async () => {});
+    const cards = client.getSnapshot().state.cards;
+    const values = vi.spyOn(Object, "values");
+    try {
+      // A store notify that leaves the cards map as it is (the connection drops and returns).
+      await act(async () => { transport.setState("closed"); });
+      await act(async () => { transport.setState("open"); });
+      expect(client.getSnapshot().state.cards).toBe(cards);
+      expect(values.mock.calls.filter(([arg]) => arg === cards)).toHaveLength(0);
+    } finally {
+      values.mockRestore();
+    }
+  });
+});
+
