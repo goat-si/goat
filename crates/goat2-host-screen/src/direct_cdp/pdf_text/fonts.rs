@@ -305,7 +305,20 @@ impl Widths {
     }
 }
 
-pub(super) fn make_widths(doc: &Doc<'_>, font: &Dict, composite: bool) -> Option<Widths> {
+/// A CID as written in /W: a non-negative integer that fits 32 bits.
+fn as_cid(v: f64) -> Option<u64> {
+    (v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v)).then_some(v as u64)
+}
+
+/// Glyph widths; `work` counts every width written, stopping at `limit` (the document's mapping budget left), so a
+/// range like [1e20 1e20 500] or many overlapping ranges cannot spin.
+pub(super) fn make_widths(
+    doc: &Doc<'_>,
+    font: &Dict,
+    composite: bool,
+    limit: usize,
+    work: &mut usize,
+) -> Option<Widths> {
     let num = |v: Option<&Pv>| match doc.resolve(v) {
         Some(Pv::Num(n)) => Some(*n),
         _ => None,
@@ -319,29 +332,33 @@ pub(super) fn make_widths(doc: &Doc<'_>, font: &Dict, composite: bool) -> Option
         let mut widths = HashMap::new();
         if let Some(Pv::Arr(w)) = doc.resolve(cid.get("W")) {
             let mut i = 0;
-            while i < w.len() && widths.len() < 65_536 {
-                let Some(first) = num(w.get(i)) else { break };
+            'scan: while i < w.len() {
+                let Some(first) = num(w.get(i)).and_then(as_cid) else {
+                    break;
+                };
                 match doc.resolve(w.get(i + 1)) {
                     Some(Pv::Arr(list)) => {
                         for (k, v) in list.iter().enumerate() {
-                            if let Some(n) = num(Some(v))
-                                && first.fract() == 0.0
-                            {
+                            *work += 1;
+                            if *work > limit {
+                                break 'scan;
+                            }
+                            if let Some(n) = num(Some(v)) {
                                 widths.insert(first as i64 + k as i64, n);
                             }
                         }
                         i += 2;
                     }
                     Some(Pv::Num(last)) => {
-                        let Some(width) = num(w.get(i + 2)) else {
+                        let (Some(last), Some(width)) = (as_cid(*last), num(w.get(i + 2))) else {
                             break;
                         };
-                        let mut c = first;
-                        while c <= *last && c - first < 65_536.0 {
-                            if c.fract() == 0.0 {
-                                widths.insert(c as i64, width);
+                        for c in first..=last.min(first + 65_535) {
+                            *work += 1;
+                            if *work > limit {
+                                break 'scan;
                             }
-                            c += 1.0;
+                            widths.insert(c as i64, width);
                         }
                         i += 3;
                     }
@@ -431,14 +448,22 @@ impl Font {
             FontKind::UnmappedComposite => {
                 unmapped = bytes.len().div_ceil(2);
             }
-            // Simple fonts map one byte to at most a few units (a ligature), so the bytes are cut to the room first.
             FontKind::Simple { differences } => {
-                for &b in bytes.iter().take(room) {
+                let mut units = 0usize;
+                for &b in bytes {
+                    // A glyph name can map one byte to many units: the length produced so far is checked first.
+                    if units >= room {
+                        budget.truncated = true;
+                        break;
+                    }
                     if let Some(d) = differences.get(&b) {
+                        units += d.encode_utf16().count();
                         text.push_str(d);
                     } else if (0x80..=0x9f).contains(&b) {
+                        units += 1;
                         text.push(WIN_ANSI_HIGH[usize::from(b - 0x80)]);
                     } else {
+                        units += 1;
                         text.push(b as char);
                     }
                     if let Some(w) = &self.widths {
@@ -514,7 +539,13 @@ pub(super) fn make_font(doc: &mut Doc<'_>, font_ref: Option<&Pv>) -> Font {
         };
     };
     let composite = name_of(font.get("Subtype")) == Some("Type0");
-    let widths = make_widths(doc, &font, composite);
+    let limit = MAX_CMAP_ENTRIES.saturating_sub(doc.budget.cmap_entries);
+    let mut work = 0;
+    let widths = make_widths(doc, &font, composite, limit, &mut work);
+    doc.budget.cmap_entries += work;
+    if work > limit {
+        doc.budget.truncated = true;
+    }
     let cmap = doc
         .decode(font.get("ToUnicode"))
         .map(|d| parse_to_unicode(&d, &mut doc.budget));

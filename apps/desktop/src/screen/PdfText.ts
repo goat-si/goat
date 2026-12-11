@@ -42,21 +42,34 @@ function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((co
     const dw = typeof dwRaw === "number" ? dwRaw : 1000;
     const widths = new Map<number, number>();
     const w = doc.resolve(cid.get("W"));
+    // CIDs are bounded integers and every width written is work against the document's mapping budget, so a range
+    // like [1e20 1e20 500] or many overlapping ranges cannot spin.
+    const isCid = (v: PdfValue | undefined): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff;
+    const charge = (): boolean => {
+      doc.budget.cmapEntries += 1;
+      if (doc.budget.cmapEntries <= PDF_TEXT_LIMITS.maxCmapEntries) return true;
+      doc.budget.truncated = true;
+      return false;
+    };
     if (Array.isArray(w)) {
-      for (let i = 0; i < w.length && widths.size < 65_536; ) {
+      scan: for (let i = 0; i < w.length; ) {
         const first = doc.resolve(w[i]);
         const second = doc.resolve(w[i + 1]);
-        if (typeof first !== "number") break;
+        if (!isCid(first)) break;
         if (Array.isArray(second)) {
-          second.forEach((v, k) => {
-            const n = doc.resolve(v);
+          for (let k = 0; k < second.length; k += 1) {
+            if (!charge()) break scan;
+            const n = doc.resolve(second[k]);
             if (typeof n === "number") widths.set(first + k, n);
-          });
+          }
           i += 2;
         } else {
           const width = doc.resolve(w[i + 2]);
-          if (typeof second !== "number" || typeof width !== "number") break;
-          for (let c = first; c <= second && c - first < 65_536; c += 1) widths.set(c, width);
+          if (!isCid(second) || typeof width !== "number") break;
+          for (let c = first; c <= Math.min(second, first + 65_535); c += 1) {
+            if (!charge()) break scan;
+            widths.set(c, width);
+          }
           i += 3;
         }
       }
@@ -293,7 +306,6 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   }
   // Glyph ids of a composite font without a ToUnicode map cannot be turned into text.
   if (composite) return { decode: (bytes) => ({ text: "", unmapped: Math.ceil(bytes.length / 2), advance: null }) };
-  // Simple fonts map one byte to at most a few units (a ligature), so the bytes are cut to the room first.
   const differences = new Map<number, string>();
   const encoding = doc.resolve(font?.get("Encoding"));
   if (isDict(encoding)) {
@@ -314,7 +326,12 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     decode(bytes, room) {
       let text = "";
       let advance = 0;
-      for (const b of bytes.subarray(0, Math.max(0, room))) {
+      for (const b of bytes) {
+        // A glyph name can map one byte to many units: the length produced so far is checked before each glyph.
+        if (text.length >= room) {
+          doc.budget.truncated = true;
+          break;
+        }
         const diff = differences.get(b);
         if (diff !== undefined) text += diff;
         else if (b >= 0x80 && b <= 0x9f) text += WIN_ANSI_HIGH[b - 0x80] as string;
