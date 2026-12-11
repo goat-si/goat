@@ -845,6 +845,81 @@ async fn wait_for_polls_through_explicit_transient_transition_and_fails_closed_o
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn wait_until_stable_requires_consecutive_clear_frames_and_resets_on_transient_or_lock() {
+    use crate::wait::wait_until_stable;
+
+    let transient_frame = || {
+        let mut r = observation(json!([]));
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["transientTransition"] = json!(true);
+        r
+    };
+
+    // 1) Transient redraw frames followed by consecutive clear identical frames -> Confirmed.
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        2_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            let frame = if n < 2 {
+                transient_frame()
+            } else {
+                observation(labelled("Settled"))
+            };
+            async move { frame }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["settled"], json!(true));
+    assert_eq!(out.detail["locked"], json!(false));
+    assert_eq!(out.detail["secureScreenDetected"], json!(false));
+    assert_eq!(out.detail["privacyCurtainActive"], json!(false));
+    assert!(out.detail["clearFrames"].as_u64().unwrap() >= 2);
+
+    // 2) Locked frame aborts immediately with privacy_curtain_active on poll 1.
+    let gate = curtain();
+    let locked_calls = AtomicUsize::new(0);
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        2_000,
+        || {
+            locked_calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                let mut r = observation(labelled("Locked"));
+                r.detail["locked"] = json!(true);
+                r
+            }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+    assert_eq!(locked_calls.load(Ordering::SeqCst), 1);
+
+    // 3) Persistent transient curtain until deadline ends privacy_curtain_active (never settled).
+    let gate = curtain();
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        400,
+        || {
+            let frame = transient_frame();
+            async move { frame }
+        },
+        || gate.snapshot("d1"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+}
+
 /// A release with an unknown outcome on an already tainted session moves the recovery boundary:
 /// neither the snapshot observed between the two failures nor an older one clears it.
 #[tokio::test]

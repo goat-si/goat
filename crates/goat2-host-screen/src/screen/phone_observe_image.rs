@@ -112,12 +112,6 @@ pub(super) fn attach_observe_image(
         let (bytes, mime_type, tier_b_applied) = if masked_regions.is_empty() {
             (raw_bytes, raw_mime_type, false)
         } else {
-            let all_bounds: Vec<BoundingBox> = parsed_elements
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .map(|el| el.bounds)
-                .collect();
             let secure_bounds: Vec<BoundingBox> = secure_elements
                 .as_deref()
                 .unwrap_or(&[])
@@ -129,7 +123,6 @@ pub(super) fn attach_observe_image(
                 &reply.value,
                 &masked_regions,
                 &secure_bounds,
-                &all_bounds,
             ) else {
                 if let Some(obj) = reply.value.as_object_mut() {
                     obj.remove("imageRef");
@@ -421,6 +414,32 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
             candidates.push((sf, sf));
         }
     }
+    if let Some(raw) = value
+        .get("coordinateSpace")
+        .or_else(|| value.get("coordinate_space"))
+        .filter(|v| !v.is_null())
+    {
+        saw_metadata = true;
+        match raw.as_str() {
+            Some(s) if s.eq_ignore_ascii_case("pixels") => candidates.push((1.0, 1.0)),
+            Some(s) if s.eq_ignore_ascii_case("points") => {
+                // Points space requires explicit viewport dimensions or scaleFactor.
+            }
+            _ => return ViewportScale::Invalid,
+        }
+    }
+    if let Some(raw) = value
+        .get("boundsInPixels")
+        .or_else(|| value.get("bounds_in_pixels"))
+        .filter(|v| !v.is_null())
+    {
+        saw_metadata = true;
+        match raw.as_bool() {
+            Some(true) => candidates.push((1.0, 1.0)),
+            Some(false) => {}
+            None => return ViewportScale::Invalid,
+        }
+    }
     if !saw_metadata {
         return ViewportScale::Absent;
     }
@@ -439,93 +458,15 @@ fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> ViewportScal
     ViewportScale::Explicit(first_x, first_y)
 }
 
-/// Backward-compatible Android 1:1 pixel-scale verifier for Tier-B sidecars that omit ALL
-/// explicit viewport/scale metadata. Succeeds ONLY when:
-/// 1. `platform` is explicitly Android (`physical_android` or `android_emulator`),
-/// 2. `all_bounds` is non-empty, EVERY element and masked box fits within `[0..img_w, 0..img_h]`,
-///    and the observed element tree spans >75% of both screenshot axes (`max_x1 > 0.75 * img_w`
-///    and `max_y1 > 0.75 * img_h`) — ruling out both downscaled images and `>= 1.5x/2x/3x`
-///    logical-point coordinate spaces, and
-/// 3. every interior pixel inside every masked/secure box is already solid `#808080`.
-fn verified_android_premasked_scale(
-    value: &Value,
-    rgba: &image::RgbaImage,
-    regions: &[BoundingBox],
-    secure_bounds: &[BoundingBox],
-    all_bounds: &[BoundingBox],
-) -> Option<(f64, f64)> {
-    let platform = value.get("platform").and_then(Value::as_str)?;
-    if !matches!(platform, "physical_android" | "android_emulator") {
-        return None;
-    }
-    if all_bounds.is_empty() {
-        return None;
-    }
-    let (img_w, img_h) = rgba.dimensions();
-    let max_w = f64::from(img_w);
-    let max_h = f64::from(img_h);
-    let mut max_right = 0.0_f64;
-    let mut max_bottom = 0.0_f64;
-    for rect in all_bounds {
-        if !rect.x.is_finite()
-            || !rect.y.is_finite()
-            || !rect.width.is_finite()
-            || !rect.height.is_finite()
-            || rect.width < 0.0
-            || rect.height < 0.0
-            || rect.x < -1.0
-            || rect.y < -1.0
-            || rect.x + rect.width > max_w + 1.0
-            || rect.y + rect.height > max_h + 1.0
-        {
-            return None;
-        }
-        max_right = max_right.max(rect.x + rect.width);
-        max_bottom = max_bottom.max(rect.y + rect.height);
-    }
-    // Elements must span >75% of both axes in pixel coordinates to prove 1:1 scale (ruling out
-    // 1.5x / 2x / 3x point spaces where all coordinates would sit in a smaller sub-quadrant).
-    if max_right <= max_w * 0.75 || max_bottom <= max_h * 0.75 {
-        return None;
-    }
-    let mask_gray = image::Rgba([0x80, 0x80, 0x80, 255]);
-    for rect in regions.iter().chain(secure_bounds.iter()) {
-        if !valid_box(rect)
-            || rect.x < 0.0
-            || rect.y < 0.0
-            || rect.x + rect.width > max_w
-            || rect.y + rect.height > max_h
-        {
-            return None;
-        }
-        let x0 = rect.x.floor() as u32;
-        let y0 = rect.y.floor() as u32;
-        let x1 = (rect.x + rect.width).ceil() as u32;
-        let y1 = (rect.y + rect.height).ceil() as u32;
-        if x1 <= x0 || y1 <= y0 || x1 > img_w || y1 > img_h {
-            return None;
-        }
-        for y in y0..y1 {
-            for x in x0..x1 {
-                if *rgba.get_pixel(x, y) != mask_gray {
-                    return None;
-                }
-            }
-        }
-    }
-    Some((1.0, 1.0))
-}
-
 /// Defense-in-depth host-side blackout of every `maskedRegions` rectangle and every `is_secure`
-/// element box on a Tier-B phone screenshot. Fails closed (`None`) if viewport scale is invalid,
-/// contradictory, or missing (unless verified Android `#808080` pre-masked with full 1:1
-/// coordinate-space proof), geometry is out-of-bounds, or image decode/encode fails.
+/// element box on a Tier-B phone screenshot. Fails closed (`None`) whenever explicit viewport/scale
+/// or pixel coordinate-space metadata is missing, invalid, or contradictory, when any region lies
+/// outside the image geometry, or when image decode/encode fails.
 fn redact_phone_image_regions(
     bytes: &[u8],
     value: &Value,
     regions: &[BoundingBox],
     secure_bounds: &[BoundingBox],
-    all_bounds: &[BoundingBox],
 ) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -540,10 +481,7 @@ fn redact_phone_image_regions(
     }
     let (scale_x, scale_y) = match extract_viewport_scale(value, img_w, img_h) {
         ViewportScale::Explicit(sx, sy) => (sx, sy),
-        ViewportScale::Absent => {
-            verified_android_premasked_scale(value, &rgba, regions, secure_bounds, all_bounds)?
-        }
-        ViewportScale::Invalid => return None,
+        ViewportScale::Absent | ViewportScale::Invalid => return None,
     };
     const BASE_PAD_PX: i64 = 4;
     let pad_x = BASE_PAD_PX.max((TIER_B_COVER_TOLERANCE_PT * scale_x).ceil() as i64 + 2);
@@ -782,99 +720,94 @@ mod tier_b_tests {
     }
 
     #[test]
-    fn tier_b_android_premasked_gray_png_without_viewport_is_preserved_and_overpainted_black() {
+    fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_preserves_valid_masks()
+     {
         let clear = CurtainSnapshot {
             active: false,
             epoch: 3,
         };
         let b64_premasked = make_android_premasked_png_base64(200, 400, (10, 50, 90, 70));
 
-        // 1) Android payload omitting viewportWidth/viewportHeight with full-screen 1:1 element
-        //    bounds proof and verified #808080 region: preserved and overpainted black.
-        let mut android_ok = base_reply(&b64_premasked);
-        let obj = android_ok.value.as_object_mut().unwrap();
-        obj.remove("viewportWidth");
-        obj.remove("viewportHeight");
-        obj.insert("platform".into(), json!("physical_android"));
-        obj["elements"].as_array_mut().unwrap().push(json!({
-            "elementRef": { "snapshotId": "snap_1", "refId": "@e3" },
-            "role": "button",
-            "label": "Submit",
-            "value": null,
-            "bounds": { "x": 10.0, "y": 330.0, "width": 180.0, "height": 50.0 },
-            "enabled": true,
-            "isSecure": false
-        }));
-        attach_observe_image(&mut android_ok, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(android_ok.value["imageIncluded"], json!(true));
-        assert_eq!(android_ok.value["tierBRedacted"], json!(true));
-        let img = android_ok
-            .image
-            .expect("Android pre-masked Tier-B PNG kept");
-        let dec = image::load_from_memory(&img.bytes).unwrap().into_rgba8();
-        assert_eq!(*dec.get_pixel(50, 60), image::Rgba([0, 0, 0, 255]));
-        assert_eq!(*dec.get_pixel(50, 20), image::Rgba([255, 0, 0, 255]));
+        // 1) Android payload with explicit pixel coordinate contract (`viewport_width`/
+        //    `viewport_height`, `geometry`, or `coordinateSpace: "pixels"`): preserved and
+        //    overpainted black.
+        for extra in [
+            json!({ "viewport_width": 200.0, "viewport_height": 400.0 }),
+            json!({ "geometry": { "pointWidth": 200.0, "pointHeight": 400.0 } }),
+            json!({ "coordinateSpace": "pixels" }),
+            json!({ "boundsInPixels": true }),
+        ] {
+            let mut android_ok = base_reply(&b64_premasked);
+            let obj = android_ok.value.as_object_mut().unwrap();
+            obj.remove("viewportWidth");
+            obj.remove("viewportHeight");
+            obj.insert("platform".into(), json!("physical_android"));
+            for (k, v) in extra.as_object().unwrap() {
+                obj.insert(k.clone(), v.clone());
+            }
+            attach_observe_image(&mut android_ok, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(android_ok.value["imageIncluded"], json!(true), "{extra}");
+            assert_eq!(android_ok.value["tierBRedacted"], json!(true), "{extra}");
+            let img = android_ok
+                .image
+                .expect("Android pre-masked Tier-B PNG kept");
+            let dec = image::load_from_memory(&img.bytes).unwrap().into_rgba8();
+            assert_eq!(*dec.get_pixel(50, 60), image::Rgba([0, 0, 0, 255]));
+            assert_eq!(*dec.get_pixel(50, 20), image::Rgba([255, 0, 0, 255]));
+        }
 
-        // 1b) Android payload omitting viewport whose elements sit inside top-left sub-quadrant
-        //     (cannot distinguish 1x from 2x/3x) MUST fail closed even if pixels at 1x are #808080.
-        let mut android_ambiguous_scale = base_reply(&b64_premasked);
-        let obj = android_ambiguous_scale.value.as_object_mut().unwrap();
-        obj.remove("viewportWidth");
-        obj.remove("viewportHeight");
-        obj.insert("platform".into(), json!("physical_android"));
-        attach_observe_image(&mut android_ambiguous_scale, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(android_ambiguous_scale.value["imageIncluded"], json!(false));
-        assert!(android_ambiguous_scale.image.is_none());
-
-        // 1c) Contradictory viewport metadata on Android MUST fail closed and NEVER fall back to
-        //     the #808080 gray-patch check.
-        let mut android_contradictory = base_reply(&b64_premasked);
-        let obj = android_contradictory.value.as_object_mut().unwrap();
-        obj.insert("platform".into(), json!("physical_android"));
-        obj.insert("scaleFactor".into(), json!(3.0)); // contradicts 200/100 = 2.0
-        obj["elements"].as_array_mut().unwrap().push(json!({
-            "elementRef": { "snapshotId": "snap_1", "refId": "@e3" },
-            "role": "button",
-            "label": "Submit",
-            "value": null,
-            "bounds": { "x": 10.0, "y": 330.0, "width": 180.0, "height": 50.0 },
-            "enabled": true,
-            "isSecure": false
-        }));
-        attach_observe_image(&mut android_contradictory, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(android_contradictory.value["imageIncluded"], json!(false));
-        assert!(android_contradictory.image.is_none());
-
-        // 2) Android payload without viewport whose pixels inside maskedRegion are NOT #808080:
-        //    MUST fail closed (`imageIncluded: false`).
-        let b64_unmasked = make_red_png_base64(200, 400);
-        let mut android_unmasked = base_reply(&b64_unmasked);
-        let obj = android_unmasked.value.as_object_mut().unwrap();
-        obj.remove("viewportWidth");
-        obj.remove("viewportHeight");
-        obj.insert("platform".into(), json!("physical_android"));
-        attach_observe_image(&mut android_unmasked, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(android_unmasked.value["imageIncluded"], json!(false));
-        assert!(android_unmasked.image.is_none());
-
-        // 3) iOS / missing platform without viewport MUST fail closed even if pixels are #808080
-        //    (cannot infer 1x vs 2x/3x safely).
-        for plat in [Some("physical_ios"), Some("ios_simulator"), None] {
-            let mut ios_no_vp = base_reply(&b64_premasked);
-            let obj = ios_no_vp.value.as_object_mut().unwrap();
+        // 2) Missing viewport/scale/coordinate-space contract MUST fail closed even on Android
+        //    with #808080 pixels and full-extent elements (never guess coordinate scale).
+        for plat in [
+            Some("physical_android"),
+            Some("android_emulator"),
+            Some("physical_ios"),
+            Some("ios_simulator"),
+            None,
+        ] {
+            let mut no_vp = base_reply(&b64_premasked);
+            let obj = no_vp.value.as_object_mut().unwrap();
             obj.remove("viewportWidth");
             obj.remove("viewportHeight");
             if let Some(p) = plat {
                 obj.insert("platform".into(), json!(p));
             }
-            attach_observe_image(&mut ios_no_vp, true, clear, clear, 512 * 1024).unwrap();
+            obj["elements"].as_array_mut().unwrap().push(json!({
+                "elementRef": { "snapshotId": "snap_1", "refId": "@e3" },
+                "role": "button",
+                "label": "Submit",
+                "value": null,
+                "bounds": { "x": 0.0, "y": 350.0, "width": 200.0, "height": 50.0 },
+                "enabled": true,
+                "isSecure": false
+            }));
+            attach_observe_image(&mut no_vp, true, clear, clear, 512 * 1024).unwrap();
             assert_eq!(
-                ios_no_vp.value["imageIncluded"],
+                no_vp.value["imageIncluded"],
                 json!(false),
-                "platform {plat:?} without viewport must fail closed"
+                "platform {plat:?} without explicit viewport/scale contract must fail closed"
             );
-            assert!(ios_no_vp.image.is_none());
+            assert!(no_vp.image.is_none());
         }
+
+        // 3) Contradictory or invalid viewport metadata MUST fail closed.
+        let b64_unmasked = make_red_png_base64(200, 400);
+        let mut android_contradictory = base_reply(&b64_premasked);
+        let obj = android_contradictory.value.as_object_mut().unwrap();
+        obj.insert("platform".into(), json!("physical_android"));
+        obj.insert("scaleFactor".into(), json!(3.0)); // contradicts 200/100 = 2.0
+        attach_observe_image(&mut android_contradictory, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(android_contradictory.value["imageIncluded"], json!(false));
+        assert!(android_contradictory.image.is_none());
+
+        let mut bad_coord_space = base_reply(&b64_premasked);
+        let obj = bad_coord_space.value.as_object_mut().unwrap();
+        obj.remove("viewportWidth");
+        obj.remove("viewportHeight");
+        obj.insert("coordinateSpace".into(), json!("unknown"));
+        attach_observe_image(&mut bad_coord_space, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(bad_coord_space.value["imageIncluded"], json!(false));
+        assert!(bad_coord_space.image.is_none());
 
         // 4) High-scale (6x) 1pt-tolerance edge case: isSecure element extends 0.9pt beyond
         //    maskedRegion; scale-aware enclosure + direct secure element blackout must cover every

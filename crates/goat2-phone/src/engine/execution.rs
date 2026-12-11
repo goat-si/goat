@@ -75,83 +75,15 @@ impl CommandEngine {
             timeout_ms,
         } = &command
         {
-            let before = self.privacy_curtain.snapshot(device_id);
-            if before.active {
-                return refused(
-                    None,
-                    "privacy_curtain_active",
-                    json!({ "method": method, "reason": "privacy curtain is active" }),
-                );
-            }
-            let driver = {
-                let state = self.state.lock().await;
-                let Some(session) = state.sessions.get(device_id) else {
-                    return refused(None, "device_not_found", json!({ "method": method }));
-                };
-                Arc::clone(&session.driver)
-            };
-            let res = driver
-                .send_command(
-                    device_id,
-                    DriverCommand::WaitStable {
-                        stable_ms: *stable_ms,
-                        timeout_ms: *timeout_ms,
-                    },
-                    target.control_epoch.unwrap_or(0),
-                )
-                .await;
-            return match res {
-                Ok(ActionEffect::Done) => {
-                    let obs = match driver.observe(device_id).await {
-                        Ok(obs) => obs,
-                        Err(err) => {
-                            return refused(
-                                None,
-                                error_code_for(&err),
-                                json!({ "method": method, "reason": err.to_string() }),
-                            );
-                        }
-                    };
-                    let after = self.privacy_curtain.snapshot(device_id);
-                    if after.active
-                        || after != before
-                        || obs.locked != Some(false)
-                        || obs.secure_screen_detected
-                    {
-                        return refused(
-                            None,
-                            "privacy_curtain_active",
-                            json!({
-                                "method": method,
-                                "reason": "privacy curtain, lock screen, or secure screen active during waitStable",
-                            }),
-                        );
-                    }
-                    CommandReceipt {
-                        verdict: CommandVerdict::Confirmed,
-                        effect: ActionEffect::Done,
-                        snapshot_id: Some(obs.snapshot_id),
-                        error_code: None,
-                        nothing_sent: false,
-                        detail: json!({
-                            "method": method,
-                            "stableMs": stable_ms,
-                            "locked": false,
-                            "secureScreenDetected": false,
-                            "privacyCurtainActive": false,
-                        }),
-                    }
-                }
-                Ok(ActionEffect::NotSent) => {
-                    refused(None, "wait_stable_not_sent", json!({ "method": method }))
-                }
-                Ok(ActionEffect::Unknown) => unverifiable(None, "unknown_outcome", method),
-                Err(err) => refused(
-                    None,
-                    error_code_for(&err),
-                    json!({ "method": method, "reason": err.to_string() }),
-                ),
-            };
+            let curtain = Arc::clone(&self.privacy_curtain);
+            return crate::wait::wait_until_stable(
+                method,
+                *stable_ms,
+                *timeout_ms,
+                || self.observe_receipt(device_id, "phone.observe"),
+                || curtain.snapshot(device_id),
+            )
+            .await;
         }
 
         if let PhoneCommand::WaitAuth { reason, timeout_ms } = &command {

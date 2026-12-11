@@ -382,6 +382,186 @@ pub fn wait_stable_receipt_is_curtained(detail: &Value) -> bool {
     !wait_stable_receipt_is_clear(detail)
 }
 
+/// Polls `observe` until consecutive explicitly-clear observations hold an identical structural
+/// layout for at least `stable_ms`, or `timeout_ms` passes. Every sampled frame must pass both
+/// host-curtain epoch verification and [`wait_stable_receipt_is_clear`]; any locked, secure,
+/// curtained, or non-clear frame resets stability (and hard curtains or explicit lock abort
+/// immediately).
+pub(crate) async fn wait_until_stable<O, OF, C>(
+    method: &'static str,
+    stable_ms: u64,
+    timeout_ms: u64,
+    mut observe: O,
+    curtain: C,
+) -> CommandReceipt
+where
+    O: FnMut() -> OF,
+    OF: Future<Output = CommandReceipt>,
+    C: Fn() -> CurtainSnapshot,
+{
+    if stable_ms == 0
+        || timeout_ms == 0
+        || stable_ms > timeout_ms
+        || timeout_ms > MAX_WAIT_TIMEOUT_MS
+    {
+        return refused(
+            "invalid_argument",
+            json!({ "method": method, "reason": "stableMs must be 1..=timeoutMs and timeoutMs must be 1..=60000" }),
+        );
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(timeout_ms);
+    let poll_interval = Duration::from_millis(stable_ms.clamp(25, 100));
+    let mut polls: u64 = 0;
+    let mut prev_fp: Option<Vec<String>> = None;
+    let mut clear_frames: u64 = 0;
+    let mut still_since = started;
+    let mut saw_unresolved_transient_curtain = false;
+    loop {
+        let before = curtain();
+        if before.active {
+            return curtain_refusal(method);
+        }
+        let Ok(receipt) = tokio::time::timeout_at(deadline, observe()).await else {
+            break;
+        };
+        let after = curtain();
+        if after.active || after != before {
+            return curtain_refusal(method);
+        }
+        polls += 1;
+        let now = Instant::now();
+        match receipt.verdict {
+            CommandVerdict::Confirmed => match classify_wait_security(&receipt.detail) {
+                WaitSecurityState::HardCurtain => return curtain_refusal(method),
+                WaitSecurityState::RetryableTransientCurtain => {
+                    prev_fp = None;
+                    clear_frames = 0;
+                    still_since = now;
+                    saw_unresolved_transient_curtain = true;
+                }
+                WaitSecurityState::NotClear => {
+                    if receipt.detail.get("locked").and_then(Value::as_bool) == Some(true) {
+                        return curtain_refusal(method);
+                    }
+                    prev_fp = None;
+                    clear_frames = 0;
+                    still_since = now;
+                }
+                WaitSecurityState::Clear => {
+                    saw_unresolved_transient_curtain = false;
+                    let fp = wait_stable_fingerprint(&receipt.detail);
+                    if prev_fp.as_ref() == Some(&fp) {
+                        clear_frames += 1;
+                        if clear_frames >= 2
+                            && now.saturating_duration_since(still_since)
+                                >= Duration::from_millis(stable_ms)
+                        {
+                            let elapsed_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let mut detail = json!({
+                                "method": method,
+                                "settled": true,
+                                "stableMs": stable_ms,
+                                "elapsedMs": elapsed_ms,
+                                "polls": polls,
+                                "clearFrames": clear_frames,
+                                "locked": false,
+                                "secureScreenDetected": false,
+                                "privacyCurtainActive": false,
+                            });
+                            if let Some(snapshot) = &receipt.snapshot_id {
+                                detail["snapshotId"] = json!(snapshot.as_str());
+                            }
+                            return confirmed(receipt.snapshot_id, detail);
+                        }
+                    } else {
+                        prev_fp = Some(fp);
+                        clear_frames = 1;
+                        still_since = now;
+                    }
+                }
+            },
+            CommandVerdict::Refused => {
+                let mut out = receipt;
+                out.effect = ActionEffect::NotSent;
+                out.nothing_sent = true;
+                out.detail = json!({
+                    "method": method,
+                    "observeCode": out.error_code.clone(),
+                    "polls": polls,
+                });
+                return out;
+            }
+            CommandVerdict::Unverifiable => {
+                prev_fp = None;
+                clear_frames = 0;
+                still_since = now;
+            }
+        }
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep_until((now + poll_interval).min(deadline)).await;
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    if saw_unresolved_transient_curtain {
+        return curtain_refusal(method);
+    }
+    refused(
+        "wait_timeout",
+        json!({ "method": method, "stableMs": stable_ms, "timeoutMs": timeout_ms, "polls": polls }),
+    )
+}
+
+fn wait_stable_fingerprint(detail: &Value) -> Vec<String> {
+    let mut parts = Vec::new();
+    let fg = detail
+        .get("foregroundBundle")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let orient = detail
+        .get("orientation")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    parts.push(format!("meta|{fg}|{orient}"));
+    if let Some(items) = detail.get("elements").and_then(Value::as_array) {
+        for item in items {
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                role,
+                "status_bar"
+                    | "scroll_bar"
+                    | "scroll_indicator"
+                    | "activity_indicator"
+                    | "progress_indicator"
+            ) {
+                continue;
+            }
+            let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+            let bounds = item.get("bounds");
+            let q = |key: &str| {
+                bounds
+                    .and_then(|b| b.get(key))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.round() as i64)
+                    .unwrap_or(0)
+            };
+            parts.push(format!(
+                "el|{role}|{label}|{}|{}|{}|{}",
+                q("x"),
+                q("y"),
+                q("width"),
+                q("height")
+            ));
+        }
+    }
+    parts
+}
+
 /// True when the observation can prove absence: a real, non-empty elements array and an explicit
 /// `false` for every flag that hides part of the screen. Every element must be an object with a
 /// string `label` or `text`, and each searched field it carries (`label`, `text`, `value`) must be a
