@@ -32,6 +32,15 @@ pub(super) async fn handle_remote_launch(
     personal_origin: bool,
     files: AgentFiles,
 ) -> SurfaceResult {
+    // Tests hold a launch here, received but not yet answered (a slow or silent peer).
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .pause_point(&format!(
+            "peer-launch-received:{}",
+            client_request_id.as_deref().unwrap_or_default()
+        ))
+        .await;
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
         return SurfaceResult::err(
