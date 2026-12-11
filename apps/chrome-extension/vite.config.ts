@@ -28,24 +28,34 @@ function emitExtensionAssetsPlugin(): Plugin {
         );
       }
 
-      // Copy generated icons into dist/icons/ and emit a dist-relative manifest.json
-      // so both apps/chrome-extension/ and apps/chrome-extension/dist/ are loadable.
+      // Copy ONLY the four PNG bundle icons into dist/icons/ (never .svg sources or store-assets/)
+      // and emit a dist-relative manifest.json so both apps/chrome-extension/ and dist/ are loadable.
       const iconsSrc = path.join(rootDir, "icons");
       const iconsDst = path.join(distDir, "icons");
       fs.mkdirSync(iconsDst, { recursive: true });
-      for (const size of [16, 32, 48, 128]) {
+      const requiredIconSizes = [16, 32, 48, 128] as const;
+      for (const size of requiredIconSizes) {
         const filename = `icon-${size}.png`;
         const srcPath = path.join(iconsSrc, filename);
-        if (fs.existsSync(srcPath)) {
-          fs.copyFileSync(srcPath, path.join(iconsDst, filename));
+        if (!fs.existsSync(srcPath)) {
+          throw new Error(`Missing required extension icon: ${srcPath}`);
         }
+        fs.copyFileSync(srcPath, path.join(iconsDst, filename));
       }
+
+      const iconMap: Record<string, string> = {
+        "16": "icons/icon-16.png",
+        "32": "icons/icon-32.png",
+        "48": "icons/icon-48.png",
+        "128": "icons/icon-128.png",
+      };
 
       const rootManifest = JSON.parse(
         fs.readFileSync(path.join(rootDir, "manifest.json"), "utf8"),
       ) as Record<string, unknown>;
       const distManifest: Record<string, unknown> = {
         ...rootManifest,
+        icons: iconMap,
         background: {
           service_worker: "background.js",
           type: "module",
@@ -55,6 +65,7 @@ function emitExtensionAssetsPlugin(): Plugin {
             ? (rootManifest["action"] as Record<string, unknown>)
             : {}),
           default_popup: "popup.html",
+          default_icon: iconMap,
         },
         options_ui: {
           page: "options.html",

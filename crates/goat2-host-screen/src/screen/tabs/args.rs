@@ -155,7 +155,45 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "occluded" => {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."
         }
+        "extension_not_connected" => {
+            "No Chrome MV3 extension profile is connected to GOAT. Open Chrome with the GOAT Browser Bridge extension enabled (or run `goat2-host chrome-bridge doctor`), then retry."
+        }
+        "profile_selection_required" => {
+            "Multiple Chrome profiles are connected. Pass `profile: \"<label>\"` to select the target Chrome profile."
+        }
+        "version_mismatch" => {
+            "The Chrome Browser Bridge extension and GOAT host protocol versions do not match. Update both to the same major version and retry."
+        }
+        "restricted_url" => {
+            "Chrome browser-internal pages (chrome://, chrome-extension://, devtools://), Chrome Web Store URLs, and incognito tabs are restricted for agents; nothing was sent."
+        }
+        "tab_discarded" => {
+            "The Chrome tab was discarded/unloaded by the browser; reload or activate it before sending input."
+        }
+        "user_owned_tab" => {
+            "This tab was claimed from the person's browser and is user-owned; agents may not close it without explicit authorization."
+        }
+        "stale_tab_mention" => {
+            "The Chrome tab navigated to a different origin or URL since it was listed; re-run `screen.listTabs({ engine: \"chrome\" })` and confirm before claiming."
+        }
+        "file_access_not_enabled" => {
+            "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."
+        }
+        "unsupported_oopif_upload" => {
+            "File upload inside a cross-origin out-of-process iframe is not supported over Chrome MV3; ask the person to upload the file directly."
+        }
         _ => "Nothing was sent; check the tab with observe() before trying again.",
+    }
+}
+
+pub(super) fn parse_browser_engine_arg(val: &Value) -> Option<goat2_contracts::BrowserEngine> {
+    let raw = val.as_str()?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "builtin" => Some(goat2_contracts::BrowserEngine::Builtin),
+        "chrome" => Some(goat2_contracts::BrowserEngine::Chrome),
+        "aside" => Some(goat2_contracts::BrowserEngine::Aside),
+        "ego" => Some(goat2_contracts::BrowserEngine::Ego),
+        _ => None,
     }
 }
 

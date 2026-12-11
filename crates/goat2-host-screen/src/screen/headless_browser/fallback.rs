@@ -51,7 +51,10 @@ pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
         ScreenTabRequest::Open { .. }
         | ScreenTabRequest::OpenWithProfile { .. }
+        | ScreenTabRequest::OpenInEngine { .. }
         | ScreenTabRequest::ListTabs {}
+        | ScreenTabRequest::ListEngineTabs { .. }
+        | ScreenTabRequest::ClaimExternalTab { .. }
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }
         | ScreenTabRequest::Unknown(_) => None,

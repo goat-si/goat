@@ -386,6 +386,44 @@ impl ChromeExtensionLifecycle {
     pub fn profile_key(&self) -> &str {
         &self.profile_key
     }
+
+    /// Claim an existing user tab in-place, forwarding `expectedUrl`, `expectedOrigin`, and
+    /// `expectedTitle` staleness guards (`stale_tab_mention` on drift).
+    pub async fn claim_user_tab_with_origin(
+        &self,
+        thread_key: &str,
+        external_tab_id: i64,
+        expected_url: Option<&str>,
+        expected_origin: Option<&str>,
+        expected_title: Option<&str>,
+        deadline: Instant,
+    ) -> Result<ExternalTabSummary, LifecycleError> {
+        let mut payload = json!({
+            "threadKey": thread_key,
+            "externalTabId": external_tab_id,
+            "tabId": external_tab_id,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(url) = expected_url {
+                obj.insert("expectedUrl".to_owned(), Value::String(url.to_owned()));
+            }
+            if let Some(origin) = expected_origin {
+                obj.insert(
+                    "expectedOrigin".to_owned(),
+                    Value::String(origin.to_owned()),
+                );
+            }
+            if let Some(title) = expected_title {
+                obj.insert("expectedTitle".to_owned(), Value::String(title.to_owned()));
+            }
+        }
+        let val = self
+            .broker
+            .send_lifecycle_req(&self.profile_key, "claim_user_tab", payload, deadline)
+            .await
+            .map_err(LifecycleError::from_bridge_error)?;
+        parse_tab_summary(&val)
+    }
 }
 
 #[async_trait]

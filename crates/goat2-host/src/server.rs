@@ -435,6 +435,22 @@ async fn start_inner(
             None => crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
         }));
     }
+    let chrome_bridge = if real_engine && std::env::var("GOAT2_CHROME_BRIDGE").as_deref() != Ok("0")
+    {
+        match goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker::start(
+            &data_dir,
+            version(),
+        ) {
+            Ok(broker) => Some(broker),
+            Err(err) => {
+                tracing::warn!(%err, "chrome bridge broker unavailable; continuing host startup");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    opts.chrome_bridge = chrome_bridge.as_ref().map(|b| b.handle());
     let phone_engine = opts.phone_engine.clone();
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
@@ -814,21 +830,6 @@ async fn start_inner(
         bridge.abort();
         let _ = bridge.await;
     });
-    let chrome_bridge = if real_engine && std::env::var("GOAT2_CHROME_BRIDGE").as_deref() != Ok("0")
-    {
-        match goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker::start(
-            &data_dir,
-            version(),
-        ) {
-            Ok(broker) => Some(broker),
-            Err(err) => {
-                tracing::warn!(%err, "chrome bridge broker unavailable; continuing host startup");
-                None
-            }
-        }
-    } else {
-        None
-    };
 
     Ok(Running {
         host,
