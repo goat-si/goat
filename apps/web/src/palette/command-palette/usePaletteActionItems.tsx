@@ -1,4 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
+import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
+import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
@@ -670,6 +672,23 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       openShortcutsHelp();
     },
   });
+  // The far-left rail's destinations with their Cmd+Option+1..9 chords (Ctrl+Alt+1..9 off macOS), read from the rail
+  // the person sees, so a customized rail lists its own order.
+  for (const slot of railSlotEntries(typeof document === "undefined" ? null : document)) {
+    const command = RAIL_JUMP_KEYBINDING_COMMANDS[slot.index];
+    if (!command) continue;
+    actionItems.push({
+      kind: "action",
+      value: `action:rail-jump-${slot.index + 1}`,
+      searchTerms: ["rail", "go", "jump", slot.name],
+      title: tr("shortcuts.railJump.palette", { name: slot.name }),
+      icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: command,
+      run: async () => {
+        railSlotElement(typeof document === "undefined" ? null : document, slot.index)?.click();
+      },
+    });
+  }
   // Every group, so an archived project's thread still opens its own settings.
   const currentProjectGroup =
     (contextualProjectRef

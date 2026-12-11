@@ -108,6 +108,7 @@ import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as us
 import {
   useSidebarActivityShortcutLabel as useSidebarActivityShortcutLabelHook,
   useSidebarActivityToggle as useSidebarActivityToggleHook,
+  useRailJumpShortcutLabels as useRailJumpShortcutLabelsHook,
 } from "./components/sidebar/SidebarViewToggles.tsx";
 import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
@@ -197,6 +198,7 @@ export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderB
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useSidebarActivityToggle: typeof Api.useSidebarActivityToggle = useSidebarActivityToggleHook;
 export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel = useSidebarActivityShortcutLabelHook;
+export const useRailJumpShortcutLabels: typeof Api.useRailJumpShortcutLabels = useRailJumpShortcutLabelsHook;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
@@ -313,6 +315,10 @@ export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (ev
       ...(event.code !== undefined ? { code: event.code } : {}),
       ...(event.repeat !== undefined ? { repeat: event.repeat } : {}),
       ...(event.target !== undefined ? { target: event.target } : {}),
+      // Keep the AltGr guard (matchesKeybindingShortcut): German AltGr+7 types "{" and must not run Ctrl+Alt+7.
+      ...(typeof event.getModifierState === "function"
+        ? { getModifierState: (key: "AltGraph") => event.getModifierState?.(key) === true }
+        : {}),
     },
     context,
   );

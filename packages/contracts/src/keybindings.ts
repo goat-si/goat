@@ -25,6 +25,13 @@ export const BOT_JUMP_KEYBINDING_COMMANDS = [
   "bot.jump.6", "bot.jump.7", "bot.jump.8", "bot.jump.9",
 ] as const;
 
+/** The far-left rail's destinations, top to bottom (main bot, rail bots, Threads, the shown destinations). */
+export const RAIL_JUMP_KEYBINDING_COMMANDS = [
+  "rail.jump.1", "rail.jump.2", "rail.jump.3", "rail.jump.4", "rail.jump.5",
+  "rail.jump.6", "rail.jump.7", "rail.jump.8", "rail.jump.9",
+] as const;
+export type RailJumpKeybindingCommand = (typeof RAIL_JUMP_KEYBINDING_COMMANDS)[number];
+
 export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
   "modelPicker.jump.1",
   "modelPicker.jump.2",
@@ -67,6 +74,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "bot.previous",
   "bot.next",
   ...BOT_JUMP_KEYBINDING_COMMANDS,
+  ...RAIL_JUMP_KEYBINDING_COMMANDS,
   "workspace.focusNext",
   "workspace.focusPrevious",
   "sidebar.toggle",

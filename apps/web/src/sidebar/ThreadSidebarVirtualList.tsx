@@ -163,7 +163,7 @@ const LAUNCH_GROUP_HOLD_MS = 400;
 /** How long the hold lasts after the last item size change it covers (the group's rows settle in one or two passes). */
 const LAUNCH_GROUP_HOLD_SETTLE_MS = 120;
 
-/** Well-known symbol shared with `src/ui-state/shortcuts.ts` so Cmd+1..9 and prev/next see full logical order. */
+/** Well-known symbol shared with `src/ui-state/sidebarJump.ts` so Cmd+1..9 and prev/next see full logical order. */
 export const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
 
 export type SidebarVirtualItem =
