@@ -180,8 +180,10 @@ describe("McpAppWebView security hardening", () => {
     expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
     mocks.routeFocused = true;
     await act(async () => render());
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
-    expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBeNull();
+    // The pool re-mounts a returning slot after its hydration debounce.
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBeNull(),
+    );
   });
 
   it.each(["android", "ios"] as const)(
