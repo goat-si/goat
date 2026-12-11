@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import {
+  MAX_PENDING_PREDICTIONS,
+  PREDICTION_MIN_DEADLINE_MS,
+  TerminalPredictiveEcho,
+} from "./terminalPredictiveEcho.ts";
+
+/** Types `text` one key at a time at `now`, then echoes each key back `rtt` ms later. */
+function typeAndEcho(echo: TerminalPredictiveEcho, text: string, now: number, rtt: number): number {
+  for (const char of text) {
+    echo.noteInput(char, now);
+    echo.noteOutput(char, now + rtt);
+    now += rtt + 1;
+  }
+  return now;
+}
+
+describe("TerminalPredictiveEcho (Perf-R6c)", () => {
+  it("never predicts while the echo is fast, such as a terminal on this machine", () => {
+    const echo = new TerminalPredictiveEcho();
+    let now = typeAndEcho(echo, "ls -la", 0, 5);
+    expect(echo.roundTripMs).toBeLessThan(10);
+    echo.noteInput("x", now);
+    expect(echo.active).toBe(false);
+    expect(echo.predicted).toBe("");
+    now += 5;
+    echo.noteOutput("x", now);
+  });
+
+  it("turns on above the high round trip and off only below the low one (hysteresis)", () => {
+    const echo = new TerminalPredictiveEcho();
+    let now = typeAndEcho(echo, "abc", 0, 150);
+    expect(echo.active).toBe(true);
+    // 45 ms is between the bounds: still on.
+    now = typeAndEcho(echo, "abcdefghijklmnopqrst", now, 45);
+    expect(echo.roundTripMs).toBeGreaterThan(30);
+    expect(echo.roundTripMs).toBeLessThan(60);
+    expect(echo.active).toBe(true);
+    now = typeAndEcho(echo, "abcdefghijklmnopqrst", now, 5);
+    expect(echo.active).toBe(false);
+    // Back between the bounds from below: stays off.
+    typeAndEcho(echo, "abcdefghij", now, 45);
+    expect(echo.active).toBe(false);
+  });
+
+  it("draws typed characters only once the epoch's first keystroke was echoed", () => {
+    const echo = new TerminalPredictiveEcho();
+    let now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("\r", now);
+    // A fresh epoch: nothing drawn until the host echoes.
+    echo.noteInput("g", now + 1);
+    echo.noteInput("i", now + 2);
+    expect(echo.predicted).toBe("");
+    echo.noteOutput("g", now + 150);
+    expect(echo.predicted).toBe("i");
+    echo.noteInput("t", now + 160);
+    expect(echo.predicted).toBe("it");
+    echo.noteOutput("\x1b[32mi\x1b[0mt", now + 300);
+    expect(echo.predicted).toBe("");
+    now += 400;
+    expect(echo.deadline).toBeNull();
+  });
+
+  it("never draws what a prompt that does not echo receives (a password)", () => {
+    const echo = new TerminalPredictiveEcho();
+    let now = typeAndEcho(echo, "sudo ls", 0, 150);
+    echo.noteInput("\r", now);
+    echo.noteOutput("\r\nPassword: ", now + 150);
+    for (const char of "hunter2") {
+      now += 50;
+      echo.noteInput(char, now);
+      expect(echo.predicted).toBe("");
+    }
+    expect(echo.expire(now + PREDICTION_MIN_DEADLINE_MS)).toBe(true);
+    expect(echo.predicted).toBe("");
+  });
+
+  it("drops predictions and trust on output that does not echo them, and on overdue echoes", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("x", now);
+    echo.noteInput("y", now + 1);
+    expect(echo.predicted).toBe("xy");
+    echo.noteOutput("\r\nother program output\r\n", now + 10);
+    expect(echo.predicted).toBe("");
+    echo.noteInput("z", now + 20);
+    expect(echo.predicted).toBe("");
+    echo.noteOutput("z", now + 170);
+    echo.noteInput("w", now + 180);
+    expect(echo.predicted).toBe("w");
+    expect(echo.deadline).toBe(now + 180 + PREDICTION_MIN_DEADLINE_MS);
+    expect(echo.expire(now + 181)).toBe(false);
+    expect(echo.expire(now + 180 + PREDICTION_MIN_DEADLINE_MS)).toBe(true);
+    expect(echo.predicted).toBe("");
+  });
+
+  it.each([
+    ["Enter", "\r"],
+    ["Backspace", "\x7f"],
+    ["an arrow key", "\x1b[A"],
+    ["a paste", "echo hi"],
+    ["an IME commit", "한"],
+    ["a focus report", "\x1b[I"],
+  ])("ends the epoch on %s", (_name, data) => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    echo.noteInput("x", now);
+    expect(echo.predicted).toBe("x");
+    echo.noteInput(data, now + 1);
+    expect(echo.predicted).toBe("");
+    echo.noteInput("y", now + 2);
+    expect(echo.predicted).toBe("");
+  });
+
+  it("stops predicting past the pending limit", () => {
+    const echo = new TerminalPredictiveEcho();
+    const now = typeAndEcho(echo, "abc", 0, 150);
+    for (let index = 0; index < MAX_PENDING_PREDICTIONS; index += 1) echo.noteInput("a", now);
+    expect(echo.predicted).toHaveLength(MAX_PENDING_PREDICTIONS);
+    echo.noteInput("a", now);
+    expect(echo.predicted).toBe("");
+  });
+});
