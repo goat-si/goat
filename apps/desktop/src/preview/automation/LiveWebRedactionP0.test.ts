@@ -316,7 +316,7 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
       { name: "metro", value: "San Francisco", httpOnly: false },
       { name: "site_domain", value: "www.travel-portal.example", httpOnly: false },
       { name: "store_id", value: "544", httpOnly: false },
-      { name: "http_only_short", value: "544", httpOnly: true },
+      { name: "item_count", value: "544", httpOnly: true },
       { name: "http_only_locale", value: "en-US", httpOnly: true },
       { name: "timezone", value: "America/Los_Angeles", httpOnly: true },
       { name: "id_token", value: jwt, httpOnly: false },
@@ -363,17 +363,21 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
   assert.ok(!filledJson.includes(filledPassword), "filled password must stay redacted");
 });
 
-test("Item 2 + C-Gate R1/R2/R3 P1: short/low-entropy/slash/dot/lowercase/boolean credential cookies stay redacted and witness-guarded", async () => {
+test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyphenated/pref-named/7-char-HttpOnly credential cookies stay redacted and witness-guarded", async () => {
   const all = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   assert.equal(
     all.remember("r1-p1-3", [], [
       { name: "session", value: "12345678", httpOnly: true },
       { name: "csrf", value: "aaaaaaaaaaaa", httpOnly: false },
       { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
+      { name: "locale", value: "Mn8pQ4rS2tV7wX9z", httpOnly: false },
+      { name: "k", value: "a9X!k2m", httpOnly: true },
       { name: "session", value: "AbCdEfGh/IjKlMnOp", httpOnly: true },
       { name: "opaque_tok", value: "QrStUvWx/YzAbCdEf", httpOnly: true },
       { name: "opaque_dot", value: "abc123def.xyzabcdef", httpOnly: true },
       { name: "x_key", value: "qxzmwplkjhvfrtdycbng", httpOnly: false },
+      { name: "x_hyp", value: "qxzm-wplk-jhvf-rtdy", httpOnly: false },
+      { name: "ui_prefs", value: "theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k", httpOnly: false },
       { name: "auth", value: "false", httpOnly: false },
       { name: "otp", value: "4815", httpOnly: false },
       { name: "cvc", value: "544", httpOnly: false },
@@ -384,7 +388,7 @@ test("Item 2 + C-Gate R1/R2/R3 P1: short/low-entropy/slash/dot/lowercase/boolean
   const out = observeWith(
     all,
     draftPage("r1-p1-3", "tab1", "https://app.example/", [
-      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng false 4815 544 abcde",
+      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k false 4815 544 abcde",
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
@@ -393,10 +397,14 @@ test("Item 2 + C-Gate R1/R2/R3 P1: short/low-entropy/slash/dot/lowercase/boolean
     "12345678",
     "aaaaaaaaaaaa",
     "Xk9pQ2mN7vR4wZ8t",
+    "Mn8pQ4rS2tV7wX9z",
+    "a9X!k2m",
     "AbCdEfGh/IjKlMnOp",
     "QrStUvWx/YzAbCdEf",
     "abc123def.xyzabcdef",
     "qxzmwplkjhvfrtdycbng",
+    "qxzm-wplk-jhvf-rtdy",
+    "Zp8Qr4Wx2Mn7Yv9k",
     "false",
     "4815",
     "544",
@@ -461,6 +469,9 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
         { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
         { name: "opaque_tz", value: "AbCdEfGh/IjKlMnOp", httpOnly: true },
         { name: "x_key", value: "qxzmwplkjhvfrtdycbng", httpOnly: false },
+        { name: "x_hyp", value: "qxzm-wplk-jhvf-rtdy", httpOnly: false },
+        { name: "k", value: "a9X!k2m", httpOnly: true },
+        { name: "locale", value: "Mn8pQ4rS2tV7wX9z", httpOnly: false },
         { name: "auth", value: "false", httpOnly: false },
         { name: "otp", value: "4815", httpOnly: false },
       ],
@@ -477,22 +488,22 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
   const okPrice = await port.waitInPage?.(opened, { text: "544 SAR", timeoutMs: 500 });
   assert.equal(okPrice && !("kind" in okPrice) ? okPrice.met : false, true);
 
-  // Wait overlapping real HttpOnly session token, short HttpOnly session, low-entropy csrf, HttpOnly slash token, high-entropy lowercase token, secret-named boolean, or short otp MUST be refused!
-  const refusedSess = await port.waitInPage?.(opened, { text: realSess.slice(0, 12), timeoutMs: 500 });
-  assert.equal((refusedSess as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedShortSess = await port.waitInPage?.(opened, { text: "12345678", timeoutMs: 500 });
-  assert.equal((refusedShortSess as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedCsrf = await port.waitInPage?.(opened, { text: "aaaaaaaaaaaa", timeoutMs: 500 });
-  assert.equal((refusedCsrf as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedLocaleTok = await port.waitInPage?.(opened, { text: "Xk9pQ2mN7vR4", timeoutMs: 500 });
-  assert.equal((refusedLocaleTok as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedSlashTok = await port.waitInPage?.(opened, { text: "AbCdEfGh/IjKlMnOp", timeoutMs: 500 });
-  assert.equal((refusedSlashTok as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedLowerTok = await port.waitInPage?.(opened, { text: "qxzmwplkjhvfrtdycbng", timeoutMs: 500 });
-  assert.equal((refusedLowerTok as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedAuthBool = await port.waitInPage?.(opened, { text: "false", timeoutMs: 500 });
-  assert.equal((refusedAuthBool as { reason?: string } | null)?.reason, "redaction_refused");
-  const refusedOtp = await port.waitInPage?.(opened, { text: "4815", timeoutMs: 500 });
-  assert.equal((refusedOtp as { reason?: string } | null)?.reason, "redaction_refused");
+  // Wait overlapping any eligible credential cookie MUST be refused!
+  for (const probe of [
+    realSess.slice(0, 12),
+    "12345678",
+    "aaaaaaaaaaaa",
+    "Xk9pQ2mN7vR4",
+    "AbCdEfGh/IjKlMnOp",
+    "qxzmwplkjhvfrtdycbng",
+    "qxzm-wplk-jhvf-rtdy",
+    "a9X!k2m",
+    "Mn8pQ4rS2tV7",
+    "false",
+    "4815",
+  ]) {
+    const waitResult: unknown = await port.waitInPage?.(opened, { text: probe, timeoutMs: 500 });
+    assert.equal((waitResult as { reason?: string } | null)?.reason, "redaction_refused", `waitInPage must refuse '${probe}'`);
+  }
   ports.destroy();
 });

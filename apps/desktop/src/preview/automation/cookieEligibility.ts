@@ -1,22 +1,22 @@
 // Cookie redaction & cross-call coverage eligibility for DeliverySession and AutomationWitnessActions.
-// Excludes provably public non-credential values (short non-secret tokens, booleans, ISO locales/currencies,
-// known IANA timezones, bare lowercase hostnames, and non-HttpOnly UI preference/consent/analytics cookies)
-// from both text masking and coverage tracking, while keeping user-entered filledSecrets, @goat2/secret-redaction
-// credential patterns, JWTs, credential-named cookies (>= 3 chars, regardless of format/entropy), server-owned
-// HttpOnly cookies (>= 8 chars, unless known UI preference + exact timezone/locale), and high-entropy
-// non-HttpOnly tokens strictly fail-closed.
+// Excludes provably public non-credential values (booleans, ISO locales/currencies, known IANA timezones,
+// bare lowercase hostnames, GA/fb analytics IDs, low-entropy delimited slugs, title phrases, dates/versions,
+// and structured k=v preference/consent strings with no token values) from both text masking and coverage
+// tracking, while keeping user-entered filledSecrets, @goat2/secret-redaction credential patterns, JWTs,
+// credential-named cookies (>= 3 chars, regardless of format/entropy), server-owned HttpOnly cookies
+// (>= 3 chars, except finite public metadata), and high-entropy non-HttpOnly tokens (even under UI preference
+// cookie names or hyphenated/lowercase formats) strictly fail-closed.
 import type { Cookie } from "./pageSecrets.ts";
 
 /** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
 export const COVERAGE_MIN_VALUE = 3;
 /** Minimum non-HttpOnly non-secret-named ambient cookie value length eligible for masking/coverage. */
 export const COVERAGE_MIN_COOKIE_VALUE = 12;
-/** Minimum length for generic HttpOnly cookies under non-secret names. */
-const MIN_HTTPONLY_COOKIE_VALUE = 8;
 
 const MIN_COOKIE_UNIQUE_CHARS = 6;
 const MIN_COOKIE_ENTROPY_BITS = 2.5;
 const MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS = 3.0;
+const HIGH_ENTROPY_SINGLE_CLASS_BITS = 3.5;
 const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
 const ISO_CURRENCY_CODES: ReadonlySet<string> = new Set([
   "USD", "EUR", "GBP", "JPY", "KRW", "CNY", "CAD", "AUD", "CHF", "HKD", "SGD", "NZD",
@@ -54,7 +54,8 @@ const LOWERCASE_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 const DELIMITED_LOWERCASE_SLUG_PATTERN = /^[a-z]{2,12}(?:[-_\s][a-z]{2,12})+$/;
 const PLAIN_TITLE_PHRASE_PATTERN = /^[A-Z][a-z]+(?:[\s_+-]+[A-Za-z][a-z]*)*$/;
 const ANALYTICS_CLIENT_ID_PATTERN = /^(?:GA\d+\.\d+\.\d+\.\d+|fb\.\d+\.\d+\.\d+|v\d+\.\d+\.\d+)$/i;
-const DATE_OR_VERSION_PATTERN = /^(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?|\d+(?:\.\d+){1,3})$/;
+const DATE_OR_VERSION_PATTERN =
+  /^(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?|\d+(?:\.\d+){1,3}|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[+\s]+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[+\s]+\d{1,2}[+\s]+\d{4}(?:[+\s\d:%A-Z-]+)?)$/i;
 
 function shannonEntropy(value: string): number {
   if (value.length === 0) return 0;
@@ -88,7 +89,23 @@ function isBareHostnameOrOrigin(trimmed: string): boolean {
   return tld.length === 2 && (labels[0] === "www" || labels.length >= 3);
 }
 
-function isLowEntropyPreferenceValue(value: string): boolean {
+function isPublicPreferenceSegment(trimmed: string): boolean {
+  if (trimmed.length < COVERAGE_MIN_COOKIE_VALUE) return true;
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
+  if (ISO_CURRENCY_CODES.has(trimmed)) return true;
+  if (LOCALE_LIST_PATTERN.test(trimmed)) return true;
+  if (KNOWN_IANA_TIMEZONES.has(trimmed)) return true;
+  if (isBareHostnameOrOrigin(trimmed)) return true;
+  if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
+  if (DATE_OR_VERSION_PATTERN.test(trimmed)) return true;
+  if (PLAIN_TITLE_PHRASE_PATTERN.test(trimmed)) return true;
+  if (DELIMITED_LOWERCASE_SLUG_PATTERN.test(trimmed) && shannonEntropy(trimmed) < HIGH_ENTROPY_SINGLE_CLASS_BITS) {
+    return true;
+  }
+  return false;
+}
+
+function isLowEntropyPreferenceValue(value: string, entropy: number, uniqueChars: number): boolean {
   const trimmed = value.trim();
   if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
   if (ISO_CURRENCY_CODES.has(trimmed)) return true;
@@ -96,9 +113,9 @@ function isLowEntropyPreferenceValue(value: string): boolean {
   if (KNOWN_IANA_TIMEZONES.has(trimmed)) return true;
   if (isBareHostnameOrOrigin(trimmed)) return true;
   if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
-  if (new Set(value).size < MIN_COOKIE_UNIQUE_CHARS) return true;
-  if (shannonEntropy(value) < MIN_COOKIE_ENTROPY_BITS) return true;
-  if (DELIMITED_LOWERCASE_SLUG_PATTERN.test(trimmed)) return true;
+  if (uniqueChars < MIN_COOKIE_UNIQUE_CHARS) return true;
+  if (entropy < MIN_COOKIE_ENTROPY_BITS) return true;
+  if (DELIMITED_LOWERCASE_SLUG_PATTERN.test(trimmed) && entropy < HIGH_ENTROPY_SINGLE_CLASS_BITS) return true;
   if (PLAIN_TITLE_PHRASE_PATTERN.test(trimmed)) return true;
   if (DATE_OR_VERSION_PATTERN.test(trimmed)) return true;
   if (trimmed.includes("=") && /[&;]/.test(trimmed)) {
@@ -107,7 +124,7 @@ function isLowEntropyPreferenceValue(value: string): boolean {
       parts.length >= 2 &&
       parts.every((part) => {
         const eq = part.indexOf("=");
-        return eq > 0 && part.slice(eq + 1).length < COVERAGE_MIN_COOKIE_VALUE;
+        return eq > 0 && isPublicPreferenceSegment(part.slice(eq + 1).trim());
       })
     ) {
       return true;
@@ -128,10 +145,12 @@ export function shouldTrackValueCoverage(value: string): boolean {
  * Conservative fail-closed policy:
  * - Always keeps filledSecrets (`filled: true`), JWTs, and values matched by `@goat2/secret-redaction`.
  * - Secret-named cookies (`SECRET_COOKIE_NAME`) >= 3 chars are kept regardless of format/entropy.
- * - Server-owned `httpOnly: true` cookies >= 8 chars are kept regardless of value format unless under a known
- *   UI preference cookie name with an exact IANA timezone or BCP-47 locale value.
- * - Non-HttpOnly non-secret-named cookies exclude short (<12 chars) and low-entropy/preference/analytics metadata,
- *   while keeping multi-class tokens, 24+ hex tokens, and high-entropy continuous single-alphabet tokens.
+ * - Server-owned `httpOnly: true` cookies >= 3 chars are kept unless finite public metadata (boolean,
+ *   ISO currency, strict BCP-47 locale, or known UI preference name with exact IANA timezone / short plain
+ *   integer / bare lowercase hostname).
+ * - Non-HttpOnly non-secret-named cookies exclude short (<12 chars) and provably public/low-entropy metadata
+ *   by value (never solely by cookie name), while keeping multi-class tokens, 24+ hex tokens, and high-entropy
+ *   single-alphabet or hyphenated/underscored tokens (>= 3.5 bits, >= 10 unique chars).
  */
 export function shouldRedactCookie(
   cookie: Cookie,
@@ -148,10 +167,13 @@ export function shouldRedactCookie(
     return trimmed.length >= COVERAGE_MIN_VALUE;
   }
   if (cookie.httpOnly === true) {
-    if (trimmed.length < MIN_HTTPONLY_COOKIE_VALUE) return false;
+    if (trimmed.length < COVERAGE_MIN_VALUE) return false;
+    if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return false;
+    if (ISO_CURRENCY_CODES.has(trimmed)) return false;
+    if (STRICT_SINGLE_LOCALE_PATTERN.test(trimmed)) return false;
     if (
       UI_PREFERENCE_COOKIE_NAME.test(cookie.name) &&
-      (KNOWN_IANA_TIMEZONES.has(trimmed) || STRICT_SINGLE_LOCALE_PATTERN.test(trimmed))
+      (KNOWN_IANA_TIMEZONES.has(trimmed) || /^\d{1,4}$/.test(trimmed) || isBareHostnameOrOrigin(trimmed))
     ) {
       return false;
     }
@@ -162,11 +184,10 @@ export function shouldRedactCookie(
   const uniqueChars = new Set(value).size;
   const entropy = shannonEntropy(value);
   if (uniqueChars < MIN_COOKIE_UNIQUE_CHARS || entropy < MIN_COOKIE_ENTROPY_BITS) return false;
-  if (UI_PREFERENCE_COOKIE_NAME.test(cookie.name)) return false;
-  if (isLowEntropyPreferenceValue(value)) return false;
+  if (isLowEntropyPreferenceValue(value, entropy, uniqueChars)) return false;
   if (entropy < MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS) return false;
   if (hasTokenCharacterDiversity(value)) return true;
-  return /^[A-Za-z0-9]+$/.test(value) && uniqueChars >= 10 && entropy >= 3.5;
+  return /^[A-Za-z0-9_-]+$/.test(value) && uniqueChars >= 10 && entropy >= HIGH_ENTROPY_SINGLE_CLASS_BITS;
 }
 
 /**
