@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import expo.modules.kotlin.AppContext
@@ -35,6 +36,7 @@ class GoatFoldPostureModule : Module() {
 /**
  * Reports a vertical hinge, in this view's dp coordinates, while the device is bent like a book.
  * The hinge sensor is only registered while a vertical fold is on screen and the lifecycle is started.
+ * A horizontal fold (tabletop or Flex Mode) is not a book posture: it reports no hinge and stops the sensor.
  */
 class GoatFoldPostureView(
   context: Context,
@@ -102,22 +104,26 @@ class GoatFoldPostureView(
     attachLifecycleObserver(activity as? LifecycleOwner)
     if (scope != null && observedActivity === activity) return
     if (observedActivity != null && observedActivity !== activity) {
-      fold = null
-      listen(false)
+      // The previous activity's fold says nothing about the new window until it reports its own.
+      applyDisplayFeatures(emptyList())
     }
     scope?.cancel()
     observedActivity = activity
     scope = MainScope().also { scope ->
       scope.launch {
         WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
-          fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull {
-            it.orientation == FoldingFeature.Orientation.VERTICAL
-          }
-          listen(fold != null)
-          report()
+          applyDisplayFeatures(info.displayFeatures)
         }
       }
     }
+  }
+
+  internal fun applyDisplayFeatures(features: List<DisplayFeature>) {
+    fold = features.filterIsInstance<FoldingFeature>().firstOrNull {
+      it.orientation == FoldingFeature.Orientation.VERTICAL
+    }
+    listen(fold != null)
+    report()
   }
 
   override fun onDetachedFromWindow() {
@@ -125,7 +131,10 @@ class GoatFoldPostureView(
     scope = null
     observedActivity = null
     attachLifecycleObserver(null)
-    listen(false)
+    // A detached view no longer sees the window: clear the hinge it reported so the layout does not
+    // keep splitting around it, and forget it so a reattach reports the new window from scratch.
+    applyDisplayFeatures(emptyList())
+    reported = null
     super.onDetachedFromWindow()
   }
 
