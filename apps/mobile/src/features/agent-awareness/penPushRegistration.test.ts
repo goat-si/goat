@@ -294,4 +294,12 @@ describe("whether a machine pushes to this phone", () => {
     await registrar.setEnvironmentTarget("env-2", { phoneKeyRef: "ref-b", push: null });
     expect(await registrar.pushesTo("env-2")).toBe(false);
   });
+
+  it("never counts the app's fallback push account for a machine that advertises no push of its own", async () => {
+    const h = harness({ configTarget: () => PUSH });
+    const registrar = h.make();
+    await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: null });
+    expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+  });
 });

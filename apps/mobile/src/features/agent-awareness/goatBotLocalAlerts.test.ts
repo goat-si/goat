@@ -134,6 +134,7 @@ function shell(
     readonly status?: string;
     readonly botSession?: boolean;
     readonly archived?: boolean;
+    readonly unread?: boolean;
   } = {},
 ) {
   return {
@@ -142,6 +143,8 @@ function shell(
     title: "Thread " + id,
     sideChatOf: null,
     archivedAt: source.archived ? "2026-12-11T00:00:00Z" : null,
+    markedUnreadCompletionAt: source.unread ? "2026-12-11T00:05:00Z" : null,
+    lastVisitedAt: "2026-12-10T00:00:00Z",
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     source: {
       status: source.status ?? "idle",
@@ -410,12 +413,51 @@ describe("local alerts next to the computer's own pushes and holds", () => {
     );
   });
 
-  it("in the background, keeps finished turns off the phone when the computer only notifies the phone when away", async () => {
+  it("in the background, holds a finished turn while the person may be at the desktop and posts it only if still unseen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.appState.currentState = "background";
-    mocks.hostSettings.value = settings({ phoneOnlyWhenAway: true });
+    mocks.hostSettings.value = settings({ phoneOnlyWhenAway: true, awayAfterSecs: 60 });
     start();
     await settle();
-    registry.set(atoms.shells, [shell("t1", { completedAt: "2026-12-11T00:05:00Z" }), shell("t2")]);
+    registry.set(atoms.shells, [
+      shell("t1", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
+      shell("t2", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
+    ]);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    // The person reads t2 on the desktop during the wait: they are there, so the phone stays quiet for it.
+    registry.set(atoms.shells, [
+      shell("t1", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
+      shell("t2", { completedAt: "2026-12-11T00:05:00Z" }),
+    ]);
+    await settle();
+    vi.advanceTimersByTime(60_000);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.objectContaining({ data: expect.objectContaining({ threadId: "t1" }) }) }),
+    );
+  });
+
+  it("drops a held alert when the computer starts pushing to this phone or disconnects meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mocks.appState.currentState = "background";
+    mocks.hostSettings.value = settings({ heldEscalationSecs: 30 });
+    start();
+    await settle();
+    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2")]);
+    await settle();
+    mocks.pushes.value = true;
+    vi.advanceTimersByTime(30_000);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+
+    mocks.pushes.value = false;
+    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { pendingRequestId: "req-2" })]);
+    await settle();
+    registry.set(atoms.shellState, { status: "connecting" });
+    await settle();
+    vi.advanceTimersByTime(30_000);
     await settle();
     expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
   });
