@@ -226,3 +226,75 @@ async fn problem_report_and_help_docs_enforce_bearer_auth_validation_and_redacti
 
     server.abort();
 }
+
+#[tokio::test]
+async fn problem_report_zip_is_the_redacted_bundle_as_an_attachment() {
+    use std::io::Read as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(Arc::new(ProblemReportTestHost));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let url = format!(
+        "http://127.0.0.1:{}/diagnostics/problem-report.zip",
+        addr.port()
+    );
+    let client = reqwest::Client::new();
+    let request = json!({
+        "category": "other",
+        "summary": "Exported at /Users/alice on alices-macbook.local",
+        "includeDiagnostics": true,
+        "includeThreadOutline": false,
+        "includeRedactedTranscript": false
+    });
+
+    let res = client.post(&url).json(&request).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = client
+        .post(&url)
+        .bearer_auth("test-ui-secret-token")
+        .json(&json!({ "category": "other", "summary": "x".repeat(crate::diagnostics::MAX_SUMMARY_BYTES + 1) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = client
+        .post(&url)
+        .bearer_auth("test-ui-secret-token")
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/zip");
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let disposition = res.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        disposition.starts_with("attachment; filename=\"goat-diagnostics-")
+            && disposition.ends_with(".zip\""),
+        "{disposition}"
+    );
+    let bytes = res.bytes().await.unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        for leaked in [
+            "should-never-leak-123",
+            "/Users/alice",
+            "alices-macbook.local",
+        ] {
+            assert!(!text.contains(leaked), "{leaked} in {:?}", file.name());
+        }
+        names.push(file.name().unwrap().into_owned());
+    }
+    assert_eq!(names, ["README.md", "report.json", "diagnostics.json"]);
+    server.abort();
+}

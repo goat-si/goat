@@ -374,3 +374,57 @@ export function serializeRedactedDiagnosticSnapshot(
 ): string {
   return JSON.stringify(buildRedactedDiagnosticSnapshot(data, nowIso), null, 2);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostic bundle (.zip) download: the host builds and redacts the bundle
+// (`POST /diagnostics/problem-report.zip`, goat2-host-diagnostics problem_report_zip); the client
+// sends only this fixed request and saves the bytes it gets back.
+
+/** The fixed request Settings › Developer sends: host diagnostics only, no thread data. */
+export const DIAGNOSTIC_BUNDLE_REQUEST = {
+  category: "other",
+  summary: "Diagnostic bundle exported from Settings > Developer",
+  includeDiagnostics: true,
+  includeThreadOutline: false,
+  includeRedactedTranscript: false,
+} as const;
+
+export type DiagnosticBundleResult =
+  | { readonly ok: true; readonly blob: Blob; readonly fileName: string }
+  | { readonly ok: false; readonly reason: "unreachable" | "refused" | "not_zip"; readonly status?: number };
+
+const SAFE_BUNDLE_FILE_NAME = /^[A-Za-z0-9._-]{1,128}\.zip$/;
+
+/** The host's `attachment; filename="…"` when it is a plain `.zip` name, else a dated fallback. */
+export function diagnosticBundleFileName(contentDisposition: string | null, now: Date = new Date()): string {
+  const match = contentDisposition ? /filename="([^"]*)"/.exec(contentDisposition) : null;
+  const name = match?.[1];
+  if (name && SAFE_BUNDLE_FILE_NAME.test(name)) return name;
+  const stamp = now.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+  return `goat-diagnostics-${stamp}.zip`;
+}
+
+/** Asks the authenticated host for the redacted diagnostic bundle as a `.zip`. */
+export async function fetchDiagnosticBundle(
+  baseUrl: string,
+  token: string,
+  fetchImpl: typeof fetch,
+): Promise<DiagnosticBundleResult> {
+  const base = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${base}/diagnostics/problem-report.zip`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(DIAGNOSTIC_BUNDLE_REQUEST),
+    });
+  } catch {
+    return { ok: false, reason: "unreachable" };
+  }
+  if (!res.ok) return { ok: false, reason: "refused", status: res.status };
+  if (!(res.headers.get("content-type") ?? "").startsWith("application/zip")) {
+    return { ok: false, reason: "not_zip" };
+  }
+  const blob = await res.blob();
+  return { ok: true, blob, fileName: diagnosticBundleFileName(res.headers.get("content-disposition")) };
+}
