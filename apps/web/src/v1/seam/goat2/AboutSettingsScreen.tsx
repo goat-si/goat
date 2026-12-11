@@ -180,6 +180,28 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
         <span>{updateStatus.actionLabel}</span>
       </Button>{updateStatus.onLater ? <Button size="sm" variant="ghost" onClick={updateStatus.onLater}>{t("desktop.updates.laterAction")}</Button> : null}</div>
     ) : undefined;
+  // Inside the Updates row, under its description: what changes (current -> available) and how far the download is.
+  const updatesProgress =
+    updateStatus?.versionDelta || updateStatus?.downloadPercent !== undefined ? (
+      <div className="flex flex-col gap-1.5">
+        {updateStatus.versionDelta ? <span className="tabular-nums">{updateStatus.versionDelta}</span> : null}
+        {updateStatus.downloadPercent !== undefined ? (
+          <div className="flex max-w-sm items-center gap-3">
+            <div
+              role="progressbar"
+              aria-label={t("desktop.updates.downloadingAction")}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(updateStatus.downloadPercent)}
+              className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
+            >
+              <div className="h-full rounded-full bg-foreground transition-[width] duration-200" style={{ width: `${updateStatus.downloadPercent}%` }} />
+            </div>
+            <span className="w-9 text-right tabular-nums">{Math.round(updateStatus.downloadPercent)}%</span>
+          </div>
+        ) : null}
+      </div>
+    ) : undefined;
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
@@ -193,24 +215,9 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             id="app-updates"
             title={t("settings.about.updatesTitle")}
             description={updatesDescription}
+            {...(updatesProgress !== undefined ? { status: updatesProgress } : {})}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
-          {updateStatus?.versionDelta ? <p className="px-4 pb-2 text-xs tabular-nums text-muted-foreground sm:px-5">{updateStatus.versionDelta}</p> : null}
-          {updateStatus?.downloadPercent !== undefined ? (
-            <div className="flex items-center gap-3 px-4 pb-3 sm:px-5">
-              <div
-                role="progressbar"
-                aria-label={t("desktop.updates.downloadingAction")}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(updateStatus.downloadPercent)}
-                className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted"
-              >
-                <div className="h-full rounded-full bg-foreground transition-[width] duration-200" style={{ width: `${updateStatus.downloadPercent}%` }} />
-              </div>
-              <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">{Math.round(updateStatus.downloadPercent)}%</span>
-            </div>
-          ) : null}
           {updateStatus?.failureNotice ? (
             <p
               role="alert"
