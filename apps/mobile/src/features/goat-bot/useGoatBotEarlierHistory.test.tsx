@@ -76,6 +76,15 @@ describe("useGoatBotEarlierHistory", () => {
     // Loaded, but nobody dragged since: programmatic scrolls (find, the unread pill) do not ask.
     view.scroll(5_200);
     for (const y of [3_000, 1_000, 100, 0]) view.scroll(y);
+    // Nor do they after a drag and its fling ended short of the top.
+    view.scroll(5_200);
+    act(() => view.api().onScrollBeginDrag());
+    view.scroll(4_800);
+    act(() => view.api().onScrollEndDrag());
+    act(() => view.api().onMomentumScrollBegin());
+    view.scroll(4_400);
+    act(() => view.api().onMomentumScrollEnd());
+    for (const y of [3_000, 1_000, 100, 0]) view.scroll(y);
     expect(history.onLoadEarlier).not.toHaveBeenCalled();
   });
 
@@ -85,6 +94,11 @@ describe("useGoatBotEarlierHistory", () => {
     act(() => view.api().onScrollBeginDrag());
     for (const y of [4_000, 2_000, 600, 200, 100, 0]) view.scroll(y);
     expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    // The fling that continues the drag asks for nothing more.
+    act(() => view.api().onScrollEndDrag());
+    act(() => view.api().onMomentumScrollBegin());
+    for (const y of [80, 40, 0]) view.scroll(y);
+    act(() => view.api().onMomentumScrollEnd());
     // A second gesture before the page changed the cursor still asks for nothing.
     act(() => view.api().onScrollBeginDrag());
     for (const y of [300, 150, 50]) view.scroll(y);
