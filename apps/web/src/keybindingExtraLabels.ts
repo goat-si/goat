@@ -8,5 +8,7 @@ export function extraKeybindingLabel(command: KeybindingCommand): string | undef
   if (command === "settings.open") return webT("shortcuts.command.settingsOpen");
   if (command === "shortcuts.help") return webT("shortcuts.command.shortcutsHelp");
   if (command === "artifacts.open") return webT("shortcuts.command.artifactsOpen");
+  const railJump = /^rail\.jump\.([1-9])$/.exec(command);
+  if (railJump) return webT("shortcuts.command.railJump", { number: railJump[1] ?? "" });
   return undefined;
 }

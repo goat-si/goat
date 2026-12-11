@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Artifacts: Open Studio",
+  "shortcuts.command.railJump": "Rail: Go to Item {number}",
   "shortcuts.command.settingsOpen": "Settings: Open",
   "shortcuts.command.shortcutsHelp": "Shortcuts: Show Cheatsheet",
   "shortcuts.help.builtin.browserHardReload": "Hard reload browser page",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Threads",
   "shortcuts.help.paletteAction": "Keyboard shortcuts cheatsheet",
   "shortcuts.help.searchPlaceholder": "Search shortcuts",
-  "shortcuts.help.title": "Keyboard Shortcuts"
+  "shortcuts.help.title": "Keyboard Shortcuts",
+  "shortcuts.railJump.palette": "Go to {name}"
 }

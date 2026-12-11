@@ -1,0 +1,64 @@
+// Keyboard slots for Cmd+1..9 (inner sidebar) and Cmd+Option+1..9 (far-left rail), read from the DOM in visual order.
+// Owner directive 2026-12-12: the rail keeps its layout; only its shortcuts moved off Cmd+1..9.
+
+/** Marks a far-left rail destination with its 0-based keyboard slot (Workspace numbers them top to bottom). */
+export const RAIL_SLOT_ATTR = "data-rail-slot";
+
+/** Spaces rows at the top of the Threads sidebar (mux/SpacesSection.tsx). */
+const SPACE_ROW_SELECTOR = "[data-sidebar-spaces] [data-space-row]";
+
+/**
+ * The list items of the inner sidebar in modes other than Threads and Bots, in DOM (visual) order. A new sidebar list
+ * joins Cmd+1..9 by marking its rows with data-sidebar-jump.
+ */
+export const INNER_SIDEBAR_JUMP_SELECTOR = [
+  "[data-sidebar-jump]",
+  "button[data-artifact-row]",
+  "button[data-inbox-item]",
+  "button[data-inbox-card]",
+  "button[data-routine-sidebar-item]",
+  "button[data-pulls-sidebar-status-item]",
+  "button[data-pulls-sidebar-project]",
+  "[data-usage-sidebar] button.us-sb-row",
+  "button[data-settings-section]",
+].join(",");
+
+type QueryDoc = Pick<Document, "querySelectorAll">;
+
+function isUsable(el: HTMLElement): boolean {
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false;
+  if ((el as HTMLButtonElement).disabled === true) return false;
+  return typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true });
+}
+
+function usable(doc: QueryDoc | null | undefined, selector: string): HTMLElement[] {
+  if (!doc) return [];
+  return Array.from(doc.querySelectorAll<HTMLElement>(selector)).filter(isUsable);
+}
+
+/** The Spaces rows the Threads sidebar shows, top to bottom (Cmd+1.. before Pinned and Priority). */
+export function visibleSpaceRows(doc: QueryDoc | null | undefined): HTMLElement[] {
+  return usable(doc, SPACE_ROW_SELECTOR);
+}
+
+/** The inner sidebar's list items in modes other than Threads and Bots. */
+export function innerSidebarJumpItems(doc: QueryDoc | null | undefined): HTMLElement[] {
+  return usable(doc, INNER_SIDEBAR_JUMP_SELECTOR);
+}
+
+/** The rail destination at a 0-based slot, or null when the rail has no such slot on screen. */
+export function railSlotElement(doc: QueryDoc | null | undefined, index: number): HTMLElement | null {
+  return usable(doc, `[${RAIL_SLOT_ATTR}="${index}"]`)[0] ?? null;
+}
+
+/** The rail destinations Cmd+Option+1..9 reaches right now, top to bottom (the command palette lists them). */
+export function railSlotEntries(doc: QueryDoc | null | undefined): Array<{ readonly index: number; readonly name: string }> {
+  const entries: Array<{ index: number; name: string }> = [];
+  for (const el of usable(doc, `[${RAIL_SLOT_ATTR}]`)) {
+    const index = Number(el.getAttribute(RAIL_SLOT_ATTR));
+    const name = el.getAttribute("data-rail-slot-name") ?? "";
+    if (Number.isInteger(index) && index >= 0 && index < 9 && name !== "") entries.push({ index, name });
+  }
+  return entries.toSorted((a, b) => a.index - b.index);
+}
+

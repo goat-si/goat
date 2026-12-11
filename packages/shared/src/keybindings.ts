@@ -7,6 +7,7 @@ import {
   MAX_KEYBINDINGS_COUNT,
   MAX_WHEN_EXPRESSION_DEPTH,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+  RAIL_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -267,6 +268,14 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
     key: `mod+${index + 1}`,
     command,
     when: "modelPickerOpen && isDesktop",
+  })),
+  // GOAT 2: Cmd+1..9 belongs to the inner sidebar (thread.jump above); the far-left rail takes Cmd+Option+1..9
+  // (Ctrl+Alt+1..9 off macOS). Free in every default here, in the multiplexer and the desktop menu; macOS keeps
+  // Cmd+Shift+3/4 for screenshots and Ctrl+1..9 for Mission Control desktops, and AltGr characters never match
+  // (matchesKeybindingShortcut).
+  ...RAIL_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
+    key: `mod+alt+${index + 1}`,
+    command,
   })),
   { key: "c", command: "usage.cost", when: "usagePageOpen" },
   { key: "t", command: "usage.tokens", when: "usagePageOpen" },

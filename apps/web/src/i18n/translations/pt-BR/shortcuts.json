@@ -1,5 +1,6 @@
 {
   "shortcuts.command.artifactsOpen": "Artefatos: Abrir Studio",
+  "shortcuts.command.railJump": "Barra: Ir para o item {number}",
   "shortcuts.command.settingsOpen": "Configurações: Abrir",
   "shortcuts.command.shortcutsHelp": "Atalhos: Mostrar resumo",
   "shortcuts.help.builtin.browserHardReload": "Recarregar completamente a página do navegador",
@@ -27,5 +28,6 @@
   "shortcuts.help.group.threads": "Threads",
   "shortcuts.help.paletteAction": "Resumo de atalhos de teclado",
   "shortcuts.help.searchPlaceholder": "Buscar atalhos",
-  "shortcuts.help.title": "Atalhos de teclado"
+  "shortcuts.help.title": "Atalhos de teclado",
+  "shortcuts.railJump.palette": "Ir para {name}"
 }

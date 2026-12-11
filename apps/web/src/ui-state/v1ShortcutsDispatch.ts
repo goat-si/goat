@@ -4,6 +4,7 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 // References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
 // components/chat/composerShortcuts.ts, components/chat/useThreadLifecycle.tsx, components/chat/OpenInPicker.tsx.
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import {
   closeThreadRightPanelTab,
   moveWorkspaceFocus,
@@ -46,6 +47,7 @@ import {
 import type { UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
+import { innerSidebarJumpItems, railSlotElement, visibleSpaceRows } from "./sidebarJump.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -565,37 +567,43 @@ export function dispatchDailyShortcut(
     }
 
     case "jump_slot": {
-      // In Threads mode with visible thread rows (or derived collapsed-sidebar order), Cmd+1..9 jumps to the Nth thread.
+      // Cmd+1..9 is the inner sidebar's Nth item, top to bottom; the far-left rail has its own chord (jump_rail).
       if (cur.ui.mode === "threads") {
-        const visibleIds = resolveVisibleThreadIds(doc, cur);
-        const targetId = visibleIds[action.index];
-        if (targetId) {
+        // Spaces sit above Pinned and Priority, so they take the first slots.
+        const spaces = visibleSpaceRows(doc);
+        const space = spaces[action.index];
+        if (space) {
           event.preventDefault();
-          deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
+          space.click();
           return true;
         }
-      }
-      // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox.
-      const slots: Array<() => void> = [];
-      if (cur.main) {
-        const mainId = cur.main.botId;
-        slots.push(() => deps.setUi({ mode: "bots", botId: mainId, panelThreadId: null }));
-      }
-      for (const id of cur.ui.railBots) {
-        const entry = cur.rows.find((r) => r.botId === id);
-        if (entry && entry.role !== "main") {
-          slots.push(() => deps.setUi({ mode: "bots", botId: entry.botId, panelThreadId: null }));
-        }
-      }
-      slots.push(() => deps.setUi({ mode: "threads" }));
-      slots.push(() => deps.setUi({ mode: "inbox" }));
-      const pick = slots[action.index];
-      if (pick) {
+        const targetId = resolveVisibleThreadIds(doc, cur)[action.index - spaces.length];
+        if (!targetId) return false;
         event.preventDefault();
-        pick();
+        deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
         return true;
       }
-      return false;
+      if (cur.ui.mode === "bots") {
+        const target = botNavigationIds(cur.rows, cur.ui.pinned)[action.index];
+        if (!target) return false;
+        event.preventDefault();
+        deps.setUi({ mode: "bots", botId: target, panelThreadId: null });
+        return true;
+      }
+      const item = innerSidebarJumpItems(doc)[action.index];
+      if (!item) return false;
+      event.preventDefault();
+      item.click();
+      return true;
+    }
+
+    case "jump_rail": {
+      // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS): the far-left rail's Nth destination, as Workspace numbers them.
+      const target = railSlotElement(doc, action.index);
+      if (!target) return false;
+      event.preventDefault();
+      target.click();
+      return true;
     }
   }
 }
@@ -615,6 +623,7 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "view.reopenClosed",
   "settings.open",
   "shortcuts.help",
+  ...RAIL_JUMP_KEYBINDING_COMMANDS,
 ]);
 
 const FORWARDED_EVENT: DispatchableKeyboardEvent = {

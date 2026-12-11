@@ -14,6 +14,7 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_sidebar_activity" }
   | { readonly type: "new_thread" }
   | { readonly type: "jump_slot"; readonly index: number }
+  | { readonly type: "jump_rail"; readonly index: number }
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
   | { readonly type: "maximize_right_panel" }
@@ -62,6 +63,7 @@ export interface ShortcutKeyEventLike {
   readonly isComposing?: boolean | undefined;
   readonly keyCode?: number | undefined;
   readonly target?: EventTarget | null | undefined;
+  readonly getModifierState?: ((key: "AltGraph") => boolean) | undefined;
 }
 
 export interface DailyShortcutContext {
@@ -314,6 +316,11 @@ export function resolveDailyShortcut(
             if (ctx.hasOverlay) return null;
             return { type: "jump_slot", index: Number(jumpMatch[1]) - 1 };
           }
+          const railJump = /^rail\.jump\.([1-9])$/.exec(command);
+          if (railJump) {
+            if (ctx.hasOverlay) return null;
+            return { type: "jump_rail", index: Number(railJump[1]) - 1 };
+          }
           const botJump = /^bot\.jump\.([1-9])$/.exec(command);
           if (botJump) {
             if (ctx.hasOverlay || ctx.inTerminal) return null;
@@ -339,12 +346,19 @@ export function resolveDailyShortcut(
 
   if (!mod) return null;
 
-  // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view.
+  // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view;
+  // Cmd+Alt+1..9 (Ctrl+Alt+1..9 off macOS) -> the far-left rail's Nth destination.
   if (event.altKey) {
     if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return { type: "toggle_right_panel" };
     if (!event.shiftKey && (key === "u" || event.code === "KeyU")) {
       if (ctx.hasOverlay || ctx.inTerminal) return null;
       return { type: "toggle_sidebar_activity" };
+    }
+    const altGraph = !mac && event.getModifierState?.("AltGraph") === true;
+    const railDigit = event.shiftKey || altGraph ? null : /^Digit([1-9])$/.exec(event.code ?? "");
+    if (railDigit) {
+      if (ctx.hasOverlay) return null;
+      return { type: "jump_rail", index: Number(railDigit[1]) - 1 };
     }
     return null;
   }
@@ -405,7 +419,8 @@ export function resolveDailyShortcut(
     return { type: "open_favorite_editor" };
   }
 
-  // Cmd+1..9 -> jump to visible thread slot (in Threads mode) or rail slot (guarded when modal/overlay is open).
+  // Cmd+1..9 -> the Nth item of the inner sidebar (Spaces and threads in Threads, bots in Bots, the list of any other
+  // mode); never the far-left rail. Guarded while a modal/overlay is open.
   const digitMatch = /^Digit([1-9])$/.exec(event.code ?? "") ?? /^([1-9])$/.exec(key);
   if (digitMatch) {
     if (ctx.hasOverlay) return null;
