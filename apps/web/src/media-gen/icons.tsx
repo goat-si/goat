@@ -46,16 +46,6 @@ export function MediaVideoIcon({ className = "size-3.5" }: IconProps) {
   );
 }
 
-export function MediaStudioIcon({ className = "size-3.5" }: IconProps) {
-  return (
-    <svg {...svgProps(className)}>
-      <rect x="2" y="2.5" width="12" height="11" rx="2" />
-      <path d="M5.5 6.25h5M5.5 9.75h3" />
-      <circle cx="10.75" cy="9.75" r="0.75" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 export function SavePathIcon({ className = "size-3.5" }: IconProps) {
   return (
     <svg {...svgProps(className)}>

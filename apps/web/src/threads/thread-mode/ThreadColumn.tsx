@@ -44,7 +44,6 @@ import { WorkspaceRestoreBanner } from "../../surfaces.ts";
 import { WorktreeHandoff, WorktreeHandoffResult } from "../WorktreeHandoff";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
-import { MediaStudioTrigger } from "../../media-gen/MediaStudioTrigger.tsx";
 import { shortcutActionToast } from "../../surfaces.ts";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
 import { parseStandaloneComposerSlashCommand } from "../../surfaces.ts";
@@ -804,7 +803,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          footerExtra={card ? <MediaStudioTrigger disabled={dock.inputDisabled || editing !== null} /> : undefined}
           {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>

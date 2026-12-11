@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { Defs, LinearGradient, Path, Stop, Svg } from "react-native-svg";
+import { Defs, LinearGradient, Path, RadialGradient, Stop, Svg } from "react-native-svg";
 import { View } from "react-native";
 import {
   normalizeProviderAccentColor,
@@ -8,6 +8,7 @@ import {
 } from "@goat2/client-runtime/state/provider-instance-display";
 import { useId, useState } from "react";
 import { resolveOfficialAcpRegistryIconUrl } from "@goat2/contracts";
+import { antigravityMark } from "@goat2/client/provider-meta";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { cn } from "../lib/cn";
 import { AppText as Text } from "./ui/AppText";
@@ -20,6 +21,42 @@ type ProviderIconProps = {
   readonly iconUrl?: string | null | undefined;
   readonly size?: number;
 };
+
+/** The vector Antigravity mark web draws too (shared antigravityMark): sharp at every size and pixel density. */
+function AntigravityMark(props: { readonly gradientId: string; readonly size: number }) {
+  const id = (index: number) => `${props.gradientId}-agy-${index}`;
+  return (
+    <Svg width={props.size} height={props.size} viewBox={antigravityMark.viewBox} fill="none">
+      <Defs>
+        {antigravityMark.layers.map((layer, index) => {
+          const stops = layer.stops.map((stop) => (
+            <Stop key={stop.offset} offset={stop.offset} stopColor={stop.color} stopOpacity={stop.opacity ?? 1} />
+          ));
+          return layer.kind === "linear" ? (
+            <LinearGradient
+              key={index}
+              id={id(index)}
+              x1={layer.x1}
+              y1={layer.y1}
+              x2={layer.x2}
+              y2={layer.y2}
+              gradientUnits="userSpaceOnUse"
+            >
+              {stops}
+            </LinearGradient>
+          ) : (
+            <RadialGradient key={index} id={id(index)} cx={layer.cx} cy={layer.cy} r={layer.r} gradientUnits="userSpaceOnUse">
+              {stops}
+            </RadialGradient>
+          );
+        })}
+      </Defs>
+      {antigravityMark.layers.map((_, index) => (
+        <Path key={index} d={antigravityMark.d} fill={`url(#${id(index)})`} />
+      ))}
+    </Svg>
+  );
+}
 
 function AcpRegistryFallbackIcon(props: { readonly color: string; readonly size: number }) {
   return (
@@ -123,13 +160,7 @@ function ProviderMark(props: ProviderIconProps) {
   const mono = isDarkMode ? "#e5e5e5" : "#171717";
 
   if (props.provider?.trim().toLowerCase() === "antigravity") {
-    return (
-      <Image
-        source={require("../../assets/antigravity.png")}
-        style={{ width: size, height: size }}
-        contentFit="contain"
-      />
-    );
+    return <AntigravityMark gradientId={gradientId} size={size} />;
   }
   if (props.provider === "acpRegistry") {
     return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
