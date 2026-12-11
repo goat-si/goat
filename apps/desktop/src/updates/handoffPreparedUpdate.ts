@@ -121,11 +121,13 @@ export async function handoffPreparedUpdate(
 ): Promise<InPlaceUpdateResult> {
   if (handle.method === "windows-installer") {
     const intact = await verifyPreparedHandleIntact(handle);
-    if (!intact) throw new UpdateDiagnostic("updateArtifactSwap");
+    if (!intact || (request.expectedDownloadSha256 !== undefined &&
+      handle.expectedSealSha256.toLowerCase() !== request.expectedDownloadSha256.toLowerCase())) throw new UpdateDiagnostic("updateArtifactSwap");
     if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) return { kind: "deferred" };
     const started = await startWindowsUpdateInstall(
       {
         setupPath: handle.stagedPath,
+        expectedSetupSha256: request.expectedDownloadSha256 ?? handle.expectedSealSha256,
         updatesDir: request.updatesDir,
         processId: request.processId,
         ...(request.hostProcessId !== undefined ? { hostProcessId: request.hostProcessId } : {}),
@@ -213,7 +215,7 @@ export async function handoffPreparedUpdate(
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);
     const spawnFile = useSystemd ? "systemd-run" : "/bin/sh";
     const spawnArgs = useSystemd
-      ? ["--user", "--collect", "--quiet", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
+      ? ["--user", "--collect", "--quiet", "--property=KillMode=process", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
       : shArgs;
 
     let spawnedPid: number | undefined;

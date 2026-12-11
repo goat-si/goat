@@ -100,6 +100,7 @@ export interface ElectronUpdaterAdapterOptions {
     downloadedFile: string,
     info: DownloadedUpdateInfo,
     request: QuitAndInstallRequest,
+    verifiedSha256: string,
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
   /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
   readonly protectedCacheFiles?: () => Promise<readonly string[]>;
@@ -959,7 +960,9 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
-        const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request);
+        const verifiedSha256 = downloaded.fingerprint.sha256Hex;
+        if (verifiedSha256 === null) throw new UpdateDiagnostic("updateDiagnostic43");
+        const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request, verifiedSha256);
         // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
         if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
         return outcome;
