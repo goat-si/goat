@@ -21,7 +21,7 @@ function syntheticDrag(pageAnswer: unknown) {
     latchUnknown: () => undefined,
     ref,
     now: () => 1,
-    run: async (state) => (state.dispatchSyntheticHtml5Drag ? state.dispatchSyntheticHtml5Drag({ x: 1, y: 1 }, { x: 5, y: 5 }, "", id(1)) : null),
+    run: async (state: { readonly dispatchSyntheticHtml5Drag?: (from: unknown, to: unknown, text: string, requestId: string) => Promise<unknown> }) => (state.dispatchSyntheticHtml5Drag ? state.dispatchSyntheticHtml5Drag({ x: 1, y: 1 }, { x: 5, y: 5 }, "", id(1)) : null),
   } as never);
 }
 

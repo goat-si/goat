@@ -70,7 +70,7 @@ need a readback, and window closes go in their own cell. Loopback origin pinning
   `checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop` (both calls `unverifiable`).
 - Electron 45.5.0 probes on this Linux machine (scratch, not in the repo) proved the reload cause and fix and the shadow
   wait in real Chromium for both copies of the page wait.
-- `node --test "src/**/*.test.ts"` in `apps/desktop`: 1573 pass, 5 skipped. The only failures are the four swap-helper
+- `node --test "src/**/*.test.ts"` in `apps/desktop`: 1577 pass, 5 skipped. The only failures are the four swap-helper
   cases in `src/updates/applyVerifiedUpdate.test.ts` (real `/bin/sh`), which import nothing this branch touches and
   fail the same way in the 2026-12-11 browser devlog.
 - `packages/secret-redaction` vitest 517 pass. `cargo test -p goat2-host-skills` passes. `cargo test -p goat2-host-screen`
