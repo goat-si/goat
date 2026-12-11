@@ -180,4 +180,53 @@ describe("HostRunningWorkAdapter", () => {
     assert.equal(adapter.count(), 4);
     adapter.dispose();
   });
+
+  it("arms its poll timer only while subscribed and the host is ready (PR-059)", () => {
+    const state: { mode: "owned" | "attached" | null; phase: string } = { mode: null, phase: "starting" };
+    const source: HostWorkStatusSource = {
+      state,
+      async workStatus() {
+        return { busyThreads: 0 };
+      },
+    };
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    const armed = new Set<unknown>();
+    globalThis.setInterval = ((handler: () => void, ms?: number) => {
+      const timer = realSetInterval(handler, ms);
+      armed.add(timer);
+      return timer;
+    }) as typeof globalThis.setInterval;
+    globalThis.clearInterval = ((timer: ReturnType<typeof setInterval> | undefined) => {
+      armed.delete(timer);
+      realClearInterval(timer);
+    }) as typeof globalThis.clearInterval;
+    const adapter = createHostRunningWorkAdapter({ source, pollIntervalMs: 60_000 });
+    try {
+      const off = adapter.subscribe(() => undefined);
+      assert.equal(armed.size, 0, "a host that is not ready is not polled");
+
+      state.mode = "owned";
+      state.phase = "ready";
+      adapter.notifyHostStateChange();
+      assert.equal(armed.size, 1, "the ready host is polled while someone waits on the count");
+
+      state.phase = "stopping";
+      adapter.notifyHostStateChange();
+      assert.equal(armed.size, 0, "a stopping host is not polled");
+
+      state.phase = "ready";
+      adapter.notifyHostStateChange();
+      assert.equal(armed.size, 1);
+
+      off();
+      assert.equal(armed.size, 0, "nobody waiting: nothing polls");
+      adapter.notifyHostStateChange();
+      assert.equal(armed.size, 0, "a host state change without subscribers arms nothing");
+    } finally {
+      adapter.dispose();
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+    }
+  });
 });

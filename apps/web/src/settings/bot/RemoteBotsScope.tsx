@@ -9,6 +9,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteBotsClient } from "../../host/remoteBotsClient.ts";
 import { ScopedProviderEntries } from "../../providers/context.tsx";
 import { useMachineProviders } from "../../providers/machineProviders.ts";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
 import type { SettingsMachineScopeContextValue } from "../settingsScope.tsx";
 
 /** How often another machine's bots are read while its page is open (no bot feed crosses Pen 2). */
@@ -73,9 +74,10 @@ export function RemoteBotsScope({ machine, children }: { readonly machine: Machi
   // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins
   useEffect(() => {
     reader.read();
-    const timer = setInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
+    // PR-059: not while the window is hidden; it reads again when it shows.
+    const stopPolling = visibleInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
     return () => {
-      clearInterval(timer);
+      stopPolling();
       reader.cancel();
     };
   }, [reader]);

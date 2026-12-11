@@ -11,6 +11,7 @@ import { formatEnvironmentQueryError } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
 import { runThenCleanup } from "../lib/runThenCleanup.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 
 const primary = "bg-foreground text-background hover:bg-foreground/90 border-foreground";
 const validAddress = (value: string) => {
@@ -104,8 +105,9 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       }, () => { inFlight = false; });
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    // PR-059: no device scans while the window is hidden; one runs when it shows again.
+    const stopRefreshing = visibleInterval(() => void refresh(), 10_000);
+    return () => { active = false; stopRefreshing(); };
   }, [open, tab, state.hostStatus, environmentId]);
   // A closed dialog holds no pairing code, however it was closed (the code dies with the dialog's state on unmount).
   if (!open && pairingCode !== "") setPairingCode("");

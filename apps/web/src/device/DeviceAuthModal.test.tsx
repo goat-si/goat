@@ -578,6 +578,36 @@ describe("DeviceAuthModal management", () => {
     expect(calls).toBe(afterClose);
     vi.useRealTimers(); act(() => root.unmount()); container.remove();
   });
+
+  it("pauses the device scan while the window is hidden and scans once when it shows again (PR-059)", async () => {
+    let calls = 0;
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    const setVisibility = (next: DocumentVisibilityState) => { visibility = next; document.dispatchEvent(new Event("visibilitychange")); };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device/physical-ios/devices")) { calls++; return Response.json({ devices: [] }); }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>);
+        await Promise.resolve();
+      });
+      expect(calls).toBe(1);
+      await act(async () => { setVisibility("hidden"); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(calls).toBe(1);
+      await act(async () => { setVisibility("visible"); await Promise.resolve(); });
+      expect(calls).toBe(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers(); act(() => root.unmount()); container.remove();
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
+  });
 });
 
 describe("DeviceRuntimeAuthCard", () => {
