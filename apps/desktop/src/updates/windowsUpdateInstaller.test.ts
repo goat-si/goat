@@ -183,15 +183,22 @@ describe("Windows install identity, PowerShell path and wait bounds", () => {
 });
 
 describe("post-quit setup integrity", () => {
-  it("passes the prepared digest and checks it before execution", async () => {
+  it("passes the prepared digest and checks it through a write-locked handle held until the installer starts", async () => {
     const digest = "a".repeat(64);
     const helper = fakeHelper("ready");
     await startWindowsUpdateInstall(await request({ expectedSetupSha256: digest }), helper);
     assert.equal(valueAfter(helper.spawns[0]!.args, "-ExpectedSetupSha256"), digest);
     const script = helper.spawns[0]!.script;
-    const check = script.indexOf("Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256");
+    // Hashing by path and then starting the file by path leaves a window to swap it: the hash is read from a handle
+    // that denies writes, deletes and renames, opened after the lock probes and closed only once the installer runs.
+    assert.equal(script.includes("Get-FileHash -LiteralPath $SetupPath"), false);
+    const open = script.indexOf("[System.IO.File]::Open($SetupPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)");
+    const lastProbe = script.lastIndexOf("Wait-FileShareProbe ([IO.Path]::Combine($installDir");
     const run = script.indexOf("$info.FileName = $SetupPath");
-    assert.ok(check > script.indexOf("  Dispose-Watched\r\n  Start-Sleep") && check < run);
+    const started = script.indexOf("$installer = [System.Diagnostics.Process]::Start($info)");
+    const released = script.indexOf("$setupLock.Dispose()", started);
+    assert.ok(open > lastProbe && lastProbe > 0, "the installer is hashed after the lock probes");
+    assert.ok(open < run && started > run && released > started, "the handle stays open until the installer started");
     assert.match(script, /\$setupHash -ne \$ExpectedSetupSha256/);
     assert.match(script, /Start-Previous[\s\S]*exit 8/);
   });
