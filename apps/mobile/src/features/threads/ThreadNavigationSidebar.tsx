@@ -29,7 +29,10 @@ import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppActive } from "../../lib/appState";
-import { useProjects, useNavigationThreadShells } from "../../state/entities";
+import { isoNow, useLiveClock } from "../../lib/useLiveClock";
+import { useProjects } from "../../state/entities";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useThreadSearch } from "../../state/queries";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -159,7 +162,11 @@ function ThreadNavigationSidebarPane(
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
   const projects = useProjects();
-  const threads = useLaunchingThreads(useNavigationThreadShells());
+  // Streaming turns rewrite thread shells many times a second; a hidden sidebar holds its last list
+  // and catches up when shown.
+  const threads = useLaunchingThreads(
+    useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, props.visible),
+  );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const searchInputRef = useRef<TextInputInstance>(null);
@@ -286,17 +293,10 @@ function ThreadNavigationSidebarPane(
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
-  // Keep time in state; the compiler would cache a render-time new Date().
-  const [now, setNow] = useState(() => new Date().toISOString());
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
   const appActive = useAppActive();
-  useEffect(() => {
-    if (!appActive) return;
-    // oxlint-disable-next-line react/set-state-in-effect -- Refreshes the minute clock when the minute interval starts or returns active.
-    setNow(new Date().toISOString());
-    const id = setInterval(() => setNow(new Date().toISOString()), 60_000);
-    return () => clearInterval(id);
-  }, [appActive]);
+  // The minute clock ticks only while the sidebar is shown and the app is active.
+  const [now, refreshNow] = useLiveClock(props.visible && appActive, isoNow);
   const environmentHues = useEnvironmentHues();
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -350,7 +350,7 @@ function ThreadNavigationSidebarPane(
     if (Number.isNaN(wakeAtMs)) return;
     const delayMs = Math.min(Math.max(0, wakeAtMs - Date.now()) + 50, 2_147_483_647);
     const id = setTimeout(() => {
-      setNow(new Date().toISOString());
+      refreshNow();
       bumpSnoozeWakeTick((tick) => tick + 1);
     }, delayMs);
     return () => clearTimeout(id);

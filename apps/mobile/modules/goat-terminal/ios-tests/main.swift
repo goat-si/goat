@@ -66,8 +66,29 @@ expect(reset.update(to: "ㅏ"), "ㅏ", "reset drops the old context")
 if TerminalTextInputMirror.retainedContext(of: "한") != nil { failures += 1; print("FAIL single character is kept as is") }
 if TerminalTextInputMirror.retainedContext(of: "하나") != "나" { failures += 1; print("FAIL keeps the last character") }
 
+// Surface visibility: Ghostty hears each real change once, and a new surface always hears the current state.
+private func expectReport(_ actual: Bool?, _ expected: Bool?, _ name: String, line: Int = #line) {
+  if actual != expected {
+    failures += 1
+    print("FAIL \(name) (line \(line)): got \(String(describing: actual)), expected \(String(describing: expected))")
+  }
+}
+
+var surface = TerminalSurfaceVisibilityTracker()
+expectReport(surface.apply { $0.appInBackground = false }, false, "off the window until it moves to one")
+expectReport(surface.apply { $0.inWindow = true }, true, "on the window shows")
+expectReport(surface.apply { $0.inWindow = true }, nil, "the same state reports nothing")
+expectReport(surface.apply { $0.appInBackground = true }, false, "background occludes")
+expectReport(surface.apply { $0.inWindow = false }, nil, "leaving the window while backgrounded changes nothing")
+expectReport(surface.apply { $0.appInBackground = false }, nil, "foreground off the window stays occluded")
+expectReport(surface.apply { $0.inWindow = true }, true, "a covering route closing shows it again")
+expectReport(surface.apply { $0.hidden = true }, false, "hidden occludes")
+expectReport(surface.apply { $0.hidden = false }, true, "unhidden shows")
+if !surface.surfaceCreated() { failures += 1; print("FAIL a new surface hears the current visibility") }
+expectReport(surface.apply { $0.inWindow = true }, nil, "a new surface already heard it")
+
 if failures > 0 {
   print("\(failures) failure(s)")
   exit(1)
 }
-print("TerminalTextInputMirror: all checks passed")
+print("TerminalTextInputMirror and TerminalSurfaceVisibility: all checks passed")
