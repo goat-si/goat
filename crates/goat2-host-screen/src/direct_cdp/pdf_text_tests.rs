@@ -286,3 +286,40 @@ fn a_mapped_string_shown_many_times_stops_at_the_output_cap_while_it_is_decoded(
     assert!(out.truncated);
     assert!(out.text.encode_utf16().count() <= super::MAX_TEXT_CHARS);
 }
+
+#[test]
+fn a_cid_width_range_with_an_absurd_cid_finishes() {
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [5 0 R] >>".to_vec()),
+        (5, b"<< /Type /Font /Subtype /CIDFontType2 /W [100000000000000000000 100000000000000000000 500] >>".to_vec()),
+        (6, stream(b"BT /F1 12 Tf <0001> Tj ET")),
+    ]);
+    let started = Instant::now();
+    let _ = extract(&pdf, false);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_simple_font_whose_glyph_names_expand_to_many_units_stops_at_the_output_cap() {
+    let name = format!("uni{}", "0041".repeat(63));
+    let mut content = b"BT /F1 12 Tf (".to_vec();
+    content.extend(std::iter::repeat_n(1u8, 3_000_000));
+    content.extend_from_slice(b") Tj ET");
+    let pdf = pdf_with(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (3, b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>".to_vec()),
+        (4, format!("<< /Type /Font /Subtype /Type1 /Encoding << /Differences [1 /{name}] >> >>").into_bytes()),
+        (6, stream(&content)),
+    ]);
+    let out = extract(&pdf, false);
+    assert!(out.truncated);
+    assert!(out.text.encode_utf16().count() <= super::MAX_TEXT_CHARS);
+}

@@ -423,3 +423,36 @@ test("a mapped string shown many times stops at the output cap while it is decod
   assert.ok(result.text.length <= PDF_TEXT_LIMITS.maxTextChars);
 });
 
+
+// ---- Review round 4: width ranges with absurd CIDs, and glyph names that expand to many units ----
+
+test("a CID width range with an absurd CID finishes", () => {
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [5 0 R] >>"],
+    [5, "<< /Type /Font /Subtype /CIDFontType2 /W [100000000000000000000 100000000000000000000 500] >>"],
+    [6, "<< /Length 25 >>\nstream\nBT /F1 12 Tf <0001> Tj ET\nendstream"],
+  ]);
+  const started = performance.now();
+  extractPdfText(pdf);
+  assert.ok(performance.now() - started < 2_000);
+});
+
+test("a simple font whose glyph names expand to many units stops at the output cap", () => {
+  const name = "uni" + "0041".repeat(63);
+  const shown = Buffer.alloc(3_000_000, 1);
+  const content = Buffer.concat([Buffer.from("BT /F1 12 Tf (", "latin1"), shown, Buffer.from(") Tj ET", "latin1")]);
+  const pdf = pdfWith([
+    [1, "<< /Type /Catalog /Pages 2 0 R >>"],
+    [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+    [3, "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"],
+    [4, "<< /Type /Font /Subtype /Type1 /Encoding << /Differences [1 /" + name + "] >> >>"],
+    [6, Buffer.concat([Buffer.from("<< /Length " + content.length + " >>\nstream\n", "latin1"), content, Buffer.from("\nendstream", "latin1")])],
+  ]);
+  const result = extractPdfText(pdf);
+  assert.equal(result.truncated, true);
+  assert.ok(result.text.length <= PDF_TEXT_LIMITS.maxTextChars);
+});
+
