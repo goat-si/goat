@@ -1,24 +1,12 @@
 import { requireOptionalNativeModule } from "expo";
-import { sharedWidgetPresenceGate } from "../connection/background-ergonomics";
 import { tryOpenInternalAppUrl } from "../lib/openExternalUrl";
-import { createGatedWidgetPublisher } from "./gatedWidgetPublisher";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 
 let tapUrl: string | undefined;
 let listening = false;
 
-const publishPlaced = createGatedWidgetPublisher(
-  "SubscriptionUsage",
-  writeSubscriptionUsage,
-  sharedWidgetPresenceGate,
-);
-
 export async function publishSubscriptionUsage(snapshot: SubscriptionUsageSnapshot) {
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
-  await publishPlaced(snapshot);
-}
-
-async function writeSubscriptionUsage(snapshot: SubscriptionUsageSnapshot) {
   const [{ default: widget }, { addUserInteractionListener }] = await Promise.all([
     import("./SubscriptionUsage"),
     import("expo-widgets"),
