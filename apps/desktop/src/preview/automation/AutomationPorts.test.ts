@@ -850,12 +850,13 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
   assert.equal(openCalls, 1, "replay must not open a duplicate tab");
   profilePorts.destroy();
 
-  // Case F: disposing/destroying the port while a profile open waits on initial commit must abort BEFORE
+  // Case F: disposing the port while a profile open waits for its guest to attach must abort BEFORE
   // landAgentTabInProfile — ZERO external tabs.navigate calls may fire after cancellation.
   const cancelStates = new Map<string, DesktopPreviewTabState>();
   const cancelSubs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   let cancelNavCalls = 0;
   let cancelCloseCalls = 0;
+  let attachCancelTab: () => void = () => undefined;
   const cancelPorts = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "t-cancel-prof",
@@ -864,11 +865,10 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
     renderer: {
       open({ threadKey, tabId, url }) {
         const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => {
+        attachCancelTab = () => {
           const st: DesktopPreviewTabState = {
             tabId: runtimeTabId,
             webContentsId: 960,
-            // Stay Loading so finalizeAgentTabOpen pauses on pendingInitialCommits.
             navStatus: { kind: "Loading", url, title: "" },
             canGoBack: false,
             canGoForward: false,
@@ -883,7 +883,7 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
           };
           cancelStates.set(runtimeTabId, st);
           for (const l of cancelSubs) l(runtimeTabId, st);
-        });
+        };
         return true;
       },
       close: () => {
@@ -918,6 +918,7 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
   });
   await flush();
   cancelPort.dispose();
+  attachCancelTab();
   const cancelledRes = await openingCancel;
   assert.ok("kind" in cancelledRes && cancelledRes.kind === "unknown" && cancelledRes.reason === "lost_channel");
   assert.equal(cancelNavCalls, 0, "disposed profile open must NEVER dispatch tabs.navigate");

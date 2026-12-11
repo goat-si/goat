@@ -381,14 +381,15 @@ description: Use GOAT's browser tabs via goat_screen_run to observe, batch actio
 {core}\n\n\
 ## Canonical Turn-1 Cheat Sheet (copy-paste shapes & arg-order traps)\n\
 ```js\n\
-const tabs = await screen.listTabs();                          // reuse existing tab or screen.openTab({{ url }})\n\
+const {{ tabs }} = await screen.listTabs();                      // returns {{ tabs: [...] }}, not an array; reuse one or screen.openTab({{ url }})\n\
 const tab = tabs[0] ? await screen.tab(tabs[0]) : await screen.openTab({{ url: \"https://example.com\" }});\n\
-const obs = await tab.observe({{ interactiveOnly: true }});     // next observe() defaults to diff: true ({{ diff: false }} for full)\n\
+const obs = await tab.observe({{ interactiveOnly: true }});     // obs.text lists \"[3] button ...\"; obs.ref(3) is that element (no obs.elements)\n\
 await tab.type(\"검색어\", obs.ref(3));                           // TRAP: tab.type(text, target) -> TEXT FIRST!\n\
 await tab.select(obs.ref(4), {{ label: \"서울\" }});              // TRAP: select/setValue/upload(target, val) -> TARGET FIRST!\n\
 await tab.select(obs.ref(5), [\"a\", \"b\"]);                     // multi-select: string[] or {{ values: [...] }}\n\
 await tab.upload(obs.ref(6), [\"/abs/path/file.pdf\"]);          // never click <input type=\"file\">\n\
 await tab.drag({{ x: 100, y: 200 }}, {{ x: 300, y: 200 }});      // elements, [x, y] shot points, or {{ x, y }} viewport points\n\
+await tab.scroll({{ x: 400, y: 300, deltaY: 600 }});            // wheel at a viewport point (or tab.scroll(obs.ref(7), \"down\", 3))\n\
 const vis = await tab.observe({{ screenshot: true }});          // prefer observe({{ screenshot: true }}) over tab.screenshot()\n\
 if (vis.dialog) await tab.dialog(\"accept\", \"ok\");              // alert/confirm/prompt are non-blocking!\n\
 // Arg-order traps: tab/app.type(text, target) vs phone.type(target, text) vs setValue/select/upload(target, val)\n\
@@ -397,10 +398,13 @@ See references/sites.md for browser site notes, homepage-first anti-WAF, and Kor
 See references/errors.md for screen error codes, receipts, and recovery.\n\
 See references/workflows.md for common screen-code workflows.\n\n\
 ## Method signatures\n\
+- `await tab.observe(opts?)` returns `{{ text, mode, ... }}`: `text` lists elements as `[n] role name` and `obs.ref(n)` is the handle for `[n]`; there is no `obs.elements`. The next observe defaults to `diff: true` (`{{ diff: false }}` for a full list).\n\
 - `await tab.type(text, target?)`: the text comes first, then the field.\n\
 - `await tab.select(target, value | string[] | {{ value?, label?, values? }})`: the control comes first. A bare string selects one option `value`, `{{ label }}` picks by visible text, and `string[]` or `{{ values: [...] }}` supports multi-select. An option that matches nothing is refused as `params_not_allowed`.\n\
 - `await tab.upload(target, [\"/abs/path\"])` and `await tab.setValue(target, value)`: the target comes first.\n\
-- `await tab.waitFor(condition, {{ timeoutMs }})` (or `waitFor(condition, 5000)`): the timeout is the second argument; a `timeoutMs` key inside the condition is refused unsent. Tabs refuse `waitFor({{ download }})` as `unsupported`.\n\
+- `await tab.waitFor(condition, {{ timeoutMs }})` (or `waitFor(condition, 5000)`): the timeout is the second argument; a `timeoutMs` key inside the condition is refused unsent. `await tab.waitFor({{ download: true | {{ filename?, url? }} }})` (no other keys; 30 s default, 120 s max) answers a download started after your latest action; only `tab.verify({{ download }})` is refused.\n\
+- `await tab.scroll({{ x, y, deltaY }})` wheels at a viewport point (`deltaX` too; `selector` or `target` in place of `x, y`); `await tab.scroll(obs.ref(n), \"down\" | \"up\" | \"left\" | \"right\", steps)` scrolls that element or its container (steps 1 to 50).\n\
+- A click whose target is clipped by its scroll container or outside the viewport is refused before any click as `not_in_viewport` (covered by another element: `occluded`); `detail: {{ clickSent: false, scrolled: true }}` means the page scrolled toward it first. Scroll it into view or close the layer, observe, then click again.\n\
 - `await tab.drag(from, to)`: accepts two elements, two `[x, y]` points from the latest screenshot, or two positional `{{ x, y }}` viewport points (`await tab.drag({{ x: 100, y: 200 }}, {{ x: 300, y: 200 }})`), as well as `await tab.drag({{ from: {{ x, y }}, to: {{ x, y }} }})` or `{{ path: [{{ x, y }}, ...] }}`.\n\
 - `await tab.evaluate(expression)` resolves to the raw value (no `{{ value }}` wrapper). Cells have no `setTimeout`; pause with `await sleep(ms)`.\n\n\
 ## Workflow\n\

@@ -373,13 +373,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     files: ReadonlyArray<string>,
     options?: { readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
-  /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted. */
-  evaluate(
-    requestId: string,
-    ref: AgentTabRef,
-    expression: string,
-    options?: { readonly timeoutMs?: number; readonly deadlineAt?: number },
-  ): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown }>;
+  /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted; readOnly: V8's side-effect check proved it changed nothing. */
+  evaluate(requestId: string, ref: AgentTabRef, expression: string, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown; readonly readOnly?: true }>;
   /** Safe same-origin in-page GET fetch with HTML rendering and DeliverySession masking. */
   fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly extractPdf?: boolean; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
@@ -393,6 +388,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   pendingDialog?(ref: AgentTabRef): Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null | AutomationRefusal>;
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
   probeDraggable?(ref: AgentTabRef, point: { readonly x: number; readonly y: number }, options?: { readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly draggable: boolean; readonly text: string } | AutomationRefusal>;
+  /** Read-only pre-click hit test: whether a click at point (target frame viewport) or the node's center lands on it. */
+  probeClickTarget?(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }, options?: { readonly point?: { readonly x: number; readonly y: number }; readonly timeoutMs?: number; readonly deadlineAt?: number }): Promise<{ readonly state: "visible" | "not_in_viewport" | "occluded" | "unknown" } | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
   fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */

@@ -67,6 +67,10 @@ fn device_quick_start_guides_screen_phone_without_retired_cli() {
             "missing hands-free contract: {text}"
         );
         assert!(
+            text.contains("Sensitive-app blocking is on by default") && !text.contains("opt-in"),
+            "quickStart must state the default-on hard_denied_app policy: {text}"
+        );
+        assert!(
             !text.contains("agent-device"),
             "retired external CLI must not appear in quickStart: {text}"
         );

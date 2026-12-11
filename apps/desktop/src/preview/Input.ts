@@ -167,6 +167,8 @@ export type RemoteInputEcho =
 
 const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
+/** Clock slack between the guest's wall time stamp and main's when an echo entry or grace window started. */
+const SEEN_AT_SLACK_MS = 50;
 const MAX_REMOTE_ECHO_ENTRIES = 16;
 // Agent typing can inject many keys while their echoes are still pending; dropping a pending entry would let its echo
 // count as human input.
@@ -224,19 +226,22 @@ export const createGuestInput = (deps: {
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
   /** Wakes a hidden guest (unthrottled, no longer frozen) before agent input reaches it; bound by Manager.ts. */
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
+  /** Wall clock the guest stamps its reports with (Date.now); tests pass a fake. */
+  readonly wallNow?: () => number;
 }) => {
   const { port, store } = deps;
+  const wallNow = deps.wallNow ?? (() => Date.now());
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   // Cache the last applied menu-shortcut flag per WebContents so redundant native calls are avoided.
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
   // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
   // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
-  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
   // Per-tab agent CDP/widget input injection state (BD-208: nested injection depth counter + post-release grace & echo queue).
   const agentInjectionDepthByTab = new Map<string, number>();
-  const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind }>();
-  const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
+  const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
   const incidentalHumanTabs = new Set<string>();
   const typingEpisodeTabs = new Set<string>();
   const explicitHumanTakeoverTabs = new Set<string>();
@@ -249,25 +254,39 @@ export const createGuestInput = (deps: {
     }
   >();
 
+  /**
+   * When the guest saw the input, on port.now()'s clock (live retro 2026-12-11). The guest stamps each report with its
+   * wall time; main can handle the message well after that (busy parsing a page snapshot or capturing), and judging
+   * the echo and grace windows by that late handling time turned the agent's own click on a fresh tab into "human".
+   */
+  const seenAt = (raw: unknown): number => {
+    const now = port.now();
+    const sentAt = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["sentAt"] : undefined;
+    if (typeof sentAt !== "number" || !Number.isFinite(sentAt)) return now;
+    return now - Math.min(Math.max(0, wallNow() - sentAt), REMOTE_ECHO_INFLIGHT_MAX_MS);
+  };
   const consumeEchoFrom = (
-    bucket: Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>,
+    bucket: Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>,
     tabId: string,
     wc: Electron.WebContents,
     raw: unknown,
   ): boolean => {
     const entries = bucket.get(tabId);
     if (!entries || entries.length === 0) return false;
-    const now = port.now();
-    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-    if (entries.length === 0) {
-      bucket.delete(tabId);
-      return false;
-    }
-    const idx = entries.findIndex(({ echo }) => matchesInputEcho(wc, echo, raw));
-    if (idx === -1) return false;
-    entries.splice(idx, 1);
+    const at = seenAt(raw);
+    // An entry pending when the guest saw the input matches it, even if it expired while main was busy; an entry
+    // created after that moment cannot be its echo.
+    const idx = entries.findIndex(
+      ({ echo, expiresAt, createdAt }) =>
+        expiresAt > at && (createdAt === undefined || createdAt <= at + SEEN_AT_SLACK_MS) && matchesInputEcho(wc, echo, raw),
+    );
+    if (idx !== -1) entries.splice(idx, 1);
+    // A report can be stamped up to REMOTE_ECHO_INFLIGHT_MAX_MS before main handles it, so an entry stays matchable
+    // that long past its expiry for reports still queued behind this one.
+    const watermark = port.now() - REMOTE_ECHO_INFLIGHT_MAX_MS;
+    for (let i = entries.length - 1; i >= 0; i -= 1) if ((entries[i]?.expiresAt ?? 0) <= watermark) entries.splice(i, 1);
     if (entries.length === 0) bucket.delete(tabId);
-    return true;
+    return idx !== -1;
   };
   const noteRemoteInput = (tabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) => {
     const now = port.now();
@@ -276,8 +295,8 @@ export const createGuestInput = (deps: {
       entries = [];
       remoteEchoesByTab.set(tabId, entries);
     }
-    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now - REMOTE_ECHO_INFLIGHT_MAX_MS) entries.shift();
+    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
     entries.push(entry);
     if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
     return (succeeded: boolean) => {
@@ -303,10 +322,9 @@ export const createGuestInput = (deps: {
     if (consumeEchoFrom(agentEchoesByTab, tabId, wc, raw)) return true;
     const grace = agentGraceByTab.get(tabId);
     if (!grace) return false;
-    if (port.now() >= grace.expiresAt) {
-      agentGraceByTab.delete(tabId);
-      return false;
-    }
+    const at = seenAt(raw);
+    if (port.now() >= grace.expiresAt + REMOTE_ECHO_INFLIGHT_MAX_MS) agentGraceByTab.delete(tabId);
+    if (at >= grace.expiresAt || at + SEEN_AT_SLACK_MS < grace.startedAt) return false;
     if (grace.kind === "any" || raw === undefined) return true;
     if (typeof raw === "object" && raw !== null) {
       const payloadKind = (raw as Record<string, unknown>)["kind"];
@@ -331,6 +349,7 @@ export const createGuestInput = (deps: {
   ): Promise<T> => {
     const depth = agentInjectionDepthByTab.get(tabId) ?? 0;
     agentInjectionDepthByTab.set(tabId, depth + 1);
+    const injectionStartedAt = port.now();
     const webContentsId = store.get().get(tabId)?.webContentsId;
     const wc =
       options?.wc ??
@@ -338,7 +357,7 @@ export const createGuestInput = (deps: {
     if (depth === 0 && wc && !wc.isDestroyed()) {
       applyIgnoreMenuShortcuts(wc, true);
     }
-    let echoEntry: { readonly echo: RemoteInputEcho; expiresAt: number } | undefined;
+    let echoEntry: { readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt: number } | undefined;
     if (options?.echo) {
       const now = port.now();
       let entries = agentEchoesByTab.get(tabId);
@@ -346,8 +365,8 @@ export const createGuestInput = (deps: {
         entries = [];
         agentEchoesByTab.set(tabId, entries);
       }
-      while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-      echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+      while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now - REMOTE_ECHO_INFLIGHT_MAX_MS) entries.shift();
+      echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
       entries.push(echoEntry);
       if (entries.length > MAX_AGENT_ECHO_ENTRIES) entries.shift();
     }
@@ -384,6 +403,7 @@ export const createGuestInput = (deps: {
         agentGraceByTab.set(tabId, {
           expiresAt: Math.max(existing?.expiresAt ?? 0, now + AGENT_INPUT_RELEASE_GRACE_MS),
           kind: mergeAgentInputKind(activeKind, kind),
+          startedAt: existing && existing.expiresAt > now ? Math.min(existing.startedAt, injectionStartedAt) : injectionStartedAt,
         });
       }
     }
