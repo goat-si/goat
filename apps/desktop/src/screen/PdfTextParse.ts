@@ -13,6 +13,11 @@ export const PDF_TEXT_LIMITS = {
   maxCmapEntries: 1_000_000,
   /** Bytes the object parser may consume per document (objects, trailers, object-stream entries; a re-parse counts). */
   maxParsedBytes: 32 * 1024 * 1024,
+  /** Values the object parser may build per document, counted as it builds them (a re-parse counts again). */
+  maxParsedNodes: 1_000_000,
+  /** Visits per document: page-tree edges, content references and filter stages, each counted before it is
+   * followed, failed lookups and empty streams included, so shared arrays cannot multiply the walk. */
+  maxWork: 1_000_000,
   /** Longest text one ToUnicode code may map to (ligatures and decompositions are a few units). */
   maxCmapDestUnits: 256,
   /** Text all ToUnicode mappings of a document may hold, in UTF-16 units. */
@@ -42,6 +47,8 @@ export class Budget {
   cmapEntries = 0;
   cmapChars = 0;
   parsed = 0;
+  nodes = 0;
+  work = 0;
   operators = 0;
   truncated = false;
   /** Something that was read could not be (a stream that would not decode, an object or content that would not
@@ -66,6 +73,9 @@ type Tok =
 export class Lexer {
   readonly b: Uint8Array;
   pos: number;
+  /** Values parseValue may still build from this lexer; past it parseValue answers undefined and sets exhausted. */
+  room = Number.POSITIVE_INFINITY;
+  exhausted = false;
   constructor(b: Uint8Array, pos = 0) {
     this.b = b;
     this.pos = pos;
@@ -239,9 +249,17 @@ export function latin1(bytes: Uint8Array): string {
   return out;
 }
 
-/** Parses one value; undefined on malformed or too deeply nested input (the caller stops reading it). */
+/**
+ * Parses one value; undefined on malformed or too deeply nested input (the caller stops reading it), or once the
+ * lexer's room is spent: every value is counted before it is built, so a budget holds however large the array.
+ */
 export function parseValue(lx: Lexer, depth: number, first?: Tok): PdfValue | undefined {
   if (depth > PDF_TEXT_LIMITS.maxNesting) return undefined;
+  if (lx.room <= 0) {
+    lx.exhausted = true;
+    return undefined;
+  }
+  lx.room -= 1;
   const tok = first ?? lx.next();
   switch (tok.t) {
     case "num": {
@@ -303,13 +321,33 @@ export class PdfDoc {
     this.budget = budget;
   }
 
-  /** Charges what one parse consumed; false once the document's parse budget is spent (the load stops there). */
-  private charge(from: number, to: number): boolean {
-    this.budget.parsed += Math.max(0, to - from);
-    if (this.budget.parsed <= PDF_TEXT_LIMITS.maxParsedBytes) return true;
+  /** Charges `units` of document work; false once the work budget is spent (the caller stops there). */
+  spend(units: number): boolean {
+    this.budget.work += units;
+    if (this.budget.work <= PDF_TEXT_LIMITS.maxWork) return true;
     this.budget.truncated = true;
     this.budget.incomplete = true;
     return false;
+  }
+
+  /**
+   * Parses one value at `start` within what is left of the document's parse budgets: the lexer sees only the bytes
+   * left and may build only the values left, so nothing past a budget is ever allocated. Null once a budget is spent
+   * (the load stops there); the value is undefined when the input there does not parse.
+   */
+  private parseAt(data: Uint8Array, start: number): { readonly value: PdfValue | undefined; readonly end: number } | null {
+    const clip = Math.min(data.length, start + Math.max(0, PDF_TEXT_LIMITS.maxParsedBytes - this.budget.parsed));
+    const lx = new Lexer(clip === data.length ? data : data.subarray(0, clip), start);
+    lx.room = PDF_TEXT_LIMITS.maxParsedNodes - this.budget.nodes;
+    const value = parseValue(lx, 0);
+    this.budget.nodes = PDF_TEXT_LIMITS.maxParsedNodes - lx.room;
+    this.budget.parsed += Math.max(0, Math.min(lx.pos, clip) - start);
+    if (lx.exhausted || (clip < data.length && lx.pos >= clip)) {
+      this.budget.truncated = true;
+      this.budget.incomplete = true;
+      return null;
+    }
+    return { value, end: lx.pos };
   }
 
   load(): void {
@@ -324,14 +362,15 @@ export class PdfDoc {
       }
       from = header.end;
       const num = header.num;
-      const lx = new Lexer(this.bytes, header.end);
-      const value = parseValue(lx, 0);
-      if (!this.charge(header.end, lx.pos)) break;
+      const parsed = this.parseAt(this.bytes, header.end);
+      if (parsed === null) break;
+      const value = parsed.value;
       if (value === undefined) {
         this.budget.incomplete = true;
         continue;
       }
-      const after = lx.pos;
+      const after = parsed.end;
+      const lx = new Lexer(this.bytes, after);
       const kw = lx.next();
       let stream: PdfStream | undefined;
       if (kw.t === "kw" && kw.v === "stream" && isDict(value)) {
@@ -357,9 +396,9 @@ export class PdfDoc {
       const lx = new Lexer(this.bytes, at + 7);
       lx.skipWs();
       if (this.bytes[lx.pos] !== 0x3c || this.bytes[lx.pos + 1] !== 0x3c) continue;
-      const v = parseValue(lx, 0);
-      if (!this.charge(at + 7, lx.pos)) break;
-      if (isDict(v)) this.trailers.push(v);
+      const parsed = this.parseAt(this.bytes, at + 7);
+      if (parsed === null) break;
+      if (isDict(parsed.value)) this.trailers.push(parsed.value);
     }
     for (const obj of [...this.objects.values()]) {
       const type = obj.stream ? nameOf(obj.stream.dict.get("Type")) : null;
@@ -390,10 +429,11 @@ export class PdfDoc {
       }
       if (this.objects.has(num) || offsets.has(offset)) continue;
       offsets.add(offset);
-      const lx = new Lexer(data, first + offset);
-      const value = parseValue(lx, 0);
-      if (!this.charge(first + offset, lx.pos)) return;
-      if (value !== undefined) this.objects.set(num, { value });
+      const at = Math.floor(first + offset);
+      if (!(at >= 0)) continue;
+      const parsed = this.parseAt(data, at);
+      if (parsed === null) return;
+      if (parsed.value !== undefined) this.objects.set(num, { value: parsed.value });
       else this.budget.incomplete = true;
     }
   }
@@ -425,6 +465,10 @@ export class PdfDoc {
 
   /** The decoded stream bytes, or null for an unsupported filter, corrupt data or past the decoded-bytes budget. */
   decode(stream: PdfStream): Uint8Array | null {
+    // Every read is work, one unit plus one per filter stage, charged before the filters are even listed: a large
+    // filter array shared by an empty stream that many references repeat cannot multiply the work.
+    const filter = this.resolve(stream.dict.get("Filter"));
+    if (!this.spend(1 + (Array.isArray(filter) ? filter.length : 1))) return null;
     // Every read counts, its input before decoding and its output after, so a content array or form that repeats one
     // stream cannot multiply the work, and nothing is read once the budget is spent.
     if (this.budget.decoded + stream.raw.length > PDF_TEXT_LIMITS.maxDecodedBytes) {
@@ -433,7 +477,7 @@ export class PdfDoc {
       return null;
     }
     this.budget.decoded += stream.raw.length;
-    const data = this.decodeFilters(stream);
+    const data = this.decodeFilters(stream, filter);
     if (data === null) {
       this.budget.incomplete = true;
       return null;
@@ -447,8 +491,7 @@ export class PdfDoc {
     return data;
   }
 
-  private decodeFilters(stream: PdfStream): Uint8Array | null {
-    const filter = this.resolve(stream.dict.get("Filter"));
+  private decodeFilters(stream: PdfStream, filter: PdfValue | undefined): Uint8Array | null {
     const filters = Array.isArray(filter)
       ? filter.map((f) => nameOf(this.resolve(f)))
       : filter === undefined || filter === null
@@ -502,6 +545,8 @@ export class PdfDoc {
             this.budget.truncated = true;
             return;
           }
+          // Every edge is work, so a /Kids array shared by many nodes cannot multiply the walk.
+          if (!this.spend(1)) return;
           walk(this.dict(kid), resources, depth + 1);
         }
       } else if (nameOf(node.get("Type")) === "Page" || node.has("Contents")) out.push({ dict: node, resources });

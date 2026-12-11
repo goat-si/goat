@@ -277,7 +277,16 @@ fn run_content(
             Tok::Eof => return,
             Tok::Kw(k) => k,
             t => {
-                let Some(v) = parse_value(&mut lx, 1, Some(t)) else {
+                // Operand values (the items of a TJ array included) count against the operator budget as they are
+                // built.
+                lx.room = MAX_OPERATORS.saturating_sub(doc.budget.operators);
+                let parsed = parse_value(&mut lx, 1, Some(t));
+                doc.budget.operators = MAX_OPERATORS - lx.room;
+                if lx.exhausted {
+                    doc.budget.truncated = true;
+                    return;
+                }
+                let Some(v) = parsed else {
                     return;
                 };
                 operands.push(v);
@@ -481,6 +490,11 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
             // A page's content array is one stream split in parts: join them before reading.
             let mut joined = Vec::new();
             for item in items.iter() {
+                // Every reference is work, followed or not, so many pages sharing one large content array cannot
+                // multiply it.
+                if !doc.spend(1) {
+                    break;
+                }
                 if let Some(data) = doc.decode(Some(item)) {
                     joined.extend_from_slice(&data);
                     joined.push(b'\n');

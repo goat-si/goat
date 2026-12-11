@@ -57,8 +57,24 @@ Baseline: origin/goat2 853902ddd3 (2026-12-11).
 - Independent review (codex gpt-6.1-terra, reasoning high), read-only: round 1 at 2b11cfc4a1 (3 P1: repeated stream
   references, CMap range work, magic bytes split across reads; 2 P2: history-lost refusal, fail-open print scan),
   round 2 at 387fe1c3d1 (3 P1: codespace scan per glyph, Rust raw copies before the budget check, scan completeness).
-  Each fixed with a failing-first test in both suites where it applies. The owner asked for review until 0 P0/P1, so a
-  third round runs past the repository's two-round default.
+  round 3 at 773c515716 (2 P1: long CMap destinations, decoded output built before the sink cap), round 4 at
+  1290c2ef08 (1 P1: a /W range with an absurd CID looped forever; 1 P2: multi-unit glyph names), round 5 at
+  dfc0c9696e (exhaustive loop walk: object-stream offset aliases, Rust deep clones and linear Dict lookup, the TS
+  object-header regex backtracking, ASCII85 expansion; plus failed-object re-parses, trailers inside strings and
+  shared Differences/Widths found in the lane's own sweep), round 6 at fd2dd5f424 (2 P1: shared /Kids, /Contents and
+  /Filter arrays walked once per node, page or reference with no charge; parse budgets checked only after an object
+  was built, so offsets into whitespace before one array kept 16.2M values). Each fixed with a failing-first test in
+  both suites where it applies (apps/desktop/src/screen/PdfTextBounds.test.ts, crates/goat2-host-screen/src/
+  direct_cdp/pdf_text_bounds_tests.rs). The owner asked for review until 0 P0/P1, so rounds run past the
+  repository's two-round default.
+- Extractor resource bounds, per document: 4 MiB input, 32 MiB parsed bytes, 32 MiB decoded bytes (input and output
+  of every stream read), 4 MiB per stream and per filter stage, 20k objects, 1k pages, 1M mapping entries (CMap
+  writes, codespace ranges, widths, Differences), 4M mapped UTF-16 units and 256 per mapping, 2M operators and
+  glyphs, nesting 32, form depth 4, 512k output units. Dictionaries are hashed; shared structures are referenced.
+  Round 6 adds 1M parsed values (counted as each value is built; each parse sees only the parsed bytes left) and 1M
+  units of work (each page-tree edge, content reference, stream read and filter stage, charged before it is
+  followed). Content operands count against the operator budget and CMap array items against the mapping budget as
+  they are built.
 
 ## Active Branches/SHAs
 

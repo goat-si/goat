@@ -223,7 +223,14 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
       continue;
     }
     if (t.t === "[") {
+      // Array elements count against the mapping budget as they are built.
+      lx.room = PDF_TEXT_LIMITS.maxCmapEntries - budget.cmapEntries;
       const arr = parseValue(lx, 1, t);
+      budget.cmapEntries = PDF_TEXT_LIMITS.maxCmapEntries - lx.room;
+      if (lx.exhausted) {
+        budget.truncated = true;
+        break;
+      }
       if (Array.isArray(arr)) operands.push(arr);
     } else if (t.t === "str") operands.push(t.v);
     else continue;
@@ -491,7 +498,14 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
     const t = lx.next();
     if (t.t === "eof") return;
     if (t.t !== "kw") {
+      // Operand values (the items of a TJ array included) count against the operator budget as they are built.
+      lx.room = PDF_TEXT_LIMITS.maxOperators - doc.budget.operators;
       const v = parseValue(lx, 1, t);
+      doc.budget.operators = PDF_TEXT_LIMITS.maxOperators - lx.room;
+      if (lx.exhausted) {
+        doc.budget.truncated = true;
+        return;
+      }
       if (v === undefined) {
         doc.budget.incomplete = true;
         return;
@@ -611,6 +625,8 @@ function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSi
     const list = Array.isArray(contents) ? contents : [page.dict.get("Contents")];
     const chunks: Uint8Array[] = [];
     for (const item of list) {
+      // Every reference is work, followed or not, so many pages sharing one large content array cannot multiply it.
+      if (!doc.spend(1)) break;
       const stream = doc.streamOf(item);
       if (stream) used.add(stream);
       const data = stream ? doc.decode(stream) : null;

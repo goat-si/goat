@@ -186,7 +186,15 @@ pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
                 continue;
             }
             Tok::Open => {
-                if let Some(Pv::Arr(a)) = parse_value(&mut lx, 1, Some(Tok::Open)) {
+                // Array elements count against the mapping budget as they are built.
+                lx.room = MAX_CMAP_ENTRIES.saturating_sub(budget.cmap_entries);
+                let parsed = parse_value(&mut lx, 1, Some(Tok::Open));
+                budget.cmap_entries = MAX_CMAP_ENTRIES - lx.room;
+                if lx.exhausted {
+                    budget.truncated = true;
+                    break;
+                }
+                if let Some(Pv::Arr(a)) = parsed {
                     ops.push(Op::Arr(a));
                 }
             }

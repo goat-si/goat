@@ -15,6 +15,11 @@ pub(super) const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_CMAP_ENTRIES: usize = 1_000_000;
 /// Bytes the object parser may consume per document (objects, trailers, object-stream entries; a re-parse counts).
 pub(super) const MAX_PARSED_BYTES: usize = 32 * 1024 * 1024;
+/// Values the object parser may build per document, counted as it builds them (a re-parse counts again).
+pub(super) const MAX_PARSED_NODES: usize = 1_000_000;
+/// Visits per document: page-tree edges, content references and filter stages, each counted before it is
+/// followed, failed lookups and empty streams included, so shared arrays cannot multiply the walk.
+pub(super) const MAX_WORK: usize = 1_000_000;
 /// Longest text one ToUnicode code may map to, in UTF-16 units (ligatures and decompositions are a few).
 pub(super) const MAX_CMAP_DEST_UNITS: usize = 256;
 /// Text all ToUnicode mappings of a document may hold, in UTF-16 units.
@@ -64,6 +69,8 @@ pub(super) struct Budget {
     pub(super) cmap_entries: usize,
     pub(super) cmap_chars: usize,
     pub(super) parsed: usize,
+    pub(super) nodes: usize,
+    pub(super) work: usize,
     pub(super) operators: usize,
     pub(super) truncated: bool,
 }
@@ -95,6 +102,9 @@ pub(super) enum Tok {
 pub(super) struct Lexer<'a> {
     pub(super) b: &'a [u8],
     pub(super) pos: usize,
+    /// Values parse_value may still build from this lexer; past it parse_value answers None and sets exhausted.
+    pub(super) room: usize,
+    pub(super) exhausted: bool,
 }
 
 pub(super) fn hex_digit(c: u8) -> Option<u8> {
@@ -126,7 +136,12 @@ pub(super) fn number_kind(word: &str) -> Option<bool> {
 
 impl<'a> Lexer<'a> {
     pub(super) fn new(b: &'a [u8], pos: usize) -> Self {
-        Self { b, pos }
+        Self {
+            b,
+            pos,
+            room: usize::MAX,
+            exhausted: false,
+        }
     }
 
     pub(super) fn at(&self, i: usize) -> Option<u8> {
@@ -290,11 +305,17 @@ impl<'a> Lexer<'a> {
     }
 }
 
-/// Parses one value; None on malformed or too deeply nested input (the caller stops reading it).
+/// Parses one value; None on malformed or too deeply nested input (the caller stops reading it), or once the
+/// lexer's room is spent: every value is counted before it is built, so a budget holds however large the array.
 pub(super) fn parse_value(lx: &mut Lexer<'_>, depth: usize, first: Option<Tok>) -> Option<Pv> {
     if depth > MAX_NESTING {
         return None;
     }
+    if lx.room == 0 {
+        lx.exhausted = true;
+        return None;
+    }
+    lx.room -= 1;
     let tok = match first {
         Some(t) => t,
         None => lx.next(),
@@ -448,16 +469,33 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// Charges what one parse consumed; false once the document's parse budget is spent (the load stops there), so
-    /// failed objects re-parsed from every header inside them, trailers inside strings or aliased object-stream
-    /// offsets cannot multiply the work.
-    fn charge(&mut self, from: usize, to: usize) -> bool {
-        self.budget.parsed = self.budget.parsed.saturating_add(to.saturating_sub(from));
-        if self.budget.parsed <= MAX_PARSED_BYTES {
+    /// Charges `units` of document work; false once the work budget is spent (the caller stops there).
+    pub(super) fn spend(&mut self, units: usize) -> bool {
+        self.budget.work = self.budget.work.saturating_add(units);
+        if self.budget.work <= MAX_WORK {
             return true;
         }
         self.budget.truncated = true;
         false
+    }
+
+    /// Parses one value at `start` within what is left of the document's parse budgets: the lexer sees only the
+    /// bytes left and may build only the values left, so nothing past a budget is ever allocated, and failed objects
+    /// re-parsed from every header inside them, trailers inside strings or object-stream offsets cannot multiply the
+    /// work. None once a budget is spent (the load stops there); the value is None when the input does not parse.
+    fn parse_at(&mut self, data: &[u8], start: usize) -> Option<(Option<Pv>, usize)> {
+        let left = MAX_PARSED_BYTES.saturating_sub(self.budget.parsed);
+        let clip = data.len().min(start.saturating_add(left));
+        let mut lx = Lexer::new(&data[..clip], start);
+        lx.room = MAX_PARSED_NODES.saturating_sub(self.budget.nodes);
+        let value = parse_value(&mut lx, 0, None);
+        self.budget.nodes = MAX_PARSED_NODES - lx.room;
+        self.budget.parsed += lx.pos.min(clip).saturating_sub(start);
+        if lx.exhausted || (clip < data.len() && lx.pos >= clip) {
+            self.budget.truncated = true;
+            return None;
+        }
+        Some((value, lx.pos))
     }
 
     pub(super) fn load(&mut self, extra: &mut Vec<Vec<u8>>) {
@@ -469,15 +507,13 @@ impl<'a> Doc<'a> {
                 break;
             }
             from = header_end;
-            let mut lx = Lexer::new(b, header_end);
-            let parsed = parse_value(&mut lx, 0, None);
-            if !self.charge(header_end, lx.pos) {
+            let Some((parsed, after)) = self.parse_at(b, header_end) else {
                 break;
-            }
+            };
             let Some(value) = parsed else {
                 continue;
             };
-            let after = lx.pos;
+            let mut lx = Lexer::new(b, after);
             let is_stream = matches!(lx.next(), Tok::Kw(ref k) if k == "stream");
             let stream = match (&value, is_stream) {
                 (Pv::Dict(dict), true) => {
@@ -531,11 +567,9 @@ impl<'a> Doc<'a> {
             if !b[k.min(b.len())..].starts_with(b"<<") {
                 continue;
             }
-            let mut lx = Lexer::new(b, at);
-            let parsed = parse_value(&mut lx, 0, None);
-            if !self.charge(at, lx.pos) {
+            let Some((parsed, _)) = self.parse_at(b, at) else {
                 break;
-            }
+            };
             if let Some(Pv::Dict(d)) = parsed {
                 self.trailers.push(d);
             }
@@ -595,11 +629,9 @@ impl<'a> Doc<'a> {
             if at < 0.0 {
                 continue;
             }
-            let mut lx = Lexer::new(data, at as usize);
-            let parsed = parse_value(&mut lx, 0, None);
-            if !self.charge(at as usize, lx.pos) {
+            let Some((parsed, _)) = self.parse_at(data, at as usize) else {
                 return;
-            }
+            };
             if let Some(value) = parsed {
                 self.insert(
                     num,
@@ -663,6 +695,15 @@ impl<'a> Doc<'a> {
     /// Every read counts, its input before anything is copied and its output after, so a content array or form that
     /// repeats one stream cannot multiply the work, and nothing is read once the budget is spent.
     pub(super) fn decode_raw(&mut self, dict: &Dict, raw: &[u8]) -> Option<Vec<u8>> {
+        // Every read is work, one unit plus one per filter stage, charged before the filters are even listed: a
+        // large filter array shared by an empty stream that many references repeat cannot multiply the work.
+        let stages = match self.resolve(dict.get("Filter")) {
+            Some(Pv::Arr(items)) => items.len(),
+            _ => 1,
+        };
+        if !self.spend(1 + stages) {
+            return None;
+        }
         if self.budget.decoded.saturating_add(raw.len()) > MAX_DECODED_BYTES {
             self.budget.truncated = true;
             return None;
@@ -739,10 +780,18 @@ impl<'a> Doc<'a> {
         }
         let mut seen: HashSet<u64> = HashSet::new();
         let mut cut = false;
+        let mut work = self.budget.work;
         if let Some(cat) = &catalog {
             let root = cat.get("Pages").cloned();
-            self.walk(root.as_ref(), None, 0, &mut seen, &mut out, &mut cut);
+            let mut walk = Walk {
+                seen: &mut seen,
+                out: &mut out,
+                cut: &mut cut,
+                work: &mut work,
+            };
+            self.walk(root.as_ref(), None, 0, &mut walk);
         }
+        self.budget.work = work;
         if cut {
             self.budget.truncated = true;
         }
@@ -775,15 +824,13 @@ impl<'a> Doc<'a> {
         node_ref: Option<&'s Pv>,
         inherited: Option<&'s Dict>,
         depth: usize,
-        seen: &mut HashSet<u64>,
-        out: &mut Vec<(Dict, Option<Dict>)>,
-        cut: &mut bool,
+        w: &mut Walk<'_>,
     ) {
         if depth > 64 {
             return;
         }
         if let Some(Pv::Ref(r)) = node_ref
-            && !seen.insert(*r)
+            && !w.seen.insert(*r)
         {
             return;
         }
@@ -794,16 +841,22 @@ impl<'a> Doc<'a> {
         match self.resolve(node.get("Kids")) {
             Some(Pv::Arr(kids)) => {
                 for kid in kids.iter() {
-                    if out.len() >= MAX_PAGES {
-                        *cut = true;
+                    if w.out.len() >= MAX_PAGES {
+                        *w.cut = true;
                         return;
                     }
-                    self.walk(Some(kid), resources, depth + 1, seen, out, cut);
+                    // Every edge is work, so a /Kids array shared by many nodes cannot multiply the walk.
+                    *w.work += 1;
+                    if *w.work > MAX_WORK {
+                        *w.cut = true;
+                        return;
+                    }
+                    self.walk(Some(kid), resources, depth + 1, w);
                 }
             }
             _ => {
                 if name_of(node.get("Type")) == Some("Page") || node.has("Contents") {
-                    out.push((node.clone(), resources.cloned()));
+                    w.out.push((node.clone(), resources.cloned()));
                 }
             }
         }
@@ -830,6 +883,15 @@ impl<'a> Doc<'a> {
         nums.sort_unstable();
         nums
     }
+}
+
+/// What one page-tree walk carries: the nodes it visited, the pages it found, whether a cap cut it, and the
+/// document work it has spent.
+pub(super) struct Walk<'w> {
+    seen: &'w mut HashSet<u64>,
+    out: &'w mut Vec<(Dict, Option<Dict>)>,
+    cut: &'w mut bool,
+    work: &'w mut usize,
 }
 
 pub(super) enum Inflated {
