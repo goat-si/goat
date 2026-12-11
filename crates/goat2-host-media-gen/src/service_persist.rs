@@ -167,6 +167,11 @@ impl MediaGenService {
             // the request fails (the caller may retry). A chat output still has its thread copy.
             Err(err) if ctx.thread_id.is_none() => {
                 tracing::warn!(error = %err, "Failed to record studio media in library");
+                // `record` errs only while the item is not in the index, so the file written for it
+                // above is reachable from nowhere: remove it. A retry stores the kept output again.
+                if let Err(remove) = std::fs::remove_file(&input_path) {
+                    tracing::warn!(error = %remove, "Failed to remove unrecorded studio media");
+                }
                 return Err(MediaGenError::Storage(
                     "The generated media could not be added to the library.".into(),
                 ));

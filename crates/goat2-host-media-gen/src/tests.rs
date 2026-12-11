@@ -935,6 +935,56 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
     assert_eq!(replay.library_item_id, recovered.library_item_id);
     assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 1);
 
+    // A library full of starred items refuses a new studio output. The file written for it is
+    // removed again, so retries do not pile up files no record points at, and a retry after the
+    // library has room still stores the already generated output without a second provider call.
+    let blobs = data_dir.join("media-gen/library/blobs");
+    let count_blobs = || std::fs::read_dir(&blobs).unwrap().count();
+    let index_backup = std::fs::read(&index).unwrap();
+    let starred = library
+        .get(recovered.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    let items: Vec<_> = (0..5000u32)
+        .map(|n| {
+            let mut entry = starred.clone();
+            entry.id = format!("ml_{n:032x}");
+            entry.saved = true;
+            entry
+        })
+        .collect();
+    std::fs::write(
+        &index,
+        serde_json::to_vec(&json!({ "version": 1, "items": items })).unwrap(),
+    )
+    .unwrap();
+    let blobs_before = count_blobs();
+    studio_args.client_request_id = Some("studio-full-1".into());
+    for attempt in 0..3 {
+        assert_eq!(
+            svc.generate_image(&studio, &studio_args)
+                .await
+                .unwrap_err()
+                .code(),
+            "storage_error"
+        );
+        assert_eq!(
+            count_blobs(),
+            blobs_before,
+            "attempt {attempt} left a file behind"
+        );
+    }
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 2);
+    std::fs::write(&index, &index_backup).unwrap();
+    let stored = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 2);
+    let stored = library
+        .get(stored.library_item_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(std::path::Path::new(&stored.input_path).is_file());
+    assert_eq!(count_blobs(), blobs_before + 1);
+
     server.abort();
 }
 
