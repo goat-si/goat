@@ -432,30 +432,38 @@ function TestNotificationRow() {
   const [message, setMessage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   if (permission === "unsupported" || typeof window === "undefined" || !window.isSecureContext) return null;
+  const show = (): string => {
+    const notification = new Notification(t("settings.notifications.test.title"), {
+      body: t("settings.notifications.test.body"),
+      tag: "goat-test-notification",
+    });
+    notification.addEventListener("click", () => {
+      notification.close();
+      window.focus();
+      void window.goat2Desktop?.revealWindow().catch(() => undefined);
+    });
+    return t("settings.notifications.test.sent");
+  };
   const send = async () => {
     setMessage(null);
     setSending(true);
-    try {
-      const answer = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
-      if (answer !== "granted") {
-        setMessage(t("settings.notifications.permissionDenied"));
-        return;
+    const answer = await (Notification.permission === "default"
+      ? Notification.requestPermission()
+      : Promise.resolve(Notification.permission)
+    ).catch(() => null);
+    let next: string;
+    if (answer === null) next = t("settings.notifications.permissionUnavailable");
+    else if (answer !== "granted") next = t("settings.notifications.permissionDenied");
+    else {
+      // Some browsers expose Notification but refuse to construct one outside a service worker.
+      try {
+        next = show();
+      } catch {
+        next = t("settings.notifications.permissionUnavailable");
       }
-      const notification = new Notification(t("settings.notifications.test.title"), {
-        body: t("settings.notifications.test.body"),
-        tag: "goat-test-notification",
-      });
-      notification.addEventListener("click", () => {
-        notification.close();
-        window.focus();
-        void window.goat2Desktop?.revealWindow().catch(() => undefined);
-      });
-      setMessage(t("settings.notifications.test.sent"));
-    } catch {
-      setMessage(t("settings.notifications.permissionUnavailable"));
-    } finally {
-      setSending(false);
     }
+    setSending(false);
+    setMessage(next);
   };
   return (
     <SettingsRow
