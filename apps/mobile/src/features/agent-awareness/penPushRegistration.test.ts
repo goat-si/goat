@@ -295,6 +295,21 @@ describe("whether a machine pushes to this phone", () => {
     expect(await registrar.pushesTo("env-2")).toBe(false);
   });
 
+  it("never counts a stored registration this run has not confirmed with the current token", async () => {
+    const h = harness();
+    await h.make().setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    // Next launch: the token changed and the gateway refuses the new one; the old record is still stored.
+    const next = h.make();
+    h.setToken("f".repeat(64));
+    h.native.registerPushDevice.mockRejectedValueOnce(new Error("gateway answered 503"));
+    await next.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    expect(await next.pushesTo("env-1")).toBe(false);
+    // The phone cannot read a token at all: nothing is confirmed.
+    h.setToken(null);
+    await next.sync();
+    expect(await next.pushesTo("env-1")).toBe(false);
+  });
+
   it("never counts the app's fallback push account for a machine that advertises no push of its own", async () => {
     const h = harness({ configTarget: () => PUSH });
     const registrar = h.make();

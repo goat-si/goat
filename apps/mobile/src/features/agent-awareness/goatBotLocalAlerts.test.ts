@@ -8,23 +8,12 @@ const mocks = vi.hoisted(() => ({
   permission: { granted: false, status: "undetermined", canAskAgain: true },
   store: new Map<string, string>(),
   channels: { ready: Promise.resolve(true) as Promise<boolean> },
-  hostSettings: {
-    value: {
-      notifications: {
-        turnCompleteMode: "unfocused",
-        phoneOnlyWhenAway: true,
-        awayAfterSecs: 60,
-        heldEscalationSecs: 30,
-        muteExemptNeedsYou: true,
-      },
-      goatBotAlerts: "needs_you_and_results",
-    } as unknown,
-  },
   getPermissionsAsync: vi.fn(),
   requestPermissionsAsync: vi.fn(),
   scheduleNotificationAsync: vi.fn(async () => "id"),
   postAndroidLocalAlert: vi.fn(() => false),
   pushes: { value: false },
+  alertSinks: new Map<string, (alert: unknown) => void>(),
 }));
 
 vi.mock("react-native", () => ({
@@ -61,9 +50,19 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
 vi.mock("./androidNotifications", () => ({ postAndroidLocalAlert: mocks.postAndroidLocalAlert }));
 vi.mock("./pushChannelsReady", () => ({ pushChannelsReadyWithin: () => mocks.channels.ready }));
 vi.mock("./penPushRuntime", () => ({ machinePushesToThisPhone: async () => mocks.pushes.value }));
-vi.mock("./hostNotificationSettingsReader", () => ({
-  readHostNotificationSettings: async () => mocks.hostSettings.value,
-}));
+// The computer's alert stream (hostPhoneAlerts.ts): the test delivers alerts as the session would.
+vi.mock("./hostPhoneAlerts", async () => {
+  const { parsePhoneAlert } = await import("./phoneAlerts");
+  return {
+    watchHostPhoneAlerts: (_registry: unknown, environmentId: string, onAlert: (alert: unknown) => void) => {
+      mocks.alertSinks.set(environmentId, (frame) => {
+        const alert = parsePhoneAlert(frame);
+        if (alert !== null) onAlert(alert);
+      });
+      return () => mocks.alertSinks.delete(environmentId);
+    },
+  };
+});
 
 const atoms = vi.hoisted(() => ({}) as {
   connected: Atom.Writable<ReadonlyArray<string>>;
@@ -121,6 +120,12 @@ import { startMobileBotAttention } from "./goatBotLocalAlerts";
 
 const ENV = "env-1";
 
+function deliver(frame: unknown) {
+  const sink = mocks.alertSinks.get(ENV);
+  if (sink === undefined) throw new Error("the phone is not reading the computer's alerts");
+  sink(frame);
+}
+
 async function settle() {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 }
@@ -171,16 +176,6 @@ beforeEach(() => {
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
   mocks.pushes.value = false;
-  mocks.hostSettings.value = {
-    notifications: {
-      turnCompleteMode: "unfocused",
-      phoneOnlyWhenAway: true,
-      awayAfterSecs: 60,
-      heldEscalationSecs: 30,
-      muteExemptNeedsYou: true,
-    },
-    goatBotAlerts: "needs_you_and_results",
-  };
   mocks.channels.ready = Promise.resolve(true);
   mocks.getPermissionsAsync.mockReset().mockImplementation(async () => ({ ...mocks.permission }));
   mocks.requestPermissionsAsync.mockReset().mockImplementation(async () => {
@@ -266,51 +261,52 @@ describe("the first OS notification prompt on a paired phone", () => {
   });
 });
 
-describe("local alerts from a GOAT 2 computer", () => {
+describe("alerts a GOAT 2 computer decides", () => {
+  const ask = (patch: Partial<Record<string, unknown>> = {}) => ({
+    eventId: "evt-1",
+    kind: "needs_you",
+    threadId: "t1",
+    requestId: "req-1",
+    pushed: false,
+    ...patch,
+  });
+
   beforeEach(() => {
     mocks.permission = { granted: true, status: "granted", canAskAgain: true };
     mocks.store.set("goat.notifications.permission-prompted", "1");
     registry.set(atoms.preferences, AsyncResult.success({}));
     registry.set(atoms.capabilities, {});
-    registry.set(atoms.shells, [shell("t1"), shell("t2", { botSession: true, completedAt: "2026-12-11T00:00:00Z" })]);
+    registry.set(atoms.shells, [shell("t1"), shell("t2", { botSession: true })]);
     registry.set(atoms.connected, [ENV]);
   });
 
-  it("posts a needs-you alert when a thread starts waiting on the person, once per request, never for what was already waiting", async () => {
-    registry.set(atoms.shells, [shell("t1"), shell("t3", { pendingRequestId: "old" })]);
+  it("shows each alert the computer lets through as a push doorbell with the thread's title", async () => {
     start();
     await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t3", { pendingRequestId: "old" })]);
-    await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t3", { pendingRequestId: "old" })]);
+    deliver(ask());
     await settle();
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: expect.objectContaining({
-          body: "Thread t1",
-          data: expect.objectContaining({ v: 1, kind: "needs_you", environmentId: ENV, threadId: "t1" }),
-        }),
-        trigger: null,
-      }),
-    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: "local-" + ENV + "-evt-1",
+      content: {
+        title: "Needs you",
+        body: "Thread t1",
+        data: { v: 1, kind: "needs_you", eventId: "evt-1", environmentId: ENV, threadId: "t1" },
+      },
+      trigger: null,
+    });
   });
 
-  it("posts a bot reply when a bot finishes, on Android through the bot replies channel", async () => {
+  it("posts a bot reply through the Android bot replies channel", async () => {
     mocks.platform.OS = "android";
     start();
     await settle();
-    registry.set(atoms.shells, [
-      shell("t1"),
-      shell("t2", { botSession: true, completedAt: "2026-12-11T00:05:00Z" }),
-    ]);
+    deliver(ask({ eventId: "evt-2", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
     await settle();
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.objectContaining({
+          title: "Bot replied",
           data: expect.objectContaining({ kind: "bot_reply", threadId: "t2", botId: "main" }),
         }),
         trigger: { channelId: "bot_replies" },
@@ -318,160 +314,52 @@ describe("local alerts from a GOAT 2 computer", () => {
     );
   });
 
-  it("follows the computer's finished-turn setting and bot alert mode", async () => {
-    mocks.hostSettings.value = {
-      notifications: {
-        turnCompleteMode: "off",
-        phoneOnlyWhenAway: true,
-        awayAfterSecs: 60,
-        heldEscalationSecs: 30,
-        muteExemptNeedsYou: true,
-      },
-      goatBotAlerts: "needs_you",
-    };
+  it("leaves an alert to the push only when the relay delivered it and this phone's registration is confirmed", async () => {
     start();
     await settle();
-    registry.set(atoms.shells, [
-      shell("t1", { completedAt: "2026-12-11T00:06:00Z" }),
-      shell("t2", { botSession: true, completedAt: "2026-12-11T00:05:00Z" }),
-    ]);
+    mocks.pushes.value = true;
+    deliver(ask({ eventId: "evt-pushed", pushed: true }));
     await settle();
     expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    // The relay missed a device: the phone shows the computer's alert.
+    deliver(ask({ eventId: "evt-missed", pushed: false }));
+    await settle();
+    // The relay took it, but this phone's registration is not confirmed: the phone shows it too.
+    mocks.pushes.value = false;
+    deliver(ask({ eventId: "evt-unconfirmed", pushed: true }));
+    await settle();
+    expect(mocks.scheduleNotificationAsync.mock.calls.map((call) => (call[0] as { identifier: string }).identifier)).toEqual([
+      "local-" + ENV + "-evt-missed",
+      "local-" + ENV + "-evt-unconfirmed",
+    ]);
   });
 
-  it("stays quiet without OS permission and when bot alerts on this device are off", async () => {
-    mocks.permission = { granted: false, status: "denied", canAskAgain: false };
+  it("stays quiet without OS permission, with bot alerts on this device off, or for a frame it does not understand", async () => {
     start();
     await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { botSession: true })]);
+    mocks.permission = { granted: false, status: "denied", canAskAgain: false };
+    deliver(ask());
     await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-
     mocks.permission = { granted: true, status: "granted", canAskAgain: true };
     registry.set(atoms.preferences, AsyncResult.success({ goatBotLocalAlerts: false }));
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-2" }), shell("t2", { botSession: true })]);
+    deliver(ask({ eventId: "evt-off" }));
+    await settle();
+    registry.set(atoms.preferences, AsyncResult.success({}));
+    deliver(ask({ eventId: "evt-odd", kind: "dismiss" }));
     await settle();
     expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
   });
 
-  it("leaves computers that serve the older bot attention feed to that feed", async () => {
+  it("leaves computers that serve the older bot attention feed to that feed, and stops reading a computer that leaves", async () => {
     registry.set(atoms.capabilities, { goatBotAttention: true });
     start();
     await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { botSession: true })]);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-  });
-});
-
-describe("local alerts next to the computer's own pushes and holds", () => {
-  const settings = (patch: object) => ({
-    notifications: {
-      turnCompleteMode: "unfocused",
-      phoneOnlyWhenAway: false,
-      awayAfterSecs: 60,
-      heldEscalationSecs: 0,
-      muteExemptNeedsYou: true,
-      ...patch,
-    },
-    goatBotAlerts: "needs_you_and_results",
-  });
-
-  beforeEach(() => {
-    mocks.permission = { granted: true, status: "granted", canAskAgain: true };
-    mocks.store.set("goat.notifications.permission-prompted", "1");
-    registry.set(atoms.preferences, AsyncResult.success({}));
+    expect(mocks.alertSinks.has(ENV)).toBe(false);
     registry.set(atoms.capabilities, {});
-    registry.set(atoms.shells, [shell("t1"), shell("t2")]);
-    registry.set(atoms.connected, [ENV]);
-  });
-
-  it("stays out of the way when the computer pushes to this phone, so one event never alerts twice", async () => {
-    mocks.pushes.value = true;
-    start();
     await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { completedAt: "2026-12-11T00:05:00Z" })]);
+    expect(mocks.alertSinks.has(ENV)).toBe(true);
+    registry.set(atoms.connected, []);
     await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-  });
-
-  it("in the background, holds an ask for the desktop grace and drops it when it was answered meanwhile", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    mocks.appState.currentState = "background";
-    mocks.hostSettings.value = settings({ heldEscalationSecs: 30 });
-    start();
-    await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { pendingRequestId: "req-2" })]);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-    // t2's ask is answered on the computer during the grace; t1's is still open.
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2")]);
-    await settle();
-    vi.advanceTimersByTime(30_000);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.objectContaining({ data: expect.objectContaining({ threadId: "t1" }) }) }),
-    );
-  });
-
-  it("in the background, holds a finished turn while the person may be at the desktop and posts it only if still unseen", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    mocks.appState.currentState = "background";
-    mocks.hostSettings.value = settings({ phoneOnlyWhenAway: true, awayAfterSecs: 60 });
-    start();
-    await settle();
-    registry.set(atoms.shells, [
-      shell("t1", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
-      shell("t2", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
-    ]);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-    // The person reads t2 on the desktop during the wait: they are there, so the phone stays quiet for it.
-    registry.set(atoms.shells, [
-      shell("t1", { completedAt: "2026-12-11T00:05:00Z", unread: true }),
-      shell("t2", { completedAt: "2026-12-11T00:05:00Z" }),
-    ]);
-    await settle();
-    vi.advanceTimersByTime(60_000);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.objectContaining({ data: expect.objectContaining({ threadId: "t1" }) }) }),
-    );
-  });
-
-  it("drops a held alert when the computer starts pushing to this phone or disconnects meanwhile", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    mocks.appState.currentState = "background";
-    mocks.hostSettings.value = settings({ heldEscalationSecs: 30 });
-    start();
-    await settle();
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2")]);
-    await settle();
-    mocks.pushes.value = true;
-    vi.advanceTimersByTime(30_000);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-
-    mocks.pushes.value = false;
-    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { pendingRequestId: "req-2" })]);
-    await settle();
-    registry.set(atoms.shellState, { status: "connecting" });
-    await settle();
-    vi.advanceTimersByTime(30_000);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-  });
-
-  it("never reports a stopped turn or an archived thread as finished", async () => {
-    start();
-    await settle();
-    registry.set(atoms.shells, [
-      shell("t1", { status: "interrupted", completedAt: "2026-12-11T00:05:00Z" }),
-      shell("t2", { archived: true, completedAt: "2026-12-11T00:05:00Z" }),
-    ]);
-    await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.alertSinks.has(ENV)).toBe(false);
   });
 });
