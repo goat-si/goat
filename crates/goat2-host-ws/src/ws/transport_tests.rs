@@ -7,8 +7,7 @@ use crate::api::{BotProfile, Command, CommandReply, Reason, StreamingItem, comma
 use crate::store::LaneAStore;
 use async_trait::async_trait;
 use goat2_contracts::{EngineConfig, FollowUpMode, ThreadCreated, ThreadKind};
-use goat2_mobile_transport::flow::CREDIT_WINDOW_BYTES;
-use goat2_mobile_transport::frame::{self as sb, DecodeLimits, Frame, FrameKind, StreamId};
+use goat2_mobile_transport::frame::{self as sb, Frame, StreamId};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage};
@@ -267,9 +266,13 @@ async fn a_negotiated_frame_takes_the_text_path_and_a_bomb_closes() {
     assert_eq!(close_code(&mut ws).await, CloseCode::Size);
 }
 
+// The fake terminal core is a Unix socket server (goat2-host-terminal's fake_core is cfg(unix)).
+#[cfg(unix)]
 #[tokio::test]
 async fn terminal_output_waits_for_s2_credit_while_control_frames_go_through() {
     use crate::terminal::fake_core::{FakeCore, record};
+    use goat2_mobile_transport::flow::CREDIT_WINDOW_BYTES;
+    use goat2_mobile_transport::frame::{DecodeLimits, FrameKind};
     let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
     // The terminal service's data home is this test's own temporary folder, removed when it drops.
     let terminal_home = tempfile::tempdir().unwrap();
