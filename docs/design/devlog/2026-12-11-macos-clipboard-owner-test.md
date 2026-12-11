@@ -11,7 +11,10 @@ verified on Linux only, where the bound is 4.
 
 ## Root cause
 
-The test's +2 was wrong for macOS; the product bound is right. Measured on mac-studio with Chrome 157
+The test's +2 does not match the tab copy path on macOS, which moves the counter once; nothing measured
+here moved it twice for one copy, so the bound of 1 stays. The measurement covers Chromium tab copies
+and `pbcopy` only; a desktop app or Finder copy that writes the pasteboard more than once would be
+refused ownership (fail closed). Measured on mac-studio with Chrome 157
 and a scratch profile, sending CDP `Input.dispatchKeyEvent` with `commands: ["copy"]` (what
 `tab.press("cmd+c")` sends to GOAT's Electron tab) and reading `NSPasteboard.changeCount` before and
 after each copy:
