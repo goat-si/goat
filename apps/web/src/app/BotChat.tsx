@@ -8,7 +8,8 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
-import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { shallowEqual, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
@@ -115,20 +116,30 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const client = useClient();
   const providerEntries = useProviderEntries();
   const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !bot.card?.machine);
+  // Another thread's card or send never re-renders this chat (Bot-Perf-UX-2): only this bot's sends are selected, and the
+  // cards map only when a card this bot's derivations read changes (botChatCards.ts, below).
   const snap = useHostSelector((s) => ({
-    outbox: s.outbox,
-    cards: s.state.cards,
     connection: s.connection,
     everConnected: s.everConnected,
     disconnectCount: s.disconnectCount,
     intentionallyClosed: s.intentionallyClosed,
     demo: s.demo,
   }));
+  const botOutbox = useHostSelector(
+    (s) => s.outbox.filter((e) => (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId)),
+    shallowEqual,
+  );
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
   // The view of a bot thread on another machine lives under its machine-scoped key (the store keys remote threads so);
   // commands keep the raw id and name the machine.
   const chatKey = bot.threadId && bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
+  const agentIds = new Set<string>();
+  for (const agent of agents.entries) {
+    if (agent.childThreadId) agentIds.add(agent.childThreadId);
+    if (agent.viewThreadId) agentIds.add(agent.viewThreadId);
+  }
+  const cards = useHostSelector((s) => s.state.cards, botChatCardsEqual(bot.card?.id ?? bot.threadId, agentIds));
   const activeWork = useBotActiveWork(botAgentThreadKey);
   // As the Active Work pill: a worker another machine launched never counts for this bot's same-id thread.
   const localNodeId = useLocalNodeId();
@@ -215,13 +226,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const setDraft = composer.setDraft;
   // Kept by hand: outbox reaches function calls past later hooks, so React Compiler cannot cache it (nor pending below).
   const outbox = useMemo(
-    () =>
-      snap.outbox.filter(
-        (e) =>
-          (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId) &&
-          !thread.acceptedClientRequestIds.has(e.clientRequestId),
-      ),
-    [snap.outbox, bot.botId, bot.threadId, bot.tabThreadId, thread.acceptedClientRequestIds],
+    () => botOutbox.filter((e) => !thread.acceptedClientRequestIds.has(e.clientRequestId)),
+    [botOutbox, thread.acceptedClientRequestIds],
   );
   const draftSignature = () => JSON.stringify([inputRef.current?.getValue() ?? draft, uploads.attachments.map((a) => a.id), composer.contextRecords, composer.largePastes]);
   const latestDraftSignature = useStableCallback(draftSignature);
@@ -325,9 +331,9 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);
   const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
   const running = !fenced && (thread.activeRunId !== null || cardRun !== null);
-  const effectiveBotCards = bot.card && botAgentThreadKey && !snap.cards[botAgentThreadKey]
-    ? { ...snap.cards, [botAgentThreadKey]: bot.card }
-    : snap.cards;
+  const effectiveBotCards = bot.card && botAgentThreadKey && !cards[botAgentThreadKey]
+    ? { ...cards, [botAgentThreadKey]: bot.card }
+    : cards;
   const stopState = usePersistentComposerStop({
     threadKey: botAgentThreadKey,
     rawThreadId: bot.card?.id ?? bot.threadId,
@@ -646,6 +652,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           starting={startingTurn}
           locale={locale}
           rowsFilter={botChatRows}
+          botGroupBreakIds={polish.groupBreakIds}
           onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
           footer={
             <BotLiveStatusFooter

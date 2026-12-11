@@ -8,6 +8,7 @@ import type { Selection } from "../providers/defaultSelection.ts";
 
 type State = { kind: "loading" | "legacy" | "needs-choice" | "preference" | "saving" | "ready" | "error"; error?: string; selected?: Selection; canChoose?: boolean; offline?: boolean };
 const LEGACY: State = { kind: "legacy" };
+type WelcomeBotModel = State & { canRetry: boolean; retry: () => void; choose: (selection: Selection) => Promise<boolean>; release: () => void; isBlocked: () => boolean };
 const stores = new WeakMap<HostClient, Map<string, ReturnType<typeof createStore>>>();
 
 // Remembers across reloads that this main bot still owes a model choice, so a send typed before the settings read
@@ -128,7 +129,17 @@ function createStore(client: HostClient, botId: string) {
   // send when something already says this person is mid-welcome (an unnamed machine, or settings that need a choice).
   const mayNeedChoice = () => readFailed || readFreshIdentityObserved(client) || (!personChosen && settings === null && readPendingChoice(botId)) || (!personChosen && settings !== null && settings.mainBotModelChosenByPerson !== true && Boolean(settings.onboardingStartedAt || settings.onboardingCompletedAt));
   const get = () => (state.kind === "loading" || (state.kind === "error" && state.offline === true)) && !mayNeedChoice() ? LEGACY : state;
-  return { get, subscribeFor, choose, retry, release: () => publish(LEGACY) };
+  const release = () => publish(LEGACY);
+  // One object per (state, eligible, connection): BotChat's pending rows depend on it, so a new object per render rebuilt
+  // them on every render.
+  let lastView: { state: State; eligible: boolean; connection: string; value: WelcomeBotModel } | null = null;
+  const view = (current: State, eligible: boolean, connection: string): WelcomeBotModel => {
+    if (lastView && lastView.state === current && lastView.eligible === eligible && lastView.connection === connection) return lastView.value;
+    const value = { ...current, canRetry: eligible && connection === "open" && current.kind === "error" && !current.canChoose, retry, choose, release, isBlocked: () => eligible && get().kind !== "legacy" && get().kind !== "ready" };
+    lastView = { state: current, eligible, connection, value };
+    return value;
+  };
+  return { get, subscribeFor, choose, retry, release, view };
 }
 
 const subscribeInert = () => () => {};
@@ -142,6 +153,5 @@ export function useWelcomeBotModel(client: HostClient, botId: string, eligible: 
   const connection = useHostSelector((snapshot) => snapshot.connection, Object.is);
   const get = eligible ? store.get : getInert;
   const state = useSyncExternalStore(eligible ? store.subscribeFor(connection) : subscribeInert, get, get);
-  const live = store.get;
-  return { ...state, canRetry: eligible && connection === "open" && state.kind === "error" && !state.canChoose, retry: store.retry, choose: store.choose, release: store.release, isBlocked: () => eligible && live().kind !== "legacy" && live().kind !== "ready" };
+  return store.view(state, eligible, connection);
 }

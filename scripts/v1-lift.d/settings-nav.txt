@@ -1,7 +1,0 @@
-apps/web/src/components/settings/settingsScope.ts
-apps/web/src/components/ui/sidebar.tsx
-apps/web/src/components/ui/sheet.tsx
-apps/web/src/components/ui/sidebarState.ts
-apps/web/src/hooks/useResizeDrag.ts
-apps/web/src/lib/accessibilityAnnouncements.ts
-apps/web/src/hooks/useLocalStorage.ts

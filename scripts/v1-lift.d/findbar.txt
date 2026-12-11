@@ -1,2 +1,0 @@
-# P5-U thread find bar, v1 @ 916b5ccc1b2.
-adapted:apps/web/src/components/chat/ThreadFindBar.tsx 198000d60d9367ed10d72f0c8ebcb15207603f5cdeb2bf66aa61dcac07e488f2  # actions slot before Close: GOAT 2's Search history button (W4-1)

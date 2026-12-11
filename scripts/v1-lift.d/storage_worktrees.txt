@@ -1,2 +1,0 @@
-apps/web/src/components/settings/WorktreeRetentionRows.tsx
-apps/web/src/components/settings/RetentionControl.tsx

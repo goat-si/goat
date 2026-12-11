@@ -1,5 +1,5 @@
 {
-  "//": "npm modules lifted v1 files import that GOAT 2 answers from the seam, plus v1 package modules GOAT 2 answers with a recorded delta (they win over src/v1/aliases.json); read by scripts/v1-lift.py (tsconfig.v1.paths.json) and apps/web/vite-plugin-v1.ts next to aliases.json; @v1/hint-tooltip, @v1/solar, @v1/rail-prefs and @v1/ui-helpers are the narrow seam entries GOAT 2 files import outside @v1/surfaces (vite-plugin-v1.ts V1_NARROW_ENTRIES resolves them the same way)",
+  "//": "npm modules lifted v1 files import that GOAT 2 answers from the seam, plus v1 package modules GOAT 2 answers with a recorded delta (they win over src/v1/aliases.json); read by apps/web/vite-plugin-v1.ts next to aliases.json and mirrored in tsconfig.v1.paths.json (apps/web/scripts/check-v1-graph.mjs checks the three agree); @v1/hint-tooltip, @v1/solar, @v1/rail-prefs and @v1/ui-helpers are the narrow seam entries GOAT 2 files import outside @v1/surfaces (vite-plugin-v1.ts V1_NARROW_ENTRIES resolves them the same way)",
   "@tanstack/react-router": "apps/web/src/v1/seam/npm/tanstack-react-router.tsx",
   "vite-plus/test": "apps/web/src/v1/seam/npm/vite-plus-test.ts",
   "@goat/shared/goatMcpToolPresentation": "apps/web/src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts",

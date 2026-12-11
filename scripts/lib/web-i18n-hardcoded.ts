@@ -11,7 +11,6 @@
 // reason; scripts/lib/web-i18n-hardcoded.test.ts caps the rest so it only goes down.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 export const HARDCODED_UI_ROOTS: readonly string[] = ["apps/web/src", "packages"];
@@ -49,25 +48,14 @@ export interface HardcodedUiText {
 }
 
 /**
- * Seam folders holding the body of an adapted GOAT 1 lift ("split:<adapted path> <folder> <sha256>" in scripts/v1-lift.d,
- * which scripts/v1-lift.py scans and pins as part of that lift): their text is GOAT 1's, as it was inside the lifted file.
+ * Seam folders holding the body of an adapted GOAT 1 lift split into modules (the "split:" lines of the retired
+ * scripts/v1-lift.d; docs/PROVENANCE.md "Lift lock graduated"): their text is GOAT 1's, as it was inside the lifted file,
+ * and GOAT 1's catalog translates it. A new split folder is added here by hand.
  */
-export function liftSplitFolders(liftListDir: string): readonly string[] {
-  if (!NodeFS.existsSync(liftListDir)) return [];
-  const folders: string[] = [];
-  for (const name of NodeFS.readdirSync(liftListDir).sort()) {
-    if (!name.endsWith(".txt")) continue;
-    for (const raw of NodeFS.readFileSync(NodePath.join(liftListDir, name), "utf8").split("\n")) {
-      const folder = /^split:\S+\s+(apps\/web\/src\/v1\/seam\/\S+)\s+[0-9a-f]{64}$/u.exec((raw.split("#", 1)[0] ?? "").trim())?.[1];
-      if (folder !== undefined) folders.push(folder.replace(/\/$/u, "") + "/");
-    }
-  }
-  return folders;
-}
-
-const LIFT_SPLIT_FOLDERS = liftSplitFolders(
-  NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "..", "v1-lift.d"),
-);
+export const LIFT_SPLIT_FOLDERS: readonly string[] = [
+  "apps/web/src/v1/seam/goat2/palette/command-palette/",
+  "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
+];
 
 /** Whether a repo-relative path is GOAT 2 UI source this gate covers. */
 export function isHardcodedUiScope(file: string): boolean {

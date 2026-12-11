@@ -1,4 +1,0 @@
-# GOAT 2 motion renderer bridges: pause ambient animations during 20s idle freeze and in-app
-# reduced motion, and remove the double-rAF scrollHeight read loop in WizardPanel's AnimatedHeight.
-bridge:apps/web/src/lib/visibleAnimation.ts
-bridge:apps/web/src/components/AnimatedHeight.tsx

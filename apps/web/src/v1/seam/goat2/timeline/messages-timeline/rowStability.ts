@@ -33,6 +33,7 @@ export function computeStableMessagesTimelineRows(
 
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
+  if (a.botRhythm?.gap !== b.botRhythm?.gap || a.botRhythm?.group !== b.botRhythm?.group || a.botRhythm?.metaHidden !== b.botRhythm?.metaHidden) return false;
 
   switch (a.kind) {
     case "working":

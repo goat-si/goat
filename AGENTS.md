@@ -291,8 +291,8 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
   `T3CODE_*`, `T3_ACP_MCP_*`, `ELECTRON_RUN_AS_NODE`, then applies the overrides), never `{ ...process.env, ... }`;
   Rust code that starts an agent or helper calls `goat2_engine_api::process::scrub_host_runtime_env`
   (`HOST_RUNTIME_ENV_KEYS` plus `ELECTRON_RUN_AS_NODE`); shell gates do what `scrub_self_hosting_env` in
-  `scripts/lane-merge.sh` does (it keeps only `GOAT2_MERGE_*`, `GOAT2_MIN_FREE_GB`, `GOAT2_WARN_FREE_GB` and
-  `GOAT_V1_LIFT_SOURCE`). A new spawn site uses one of these; a new host runtime variable is added to the list it reads.
+  `scripts/lane-merge.sh` does (it keeps only `GOAT2_MERGE_*`, `GOAT2_MIN_FREE_GB` and `GOAT2_WARN_FREE_GB`). A new
+  spawn site uses one of these; a new host runtime variable is added to the list it reads.
 - **Safe app replacement.** Never quit, kill, delete or overwrite the GOAT app (or the host) that runs your own thread.
   `scripts/build-dev-app.sh` refuses to replace the app it runs inside (`check_not_replacing_self`: same bundle id or
   path, found through the macOS responsible process and the ancestor processes). From inside that app build with

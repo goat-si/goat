@@ -103,14 +103,9 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    train showed 12 min 9 s after start on a cold target, where the long gate finds it after a 50-60 min round. Warm
    single checks there: `cargo check --workspace --all-targets` 87 s, `cargo test -p goat2-contracts` 56 s,
    `pnpm -r typecheck` 123 s, `pnpm check:ratchets` 24 s. Each bisect step costs one such stage (8-12 min there).
-   The precheck machine needs a GOAT 1 checkout at the pinned `V1_REF` for the v1 lift check (`~/Developer/goat` or
-   `GOAT_V1_LIFT_SOURCE`): origin refuses to serve that commit by sha (`not our ref`), and cc-12 had none, so there
-   any train that touches `apps/web/src/v1/` stops with `PRECHECK ERROR` (6 min). Until the cc machines have one,
-   run trains that touch the lifted tree on a machine that does (the desks' Macs), or give the task a GOAT 1 checkout.
-   A check the machine itself cannot run blames no branch: when the v1 lift check finds GOAT 1 at its pinned commit
-   neither in `~/Developer/goat` nor fetchable from origin (the pen-cc VMs fetch through the relay), the gate stops with
-   `GATE COULD NOT RUN` (no bisect) and the precheck with `PRECHECK ERROR`; point `GOAT_V1_LIFT_SOURCE` at a GOAT 1
-   checkout that has the commit, or run on another machine.
+   Historically, the lift check required a pinned GOAT 1 checkout; its absence on cc-12 stopped prechecks.
+   Stage 3 PR-1 retired that check. The current v1 graph gate runs
+   `node apps/web/scripts/check-v1-graph.mjs` and needs no GOAT 1 checkout or network.
 4. **Gate once, on the tip**, with exactly the gate `lane-merge.sh` runs for one squash, but over the whole train
    (`BASE..HEAD`), cheapest stage first so a red train fails early (owner 2026-12-05):
    1. `pnpm install --frozen-lockfile`; **compile**: `cargo fmt --check`, `cargo check --workspace --all-targets
@@ -118,7 +113,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    2. **cheap combined checks** (seconds to minutes; red: 4): `cargo test -p goat2-contracts` (generated drift,
       roundtrip, fixture inventory) when `goat2-contracts`, `packages/contracts-rs`, a root manifest or any crate that
       depends on `goat2-contracts` changed; `pnpm -r typecheck` when TS or contracts changed; `pnpm check:ratchets`;
-      the v1 lift check when `apps/web/src/v1/` or the lift lists changed; the conflict-marker check;
+      the v1 graph check when its web configuration, graph script, lifted modules or `packages/v1/` changed; the conflict-marker check;
    3. **long stage** (red: 1): for every touched crate (plus `goat2-host` for any `goat2-host-*` crate and
       `goat2-parity` for `goat2-host`) Clippy and `cargo test -p`, after `cargo build -p goat2-screen-cell` when
       `goat2-host` is tested and `cargo build -p goat2-host --bins` when `goat2-parity` is tested; then the Pen gate
@@ -163,14 +158,14 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    With `--batch` every stage that passes is recorded on the desk machine (`~/.cache/goat2/gate-cache`,
    `GOAT2_MERGE_CACHE_DIR`; `GOAT2_MERGE_NO_CACHE=1` turns it off; entries older than 7 days are dropped), keyed by
    what it read: compile and clippy by the hash of every path outside `RUST_FREE` (the Rust inputs), the cheap stage by
-   the tree, its base and the GOAT 1 checkout the v1 lift check reads, the long tests per test binary and package
+   the tree and its base, the long tests per test binary and package
    selection (a `--batch` train always runs its long tests per binary through `scripts/lib/shard_gate.py`, one at a
    time on the desk unless `--shard` adds slots or hosts). Rerunning the same train therefore reruns only what changed:
    - adding a test to `GOAT2_MERGE_SKIP_TESTS` keeps every binary that passed, and a binary that ran to its end red only
      in tests now skipped counts green without running (`resume: <binary> counts green: ...`); a green recorded with a
      smaller skip list stays green, one recorded with a test that is no longer skipped runs again;
    - after goat2 moved only in `RUST_FREE` paths (the web, mobile and desktop apps, the TS packages crates do not read,
-     `docs/`, root `*.md`, `.github/`, the v1 lift and Paper data), the new round reruns only the cheap stage: compile,
+     `docs/`, root `*.md`, `.github/`, the v1 packages and Paper data), the new round reruns only the cheap stage: compile,
      clippy and every test binary are kept (`resume: all <n> test binaries passed before on the same Rust inputs`);
    - stopping a round keeps every binary that finished on the desk (results are written one by one; a shard host's
      results are written only after the desk confirmed that host built the same binaries).
@@ -186,7 +181,7 @@ interface is stable, before it lands. Dependent lanes start from its head (PART1
    without re-gating (the `lane-merge.sh` fast path rule); otherwise re-gate, except for the following desk rule.
    If `goat2` moves during a Rust gate only through TS/docs-only squashes (no `crates/`, `Cargo.*`, or
    `packages/contracts`), let the round finish. When green, replant onto the new tip and rerun only
-   `pnpm -r typecheck`, `pnpm check:ratchets` and `python3 scripts/v1-lift.py --check`, then land. Restart the
+   `pnpm -r typecheck`, `pnpm check:ratchets` and `node apps/web/scripts/check-v1-graph.mjs`, then land. Restart the
    round if new squashes touch Rust/contracts or the replant conflicts. TS/docs lanes keep self-landing during gates.
 6. **CI once, on the tip.** Since lane `goat2_ci_fast` a push to `goat2` runs only the fast checks (Repo Hygiene,
    `Fast TypeScript checks`, `Fast Rust check`): the train's local gate is the real gate, the push run a smoke

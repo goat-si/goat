@@ -785,6 +785,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   variant?: "thread" | "bot" | undefined;
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them (recorded adaptation of v1 MessagesTimeline); keep it a stable reference. */
   rowsFilter?: <R extends { readonly kind: string; readonly id: string }>(rows: R[]) => R[];
+  /** Bot variant: assistant message ids that start a new bubble group (the unread divider); keep it a stable reference. */
+  botGroupBreakIds?: ReadonlySet<string>;
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;

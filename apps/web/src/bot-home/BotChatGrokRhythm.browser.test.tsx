@@ -267,3 +267,20 @@ it("keeps a run of bot bubbles stable: hidden meta rows stay hidden and gaps sta
   }
 });
 
+
+it("paints every row with its speaker gap and bubble group: nothing restyles a row after it is in the page", async () => {
+  // Attributes written onto rows already in the page mean they painted once and then moved (the old post-paint pass).
+  const records: MutationRecord[] = [];
+  const observer = new MutationObserver((batch) => records.push(...batch));
+  observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-bot-gap", "data-bot-group", "data-bot-group-meta"] });
+  cleanup.push(() => observer.disconnect());
+  const host = await mountBotChat(longConversation());
+  await vi.waitFor(() => expect(host.querySelectorAll('[data-timeline-row-kind="message"][data-bot-gap]').length).toBeGreaterThan(4), { timeout: 15000 });
+  await frames();
+  records.push(...observer.takeRecords());
+  const rows = [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"]')];
+  expect(rows.length).toBeGreaterThan(4);
+  for (const row of rows) expect(row.dataset.botGap).toMatch(/^(tight|speaker)$/);
+  for (const row of rows.filter((r) => r.dataset.messageRole === "assistant")) expect(row.dataset.botGroup).toBe("single");
+  expect(records.map((r) => `${r.attributeName} on ${(r.target as HTMLElement).dataset.timelineRowId ?? "?"}`)).toEqual([]);
+});

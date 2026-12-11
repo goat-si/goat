@@ -2,8 +2,8 @@
 // without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, Show more, the
 // unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
@@ -109,92 +109,6 @@ function isExpandedFold(
   return false;
 }
 
-/**
- * Grok-like rhythm (owner 2026-12-07): stamps `data-bot-gap` on every message row: "tight" when the row before it (an
- * answer's meta row aside) is a message from the same speaker, "speaker" otherwise (also the first rendered row, which in
- * a long chat is only the top of the rendered window). botChatPolish.css turns these into a small gap inside one
- * speaker's run of bubbles and a modest one between speakers.
- */
-function stampBotSpeakerGaps(rows: readonly HTMLElement[]) {
-  let previous: HTMLElement | null = null;
-  for (const row of rows) {
-    const kind = row.dataset.timelineRowKind;
-    if (kind === "assistant-meta") continue;
-    if (kind === "message") {
-      const gap = previous?.dataset.timelineRowKind === "message" && previous.dataset.messageRole === row.dataset.messageRole ? "tight" : "speaker";
-      if (row.dataset.botGap !== gap) row.dataset.botGap = gap;
-    }
-    previous = row;
-  }
-}
-
-/**
- * The rendered rows in page order. The list virtualizes and reuses its row containers, so DOM order is not page order;
- * a row's own box is empty while this layer hides it (display: none), so its place is read from the list cell holding
- * it, and a zero-height cell sorts before the row that starts where it ends.
- */
-function rowsInPageOrder(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")]
-    .map((row) => {
-      const box = (row.parentElement ?? row).getBoundingClientRect();
-      return { row, top: box.top, bottom: box.bottom };
-    })
-    .sort((a, b) => a.top - b.top || a.bottom - b.bottom)
-    .map(({ row }) => row);
-}
-
-/** Stamps `data-bot-group="single|first|middle|last"` on consecutive bot bubbles and marks non-last `assistant-meta` rows. */
-function stampBotBubbleGroups(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null) {
-  const rows = rowsInPageOrder(root);
-  stampBotSpeakerGaps(rows);
-  const groups: Array<{ readonly bubbles: HTMLElement[]; readonly nonLastMeta: HTMLElement[] }> = [];
-  let current: { bubbles: HTMLElement[]; pendingMeta: HTMLElement[]; nonLastMeta: HTMLElement[] } | null = null;
-
-  const flushGroup = () => {
-    if (!current) return;
-    groups.push({ bubbles: current.bubbles, nonLastMeta: current.nonLastMeta });
-    current = null;
-  };
-
-  for (const row of rows) {
-    const kind = row.dataset.timelineRowKind;
-    if (kind === "assistant-meta") {
-      row.removeAttribute("data-bot-group-meta");
-      if (current) current.pendingMeta.push(row);
-      continue;
-    }
-    if (kind === "message" && row.dataset.messageRole === "assistant") {
-      const answer = answerFor(answers, row.dataset.messageId);
-      const startsAfterDivider = dividerKey !== null && answer?.key === dividerKey;
-      if (startsAfterDivider) flushGroup();
-      if (!current) {
-        current = { bubbles: [row], pendingMeta: [], nonLastMeta: [] };
-      } else {
-        if (current.pendingMeta.length > 0) {
-          current.nonLastMeta.push(...current.pendingMeta);
-          current.pendingMeta = [];
-        }
-        current.bubbles.push(row);
-      }
-      continue;
-    }
-    flushGroup();
-  }
-  flushGroup();
-
-  for (const group of groups) {
-    const len = group.bubbles.length;
-    for (let i = 0; i < len; i++) {
-      const bubble = group.bubbles[i];
-      if (!bubble) continue;
-      bubble.dataset.botGroup = len === 1 ? "single" : i === 0 ? "first" : i === len - 1 ? "last" : "middle";
-    }
-    for (const meta of group.nonLastMeta) {
-      meta.dataset.botGroupMeta = "hidden";
-    }
-  }
-}
-
 function placeTableSlots(scope: Element, answerKey: string | null, out: SlotEntry[]) {
   for (const container of scope.querySelectorAll<HTMLElement>(".chat-markdown-table-container")) {
     const table = container.querySelector("table");
@@ -235,7 +149,6 @@ function placeSlots(
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
   const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
-  stampBotBubbleGroups(root, answers, dividerKey);
 
   for (const row of root.querySelectorAll<HTMLElement>(ANSWER_ROW)) {
     const answer = answerFor(answers, row.dataset.messageId);
@@ -398,19 +311,32 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   };
 
   // ratchet-allow react-effect-hooks -- watches the v1 timeline's DOM (rows mount and unmount as the list virtualizes) to place the bot chat's slots and auto-expand folded bubbles on beforematch
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!root) return;
-    let queued = false;
     let disposed = false;
-    let frame = 0;
-    const scan = () => {
-      queued = false;
+    // Rows paint once with their slots and fold state: the first pass runs before paint (layout effect), and later
+    // passes run from the observer's microtask, still before the browser paints the rows that triggered them. No row
+    // is measured (speaker gaps and bubble groups come from data: timeline/botChatRhythm.ts).
+    const scan = (sync: boolean) => {
       if (disposed) return;
       const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
-      setSlots((prev) => (sameSlots(prev, next) ? prev : next));
-      setScroller(root.querySelector<HTMLElement>(SCROLLER));
+      // The slots this pass placed are not new rows.
+      observer.takeRecords();
+      const nextScroller = root.querySelector<HTMLElement>(SCROLLER);
+      const apply = () => {
+        setSlots((prev) => (sameSlots(prev, next) ? prev : next));
+        setScroller(nextScroller);
+      };
+      // Outside React's commit the portals would otherwise fill a frame later (an unread divider would push rows down);
+      // an unchanged pass returns the previous state, so the sync render does no work.
+      if (sync) flushSync(apply);
+      else apply();
     };
-    scan();
+    const observer = new MutationObserver((records) => {
+      if (records.every((record) => insideSlot(record.target))) return;
+      scan(true);
+    });
+    scan(false);
     const onBeforeMatch = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
       const row = target?.closest<HTMLElement>(ANSWER_ROW);
@@ -427,17 +353,11 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       });
     };
     root.addEventListener("beforematch", onBeforeMatch, true);
-    const observer = new MutationObserver((records) => {
-      if (queued || records.every((record) => insideSlot(record.target))) return;
-      queued = true;
-      frame = requestAnimationFrame(scan);
-    });
     observer.observe(root, { childList: true, subtree: true });
     return () => {
       disposed = true;
       root.removeEventListener("beforematch", onBeforeMatch, true);
       observer.disconnect();
-      cancelAnimationFrame(frame);
     };
   }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong]);
 
@@ -447,9 +367,6 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     return () => {
       for (const slot of root.querySelectorAll("[data-bot-slot]")) slot.remove();
       for (const tools of root.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
-      for (const grouped of root.querySelectorAll("[data-bot-group]")) grouped.removeAttribute("data-bot-group");
-      for (const gapped of root.querySelectorAll("[data-bot-gap]")) gapped.removeAttribute("data-bot-gap");
-      for (const meta of root.querySelectorAll("[data-bot-group-meta]")) meta.removeAttribute("data-bot-group-meta");
       for (const folded of root.querySelectorAll("[data-bot-foldable]")) {
         folded.removeAttribute("data-bot-foldable");
         folded.removeAttribute("data-bot-folded");

@@ -27,7 +27,11 @@ export interface BotChatPolish {
   readonly afterSend: (quoted: BotAnswer | null) => void;
   readonly unread: UnreadState;
   readonly dispatchUnread: (action: UnreadAction) => void;
+  /** The message ids of the answer under the unread divider: a new bubble group starts there (V1ThreadTimeline botGroupBreakIds). */
+  readonly groupBreakIds: ReadonlySet<string>;
 }
+
+const breakSet = (key: string): ReadonlySet<string> => new Set(key === "" ? [] : key.split("\u0000"));
 
 interface PolishView {
   readonly threadId: string | null;
@@ -55,6 +59,12 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
   if (view.threadId !== threadId) setView({ threadId, replyKey: null });
   const current = view.threadId === threadId ? view : { threadId, replyKey: null };
   const reply = answers.find((answer) => answer.key === current.replyKey) ?? null;
+  // One set per divider position (adjusted while rendering, as above), so the timeline's row pass reruns only when the
+  // divider moves.
+  const breakKey = unread.dividerKey === null ? "" : (answers.find((answer) => answer.key === unread.dividerKey)?.ids.join("\u0000") ?? "");
+  const [groupBreaks, setGroupBreaks] = useState(() => ({ key: breakKey, ids: breakSet(breakKey) }));
+  if (groupBreaks.key !== breakKey) setGroupBreaks({ key: breakKey, ids: breakSet(breakKey) });
+  const groupBreakIds = groupBreaks.key === breakKey ? groupBreaks.ids : breakSet(breakKey);
 
   return {
     threadId,
@@ -77,6 +87,7 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
     },
     unread,
     dispatchUnread,
+    groupBreakIds,
   };
 }
 

@@ -96,6 +96,15 @@ pub fn finish_reset(data_dir: &Path, bot_id: &str, expected_epoch: u64) -> std::
     write_fence(&path, &fence)
 }
 
+/// A `reset_bot_memory` that failed before it changed any memory (the memory store's preflight
+/// refused, or a live session could not be withdrawn) lifts `in_progress` for `expected_epoch`, so
+/// the bot is not fenced forever by a reset that never happened. Like [finish_reset] it keeps
+/// `reset_epoch` and `invalidated_refs` (sessions that were already withdrawn start fresh) and never
+/// lifts a newer reset's fence.
+pub fn abort_reset(data_dir: &Path, bot_id: &str, expected_epoch: u64) -> std::io::Result<()> {
+    finish_reset(data_dir, bot_id, expected_epoch)
+}
+
 /// Lists every `(bot_id, reset_epoch)` whose durable `memory_reset.json` still has
 /// `in_progress == true` (e.g. after a host crash mid-reset), so host startup can finish recovery
 /// and clear `in_progress` bound to that exact epoch.
