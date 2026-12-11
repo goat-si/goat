@@ -2,6 +2,7 @@
 // localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
+import { semanticShellTokens, syncPaletteScope } from "./appearancePaletteScope.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -118,6 +119,27 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-message-user",
   "--goat2-message-user-ink",
   "--goat2-analysis-bg",
+  // DESIGN.md semantic shell tokens (appearancePaletteScope.ts)
+  "--surface-shell",
+  "--surface-sidebar",
+  "--surface-well",
+  "--surface-code-well",
+  "--surface-bevel-outer",
+  "--surface-bevel-inner",
+  "--surface-user-bubble",
+  "--surface-row-selected",
+  "--surface-popover",
+  "--border-subtle",
+  "--border-bevel-outer",
+  "--border-bevel-inner",
+  "--border-strong",
+  "--fg-primary",
+  "--fg-on-primary",
+  "--fg-secondary",
+  "--fg-muted",
+  "--fg-faint",
+  "--goat-composer-fill",
+  "--app-chrome-background",
   // Legacy palette mirror tokens
   "--goat2-palette-canvas",
   "--goat2-palette-surface",
@@ -816,13 +838,17 @@ export function applyThemePaletteToDom(
   syncThemeCss(colors ? resolvePaletteCss(paletteId, customThemes, environmentTheme) : undefined);
   if (!colors) {
     root.removeAttribute("data-theme-palette");
+    syncPaletteScope([]);
     return;
   }
 
   root.setAttribute("data-theme-palette", paletteId);
+  // Every applied token, also written once for the [data-v1] boundaries below (appearancePaletteScope.ts).
+  const scoped: Array<readonly [string, string]> = [];
   const setIf = (prop: string, value: string | undefined) => {
     if (value && isSafeCssColor(value)) {
       root.style.setProperty(prop, value);
+      scoped.push([prop, value]);
     }
   };
 
@@ -915,6 +941,9 @@ export function applyThemePaletteToDom(
   setIf("--goat2-palette-text", text);
   setIf("--goat2-palette-accent", accent);
   setIf("--goat2-palette-sidebar", sidebar);
+
+  for (const [prop, value] of semanticShellTokens(colors)) setIf(prop, value);
+  syncPaletteScope(scoped);
 }
 
 /** Reads persisted active palette + imported themes and applies them to documentElement (or clears if default). */
@@ -935,5 +964,6 @@ export function __resetThemePaletteForTests(): void {
     for (const prop of APPLIED_CSS_PROPERTIES) {
       root.style.removeProperty(prop);
     }
+    syncPaletteScope([]);
   }
 }

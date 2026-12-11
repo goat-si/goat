@@ -16,8 +16,24 @@ async function chooseMode(page: Page, label: "Light" | "Dark") {
   await page.keyboard.press("Escape");
 }
 
+// A full warm "paper and ink" look: every surface role, so the whole app visibly changes.
+const LIGHT = {
+  canvas: "#f6efe2", surface: "#fbf6ec", surfaceRaised: "#efe4d0", surfaceOverlay: "#fdf9f1",
+  chrome: "#e9dcc4", sidebar: "#efe3cc", sidebarForeground: "#2d2418", sidebarBorder: "#d9c7a6",
+  text: "#2d2418", mutedForeground: "#6b5a43", border: "#dccbab",
+  accent: "#a34a17", accentForeground: "#ffffff", messageSurface: "#f1e6d3",
+  codeBackground: "#efe4d0", codeForeground: "#2d2418",
+};
+const DARK = {
+  canvas: "#1b1612", surface: "#241d17", surfaceRaised: "#2e251d", surfaceOverlay: "#2a221b",
+  chrome: "#120e0b", sidebar: "#16110d", sidebarForeground: "#f0e4d2", sidebarBorder: "#3b2f24",
+  text: "#f0e4d2", mutedForeground: "#bfa98c", border: "#3b2f24",
+  accent: "#e08a4c", accentForeground: "#1b1612", messageSurface: "#2b231b",
+  codeBackground: "#241d17", codeForeground: "#f0e4d2",
+};
+
 async function agentTheme(page: Page) {
-  await page.evaluate(() => {
+  await page.evaluate(({ LIGHT, DARK }) => {
     const fake = (window as unknown as { __goat2Fake: { opts: { now: () => string }; agentAppearanceWrite: (c: unknown, ms: number) => unknown } }).__goat2Fake;
     const hostNow = Date.parse(fake.opts.now());
     fake.agentAppearanceWrite(
@@ -26,19 +42,28 @@ async function agentTheme(page: Page) {
           id: "warm-paper",
           label: "Warm Paper",
           appearance: "light",
-          colors: { canvas: "#f7f1e3", surface: "#fbf7ee", text: "#2b2620", accent: "#9a4f1c", accentForeground: "#ffffff", sidebar: "#efe6d2", sidebarForeground: "#2b2620" },
-          variants: {
-            light: { canvas: "#f7f1e3", surface: "#fbf7ee", text: "#2b2620", accent: "#9a4f1c", accentForeground: "#ffffff", sidebar: "#efe6d2", sidebarForeground: "#2b2620" },
-            dark: { canvas: "#1d1a16", surface: "#24201b", text: "#efe6d8", accent: "#d08a4f", accentForeground: "#1d1a16", sidebar: "#191612", sidebarForeground: "#efe6d8" },
-          },
+          colors: LIGHT,
+          variants: { light: LIGHT, dark: DARK },
           updatedAt: new Date(hostNow).toISOString(),
         },
-        layout: { composerStyle: "docked", toolbarDensity: "compact", cornerRadius: "soft", chatWidth: "narrow", toolbarVisibility: { voice: false } },
+        layout: {
+          composerStyle: "docked",
+          toolbarDensity: "compact",
+          cornerRadius: "soft",
+          sidebarStyle: "compact",
+          chatWidth: "narrow",
+          toolbarVisibility: { voice: false },
+        },
       },
       // The fake host's clock is frozen; give the bar a real 15 s from now.
       Date.now() - hostNow + 15_000,
     );
-  });
+  }, { LIGHT, DARK });
+}
+
+function hexToRgb(hex: string): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
 }
 
 for (const mode of ["Light", "Dark"] as const) {
@@ -57,6 +82,13 @@ for (const mode of ["Light", "Dark"] as const) {
     await expect(root).toHaveAttribute("data-toolbar-hidden", "voice");
     await expect(root).toHaveAttribute("data-chat-width", "narrow");
     await expect(root).toHaveAttribute("data-theme-palette", "warm-paper");
+    // The colors reach every surface, not just the composer: the main well, the sidebar sheet and the composer card.
+    const palette = mode === "Light" ? LIGHT : DARK;
+    const bg = (selector: string) =>
+      page.locator(selector).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    await expect.poll(() => bg("[data-main-well]")).toBe(hexToRgb(palette.canvas));
+    await expect.poll(() => bg("[data-workspace-bg], [data-card]")).toBe(hexToRgb(palette.sidebar));
+    await expect.poll(() => bg('[data-goat2-composer] [data-slot="composer-host"]')).toBe(hexToRgb(palette.surface));
     // The slots reach the painted composer: voice hidden, attach still there, docked corners square.
     await expect(page.locator("[data-goat2-composer] [data-composer-voice]").first()).toBeHidden();
     await expect(page.locator("[data-goat2-composer] [data-composer-attach]").first()).toBeVisible();

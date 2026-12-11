@@ -281,6 +281,10 @@ NOT RUN: iOS Simulator / Android emulator paired E2E (this Linux machine has non
 1. Mobile simulator evidence: a Mac in the mesh must boot `GOAT Dev iPhone` with the Hermes build of the PR head, pair
    it with `scripts/mobile-paired-e2e.ts`, seed an agent theme + layout + open review, and upload the screenshot with
    `scripts/pr-evidence-upload.sh`. Until then the PR Evidence check reports `missing_mobile_simulator_screenshot`.
-2. Agent theme colors recolor only the tokens `applyThemePaletteToDom` maps (pre-existing coverage): some shell surfaces
-   keep the default well color. Fix forward in the palette mapper.
+2. Fixed after owner feedback ("show the whole app change"): palettes reached only the tokens `applyThemePaletteToDom`
+   set on `<html>`, and every `[data-v1]` boundary redeclares the lifted tokens, so most surfaces kept the default look
+   (pre-existing for every imported theme). `appearancePaletteScope.ts` now maps the palette onto the DESIGN.md
+   `--surface-*`/`--fg-*`/`--border-*` layer and writes one `[data-v1]` stylesheet while a palette is active (values pass
+   `isSafeCssColor`: no `;{}<>\\"'`, no `url(`, must parse as a color). The e2e asserts the well, the sidebar sheet and
+   the composer paint the theme colors in light and dark.
 3. Remote machine Appearance page (D9): out of scope.
