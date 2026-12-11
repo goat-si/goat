@@ -157,6 +157,15 @@ func testDiscoveryPermissionAndAddresses() {
 }
 
 func testDiscoveryStatusEventsAndPathChange() {
+  /// Polls cond for at most seconds (the run loop turns between reads); no fixed wait stands in for an event.
+  func waitUntil(_ seconds: Double, _ cond: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline {
+      if cond() { return true }
+      RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
+    return cond()
+  }
   let discovery = PenLANDiscovery(defaults: UserDefaults(suiteName: "pen-lan-test-status")!, browseWindow: .milliseconds(300), candidateDebounce: .milliseconds(200))
   let initial = discovery.status(for: "n1")
   check(initial["permission"] as? String == "unknown" && initial["browsing"] as? Bool == false && initial["resolved"] as? Bool == false && initial["lastResult"] as? String == "", "a fresh discovery knows nothing: \(initial)")
@@ -168,13 +177,17 @@ func testDiscoveryStatusEventsAndPathChange() {
     discovery.recordAddress("n1", "192.168.1.21:47021")
     discovery.recordAddress("n2", "192.168.1.30:47021")
   }
-  Thread.sleep(forTimeInterval: 0.5)
-  lock.lock(); let first = emitted.sorted(); lock.unlock()
-  check(first == ["n1", "n2"], "one debounced event per node with a new address: \(first)")
-  discovery.onQueue { discovery.recordAddress("n1", "192.168.1.21:47021") }
-  Thread.sleep(forTimeInterval: 0.4)
-  lock.lock(); let second = emitted.count; lock.unlock()
-  check(second == 2, "the same address again sends nothing")
+  let snapshot = { () -> [String] in lock.lock(); defer { lock.unlock() }; return emitted }
+  check(waitUntil(3) { snapshot().count >= 2 }, "the debounced events arrived")
+  check(snapshot().sorted() == ["n1", "n2"], "one debounced event per node with a new address: \(snapshot())")
+  // The same address for n1 schedules nothing; a new node's event, scheduled after it on the same serial queue with the
+  // same debounce, marks the point by which an n1 event would have arrived.
+  discovery.onQueue {
+    discovery.recordAddress("n1", "192.168.1.21:47021")
+    discovery.recordAddress("n3", "192.168.1.40:47021")
+  }
+  check(waitUntil(3) { snapshot().contains("n3") }, "the marker event arrived")
+  check(snapshot().filter { $0 == "n1" }.count == 1, "the same address again sends nothing: \(snapshot())")
   let resolved = discovery.status(for: "n1")
   check(resolved["resolved"] as? Bool == true && resolved["lastResult"] as? String == "resolved", "status after a resolution: \(resolved)")
 
@@ -188,12 +201,10 @@ func testDiscoveryStatusEventsAndPathChange() {
 
   // A browse runs for a bounded window, then stops; pause stops it at once.
   discovery.start()
-  Thread.sleep(forTimeInterval: 0.1)
-  check(discovery.status(for: "n1")["browsing"] as? Bool == true, "browsing after start")
-  Thread.sleep(forTimeInterval: 0.5)
-  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "the browse window ended")
+  check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == true }, "browsing after start")
+  check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == false }, "the browse window ended")
   discovery.start()
-  Thread.sleep(forTimeInterval: 0.1)
+  check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == true }, "browsing again")
   discovery.pause()
   check(discovery.status(for: "n1")["browsing"] as? Bool == false, "paused in the background")
   discovery.stop()

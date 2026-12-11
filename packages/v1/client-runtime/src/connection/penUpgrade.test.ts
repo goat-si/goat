@@ -53,6 +53,7 @@ describe("Pen upgrade probe", () => {
       const h = yield* connectedPen({
         penPath: (session) => (session === 1 ? "relay" : "direct"),
         replacement: () => Effect.void,
+        // discipline-allow: test-fixed-sleep TestClock virtual time stands for the dial's connect time; no real wait
         upgrade: () => Effect.sleep("300 millis"),
       });
       yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0] - 1));
@@ -80,6 +81,7 @@ describe("Pen upgrade probe", () => {
       const h = yield* connectedPen({
         penPath: () => "relay",
         replacement: () => Effect.void,
+        // discipline-allow: test-fixed-sleep TestClock virtual time stands for the dial's connect time; no real wait
         upgrade: () => Effect.sleep("100 millis"),
       });
       let elapsed = 0;
@@ -138,7 +140,9 @@ describe("Pen upgrade probe", () => {
         penPath: () => "relay",
         // Session 1 went silent in the background; the race's replacement answers.
         probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        // discipline-allow: test-fixed-sleep TestClock virtual time stands for the dial's connect time; no real wait
         replacement: () => Effect.sleep("400 millis"),
+        // discipline-allow: test-fixed-sleep TestClock virtual time: an upgrade dial that is still connecting
         upgrade: () => Effect.sleep("1 hour"),
       });
       yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0]));
