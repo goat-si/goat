@@ -594,6 +594,15 @@ pub trait AppEngine: Send + Sync {
         AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
     }
 
+    /// The `screen.app()` availability reported beside a finished `screen.run` cell and in the
+    /// Settings answer. An engine whose readiness can wait on a slow permission check overrides
+    /// this so it never waits: a check that has not answered reads as pending (never as granted)
+    /// and app calls keep the full [AppEngine::readiness] wait. The default asks
+    /// [AppEngine::availability_diagnostic].
+    async fn availability_snapshot(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
+        self.availability_diagnostic(thread).await
+    }
+
     /// Updates the agent-requested native cursor visibility within host settings (`screen.cursor.setEnabled`).
     async fn set_agent_cursor_enabled(&self, _enabled: bool) -> bool {
         false

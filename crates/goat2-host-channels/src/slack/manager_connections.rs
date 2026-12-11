@@ -72,6 +72,25 @@ impl SlackChannelManager {
     /// [goat2_contracts::default_unlinked_runtime_mode_ceiling]).
     /// When a [`SlackTokenVerifier`] is installed and credentials are updated or `enabled` is
     /// true, tokens are verified before being persisted.
+    /// The checks of [Self::configure_connection] that need no network and change nothing:
+    /// the connection id, bot bindings, user token shape and tool opt-ins. A caller runs them
+    /// before it takes a running bridge down for the change.
+    pub fn validate_configure_request(
+        &self,
+        req: &SlackConfigureRequest,
+    ) -> Result<(), SlackManagerError> {
+        validate_connection_id(&req.connection_id)?;
+        if let Some(bindings) = &req.bot_bindings {
+            validate_bot_bindings(bindings)?;
+        }
+        super::manager_tools::requested_user_token(req.credentials.as_ref())?;
+        req.tool_opt_ins
+            .clone()
+            .map(super::manager_tools::normalized_opt_ins)
+            .transpose()?;
+        Ok(())
+    }
+
     pub fn configure_connection(
         &self,
         req: SlackConfigureRequest,

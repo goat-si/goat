@@ -738,6 +738,8 @@ const mainIpc = createMainIpcHandlers({
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
   appUserModelId: desktopAppUserModelId(CHANNEL),
+  notificationIcon:
+    process.platform === "linux" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
 });
 ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload) => mainIpc.onUiStrings(event, payload));
 ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload) => mainIpc.onPermissionDockReady(event, payload));

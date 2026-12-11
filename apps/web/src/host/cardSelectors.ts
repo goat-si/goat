@@ -69,12 +69,14 @@ export interface BotRowData {
 interface CardIndex {
   readonly workersByParent: Map<string, ThreadCard[]>;
   readonly sortedWorkersByParent: Map<string, ThreadCard[]>;
+  readonly previous: WeakRef<CardIndex> | undefined;
 }
 
 interface BotIndex {
   readonly cardsByBot: Map<string, ThreadCard>;
   readonly botKeys: Set<string>;
   readonly rows: WeakMap<Record<string, BotProfile>, BotRowData[]>;
+  readonly previous: WeakRef<BotIndex> | undefined;
 }
 // Tokens link only one publication back; index values never contain a raw card map or a prior index.
 const botIndexes = new WeakMap<object, WeakRef<BotIndex>>();
@@ -106,19 +108,22 @@ function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
       }
     }
   }
-  const index = { cardsByBot, botKeys, rows: new WeakMap<Record<string, BotProfile>, BotRowData[]>() };
+  const index: BotIndex = { cardsByBot, botKeys, rows: new WeakMap<Record<string, BotProfile>, BotRowData[]>(), previous: previous ? new WeakRef(previous) : undefined };
   botIndexes.set(rev.token, new WeakRef(index));
   botIndexesByCards.set(cards, { token: rev.token, index });
   return index;
 }
 
-// One index per cards map, built for one localNodeId (a caller passing another one rebuilds it).
-const cardIndexCache = new WeakMap<Record<string, ThreadCard>, { readonly localNodeId: string | null | undefined; readonly index: CardIndex }>();
+const cardIndexCache = new WeakMap<Record<string, ThreadCard>, { readonly token: object; readonly indexes: Map<string | null | undefined, CardIndex> }>();
+const cardIndexes = new WeakMap<object, Map<string | null | undefined, WeakRef<CardIndex>>>();
 const EMPTY_WORKERS: ThreadCard[] = Object.freeze([]) as unknown as ThreadCard[];
 
 function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | null | undefined): CardIndex {
+  const rev = cardRevision(cards);
   const hit = cardIndexCache.get(cards);
-  if (hit && hit.localNodeId === localNodeId) return hit.index;
+  const cached = hit?.token === rev.token ? hit.indexes.get(localNodeId) : undefined;
+  if (cached) return cached;
+  const previous = rev.previous && cardIndexes.get(rev.previous)?.get(localNodeId)?.deref();
   const workersByParent = new Map<string, ThreadCard[]>();
   const addWorker = (ownerKey: string, card: ThreadCard) => {
     if (!ownerKey || ownerKey === threadKey(card.id, card.machine)) return;
@@ -144,8 +149,14 @@ function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | n
   const index: CardIndex = {
     workersByParent,
     sortedWorkersByParent: new Map(),
+    previous: previous ? new WeakRef(previous) : undefined,
   };
-  cardIndexCache.set(cards, { localNodeId, index });
+  let indexes = cardIndexes.get(rev.token);
+  if (!indexes) cardIndexes.set(rev.token, indexes = new Map());
+  indexes.set(localNodeId, new WeakRef(index));
+  const current = hit?.token === rev.token ? hit.indexes : new Map();
+  current.set(localNodeId, index);
+  cardIndexCache.set(cards, { token: rev.token, indexes: current });
   return index;
 }
 
@@ -175,8 +186,13 @@ export function botRows(state: HostState): BotRowData[] {
       card,
     });
   }
-  index.rows.set(state.bots, rows);
-  return rows;
+  const previous = index.previous?.deref()?.rows.get(state.bots);
+  const result = previous && previous.length === rows.length && rows.every((row, i) => {
+    const old = previous[i];
+    return old !== undefined && row.botId === old.botId && row.threadId === old.threadId && row.name === old.name && row.purpose === old.purpose && row.face === old.face && row.role === old.role && row.state === old.state && row.line === old.line && row.updatedAt === old.updatedAt && row.card === old.card;
+  }) ? previous : rows;
+  index.rows.set(state.bots, result);
+  return result;
 }
 
 /** Worker threads started or launched by a thread (parent or launchedBy), sorted needs_you -> failed -> running -> done (newest first).
@@ -188,7 +204,9 @@ export function workerThreads(state: HostState, parentThreadId: string, localNod
   if (cached) return cached;
   const raw = index.workersByParent.get(parentThreadId);
   if (!raw || raw.length === 0) return EMPTY_WORKERS;
-  const sorted = raw.length === 1 ? raw : sortBotTasks(raw);
+  let sorted = raw.length === 1 ? raw : sortBotTasks(raw);
+  const previous = index.previous?.deref()?.sortedWorkersByParent.get(parentThreadId);
+  if (previous && previous.length === sorted.length && sorted.every((card, i) => card === previous[i])) sorted = previous;
   index.sortedWorkersByParent.set(parentThreadId, sorted);
   return sorted;
 }

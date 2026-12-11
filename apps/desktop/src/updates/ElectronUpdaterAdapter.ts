@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { assertPartialIdentity, matchesResumeValidator, openPartial, partialIdentity, PartialChangedError } from "./partialDownload.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -6,18 +7,19 @@ import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
 import { admitAdapterFeedSerial, type AdmitFeedSerialParams } from "./feedSerial.ts";
-import { detectCurrentOsVersion, isOsVersionCompatible, resolveOfferMinOs } from "./minOs.ts";
+import { detectCurrentOsVersion, isOsVersionCompatible } from "./minOs.ts";
 import {
-  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertManifestArtifactVersionConsistency, assertManifestChannelConsistency,
-  assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload, digestHexEqual, hashFileOnDisk,
+  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload,
+  digestHexEqual, hashFileOnDisk,
   isArtifactFingerprintSwapped, isBundleSnapshotSwapped, isLoopbackHost, keysRequireInMemoryEd25519,
-  normalizeUpdateChannelName, parseContentRange, parseSha512Hex, parseSignatureBytes, readBoundedJsonResponse,
-  resolveArtifactFileName, resolveContainedPath, validateFeedUrl, validateSafeFileName,
+  normalizeUpdateChannelName, parseContentRange, parseSignatureBytes, readBoundedJsonResponse,
+  resolveContainedPath, validateFeedUrl, validateSafeFileName,
   verifyDetachedSignatureBytes, verifyDetachedSignatureFile,
   type ArtifactFingerprint, type BundleSnapshot, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
 export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
-import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
+import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
+import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
   quitAndInstall(): void | Promise<void>;
@@ -99,6 +101,7 @@ export interface ElectronUpdaterAdapterOptions {
     downloadedFile: string,
     info: DownloadedUpdateInfo,
     request: QuitAndInstallRequest,
+    verifiedSha256: string,
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
   /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
   readonly protectedCacheFiles?: () => Promise<readonly string[]>;
@@ -108,22 +111,6 @@ export interface ElectronUpdaterAdapterOptions {
   /** Atomic under-lock compare-and-advance admission for cross-process rollback protection. */
   readonly admitFeedSerial?: (params: AdmitFeedSerialParams) => Promise<number | null>;
   readonly requireFeedSerial?: boolean;
-}
-
-interface PendingOffer {
-  readonly version: string;
-  readonly channel: string;
-  readonly downgradeAuthorized: boolean;
-  readonly urlPolicy: ValidateFeedUrlOptions;
-  readonly artifactUrl: string;
-  readonly sha256: string | null;
-  readonly sha512Hex: string | null;
-  readonly signature: Buffer | null;
-  readonly signatureAlgorithm: string | null;
-  readonly expectedSize: number;
-  readonly targetFileName: string;
-  readonly minOs: string | null;
-  readonly info: UpdateInfo;
 }
 
 interface PartialMeta {
@@ -139,146 +126,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_REDIRECT_HOPS = 3;
-const SAFE_CHANNEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/iu;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function resolvePlatformArtifact(
-  manifest: Record<string, unknown>,
-  platform: NodeJS.Platform,
-  arch: string,
-): Record<string, unknown> {
-  const platforms = manifest["platforms"];
-  if (platforms !== undefined) {
-    if (!isRecord(platforms)) {
-      throw new UpdateDiagnostic("updateDiagnostic07");
-    }
-    const exact = platforms[`${platform}-${arch}`];
-    if (isRecord(exact)) return exact;
-    const byPlatform = platforms[platform];
-    if (isRecord(byPlatform)) return byPlatform;
-    if (manifest["url"] === undefined) {
-      throw new UpdateDiagnostic("updateDiagnostic08", { v1: String(platform), v2: String(arch) });
-    }
-  }
-  return manifest;
-}
-
-function parseOfferFromManifest(
-  rawManifest: unknown,
-  manifestUrl: URL,
-  platform: NodeJS.Platform,
-  arch: string,
-  urlPolicy: ValidateFeedUrlOptions,
-  activeChannel: string,
-  allowPrerelease: boolean,
-): PendingOffer {
-  if (!isRecord(rawManifest)) {
-    throw new UpdateDiagnostic("updateDiagnostic09");
-  }
-  const version = rawManifest["version"];
-  if (
-    typeof version !== "string" ||
-    version.trim().length === 0 ||
-    version.includes("/") ||
-    version.includes("\\") ||
-    version.includes("..") ||
-    version.includes("\0") ||
-    parseSemver(version) === null
-  ) {
-    throw new UpdateDiagnostic("updateDiagnostic10");
-  }
-
-  const artifact = resolvePlatformArtifact(rawManifest, platform, arch);
-  const rawArtifactUrl = artifact["url"];
-  if (typeof rawArtifactUrl !== "string" || rawArtifactUrl.trim().length === 0) {
-    throw new UpdateDiagnostic("updateDiagnostic11");
-  }
-  let resolvedArtifactUrl: URL;
-  try {
-    resolvedArtifactUrl = validateFeedUrl(new URL(rawArtifactUrl, manifestUrl).toString(), urlPolicy);
-  } catch (error) {
-    if (error instanceof Error) throw error;
-    throw new UpdateDiagnostic("updateArtifactUrlInvalid");
-  }
-
-  const rawSha256 = artifact["sha256"];
-  let sha256: string | null = null;
-  if (rawSha256 !== undefined) {
-    if (typeof rawSha256 !== "string" || !SHA256_HEX_RE.test(rawSha256)) {
-      throw new UpdateDiagnostic("updateDiagnostic12");
-    }
-    sha256 = rawSha256.toLowerCase();
-  }
-  const sha512Hex = parseSha512Hex(artifact["sha512"]);
-  if (sha256 === null && sha512Hex === null) {
-    throw new UpdateDiagnostic("updateDiagnostic13");
-  }
-
-  const signature = parseSignatureBytes(artifact["signature"] ?? rawManifest["signature"]);
-  const rawSigAlg = artifact["signatureAlgorithm"] ?? rawManifest["signatureAlgorithm"];
-  const signatureAlgorithm = typeof rawSigAlg === "string" && rawSigAlg.trim().length > 0 ? rawSigAlg.trim() : null;
-
-  const rawSize = artifact["size"];
-  if (typeof rawSize !== "number" || !Number.isSafeInteger(rawSize) || rawSize <= 0) {
-    throw new UpdateDiagnostic("updateDiagnostic14");
-  }
-  const expectedSize = rawSize;
-
-  const targetFileName = resolveArtifactFileName(artifact["fileName"], resolvedArtifactUrl, version);
-  assertManifestChannelConsistency({
-    activeChannel,
-    offerVersion: version,
-    allowPrerelease,
-    manifestChannel: rawManifest["channel"],
-    artifactChannel: artifact !== rawManifest ? artifact["channel"] : undefined,
-    targetFileName,
-    artifactUrl: resolvedArtifactUrl,
-  });
-  assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
-
-  const minOs = resolveOfferMinOs(rawManifest, artifact);
-  const info: UpdateInfo = {
-    version,
-    ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
-    ...(typeof rawManifest["releaseName"] === "string" || rawManifest["releaseName"] === null
-      ? { releaseName: rawManifest["releaseName"] }
-      : {}),
-    ...(typeof rawManifest["releaseDate"] === "string" ? { releaseDate: rawManifest["releaseDate"] } : {}),
-  };
-
-  return {
-    version,
-    channel: activeChannel,
-    downgradeAuthorized: false,
-    urlPolicy,
-    artifactUrl: resolvedArtifactUrl.toString(),
-    sha256,
-    sha512Hex,
-    signature,
-    signatureAlgorithm,
-    expectedSize,
-    targetFileName,
-    minOs,
-    info,
-  };
-}
-
-function buildManifestUrl(feedBaseUrl: string, channel: string, urlOptions: ValidateFeedUrlOptions): URL {
-  if (!SAFE_CHANNEL_RE.test(channel) || channel.includes("..")) {
-    throw new UpdateDiagnostic("updateDiagnostic15");
-  }
-  const base = validateFeedUrl(feedBaseUrl, urlOptions);
-  if (base.pathname.endsWith(".json")) {
-    return base;
-  }
-  const normalizedBase = base.toString().endsWith("/") ? base.toString() : `${base.toString()}/`;
-  return validateFeedUrl(new URL(`${encodeURIComponent(channel)}.json`, normalizedBase).toString(), urlOptions);
-}
 
 function parseContentLength(header: string | null): number | null {
   if (header === null || header.trim() === "") return null;
@@ -613,7 +461,6 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       return { offset: 0, ifRange: null };
     }
   }
-
   async downloadUpdate(): Promise<readonly string[]> {
     if (this.downloadInFlight) {
       throw new UpdateDiagnostic("updateDiagnostic25");
@@ -625,15 +472,12 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     if (offer === null) {
       throw new UpdateDiagnostic("updateDiagnostic27");
     }
-
     this.downloadInFlight = true;
     const cacheDir = resolve(this.options.cacheDir);
     const finalPath = resolveContainedPath(cacheDir, offer.targetFileName);
     const { partPath, metaPath } = this.partialPaths(cacheDir, offer);
-
     let fileHandle: Awaited<ReturnType<typeof open>> | null = null;
     let preservePartialForResume = false;
-
     try {
       await this.ensureBundleSnapshot();
       const cmp = compareSemverVersions(offer.version, this.options.currentVersion);
@@ -642,7 +486,6 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
       const artifactUrl = validateFeedUrl(offer.artifactUrl, offer.urlPolicy);
       await mkdir(cacheDir, { recursive: true, mode: 0o700 });
-
       const totalBytes = offer.expectedSize;
       if (totalBytes > this.maxDownloadBytes) {
         throw new UpdateDiagnostic("updateDiagnostic28");
@@ -662,8 +505,9 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       ) {
         throw new UpdateDiagnostic("updateDiagnostic50");
       }
-
       let resumable = await this.readResumableState(partPath, metaPath, offer);
+      const resumeIdentity = resumable.offset > 0 ? await partialIdentity(partPath) : null;
+      preservePartialForResume = resumable.offset > 0;
       let response = await this.fetchValidated(artifactUrl, {
         ...(resumable.offset > 0
           ? {
@@ -677,6 +521,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         urlPolicy: offer.urlPolicy,
       });
 
+      preservePartialForResume = false;
       if (response.status === 416 && resumable.offset > 0) {
         await response.body?.cancel().catch(() => undefined);
         await rm(partPath, { force: true }).catch(() => undefined);
@@ -696,9 +541,10 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
 
       let bytesTransferred = 0;
       let writePos = 0;
+      let partialFileIdentity: Awaited<ReturnType<typeof partialIdentity>>;
       if (response.status === 206 && resumable.offset > 0) {
         const range = parseContentRange(response.headers.get("content-range"));
-        if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize) {
+        if (range === null || range.start !== resumable.offset || range.total !== offer.expectedSize || !matchesResumeValidator(response, resumable.ifRange)) {
           await response.body?.cancel().catch(() => undefined);
           throw new UpdateDiagnostic("updateDiagnostic30");
         }
@@ -710,14 +556,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         }
         bytesTransferred = resumable.offset;
         writePos = resumable.offset;
-        fileHandle = await open(partPath, "r+");
+        ({ handle: fileHandle, identity: partialFileIdentity } = await openPartial(partPath, writePos, resumeIdentity));
       } else {
         const contentLength = parseContentLength(response.headers.get("content-length"));
         if (contentLength !== null && contentLength !== offer.expectedSize) {
           await response.body?.cancel().catch(() => undefined);
           throw new UpdateDiagnostic("updateDiagnostic32", { v1: String(offer.expectedSize), v2: String(contentLength) });
         }
-        fileHandle = await open(partPath, "w", 0o600);
+        ({ handle: fileHandle, identity: partialFileIdentity } = await openPartial(partPath, 0, null));
       }
 
       const meta: PartialMeta = {
@@ -748,13 +594,14 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       const processChunk = async (chunk: Uint8Array) => {
         if (chunk.byteLength === 0) return;
         bytesTransferred += chunk.byteLength;
-        if (bytesTransferred > this.maxDownloadBytes) {
+        if (bytesTransferred > this.maxDownloadBytes || bytesTransferred > totalBytes) {
           preservePartialForResume = false;
           throw new UpdateDiagnostic("updateDiagnostic33");
         }
         if (fileHandle !== null) {
           let offset = 0;
           while (offset < chunk.byteLength) {
+            await assertPartialIdentity(partPath, fileHandle, partialFileIdentity, writePos);
             const { bytesWritten } = await fileHandle.write(
               chunk,
               offset,
@@ -795,6 +642,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (
           bytesTransferred > 0 &&
           bytesTransferred < offer.expectedSize &&
+          !(streamError instanceof PartialChangedError) &&
           !(streamError instanceof Error && /maximum allowed download size/i.test(streamError.message))
         ) {
           preservePartialForResume = true;
@@ -802,6 +650,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw streamError;
       }
 
+      await assertPartialIdentity(partPath, fileHandle, partialFileIdentity, writePos);
       await fileHandle.close();
       fileHandle = null;
 
@@ -957,7 +806,9 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         if (this.options.onBeforeQuitAndInstall !== undefined) {
           await this.options.onBeforeQuitAndInstall(downloaded.file, downloaded.info);
         }
-        const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request);
+        const verifiedSha256 = downloaded.fingerprint.sha256Hex;
+        if (verifiedSha256 === null) throw new UpdateDiagnostic("updateDiagnostic43");
+        const outcome = await this.options.installUpdate(downloaded.file, downloaded.info, request, verifiedSha256);
         // The first handoff wins: a later request only joins it, its helper still reads the first artifact.
         if (outcome !== "deferred" && this.handedOffFile === null) this.handedOffFile = downloaded.file;
         return outcome;

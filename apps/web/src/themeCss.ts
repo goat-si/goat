@@ -16,16 +16,31 @@ let sheet: CSSStyleSheet | null = null;
 const NOT_SYNCED = Symbol("not-synced");
 let requested: string | undefined | typeof NOT_SYNCED = NOT_SYNCED;
 let rejected: ThemeCssRejection = false;
+// A person closed the notice for the refused stylesheet now requested (PR-038); a new stylesheet clears it.
+let dismissed = false;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
 
 function setRejected(next: ThemeCssRejection): void {
   if (rejected === next) return;
   rejected = next;
-  for (const listener of listeners) listener();
+  if (next === false) dismissed = false;
+  notify();
 }
 
-export function getThemeCssRejection(): ThemeCssRejection {
-  return rejected;
+/** The refusal the notice shows: none once a person closed it for the stylesheet now requested. */
+export function getThemeCssRejectionNotice(): ThemeCssRejection {
+  return dismissed ? false : rejected;
+}
+
+/** Closes the notice for the refused stylesheet now requested; a different stylesheet that is refused shows it again. */
+export function dismissThemeCssRejection(): void {
+  if (rejected === false || dismissed) return;
+  dismissed = true;
+  notify();
 }
 
 export function subscribeThemeCssRejection(listener: () => void): () => void {
@@ -68,7 +83,15 @@ export function syncThemeCss(css: string | undefined): void {
     },
     (error: unknown) => {
       if (current !== revision) return;
-      setRejected(isThemeCssResourceError(error) ? "resource" : "invalid");
+      const next = isThemeCssResourceError(error) ? "resource" : "invalid";
+      // A newly refused stylesheet shows the notice again, even when a closed one was refused the same way.
+      if (dismissed) {
+        dismissed = false;
+        rejected = next;
+        notify();
+      } else {
+        setRejected(next);
+      }
     },
   );
 }
@@ -77,5 +100,6 @@ export function __resetThemeCssForTests(): void {
   revision++;
   requested = NOT_SYNCED;
   sheet?.replaceSync("");
+  dismissed = false;
   setRejected(false);
 }

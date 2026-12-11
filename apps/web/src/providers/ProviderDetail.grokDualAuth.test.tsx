@@ -149,6 +149,36 @@ describe("ProviderDetail Grok Dual-Slot Auth & Private Inference", () => {
     );
   });
 
+  it("signs a Grok slot in through the account flow: a running sign-in is cancelled first", async () => {
+    const calls: string[] = [];
+    const call = vi.fn().mockImplementation(async (method: string) => {
+      calls.push(method);
+      return method === "providerAuth.start" ? { flowId: "flow-new", authorizationUrl: null } : {};
+    });
+    const entry: ServerProviderEntry = {
+      ...grokEntry(["grokSlotUnifiedSignedIn"]),
+      authFlow: {
+        instanceId: "grok",
+        phase: "waiting",
+        flowId: "flow-old",
+        authorizationUrl: null,
+        expiresAt: null,
+        message: null,
+      },
+    };
+    const dom = mountDetail(entry, makePort(call));
+    const unifiedSignIn = dom.querySelector<HTMLButtonElement>(
+      'button[data-provider-action="grok-signin-unified"]',
+    );
+    expect(unifiedSignIn).not.toBeNull();
+    await act(async () => {
+      unifiedSignIn?.click();
+    });
+    expect(calls).toEqual(["providerAuth.cancel", "providerAuth.start"]);
+    expect(call).toHaveBeenCalledWith("providerAuth.cancel", { instanceId: "grok", flowId: "flow-old" });
+    expect(call).toHaveBeenCalledWith("providerAuth.start", { instanceId: "grok", methodId: "grok-unified-oauth" });
+  });
+
   it("does not render Grok dual-slot section for non-Grok providers", () => {
     const call = vi.fn().mockResolvedValue(undefined);
     const codex = demoProviderEntries(AT).find((entry) => entry.driver === "codex");

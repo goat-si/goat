@@ -41,24 +41,56 @@ stored Cursor credentials reject expiry at or before now.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_oauth-mcp | OAuth sweep | findings 1, 2 | see PR |
-| goat2_oauth-ws | OAuth sweep | finding 3 | see PR |
-| goat2_oauth-cursor | OAuth sweep | finding 4 | see PR |
-| goat2_oauth-web | OAuth sweep | findings 5, 6 | see PR |
+| goat2_oauth-mcp | OAuth sweep | findings 1, 2 | #5312, landed 2026-12-12 |
+| goat2_oauth-ws | OAuth sweep | finding 3 | #5313 |
+| goat2_oauth-cursor | OAuth sweep | finding 4 | #5314 |
+| goat2_oauth-web | OAuth sweep | findings 5, 6 | #5315, landed 2026-12-12 |
+| goat2_oauth-netguard | OAuth sweep | findings 7-9 | #5319 |
+| goat2_oauth-mcp-lifecycle | OAuth sweep | findings 10-12 | #5327 |
+| goat2_oauth-account-fence | OAuth sweep | findings 13-15 | #5348 |
+
+## Later findings (2026-12-12, coordinator items PR-004, PR-006, PR-008)
+Inferred from reading code, each confirmed by a red test:
+
+7. `crates/goat2-host-mcp/src/oauth/net_guard.rs` `check` allowed plain http when the worst resolved class was
+   loopback; a name with a public and a loopback answer passed and was pinned to the first answer (P1).
+8. `::ffff:0:a.b.c.d` (IPv4-translated) addresses were classified as public whatever their IPv4 end (P2).
+9. `crates/goat2-host-mcp/src/oauth/discovery.rs` read root metadata for a path issuer and stopped at the first
+   issuer mismatch, so a tenant issuer failed when the origin served another issuer at the root (P2).
+10. `crates/goat2-host-mcp/src/oauth/gateway.rs` never checked the server's `enabled` flag (P1).
+11. A refused refresh marked needs-sign-in without announcing a change to Settings (P2).
+12. A server refusing a freshly refreshed token was never marked as needing sign-in (P2).
+13. The phone account router (`crates/goat2-host-ws/src/account_manage_http.rs`) had its own handoff store and
+    caches, so a phone sign-out left a desktop-started OAuth sign-in live (P1).
+14. `crates/goat2-host-ws/src/account_oauth_handoff.rs` callback asked Pen to finish a sign-in after a sign-out
+    during the redemption (P1).
+15. The callback skipped the account-deletion check every other sign-in route makes (P2).
 
 ## Verification Proofs
 - RED before each fix: `cargo test -p goat2-host-mcp --lib oauth::tests` (4 new tests failed: sign-out undone,
   older exchange won (both completion orders), `Refresh` error on a 30 s token, repeated refresh), `cargo test -p goat2-engine-cursor
   --lib auth::tests` (stop timed out), `cargo test -p goat2-host-ws --lib manual_paste_handoff`
   (`hasHostPhones` missing), `vitest run` on both web test files (no further poll after a failure).
+  Later: `cargo test -p goat2-host-mcp --lib net_guard` and `discovery` (3 failed), `--lib lifecycle` (3 failed),
+  `cargo test -p goat2-host-ws --lib fence` (5 failed).
 - GREEN after: `cargo test -p goat2-host-mcp -p goat2-engine-cursor -p goat2-host-ws` (251, 43, 340 passed);
   `cargo clippy ... --all-targets -- -D warnings` clean; `cargo fmt`; `pnpm --filter ./apps/web typecheck`;
   `pnpm check:ratchets`; `pnpm check:i18n` (9 languages, 0 missing); `python3 scripts/check-layers.py
-  --manifests`; `node scripts/check-discipline.ts` 0 findings per branch.
+  --manifests`; `node scripts/check-discipline.ts` 0 findings per branch. Later branches: host-mcp 249 and 250,
+  host-ws 350 passed; clippy with `--no-deps` because `goat2-host-kit` fails a lint on `goat2` at `907259c81e`.
 - Cursor fake-child test: 50/50 runs with `RUST_TEST_THREADS=4` and a busy loop on every core (Linux lane machine).
+- Reviews: Codex gpt-6.1-terra (high), at most 2 rounds per PR; all approved except #5348 (see Open Gaps).
 - NOT RUN: Light/Dark screenshots (no visual change: only polling timing in two Settings components).
 
 ## Open Gaps
-- Coordinator-assigned follow-ups in this sweep: account handoff fencing and caches (PR-004), MCP net guard and
-  discovery (PR-006), MCP enabled flag, revoke on removal or URL edit and 401 UI sync (PR-008), chat bridge
-  configure and socket recovery (PR-012).
+- P1, #5348 residual: a Pen login completion request processed after the 15 s client timeout, and after a
+  sign-out, can still start a login flight (same window exists for the app's own login/complete poll). Next step:
+  a sign-out generation enforced by Pen on `account.login.complete` (Pen protocol change).
+- P2: revoke and delete an MCP server's OAuth record when the server is removed or its URL changes. A diff-based
+  settings watcher was tried and dropped in review (it misses coalesced changes and races new sign-ins). Records are
+  stored under a hash of the server name and sealed with it as associated data, so a state-based reconcile needs a
+  record index or a server identity in the config. Next step: add an index of record names to server names.
+- P2 (review note on #5319): issuer comparison ignores a trailing slash; RFC 8414 asks for exact equality.
+- Owner decision: the Claude probe reports a cloud API provider as signed in even when the status says
+  `loggedIn: false` (an existing test asserts it).
+- PR-012 (chat bridge configure, link codes and socket idle) is in progress in a separate worktree.

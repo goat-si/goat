@@ -16,14 +16,15 @@ const mocked = vi.hoisted(() => {
     toastAdd: vi.fn(() => "toast-1"),
     toastClose: vi.fn(),
     cards: {} as Record<string, ThreadCard>,
+    connection: "open" as "open" | "closed" | "connecting" | undefined,
     projects: [] as Array<{ id: string; title: string }>,
   };
 });
 
 vi.mock("../host/HostProvider.tsx", () => ({
   useClient: () => mocked.client,
-  useHostSelector: (selector: (s: { state: { cards: Record<string, ThreadCard> } }) => unknown) =>
-    selector({ state: { cards: mocked.cards } }),
+  useHostSelector: (selector: (s: { connection?: "open" | "closed" | "connecting"; state: { cards: Record<string, ThreadCard> } }) => unknown) =>
+    selector({ connection: mocked.connection, state: { cards: mocked.cards } }),
 }));
 
 vi.mock("../host/useHostProjects.ts", () => ({
@@ -91,6 +92,7 @@ beforeEach(() => {
     return { ok: true, value: {} };
   });
   mocked.projects = [{ id: "p1", title: "GOAT Web" }];
+  mocked.connection = "open";
   mocked.cards = {
     "t-1": makeArchivedCard("t-1", "Old refactor thread", "2026-11-30T03:00:00Z"),
     "t-2": makeArchivedCard("t-2", "Legacy build fix", "2026-11-30T01:00:00Z"),
@@ -434,6 +436,14 @@ describe("ArchivedThreadsMain Recently deleted restore list", () => {
       await Promise.resolve();
     });
     expect(view.container.querySelector('[data-soft-deleted-item="del_race_1"]')).toBeNull();
+    view.unmount();
+  });
+
+  it("clears the deleted-threads loading state instead of spinning forever when offline", () => {
+    mocked.connection = "closed";
+    const view = mountPage();
+    expect(view.container.querySelector("[data-soft-deleted-loading]")).toBeNull();
+    expect(view.container.querySelector("[data-soft-deleted-error]")).not.toBeNull();
     view.unmount();
   });
 });

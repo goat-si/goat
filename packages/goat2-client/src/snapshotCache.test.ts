@@ -168,6 +168,15 @@ describe("buildSnapshotCachePayload", () => {
     expect(payload.replayRules).toEqual({ c: 2 });
   });
 
+  it("keeps the folded-turn digests that reach the cached lines (Perf-R6a)", () => {
+    const cards = { a: tc("a", "2026-01-01") };
+    const digest = (runId: string, fromSeq: number, toSeq: number) => ({ turnIndex: 0, runId, fromSeq, toSeq, omittedItems: 1, omittedBytes: 1 });
+    const threads = { a: { threadId: "a", lines: [{ seq: 1 }, { seq: 9 }, { seq: 30 }], foldedTurns: [digest("r0", 2, 8), digest("r1", 10, 29)] } };
+    const { payload } = buildSnapshotCachePayload({ cards, bots: {}, threads }, { cards: 10, threads: 2, lines: 2 });
+    expect(payload.lines).toEqual({ a: [{ seq: 9 }, { seq: 30 }] });
+    expect(payload.foldedTurns).toEqual({ a: [digest("r1", 10, 29)] });
+  });
+
   it("caches a new, smaller card map when there are more cards than the limit", () => {
     const cards = { a: tc("a", "2026-01-01"), b: tc("b", "2026-01-03", "running"), c: tc("c", "2026-01-02") };
     const { payload, sharesCards } = buildSnapshotCachePayload({ cards, bots: {}, threads: {} }, { cards: 2, threads: 1, lines: 1 });

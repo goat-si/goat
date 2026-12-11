@@ -3,7 +3,11 @@ import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
-export type NotificationStatus = "checking" | "enabled" | "disabled" | "unsupported";
+/**
+ * "undetermined": the phone never asked, so the OS prompt is still one tap away (on iOS the app is not even listed in
+ * system notification settings until it asks). "disabled": the person (or the OS) turned notifications off.
+ */
+export type NotificationStatus = "checking" | "enabled" | "undetermined" | "disabled" | "unsupported";
 
 async function readNotificationStatus(): Promise<NotificationStatus> {
   if (Platform.OS !== "ios" && Platform.OS !== "android") return "unsupported";
@@ -12,7 +16,8 @@ async function readNotificationStatus(): Promise<NotificationStatus> {
     reportAtomCommandResult(result, { label: "notification permission refresh" });
     return "disabled";
   }
-  return result.value.granted ? "enabled" : "disabled";
+  if (result.value.granted) return "enabled";
+  return result.value.status === "undetermined" && result.value.canAskAgain ? "undetermined" : "disabled";
 }
 
 export function useNotificationPermissionStatus() {

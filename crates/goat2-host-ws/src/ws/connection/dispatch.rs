@@ -61,9 +61,18 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             voice_active,
             banners_deliverable,
         } => {
-            if dismiss_forwarder.is_none() && let Some(rx) = app.host.notification_dismissals() {
-                let tx = tx.for_subscription(); let live = tx.live.clone();
-                *dismiss_forwarder = Some(Sub::new(tokio::spawn(notification_dismiss::forward(rx, tx)), None, live));
+            if dismiss_forwarder.is_none() {
+                let dismissals = app.host.notification_dismissals();
+                // A paired phone's connection reads the phone alert feed (phone_alerts/1); each alert goes out only while
+                // its pairing's live grant may read orchestration, so a grant changed later applies at once.
+                let alerts = match (phone.as_ref(), app.options.phone_alerts.as_ref()) {
+                    (Some(session), Some(hub)) => Some((hub.subscribe(), session.alert_reader())),
+                    _ => None,
+                };
+                if dismissals.is_some() || alerts.is_some() {
+                    let tx = tx.for_subscription(); let live = tx.live.clone();
+                    *dismiss_forwarder = Some(Sub::new(tokio::spawn(notification_dismiss::forward_all(dismissals, alerts, tx)), None, live));
+                }
             }
             app.host.update_presence(
                 conn_id,

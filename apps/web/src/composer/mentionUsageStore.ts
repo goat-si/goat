@@ -30,6 +30,48 @@ let ownUnconfirmed: StoredUsageMap = {};
 // When this tab wrote each unconfirmed entry (wall clock), for OWN_PICK_CONFIRM_WINDOW_MS.
 let ownWrittenAt: Record<string, number> = {};
 let storageListenerAttached = false;
+let pendingWrite = false;
+let pendingMergeTime = 0;
+let idleHandle: number | undefined;
+let timerHandle: ReturnType<typeof setTimeout> | undefined;
+
+function cancelScheduledWrite(): void {
+  if (timerHandle !== undefined) clearTimeout(timerHandle);
+  if (idleHandle !== undefined && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idleHandle);
+  timerHandle = undefined;
+  idleHandle = undefined;
+}
+
+function scheduleWrite(): void {
+  if (pendingWrite) return;
+  pendingWrite = true;
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+    idleHandle = window.requestIdleCallback(flushMentionUsageWrites, { timeout: 1000 });
+  } else {
+    timerHandle = setTimeout(flushMentionUsageWrites, 1000);
+  }
+}
+
+export function flushMentionUsageWrites(): void {
+  if (!pendingWrite) return;
+  cancelScheduledWrite();
+  pendingWrite = false;
+  const merged = mergeUsageMaps(ownUnconfirmed, readFreshStorage(), pendingMergeTime);
+  const ids = Object.keys(merged);
+  if (ids.length > MAX_STORED_ITEMS) {
+    ids.sort((a, b) => (merged[a]?.lastUsedAt ?? 0) - (merged[b]?.lastUsedAt ?? 0));
+    for (const id of ids.slice(0, ids.length - MAX_STORED_ITEMS)) {
+      delete merged[id];
+      delete ownUnconfirmed[id];
+      delete ownWrittenAt[id];
+    }
+  }
+  memoryCache = merged;
+  if (persist(merged)) {
+    for (const id of Object.keys(ownUnconfirmed)) ownWrittenAt[id] = Date.now();
+  }
+  notify();
+}
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -110,7 +152,7 @@ function settleOwnUnconfirmed(external: StoredUsageMap): boolean {
   for (const [id, own] of Object.entries(ownUnconfirmed)) {
     const ext = external[id];
     const held = ext !== undefined && own.pickTimestamps.every((ts) => ext.pickTimestamps.includes(ts));
-    const expired = now - (ownWrittenAt[id] ?? 0) > OWN_PICK_CONFIRM_WINDOW_MS;
+    const expired = !pendingWrite && now - (ownWrittenAt[id] ?? 0) > OWN_PICK_CONFIRM_WINDOW_MS;
     if (held || expired) {
       delete ownUnconfirmed[id];
       delete ownWrittenAt[id];
@@ -122,19 +164,25 @@ function settleOwnUnconfirmed(external: StoredUsageMap): boolean {
 function ensureStorageListener(): void {
   if (storageListenerAttached || typeof window === "undefined") return;
   storageListenerAttached = true;
+  window.addEventListener("pagehide", flushMentionUsageWrites);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushMentionUsageWrites();
+  });
   window.addEventListener("storage", (event: StorageEvent) => {
     if (event.key !== null && event.key !== STORAGE_KEY) return;
     if (event.key === null || event.newValue === null) {
-      memoryCache = {};
-      ownUnconfirmed = {};
-      ownWrittenAt = {};
+      memoryCache = pendingWrite ? { ...ownUnconfirmed } : {};
+      if (!pendingWrite) {
+        ownUnconfirmed = {};
+        ownWrittenAt = {};
+      }
     } else {
       const external = readFreshStorage();
       if (settleOwnUnconfirmed(external)) {
         // The other tab's snapshot missed a pick this tab made (a race between two writers): restore only those.
         const merged = mergeUsageMaps(ownUnconfirmed, external, Date.now());
         memoryCache = merged;
-        persist(merged);
+        if (!pendingWrite) persist(merged);
       } else {
         memoryCache = external;
       }
@@ -190,13 +238,6 @@ function readStorage(): StoredUsageMap {
   return memoryCache;
 }
 
-function writeStorage(next: StoredUsageMap): void {
-  ensureStorageListener();
-  memoryCache = next;
-  persist(next);
-  notify();
-}
-
 export function subscribeMentionUsageStore(listener: () => void): () => void {
   ensureStorageListener();
   listeners.add(listener);
@@ -233,10 +274,8 @@ export function recordMentionPick(
 ): void {
   if (!itemId) return;
   ensureStorageListener();
-  settleOwnUnconfirmed({});
-  const current = storageAvailable()
-    ? mergeUsageMaps(ownUnconfirmed, readFreshStorage(), now)
-    : { ...readStorage() };
+  if (!pendingWrite) settleOwnUnconfirmed({});
+  const current = { ...readStorage() };
   const prev = current[itemId];
   const cutoff = now - PRUNE_AGE_DAYS * MS_PER_DAY;
   const prevPicks = (prev?.pickTimestamps ?? []).filter((ts) => ts >= cutoff);
@@ -282,16 +321,21 @@ export function recordMentionPick(
     }
   }
 
-  writeStorage(current);
+  memoryCache = current;
   const written = current[itemId];
   if (written) {
     ownUnconfirmed[itemId] = written;
     ownWrittenAt[itemId] = Date.now();
   }
+  pendingMergeTime = now;
+  scheduleWrite();
+  notify();
 }
 
 /** `keepStorage` simulates a freshly loaded tab: memory is dropped and reloaded from localStorage on next read. */
 export function __resetMentionUsageStoreForTests(options?: { readonly keepStorage?: boolean }): void {
+  cancelScheduledWrite();
+  pendingWrite = false;
   memoryCache = options?.keepStorage ? null : {};
   ownUnconfirmed = {};
   ownWrittenAt = {};

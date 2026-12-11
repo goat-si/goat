@@ -33,6 +33,26 @@ export interface DesktopNotificationDeps {
 /** Retained notifications at most; the oldest goes first. */
 export const MAX_RETAINED_NOTIFICATIONS = 64;
 
+/**
+ * Electron's Notification options for a request. Linux gets the app icon file: notification servers other than GNOME
+ * show no icon without one, and the tarball's desktop entry names an icon theme entry that is not installed. Windows
+ * takes the icon from the AppUserModelID registration and macOS from the bundle.
+ */
+export function electronNotificationOptions(
+  request: DesktopNotificationRequest,
+  platform: NodeJS.Platform,
+  linuxIcon: string | undefined,
+) {
+  return {
+    id: request.id,
+    title: request.title,
+    body: request.body ?? "",
+    silent: request.silent ?? false,
+    timeoutType: request.requireInteraction ? ("never" as const) : ("default" as const),
+    ...(platform === "linux" && linuxIcon !== undefined ? { icon: linuxIcon } : {}),
+  };
+}
+
 interface Retained {
   readonly request: DesktopNotificationRequest;
   readonly notification: DesktopNotificationLike;

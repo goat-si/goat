@@ -9,6 +9,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteBotsClient } from "../../host/remoteBotsClient.ts";
 import { ScopedProviderEntries } from "../../providers/context.tsx";
 import { useMachineProviders } from "../../providers/machineProviders.ts";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
 import type { SettingsMachineScopeContextValue } from "../settingsScope.tsx";
 
 /** How often another machine's bots are read while its page is open (no bot feed crosses Pen 2). */
@@ -65,17 +66,32 @@ function createRemoteBotsReader(
 
 export function RemoteBotsScope({ machine, children }: { readonly machine: MachineRef; readonly children: ReactNode }) {
   const hostCtx = useHostContext();
+  const { nodeId, name } = machine;
   const [state, setState] = useState<Omit<RemoteBots, "machine">>({ bots: {}, loaded: false, error: null });
-  const [reader] = useState(() => createRemoteBotsReader(hostCtx.client, machine, setState));
-  const [client] = useState(() => remoteBotsClient(hostCtx.client, machine, reader.read));
+  const [binding, setBinding] = useState(() => {
+    const reader = createRemoteBotsReader(hostCtx.client, machine, setState);
+    const client = remoteBotsClient(hostCtx.client, machine, reader.read);
+    return { hostClient: hostCtx.client, nodeId, name, reader, client };
+  });
+  let activeBinding = binding;
+  if (binding.hostClient !== hostCtx.client || binding.nodeId !== nodeId || binding.name !== name) {
+    const nextMachine: MachineRef = { nodeId, name };
+    const reader = createRemoteBotsReader(hostCtx.client, nextMachine, setState);
+    const client = remoteBotsClient(hostCtx.client, nextMachine, reader.read);
+    activeBinding = { hostClient: hostCtx.client, nodeId, name, reader, client };
+    setBinding(activeBinding);
+    setState({ bots: {}, loaded: false, error: null });
+  }
+  const { reader, client } = activeBinding;
   // That machine's bots run on its own providers: every model picker on the page lists them.
   const providers = useMachineProviders(machine);
   // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins
   useEffect(() => {
     reader.read();
-    const timer = setInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
+    // PR-059: not while the window is hidden; it reads again when it shows.
+    const stopPolling = visibleInterval(reader.read, REMOTE_BOTS_INTERVAL_MS);
     return () => {
-      clearInterval(timer);
+      stopPolling();
       reader.cancel();
     };
   }, [reader]);

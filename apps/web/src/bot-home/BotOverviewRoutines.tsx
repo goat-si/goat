@@ -22,7 +22,7 @@ export const BOT_ROUTINES_ROW_LIMIT = 2;
 /** The host pushes no scheduled-task events, so a visible card asks again this often (and when the window shows again). */
 export const BOT_ROUTINES_REFRESH_MS = 30_000;
 
-const FONT = '"SF Pro", system-ui, sans-serif';
+const FONT = 'var(--font-sans)';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const DANGER = "var(--goat2-danger, #D83A3A)";

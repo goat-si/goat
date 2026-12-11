@@ -167,5 +167,43 @@ describe("PR detail header and actions (GOAT 1 parity)", () => {
       reviewersSection!.compareDocumentPosition(checksSection!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  it("clears the loading state instead of orphaning it when hidden mid-fetch", async () => {
+    let resolveDetail!: (value: { summary: typeof PR_OPEN; detail: PullRequestDetail }) => void;
+    const base = createTestForgePort({ enabled: true, detail: PR_DETAIL });
+    installForgePort({
+      ...base,
+      getPullRequest: () =>
+        new Promise((resolve) => {
+          resolveDetail = resolve;
+        }),
+    });
+
+    const renderWithVisible = async (visible: boolean) => {
+      await act(async () => {
+        root.render(
+          <V1Boundary>
+            <V1PullRequestDetailSurface
+              cwd="/repo"
+              reference={PR_OPEN}
+              threadId="thr-1"
+              visible={visible}
+              detailTab="summary"
+              onChangeDetailTab={() => {}}
+              onBackToList={() => {}}
+            />
+          </V1Boundary>,
+        );
+      });
+    };
+
+    await renderWithVisible(true);
+    expect(container.querySelector("[data-pr-detail-skeleton]")).not.toBeNull();
+
+    // Hide while in flight: loading must clear instead of remaining orphaned.
+    await renderWithVisible(false);
+    expect(container.querySelector("[data-pr-detail-skeleton]")).toBeNull();
+    resolveDetail({ summary: PR_OPEN, detail: PR_DETAIL });
+  });
 });
 

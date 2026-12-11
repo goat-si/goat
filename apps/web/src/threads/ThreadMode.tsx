@@ -530,7 +530,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
+        {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: "var(--font-sans)", fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
       </>}
       search={<><V1Boundary data-thread-sidebar-header="" style={{ padding: "6px 4px" }}>
         {/* Row 1: Search + Folder scope; Row 2: + New chat keycap CTA + Activity View toggle. */}

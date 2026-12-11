@@ -12,6 +12,7 @@ pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;
 pub mod problem_report;
+pub mod problem_report_zip;
 pub mod storage;
 pub mod storage_measure;
 pub mod strays;
@@ -43,6 +44,10 @@ pub use problem_report::{
     ProblemReportInput, ProblemReportRequest, ProblemReportValidationError, RawTranscriptTurn,
     RedactedTranscript, RedactedTranscriptTurn, RedactionSummary, ThreadOutline,
     ToolOutcomeSummary, build_problem_report, extract_thread_report_data,
+};
+pub use problem_report_zip::{
+    PROBLEM_REPORT_ZIP_CONTENT_TYPE, ProblemReportZipError, build_problem_report_zip,
+    problem_report_zip_file_name,
 };
 pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,

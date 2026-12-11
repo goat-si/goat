@@ -19,6 +19,7 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             let def = legacy_id(&rt, None);
             let Some(req) = SlackConfigureRequest::from_op(op, &def) else { return Err(command_error(Reason::InvalidRequest, "invalid configure op")); };
             let (cid, enabled) = (req.connection_id.clone(), req.enabled);
+            rt.manager.validate_configure_request(&req).map_err(|e| manager_error(&rt, &cid, e))?;
             {
                 let _ops = rt.bridge_ops.lock().await;
                 stop_bridge(&rt, &cid, "settings changed").await;

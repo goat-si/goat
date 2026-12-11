@@ -904,6 +904,81 @@ async fn screen_run_app_availability_carries_the_exact_code_and_next_step() {
     host.shutdown().await;
 }
 
+/// PR-074: a finished cell never waits on a permission check that has not answered. The app
+/// entry comes from the engine's snapshot (pending while the check runs); the full check, which
+/// app calls wait for, is never started for a cell that made no app call.
+#[tokio::test]
+async fn a_completed_cell_never_waits_on_a_stuck_permission_check() {
+    use crate::screen::app_port::{
+        AppAvailabilityDiagnostic, AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness,
+        AppReply,
+    };
+    const PENDING_STEP: &str = "Computer use permissions are still being checked.";
+    struct StuckCheckApp {
+        full_check_started: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl AppEngine for StuckCheckApp {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            // The whole permission check, stuck in the OS: it never answers.
+            self.full_check_started.notify_one();
+            std::future::pending().await
+        }
+        async fn availability_snapshot(&self, _: &ThreadId) -> AppAvailabilityDiagnostic {
+            AppAvailabilityDiagnostic::from_readiness(&AppReadiness::NotReady {
+                code: "computer_use_permission_pending",
+                next_step: PENDING_STEP,
+            })
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            panic!("a browser-only cell makes no app call")
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(StuckCheckApp {
+        full_check_started: tokio::sync::Notify::new(),
+    });
+    let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
+    let worker = host.clone();
+    let cell = tokio::spawn(async move {
+        worker
+            .mcp()
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
+                true,
+            )
+            .await
+    });
+    let result = tokio::select! {
+        biased;
+        result = cell => result.unwrap(),
+        () = app.full_check_started.notified() => {
+            panic!("the completed cell waited on the full permission check")
+        }
+    };
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("expected screen_run ok");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"], 1, "{value}");
+    let entry = value["availability"]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["kind"] == "app").cloned())
+        .expect("app availability entry");
+    assert_eq!(
+        entry,
+        serde_json::json!({"kind": "app", "available": false, "reason": "helper_unavailable",
+            "code": "computer_use_permission_pending", "nextStep": PENDING_STEP})
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn screen_run_availability_reports_phone_readiness_when_phone_engine_configured() {
     crate::screen::test_support::ensure_helper();

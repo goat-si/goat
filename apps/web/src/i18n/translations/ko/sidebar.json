@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "다시 알림 · {count}",
   "sidebar.resize.aria": "사이드바 크기 조절",
   "sidebar.resize.title": "드래그해서 크기 조절 · 두 번 클릭해서 초기화",
+  "sidebar.rowTooltip.branchMismatch": "지금 다른 브랜치를 체크아웃하고 있어요.",
+  "sidebar.rowTooltip.error": "오류가 발생했어요",
+  "sidebar.rowTooltip.handedOffFrom": "{providers}에서 넘겨받음",
+  "sidebar.rowTooltip.terminalOne": "터미널 프로세스 {count}개 실행 중",
+  "sidebar.rowTooltip.terminalOther": "터미널 프로세스 {count}개 실행 중",
+  "sidebar.rowTooltip.usageLimit": "사용 한도에 도달했어요",
   "sidebar.search.noResults": "스레드를 찾지 못했어요",
   "sidebar.search.searching": "스레드 메시지 검색 중…",
   "sidebar.snooze.button": "스레드 스누즈",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "메인 사이드바 전환 ({shortcut})",
   "sidebar.topBar.toggleSidebar": "사이드바 전환",
   "sidebar.topBar.waitingOne": "확인 대기 1개",
-  "sidebar.topBar.waitingOther": "확인 대기 {count}개"
+  "sidebar.topBar.waitingOther": "확인 대기 {count}개",
+  "sidebar.workspace.copyErrorFallback": "오류가 발생했어요.",
+  "sidebar.workspace.copyFullPath": "전체 경로 복사",
+  "sidebar.workspace.copyPathFailed": "경로를 복사하지 못했어요"
 }

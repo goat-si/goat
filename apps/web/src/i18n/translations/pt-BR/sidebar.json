@@ -113,6 +113,12 @@
   "sidebar.projects.snoozedRow": "Adiadas · {count}",
   "sidebar.resize.aria": "Redimensionar barra lateral",
   "sidebar.resize.title": "Arraste para redimensionar · Clique duas vezes para redefinir",
+  "sidebar.rowTooltip.branchMismatch": "No momento, você está em outra branch.",
+  "sidebar.rowTooltip.error": "Ocorreu um erro",
+  "sidebar.rowTooltip.handedOffFrom": "Transferido de {providers}",
+  "sidebar.rowTooltip.terminalOne": "{count} processo de terminal em execução",
+  "sidebar.rowTooltip.terminalOther": "{count} processos de terminal em execução",
+  "sidebar.rowTooltip.usageLimit": "Limite de uso atingido",
   "sidebar.search.noResults": "Nenhuma conversa encontrada",
   "sidebar.search.searching": "Pesquisando mensagens das conversas…",
   "sidebar.snooze.button": "Adiar conversa",
@@ -143,5 +149,8 @@
   "sidebar.topBar.toggleMainSidebarTooltip": "Alternar barra lateral principal ({shortcut})",
   "sidebar.topBar.toggleSidebar": "Alternar barra lateral",
   "sidebar.topBar.waitingOne": "1 aguardando você",
-  "sidebar.topBar.waitingOther": "{count} aguardando você"
+  "sidebar.topBar.waitingOther": "{count} aguardando você",
+  "sidebar.workspace.copyErrorFallback": "Ocorreu um erro.",
+  "sidebar.workspace.copyFullPath": "Copiar caminho completo",
+  "sidebar.workspace.copyPathFailed": "Não foi possível copiar o caminho"
 }

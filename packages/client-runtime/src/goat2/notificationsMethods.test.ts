@@ -3,6 +3,9 @@ import { Effect, Fiber, Stream } from "effect";
 import { describe, expect } from "vite-plus/test";
 import { GOAT2_NOTIFICATIONS_METHODS } from "@goat2/client/notifications";
 import {
+  GOAT2_PHONE_ALERTS_CAPABILITY,
+  GOAT2_PHONE_ALERTS_METHOD,
+  GOAT2_PHONE_ALERTS_SUPPORTED_METHOD,
   readGoat2NotificationSettings,
   registerGoat2NotificationsMethods,
   sendGoat2ClientPresence,
@@ -177,6 +180,28 @@ describe("goat2 notificationsMethods", () => {
             badgeCount: 0,
           },
         ]);
+      }),
+    ),
+  );
+
+  it.effect("names whether the host decides phone alerts (phone_alerts/1) and hands over its alert stream", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const methods = registerGoat2NotificationsMethods();
+        for (const capabilities of [[], [GOAT2_PHONE_ALERTS_CAPABILITY]]) {
+          const host = makeHostDouble({
+            hello: {
+              type: "phone_hello",
+              hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities, hostVersion: "test" },
+              environmentId: "env-1",
+              label: "Machine",
+              phoneId: "abcdefghijklmnopqrstuvwxyz",
+            },
+          });
+          const wire = (yield* makeGoat2Wire(host.socket)) as Goat2Wire;
+          expect(yield* methods[GOAT2_PHONE_ALERTS_SUPPORTED_METHOD](wire)).toBe(capabilities.length > 0);
+          expect(methods[GOAT2_PHONE_ALERTS_METHOD](wire)).toBe(wire.phoneAlerts);
+        }
       }),
     ),
   );

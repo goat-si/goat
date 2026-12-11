@@ -69,7 +69,7 @@ import {
   TimelineWorkspaceContext,
   TurnMemoryHiddenContext,
 } from "./threadContext.ts";
-import { projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { hostFoldedTurnsByRunId, projectGoat2Lines, threadFindHistory, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { botChatRhythmFilter } from "./botChatRhythm.ts";
 import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
@@ -117,7 +117,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
   readonly footer?: ReactNode;
   /** Older log pages the host can still send (v1 TimelineHistoryControl). */
-  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
+  readonly history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void; readonly onFindOlder?: (() => void) | undefined } | undefined;
   /** The thread's working directory, for markdown file links and workspace assets. */
   readonly cwd?: string | undefined;
   /** The thread waits on the person (the needs-you dock is open): v1 stops the Working line. */
@@ -196,7 +196,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadTimelineBodyProps) {
   const {
     threadId, lines, streaming, streamKinds, running, childCards: childCardsProp, onOpenThread,
-    parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
+    parentThreadLink, forkedFromLink, variant = "thread", footer, history, foldedTurns, foldPages, onExpandFoldedTurn, cwd, awaitingUser = null,
     awaitingRequestId = null, isCompacting = false, runs: runsProp, onUnsnooze, onUnsettle, pending,
     starting = false, stopped = false, onRetryWorkspacePreparation,
     onSkipSetup, onApproveSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
@@ -833,7 +833,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
@@ -899,6 +899,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
+            hostFoldedTurns={hostFoldedTurnsByRunId(foldedTurns, foldPages, lines)} {...(onExpandFoldedTurn ? { onExpandHostFoldedTurn: onExpandFoldedTurn } : {})}
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(effectiveRowsFilter ? { rowsFilter: effectiveRowsFilter } : {})}
             footer={

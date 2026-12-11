@@ -179,11 +179,16 @@ impl EngineFactory for FakeEngine {
         _method_id: Option<String>,
         updates: mpsc::UnboundedSender<goat2_contracts::ProviderAuthState>,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        let mut shared = self.shared.lock().expect("fake");
-        let Some((_, start)) = shared.auth.clone() else {
-            return Err(EngineError::Unsupported("auth_start".into()));
+        let (start, hold) = {
+            let mut shared = self.shared.lock().expect("fake");
+            let Some((_, start)) = shared.auth.clone() else {
+                return Err(EngineError::Unsupported("auth_start".into()));
+            };
+            shared.auth_starts += 1;
+            (start, shared.auth_start_hold.clone())
         };
-        shared.auth_starts += 1;
+        wait_for_release(hold).await;
+        let mut shared = self.shared.lock().expect("fake");
         shared.auth_updates = Some(updates);
         Ok(start)
     }

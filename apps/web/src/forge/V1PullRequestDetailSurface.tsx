@@ -220,7 +220,10 @@ export function V1PullRequestDetailSurface({
       setError(null);
       setSelectedCommit(null);
     }
-    if (!enabled || !visible) return;
+    if (!enabled || !visible) {
+      setLoading(false);
+      return;
+    }
     if (!cwd) {
       setError(translate("pullRequest.workspaceRequired"));
       setLoading(false);

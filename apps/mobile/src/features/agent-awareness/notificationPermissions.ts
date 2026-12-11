@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Platform } from "react-native";
 
+import { NEEDS_YOU_CHANNEL_ID } from "./pushChannels";
+
 export type NotificationPermissionResult =
   | { readonly type: "unsupported" }
   | { readonly type: "granted" }
@@ -76,3 +78,15 @@ export const requestAgentNotificationPermission: Effect.Effect<
     ? { type: "granted" }
     : { type: "denied", canAskAgain: requested.canAskAgain };
 });
+
+/**
+ * Settings › Notifications › Send test notification: one local alert through the same path real alerts take (the
+ * needs-you channel on Android, the foreground handler on both), so the person sees what GOAT's alerts look like.
+ */
+export async function sendTestNotification(copy: { readonly title: string; readonly body: string }): Promise<void> {
+  await Notifications.scheduleNotificationAsync({
+    identifier: "goat-test-notification",
+    content: { title: copy.title, body: copy.body, data: { kind: "goat-test" } },
+    trigger: Platform.OS === "android" ? { channelId: NEEDS_YOU_CHANNEL_ID } : null,
+  });
+}

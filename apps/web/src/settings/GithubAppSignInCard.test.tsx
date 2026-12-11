@@ -261,4 +261,95 @@ describe("GithubAppSignInCard", () => {
     expect(remote.frames()).toEqual([]);
     expect(remote.container.querySelector("[data-github-app-remote-only]")?.textContent).toContain("Studio");
   });
+
+  it("offers Retry on status failure and reloads automatically when the host reconnects", async () => {
+    const view = mount();
+    const first = view.frames()[0]!;
+    await act(async () => {
+      view.transport.emit({
+        type: "command_result",
+        reqId: first.reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "disconnected", message: "Host disconnected", retryable: true },
+      });
+      await Promise.resolve();
+    });
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("Host disconnected");
+    const retry = view.container.querySelector<HTMLButtonElement>("[data-github-app-retry]");
+    expect(retry).not.toBeNull();
+
+    // Clicking Retry re-requests status and clears the error once it succeeds.
+    await act(async () => {
+      retry!.click();
+      await Promise.resolve();
+    });
+    expect(view.frames().length).toBe(2);
+    const second = view.frames()[1]!;
+    await act(async () => {
+      view.transport.emit({
+        type: "command_result",
+        reqId: second.reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "disconnected", message: "Still offline", retryable: true },
+      });
+      await Promise.resolve();
+    });
+
+    // Transport reconnects -> card automatically re-requests status without requiring a manual click.
+    await act(async () => {
+      view.transport.setState("closed");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      view.transport.open();
+      await Promise.resolve();
+    });
+    expect(view.frames().length).toBe(3);
+    await view.answer(view.frames()[2]!, signedOut);
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.button("Sign in")).not.toBeNull();
+  });
+
+  it("clears previous host status and error immediately when HostProvider swaps clients", async () => {
+    const transportA = new ScriptedTransport();
+    const clientA = new HostClient(transportA, { outbox: memoryOutbox(), cache: null, demo: null });
+    const transportB = new ScriptedTransport();
+    const clientB = new HostClient(transportB, { outbox: memoryOutbox(), cache: null, demo: null });
+    cleanups.push(() => clientA.close(), () => clientB.close());
+    transportA.open();
+    transportB.open();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    const renderWith = (client: HostClient) =>
+      act(() => {
+        root.render(
+          <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+            <GithubAppSignInCard isRemoteScope={false} targetLabel="Host" />
+          </HostProvider>,
+        );
+      });
+
+    renderWith(clientA);
+    const frameA = transportA.sent.find((f): f is GithubAppFrame => f.type === "forge_github_app")!;
+    await act(async () => {
+      transportA.emit({
+        type: "command_result",
+        reqId: frameA.reqId,
+        ok: true,
+        value: { forgeGithubApp: { ...signedOut, appName: "Host A App" } },
+      });
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Host A App");
+
+    // Switch primary host to clientB (still pending): Host A's app name must clear immediately.
+    renderWith(clientB);
+    expect(container.textContent).not.toContain("Host A App");
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+  });
 });

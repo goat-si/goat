@@ -49,6 +49,8 @@ export interface MainIpcBindings {
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
   readonly appUserModelId: string;
+  /** The app icon file for Linux notifications, when the package has one. */
+  readonly notificationIcon: string | undefined;
 }
 
 export function createMainIpcHandlers(b: MainIpcBindings) {
@@ -454,12 +456,11 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     // The service loads in its own chunk (the boot chunk has a byte budget); the handlers wait for it.
     const listeners = new Map<string, (event: never, payload?: unknown) => unknown>();
     const collect: NotificationIpcMain = { handle: (channel, l) => listeners.set(channel, l), on: (channel, l) => listeners.set(channel, l) };
-    const loaded = import("./notifications/desktopNotificationIpc.ts").then(({ installDesktopNotificationIpc }) =>
+    const loaded = import("./notifications/desktopNotificationIpc.ts").then(({ installDesktopNotificationIpc, electronNotificationOptions }) =>
       installDesktopNotificationIpc(collect, {
         platform: process.platform,
         trusted: (event) => b.trustedInvoke(event),
-        create: (r) =>
-          new Notification({ id: r.id, title: r.title, body: r.body ?? "", silent: r.silent ?? false, timeoutType: r.requireInteraction ? "never" : "default" }),
+        create: (r) => new Notification(electronNotificationOptions(r, process.platform, b.notificationIcon)),
         liveAppWindows: () => b.liveAppWindows(),
         isAppUrl: (url) => b.isAppUrl(url),
         reveal: (win) => b.reveal(win),

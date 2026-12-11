@@ -246,13 +246,13 @@ pub fn apply_code_run_snapshot(
 impl CellRecovery {
     /// Store or update live in-flight progress for the active `goat_run` cell of `(thread, run)`.
     pub fn set_active_code(&self, thread: &ThreadId, run: &RunId, snapshot: CodeRunSnapshot) {
-        let mut active = self.active_code.lock().expect("active_code");
+        let mut active = crate::sync::lock(&self.active_code);
         active.insert((thread.clone(), run.clone()), snapshot);
     }
 
     /// Clear live in-flight progress for `(thread, run)` once its `goat_run` cell completes.
     pub fn clear_active_code(&self, thread: &ThreadId, run: &RunId) {
-        let mut active = self.active_code.lock().expect("active_code");
+        let mut active = crate::sync::lock(&self.active_code);
         active.remove(&(thread.clone(), run.clone()));
     }
 
@@ -268,7 +268,7 @@ impl CellRecovery {
             return;
         }
         let snapshot = {
-            let active = self.active_code.lock().expect("active_code");
+            let active = crate::sync::lock(&self.active_code);
             active.get(&(thread.clone(), run.clone())).cloned()
         };
         if let Some(snapshot) = snapshot {
@@ -278,7 +278,7 @@ impl CellRecovery {
 
     /// Record a finished `goat_run` snapshot in the thread's FIFO queue for `(thread, run)`.
     pub fn record_completed_code(&self, thread: &ThreadId, run: &RunId, snapshot: CodeRunSnapshot) {
-        let mut map = self.completed_code.lock().expect("completed_code");
+        let mut map = crate::sync::lock(&self.completed_code);
         let list = map.entry(thread.clone()).or_default();
         list.retain(|(r, _)| r == run);
         if list.len() >= MAX_PER_THREAD {
@@ -293,7 +293,7 @@ impl CellRecovery {
         run: &RunId,
         cell_id: Option<&str>,
     ) -> Option<CodeRunSnapshot> {
-        let mut map = self.completed_code.lock().expect("completed_code");
+        let mut map = crate::sync::lock(&self.completed_code);
         let list = map.get_mut(thread)?;
         let at = if let Some(cid) = cell_id {
             list.iter().position(|(r, s)| r == run && s.cell_id == cid)
@@ -343,7 +343,7 @@ impl CellRecovery {
         let Some(clean) = sanitize_screen_run_meta(&meta) else {
             return;
         };
-        let mut map = self.completed_screen.lock().expect("completed_screen");
+        let mut map = crate::sync::lock(&self.completed_screen);
         let list = map.entry(thread.clone()).or_default();
         list.retain(|(r, _)| r == run);
         if list.len() >= MAX_PER_THREAD {
@@ -358,7 +358,7 @@ impl CellRecovery {
         run: &RunId,
         cell_id: Option<&str>,
     ) -> Option<ScreenRunMeta> {
-        let mut map = self.completed_screen.lock().expect("completed_screen");
+        let mut map = crate::sync::lock(&self.completed_screen);
         let list = map.get_mut(thread)?;
         let at = if let Some(cid) = cell_id {
             list.iter()
@@ -442,7 +442,7 @@ impl CellRecovery {
     pub fn end_run(&self, thread: &ThreadId, run: &RunId) {
         self.clear_active_code(thread, run);
         {
-            let mut map = self.completed_code.lock().expect("completed_code");
+            let mut map = crate::sync::lock(&self.completed_code);
             if let Some(list) = map.get_mut(thread) {
                 list.retain(|(r, _)| r != run);
                 if list.is_empty() {
@@ -451,7 +451,7 @@ impl CellRecovery {
             }
         }
         {
-            let mut map = self.completed_screen.lock().expect("completed_screen");
+            let mut map = crate::sync::lock(&self.completed_screen);
             if let Some(list) = map.get_mut(thread) {
                 list.retain(|(r, _)| r != run);
                 if list.is_empty() {
@@ -891,5 +891,29 @@ mod tests {
             kept.iter()
                 .all(|c| c.args_summary.is_none() && c.summary.is_none())
         );
+    }
+
+    /// A panic while a recovery map is locked must not turn every later cell into a panic.
+    #[test]
+    fn poisoned_recovery_locks_keep_cells_recovering() {
+        let store = std::sync::Arc::new(CellRecovery::default());
+        let holder = store.clone();
+        let poisoned = std::thread::spawn(move || {
+            let _active = holder.active_code.lock();
+            let _code = holder.completed_code.lock();
+            let _screen = holder.completed_screen.lock();
+            panic!("poison the recovery maps");
+        })
+        .join();
+        assert!(poisoned.is_err());
+        assert!(store.active_code.is_poisoned());
+        assert!(store.completed_code.is_poisoned());
+        assert!(store.completed_screen.is_poisoned());
+
+        let thread = ThreadId::new("thr_poison");
+        let run = RunId::new("run-poison");
+        store.clear_active_code(&thread, &run);
+        assert!(store.take_completed_code(&thread, &run, None).is_none());
+        store.end_run(&thread, &run);
     }
 }

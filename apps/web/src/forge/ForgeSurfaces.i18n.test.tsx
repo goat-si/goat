@@ -14,6 +14,7 @@ import { createTestForgePort } from "./forgeUi.fixtures";
 import { V1GitActionsControl } from "./V1GitActionsControl";
 import { V1PullRequestsSurface } from "./V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface";
+import { PublishRepositoryDialog } from "./PublishRepositoryDialog";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const catalog: Record<string, string> = ko;
@@ -31,6 +32,14 @@ afterEach(() => {
 });
 async function mount(node: React.ReactNode) { await act(async () => { root.render(<V1Boundary>{node}</V1Boundary>); await Promise.resolve(); await Promise.resolve(); }); }
 describe("forge surfaces in Korean", () => {
+  it("translates the publish repository dialog", async () => {
+    await mount(<PublishRepositoryDialog open onOpenChange={() => {}} port={createTestForgePort({ enabled: true })} cwd="/repo" threadId="t1" onPublished={() => {}} openLink={async () => {}} />);
+    const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+    expect(dialog).toContain(catalog["forge.publish.title"] ?? "missing");
+    expect(dialog).toContain("저장소 게시");
+    expect(dialog).toContain("호스팅할 곳을 고른 뒤");
+    expect(dialog).not.toContain("Publish repository");
+  });
   it("translates the linked pull request list", async () => {
     await mount(<V1PullRequestsSurface threadId="t1" cwd="/repo" visible onSelectPullRequest={() => {}} />);
     expect(view.querySelector("h3")?.textContent).toBe(catalog["nav.pullRequests"]);

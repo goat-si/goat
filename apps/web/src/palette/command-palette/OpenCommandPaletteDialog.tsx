@@ -28,9 +28,11 @@ import { usePaletteFilteredGroups, buildPaletteDisplayedGroups } from "./palette
 import { createPaletteProjectSubmit } from "./paletteProjectSubmit";
 import { usePaletteInputState } from "./usePaletteInputState";
 import { createPaletteKeyboard } from "./paletteKeyboard";
+import { useWebT } from "~/i18n/index";
 import { createPaletteFolderPicker } from "./paletteFolderPicker";
 
 export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
+  const t = useWebT();
   const ctx1 = usePaletteSession(props);
   const ctx2 = { ...ctx1, ...usePaletteAddProjectState(ctx1) };
   const ctx3 = { ...ctx2, ...usePaletteBrowse(ctx2) };
@@ -111,18 +113,20 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
   const submitButtonId = useId();
   const browseSubmitLabel =
     isCloneDestinationStep && !canCloneProject
-      ? "This connection needs permission to write source control and add projects."
+      ? t("search.palette.needsSourceControl")
       : canCreateProject
         ? `${submitActionLabel} (${addShortcutLabel})`
-        : "This connection cannot add projects.";
+        : t("search.palette.cannotAddProjects");
+  const createLabel = t("search.palette.create");
+  const continueLabel = remoteProjectButtonLabel ?? t("search.palette.continue");
   const inputAccessory =
     newProjectFlow !== null ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
-        label={isCreatingNewProject ? "Creating" : "Create"}
+        label={isCreatingNewProject ? t("search.palette.creating") : createLabel}
         shortcutLabel={createShortcutLabel}
-        ariaLabel={`Create (${createShortcutLabel})`}
-        tooltip={`Create (${createShortcutLabel})`}
+        ariaLabel={`${createLabel} (${createShortcutLabel})`}
+        tooltip={`${createLabel} (${createShortcutLabel})`}
         disabled={!canSubmitNewProject}
         onSubmit={() => {
           void submitNewProject();
@@ -131,10 +135,10 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
     ) : addProjectCloneFlow?.step === "repository" ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
-        label={isRemoteProjectPending ? "Working" : remoteProjectButtonLabel}
+        label={isRemoteProjectPending ? t("search.palette.working") : remoteProjectButtonLabel}
         shortcutLabel="Enter"
-        ariaLabel={`${remoteProjectButtonLabel ?? "Continue"} (Enter)`}
-        tooltip={`${remoteProjectButtonLabel ?? "Continue"} (Enter)`}
+        ariaLabel={`${continueLabel} (Enter)`}
+        tooltip={`${continueLabel} (Enter)`}
         disabled={!canSubmitRemoteProjectFlow}
         onSubmit={() => {
           void submitAddProjectCloneFlow();
@@ -143,7 +147,11 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
     ) : isBrowsing ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
-        label={isCloneDestinationStep && isRemoteProjectPending ? "Cloning" : submitActionLabel}
+        label={
+          isCloneDestinationStep && isRemoteProjectPending
+            ? t("search.palette.cloning")
+            : submitActionLabel
+        }
         shortcutLabel={addShortcutLabel}
         ariaLabel={browseSubmitLabel}
         tooltip={browseSubmitLabel}
@@ -264,7 +272,7 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
         </div>
       ) : isBrowsePending && browseResult === null ? (
         <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          Loading folders...
+          {t("search.palette.loadingFolders")}
         </div>
       ) : null}
       <BotTaskSearchStatus status={botTaskSearch.status} />
@@ -284,22 +292,19 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
               ? {
                   emptyStateMessage:
                     addProjectCloneFlow.source === "url"
-                      ? "Enter a Git clone URL and press Enter to continue."
-                      : "Enter a repository path and press Enter to look it up.",
+                      ? t("search.palette.cloneUrlHint")
+                      : t("search.palette.repoPathHint"),
                 }
               : addProjectCloneFlow?.step === "confirm"
-                ? { emptyStateMessage: "Choose a destination path and press Enter to clone." }
+                ? { emptyStateMessage: t("search.palette.destinationHint") }
                 : relativePathNeedsActiveProject
-                  ? { emptyStateMessage: "Relative paths require an active project." }
+                  ? { emptyStateMessage: t("search.palette.relativeNeedsProject") }
                   : willCreateProjectPath
-                    ? {
-                        emptyStateMessage:
-                          "Press Enter to create this folder and add it as a project.",
-                      }
+                    ? { emptyStateMessage: t("search.palette.createFolderHint") }
                     : isThreadSearchPending
-                      ? { emptyStateMessage: "Searching thread messages…" }
+                      ? { emptyStateMessage: t("search.palette.searchingMessages") }
                       : isThreadSearchFailed
-                        ? { emptyStateMessage: "Couldn't search thread messages." }
+                        ? { emptyStateMessage: t("search.palette.searchFailed") }
                         : {})}
         />
       </CommandPaletteThreadQueryContext>
