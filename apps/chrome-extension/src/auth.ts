@@ -346,10 +346,14 @@ export async function verifyAuthOk(params: {
   readonly instanceId: string;
   readonly clientNonce: string;
   readonly serverNonce: string;
+  readonly expectedEpoch: string;
   readonly expectedSessionId: string;
   readonly okFrame: AuthOkFrame;
 }): Promise<boolean> {
-  if (params.okFrame.sessionId !== params.expectedSessionId) {
+  if (
+    params.okFrame.epoch !== params.expectedEpoch ||
+    params.okFrame.sessionId !== params.expectedSessionId
+  ) {
     return false;
   }
   const ctx: HmacContext = {
@@ -357,7 +361,7 @@ export async function verifyAuthOk(params: {
     instanceId: params.instanceId,
     clientNonce: params.clientNonce,
     serverNonce: params.serverNonce,
-    epoch: params.okFrame.epoch,
+    epoch: params.expectedEpoch,
   };
   return verifyHmacTag(params.pairKeyBytes, ctx, "server", params.okFrame.serverProof);
 }

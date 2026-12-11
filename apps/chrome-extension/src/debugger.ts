@@ -198,69 +198,73 @@ export class DebuggerManager {
    * Lazily attach chrome.debugger 1.3 to `tabId` (serialized per tab).
    */
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
-    return this.enqueueTabOp(tabId, async () => {
-      const state = this.getTabState(tabId);
-      if (state === "user_in_control") {
-        throw new BridgeOperationError({
-          code: "user_in_control",
-          message: "User took control of this tab. Wait for Hand back before reattaching.",
-          nothingSent: true,
-        });
-      }
-      if (state === "devtools_open") {
-        throw new BridgeOperationError({
-          code: "devtools_open",
-          message: "Chrome DevTools is open on this tab. Close DevTools before retrying.",
-          nothingSent: true,
-        });
-      }
-      if (state === "closed") {
-        throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} is closed.`,
-          nothingSent: true,
-        });
-      }
+    return this.enqueueTabOp(tabId, () => this.attachTabLocked(tabId));
+  }
 
-      const existing = this.attachedTabs.get(tabId);
-      if (existing) {
-        this.resetIdleTimer(existing);
-        return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
-      }
-
-      const tab = await this.api.getTab(tabId);
-      if (!tab) {
-        this.tabStates.set(tabId, "closed");
-        throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} no longer exists.`,
-          nothingSent: true,
-        });
-      }
-      if (tab.discarded === true) {
-        throw new BridgeOperationError({
-          code: "tab_discarded",
-          message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
-          nothingSent: true,
-        });
-      }
-
-      const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
-      const urlDecision = this.urlGuard.checkTab(tab, {
-        allowFileScheme,
-        allowAboutBlank: true,
+  private async attachTabLocked(
+    tabId: number,
+  ): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+    const state = this.getTabState(tabId);
+    if (state === "user_in_control") {
+      throw new BridgeOperationError({
+        code: "user_in_control",
+        message: "User took control of this tab. Wait for Hand back before reattaching.",
+        nothingSent: true,
       });
-      if (!urlDecision.allowed) {
-        throw new BridgeOperationError({
-          code: urlDecision.code,
-          message: urlDecision.message,
-          nothingSent: true,
-        });
-      }
+    }
+    if (state === "devtools_open") {
+      throw new BridgeOperationError({
+        code: "devtools_open",
+        message: "Chrome DevTools is open on this tab. Close DevTools before retrying.",
+        nothingSent: true,
+      });
+    }
+    if (state === "closed") {
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${tabId} is closed.`,
+        nothingSent: true,
+      });
+    }
 
-      await this.attachAndRearmDomains(tabId);
+    const existing = this.attachedTabs.get(tabId);
+    if (existing) {
+      this.resetIdleTimer(existing);
       return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
+    }
+
+    const tab = await this.api.getTab(tabId);
+    if (!tab) {
+      this.tabStates.set(tabId, "closed");
+      throw new BridgeOperationError({
+        code: "tab_closed",
+        message: `Tab ${tabId} no longer exists.`,
+        nothingSent: true,
+      });
+    }
+    if (tab.discarded === true) {
+      throw new BridgeOperationError({
+        code: "tab_discarded",
+        message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
+        nothingSent: true,
+      });
+    }
+
+    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+    const urlDecision = this.urlGuard.checkTab(tab, {
+      allowFileScheme,
+      allowAboutBlank: true,
     });
+    if (!urlDecision.allowed) {
+      throw new BridgeOperationError({
+        code: urlDecision.code,
+        message: urlDecision.message,
+        nothingSent: true,
+      });
+    }
+
+    await this.attachAndRearmDomains(tabId);
+    return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
   }
 
   /**
@@ -303,7 +307,8 @@ export class DebuggerManager {
   }
 
   /**
-   * Send a CDP command to a tab (or flat Chrome 125+ child OOPIF `sessionId`).
+   * Send a CDP command to a tab (or flat Chrome 125+ child OOPIF `sessionId`), serialized
+   * through the per-tab queue so Input.* windows, screenshots, attach, and detach never race.
    */
   async sendCommand(
     tabId: number,
@@ -312,112 +317,148 @@ export class DebuggerManager {
     sessionId?: string,
     effectiveBudgetMs?: number,
   ): Promise<Record<string, unknown>> {
-    if (isForbiddenCdpMethod(method, params)) {
-      throw new BridgeOperationError({
-        code: "restricted_cdp_method",
-        message: `CDP method "${method}" is blocked by extension firewall.`,
-        nothingSent: true,
-      });
-    }
-
-    // Fail-closed human yield & mustLookAgain fences
-    this.humanYield.assertCommandAllowed(tabId, method, params);
-
-    // Wait for bounded COOP reattachment if currently reattaching
-    const waiter = this.reattachWaiters.get(tabId);
-    if (waiter !== undefined) {
-      const recovered = await waiter.promise;
-      if (!recovered) {
+    return this.enqueueTabOp(tabId, async () => {
+      if (isForbiddenCdpMethod(method, params)) {
         throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} closed during navigation reattach.`,
+          code: "restricted_cdp_method",
+          message: `CDP method "${method}" is blocked by extension firewall.`,
           nothingSent: true,
         });
       }
-    }
 
-    const state = this.getTabState(tabId);
-    if (state === "devtools_open") {
-      throw new BridgeOperationError({
-        code: "devtools_open",
-        message: "Chrome DevTools is attached to this tab.",
-        nothingSent: true,
-      });
-    }
-    if (state === "closed") {
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${tabId} is closed.`,
-        nothingSent: true,
-      });
-    }
+      // Fail-closed human yield & mustLookAgain fences
+      this.humanYield.assertCommandAllowed(tabId, method, params);
 
-    // OOPIF file upload is unsupported in Chrome MV3 debugger -> fail-closed immediately.
-    if (method === "DOM.setFileInputFiles" && sessionId !== undefined && sessionId.length > 0) {
-      throw new BridgeOperationError({
-        code: "unsupported_oopif_upload",
-        message: "File upload inside a cross-origin iframe (OOPIF) is not supported.",
-        nothingSent: true,
-      });
-    }
-
-    // Lazy attach if not yet attached
-    if (!this.attachedTabs.has(tabId)) {
-      await this.attachTab(tabId);
-    }
-
-    const runtime = this.attachedTabs.get(tabId);
-    if (!runtime) {
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${tabId} is not attached.`,
-        nothingSent: true,
-      });
-    }
-
-    this.resetIdleTimer(runtime);
-
-    // Pre-command checks for discarded tabs and minimized screenshot surfaces
-    const tab = await this.api.getTab(tabId);
-    if (!tab) {
-      this.tabStates.set(tabId, "closed");
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${tabId} no longer exists.`,
-        nothingSent: true,
-      });
-    }
-    if (tab.discarded === true) {
-      throw new BridgeOperationError({
-        code: "tab_discarded",
-        message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
-        nothingSent: true,
-      });
-    }
-
-    if (method === "Page.captureScreenshot") {
-      return this.executeCaptureScreenshot(tab, params, sessionId, effectiveBudgetMs);
-    }
-
-    const target: ChromeDebuggee =
-      sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
-
-    const isInputMethod = method.startsWith("Input.");
-    if (isInputMethod) {
-      await this.humanYield.setAgentInputWindow(tabId, true);
-    }
-
-    try {
-      const result = await this.api.sendCommand(target, method, params);
-      this.humanYield.recordObservationCompleted(tabId, method);
-      return result ?? {};
-    } catch (err) {
-      throw mapCdpCommandError(method, err);
-    } finally {
-      if (isInputMethod) {
-        await this.humanYield.setAgentInputWindow(tabId, false);
+      // Wait for bounded COOP reattachment if currently reattaching
+      const waiter = this.reattachWaiters.get(tabId);
+      if (waiter !== undefined) {
+        const recovered = await waiter.promise;
+        if (!recovered) {
+          const postState = this.getTabState(tabId);
+          throw new BridgeOperationError({
+            code: postState === "closed" ? "tab_closed" : "restricted_url",
+            message:
+              postState === "closed"
+                ? `Tab ${tabId} closed during navigation reattach.`
+                : `Tab ${tabId} could not be reattached after navigation.`,
+            nothingSent: true,
+          });
+        }
       }
-    }
+
+      const state = this.getTabState(tabId);
+      if (state === "devtools_open") {
+        throw new BridgeOperationError({
+          code: "devtools_open",
+          message: "Chrome DevTools is attached to this tab.",
+          nothingSent: true,
+        });
+      }
+      if (state === "closed") {
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} is closed.`,
+          nothingSent: true,
+        });
+      }
+
+      // OOPIF file upload is unsupported in Chrome MV3 debugger -> fail-closed immediately.
+      if (method === "DOM.setFileInputFiles" && sessionId !== undefined && sessionId.length > 0) {
+        throw new BridgeOperationError({
+          code: "unsupported_oopif_upload",
+          message: "File upload inside a cross-origin iframe (OOPIF) is not supported.",
+          nothingSent: true,
+        });
+      }
+
+      const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+
+      // Validate target URL on Page.navigate BEFORE attaching or dispatching!
+      if (method === "Page.navigate") {
+        const navUrl = typeof params?.["url"] === "string" ? params["url"] : undefined;
+        const navDecision = this.urlGuard.checkUrl(navUrl, {
+          allowFileScheme,
+          allowAboutBlank: true,
+        });
+        if (!navDecision.allowed) {
+          throw new BridgeOperationError({
+            code: navDecision.code,
+            message: navDecision.message,
+            nothingSent: true,
+          });
+        }
+      }
+
+      // Lazy attach if not yet attached (inside the same per-tab lock to avoid deadlock)
+      if (!this.attachedTabs.has(tabId)) {
+        await this.attachTabLocked(tabId);
+      }
+
+      const runtime = this.attachedTabs.get(tabId);
+      if (!runtime) {
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} is not attached.`,
+          nothingSent: true,
+        });
+      }
+
+      this.resetIdleTimer(runtime);
+
+      // Re-check tab existence, discarded state, AND dual UrlGuard on every command
+      const tab = await this.api.getTab(tabId);
+      if (!tab) {
+        this.tabStates.set(tabId, "closed");
+        throw new BridgeOperationError({
+          code: "tab_closed",
+          message: `Tab ${tabId} no longer exists.`,
+          nothingSent: true,
+        });
+      }
+      if (tab.discarded === true) {
+        throw new BridgeOperationError({
+          code: "tab_discarded",
+          message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
+          nothingSent: true,
+        });
+      }
+
+      const currentUrlDecision = this.urlGuard.checkTab(tab, {
+        allowFileScheme,
+        allowAboutBlank: true,
+      });
+      if (!currentUrlDecision.allowed) {
+        throw new BridgeOperationError({
+          code: currentUrlDecision.code,
+          message: currentUrlDecision.message,
+          nothingSent: true,
+        });
+      }
+
+      if (method === "Page.captureScreenshot") {
+        return this.executeCaptureScreenshot(tab, params, sessionId, effectiveBudgetMs);
+      }
+
+      const target: ChromeDebuggee =
+        sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
+
+      const isInputMethod = method.startsWith("Input.");
+      if (isInputMethod) {
+        await this.humanYield.setAgentInputWindow(tabId, true);
+      }
+
+      try {
+        const result = await this.api.sendCommand(target, method, params);
+        this.humanYield.recordObservationCompleted(tabId, method);
+        return result ?? {};
+      } catch (err) {
+        throw mapCdpCommandError(method, err);
+      } finally {
+        if (isInputMethod) {
+          await this.humanYield.setAgentInputWindow(tabId, false);
+        }
+      }
+    });
   }
 
   /**
@@ -496,6 +537,10 @@ export class DebuggerManager {
         if (frame && frame["parentId"] === undefined && typeof frame["id"] === "string") {
           runtime.mainFrameId = frame["id"];
           runtime.isolatedWorlds.clear();
+          // Main-frame navigation destroys the document and isolated world; remount the
+          // <html> Shadow DOM control bar and trusted input watcher cleanly in the new world.
+          this.humanYield.resetOverlayForNavigation(tabId);
+          void this.humanYield.mountOverlayAndWatch(tabId);
         }
         if (safeParams["type"] === "BackForwardCacheRestore") {
           this.bumpSurfaceGeneration(tabId);
@@ -601,6 +646,7 @@ export class DebuggerManager {
     this.reattachWaiters.set(tabId, { promise: waiterPromise, resolve: resolveWaiter });
 
     let reattached = false;
+    let tabStillAlive = true;
     try {
       for (const delayMs of REATTACH_BACKOFF_MS) {
         if (this.clock.monoNow() - reattachStart + delayMs > REATTACH_DEADLINE_MS) {
@@ -613,6 +659,19 @@ export class DebuggerManager {
         }
         const stillAlive = await this.api.getTab(tabId).catch(() => null);
         if (!stillAlive) {
+          tabStillAlive = false;
+          break;
+        }
+        if (stillAlive.discarded === true) {
+          break;
+        }
+        // Fail-closed dual UrlGuard check before reattaching after COOP navigation
+        const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
+        const urlDecision = this.urlGuard.checkTab(stillAlive, {
+          allowFileScheme,
+          allowAboutBlank: true,
+        });
+        if (!urlDecision.allowed) {
           break;
         }
         try {
@@ -627,18 +686,30 @@ export class DebuggerManager {
         }
       }
 
-      this.tabStates.set(tabId, "closed");
-      this.callbacks.emitCdpDetach({
-        v: PROTOCOL_VERSION,
-        t: "cdp.detach",
-        tabId,
-        reason: "target_closed",
-      });
-      this.callbacks.emitTabRemoved({
-        v: PROTOCOL_VERSION,
-        t: "tab.removed",
-        tabId,
-      });
+      // Check final tab liveness: only emit tab.removed when tab actually closed (not on URL guard/refusal).
+      const finalTab = tabStillAlive ? await this.api.getTab(tabId).catch(() => null) : null;
+      if (!finalTab) {
+        this.tabStates.set(tabId, "closed");
+        this.callbacks.emitCdpDetach({
+          v: PROTOCOL_VERSION,
+          t: "cdp.detach",
+          tabId,
+          reason: "target_closed",
+        });
+        this.callbacks.emitTabRemoved({
+          v: PROTOCOL_VERSION,
+          t: "tab.removed",
+          tabId,
+        });
+      } else {
+        this.tabStates.set(tabId, "detached_idle");
+        this.callbacks.emitCdpDetach({
+          v: PROTOCOL_VERSION,
+          t: "cdp.detach",
+          tabId,
+          reason: "target_closed",
+        });
+      }
     } finally {
       this.reattachWaiters.delete(tabId);
       resolveWaiter(reattached);
@@ -696,7 +767,7 @@ export class DebuggerManager {
       if (isHostConnected()) {
         try {
           await this.api.sendCommand({ tabId }, "Target.getTargetInfo");
-          this.registerAdoptedRuntime(tabId);
+          await this.registerAdoptedRuntime(tabId);
           adopted.push(tabId);
           continue;
         } catch {
@@ -746,6 +817,11 @@ export class DebuggerManager {
     this.tabStates.set(tabId, "attached");
     this.resetIdleTimer(runtime);
 
+    await this.rearmAttachedDomainsAndOverlay(tabId);
+    this.notifyAttachedChanged();
+  }
+
+  private async rearmAttachedDomainsAndOverlay(tabId: number): Promise<void> {
     // Enable Page domain & active lifecycle + focus emulation (NO Runtime.enable by default!)
     await this.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
     await this.api
@@ -760,10 +836,9 @@ export class DebuggerManager {
 
     // Mount isolated-world control bar & trusted input watcher
     await this.humanYield.mountOverlayAndWatch(tabId);
-    this.notifyAttachedChanged();
   }
 
-  private registerAdoptedRuntime(tabId: number): void {
+  private async registerAdoptedRuntime(tabId: number): Promise<void> {
     if (this.attachedTabs.has(tabId)) return;
     const runtime: AttachedTabRuntime = {
       tabId,
@@ -777,6 +852,7 @@ export class DebuggerManager {
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
     this.resetIdleTimer(runtime);
+    await this.rearmAttachedDomainsAndOverlay(tabId);
   }
 
   private async armFlatAutoAttach(target: ChromeDebuggee): Promise<void> {
@@ -805,16 +881,44 @@ export class DebuggerManager {
   ): void {
     const childSessionId = params["sessionId"];
     const targetInfo = isRecord(params["targetInfo"]) ? params["targetInfo"] : undefined;
-    const targetId = targetInfo && typeof targetInfo["targetId"] === "string" ? targetInfo["targetId"] : "";
-    const targetType = targetInfo && typeof targetInfo["type"] === "string" ? targetInfo["type"] : "";
-    if (typeof childSessionId !== "string" || targetType !== "iframe") {
+    const targetId =
+      targetInfo && typeof targetInfo["targetId"] === "string" ? targetInfo["targetId"] : "";
+    const targetType =
+      targetInfo && typeof targetInfo["type"] === "string" ? targetInfo["type"] : "";
+    const targetUrl =
+      targetInfo && typeof targetInfo["url"] === "string" ? targetInfo["url"] : "";
+    if (typeof childSessionId !== "string") {
       return;
+    }
+
+    const detachUnwantedChild = (): void => {
+      void this.api
+        .sendCommand({ tabId: runtime.tabId }, "Target.detachFromTarget", {
+          sessionId: childSessionId,
+        })
+        .catch(() => {});
+    };
+
+    // Unfiltered Target.setAutoAttach fallback may attach workers/other targets -> detach immediately.
+    if (targetType !== "iframe") {
+      detachUnwantedChild();
+      return;
+    }
+
+    // Fail-closed URL check for child OOPIF targets (blocks chrome-extension://, blocked hosts, SSRF).
+    if (targetUrl.length > 0) {
+      const urlDecision = this.urlGuard.checkUrl(targetUrl, { allowAboutBlank: true });
+      if (!urlDecision.allowed) {
+        detachUnwantedChild();
+        return;
+      }
     }
 
     const parentDepth =
       parentSessionId !== undefined ? (runtime.childSessions.get(parentSessionId)?.depth ?? 0) : 0;
     const nextDepth = parentDepth + 1;
     if (nextDepth > MAX_OOPIF_DEPTH || runtime.childSessions.size >= MAX_IFRAMES_PER_TAB) {
+      detachUnwantedChild();
       return;
     }
 

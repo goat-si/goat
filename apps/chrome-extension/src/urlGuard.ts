@@ -156,14 +156,50 @@ function isExtensionStoreUrl(url: URL): boolean {
   return false;
 }
 
-function matchesBlockedRule(hostname: string, hostPort: string, rule: string): boolean {
+function defaultPortForScheme(scheme: string): string {
+  if (scheme === "http:") return "80";
+  if (scheme === "https:") return "443";
+  return "";
+}
+
+function matchesBlockedRule(
+  hostname: string,
+  effectivePort: string,
+  rule: string,
+): boolean {
   const normalized = rule.trim().toLowerCase().replace(/\.+$/u, "");
   if (normalized.length === 0) return false;
 
-  // Rule with explicit port (e.g., "example.com:8443")
-  if (normalized.includes(":") && !normalized.startsWith("[")) {
-    return hostPort === normalized;
+  // Bracketed IPv6 rule with optional port: "[::1]:8080" or "[::1]"
+  if (normalized.startsWith("[")) {
+    const closeIdx = normalized.indexOf("]");
+    if (closeIdx === -1) return false;
+    const ruleHost = normalized.slice(1, closeIdx);
+    const rest = normalized.slice(closeIdx + 1);
+    if (rest.startsWith(":")) {
+      const rulePort = rest.slice(1);
+      return hostname === ruleHost && effectivePort === rulePort;
+    }
+    return hostname === ruleHost;
   }
+
+  // Hostname with explicit port (e.g., "example.com:8443" or "example.com:443")
+  const colonIdx = normalized.indexOf(":");
+  if (colonIdx !== -1 && normalized.indexOf(":", colonIdx + 1) === -1) {
+    const ruleHost = normalized.slice(0, colonIdx).replace(/\.+$/u, "");
+    const rulePort = normalized.slice(colonIdx + 1);
+    if (effectivePort !== rulePort) return false;
+    if (ruleHost.startsWith("*.")) {
+      const base = ruleHost.slice(2);
+      return hostname === base || hostname.endsWith(`.${base}`);
+    }
+    if (ruleHost.startsWith(".")) {
+      const base = ruleHost.slice(1);
+      return hostname === base || hostname.endsWith(`.${base}`);
+    }
+    return hostname === ruleHost || hostname.endsWith(`.${ruleHost}`);
+  }
+
   if (normalized.startsWith("*.")) {
     const base = normalized.slice(2);
     return hostname === base || hostname.endsWith(`.${base}`);
@@ -225,6 +261,12 @@ export class UrlGuard {
     }
 
     if (scheme === "file:") {
+      // Reject any remote-host UNC form (including backslash or host-only file://evil.com\share)
+      // even when allowFileScheme is enabled.
+      const fileHost = normalizeHost(parsed.hostname);
+      if (fileHost !== "" && fileHost !== "localhost") {
+        return reject("restricted_url", "Remote or UNC file:// host URLs are blocked.");
+      }
       if (options.allowFileScheme === true) {
         return { allowed: true, normalizedOrigin: "file://" };
       }
@@ -251,9 +293,9 @@ export class UrlGuard {
       return reject("blocked_host", `Blocked SSRF/metadata host "${hostname}".`);
     }
 
-    const hostPort = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+    const effectivePort = parsed.port !== "" ? parsed.port : defaultPortForScheme(scheme);
     for (const rule of this.blockedHosts) {
-      if (matchesBlockedRule(hostname, hostPort, rule)) {
+      if (matchesBlockedRule(hostname, effectivePort, rule)) {
         return reject("blocked_host", `Host "${hostname}" is blocked by policy.`);
       }
     }
@@ -265,7 +307,23 @@ export class UrlGuard {
     tab: { readonly url?: string; readonly pendingUrl?: string; readonly incognito: boolean },
     options: Omit<UrlCheckOptions, "incognito"> = {},
   ): UrlGuardDecision {
-    const candidateUrl = tab.url && tab.url.length > 0 ? tab.url : tab.pendingUrl;
-    return this.checkUrl(candidateUrl, { ...options, incognito: tab.incognito });
+    const hasUrl = typeof tab.url === "string" && tab.url.trim().length > 0;
+    const hasPending = typeof tab.pendingUrl === "string" && tab.pendingUrl.trim().length > 0;
+    if (!hasUrl && !hasPending) {
+      return this.checkUrl(undefined, { ...options, incognito: tab.incognito });
+    }
+    if (hasPending) {
+      const pendingDecision = this.checkUrl(tab.pendingUrl, {
+        ...options,
+        incognito: tab.incognito,
+      });
+      if (!pendingDecision.allowed) {
+        return pendingDecision;
+      }
+      if (!hasUrl) {
+        return pendingDecision;
+      }
+    }
+    return this.checkUrl(tab.url, { ...options, incognito: tab.incognito });
   }
 }

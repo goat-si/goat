@@ -117,7 +117,8 @@ export class DownloadGuardManager {
 
   private readonly windows = new Map<number, ActiveGuardWindow>();
   private readonly trackedDownloads = new Map<number, TrackedDownload>();
-  private listenerAttached = false;
+  private filenameListenerAttached = false;
+  private changedListenerAttached = false;
 
   private readonly boundDeterminingFilename: FilenameListener;
   private readonly boundChanged: DownloadChangedListener;
@@ -135,7 +136,11 @@ export class DownloadGuardManager {
   }
 
   isListenerAttached(): boolean {
-    return this.listenerAttached;
+    return this.filenameListenerAttached;
+  }
+
+  isChangedListenerAttached(): boolean {
+    return this.changedListenerAttached;
   }
 
   activeWindowCount(): number {
@@ -221,17 +226,26 @@ export class DownloadGuardManager {
   }
 
   private attachListenersIfNeeded(): void {
-    if (this.listenerAttached) return;
-    this.api.addDeterminingFilenameListener(this.boundDeterminingFilename);
-    this.api.addChangedListener(this.boundChanged);
-    this.listenerAttached = true;
+    if (!this.filenameListenerAttached) {
+      this.api.addDeterminingFilenameListener(this.boundDeterminingFilename);
+      this.filenameListenerAttached = true;
+    }
+    if (!this.changedListenerAttached) {
+      this.api.addChangedListener(this.boundChanged);
+      this.changedListenerAttached = true;
+    }
   }
 
   private detachListenersIfIdle(): void {
-    if (!this.listenerAttached || this.windows.size > 0) return;
-    this.api.removeDeterminingFilenameListener(this.boundDeterminingFilename);
-    this.api.removeChangedListener(this.boundChanged);
-    this.listenerAttached = false;
+    if (this.filenameListenerAttached && this.windows.size === 0) {
+      this.api.removeDeterminingFilenameListener(this.boundDeterminingFilename);
+      this.filenameListenerAttached = false;
+    }
+    // Keep onChanged attached until all in-flight tracked downloads complete or interrupt.
+    if (this.changedListenerAttached && this.windows.size === 0 && this.trackedDownloads.size === 0) {
+      this.api.removeChangedListener(this.boundChanged);
+      this.changedListenerAttached = false;
+    }
   }
 
   private handleDeterminingFilename(
@@ -246,9 +260,14 @@ export class DownloadGuardManager {
     }
 
     if (isBlockedExecutableFilename(item.filename)) {
-      void this.api.cancelDownload(item.id).catch(() => {});
-      suggest();
       const safeName = sanitizeDownloadFilename(item.filename);
+      // Return `true` so Chrome waits for `cancelDownload` to finish before finalizing filename.
+      void this.api
+        .cancelDownload(item.id)
+        .catch(() => {})
+        .finally(() => {
+          suggest();
+        });
       this.emitDownloadEvent({
         v: PROTOCOL_VERSION,
         t: "download.event",
@@ -262,7 +281,7 @@ export class DownloadGuardManager {
           : {}),
       });
       void this.notifyExecutableBlocked(safeName);
-      return undefined;
+      return true;
     }
 
     const isolatedPath = buildIsolatedDownloadPath(active.sessionSlug, item.filename);
@@ -314,6 +333,7 @@ export class DownloadGuardManager {
       ...(mime !== undefined ? { mime } : {}),
       ...(totalBytes !== undefined && totalBytes >= 0 ? { totalBytes } : {}),
     });
+    this.detachListenersIfIdle();
   }
 
   private selectLatestActiveWindow(): ActiveGuardWindow | undefined {

@@ -25,10 +25,12 @@ import {
 } from "./framing.ts";
 import {
   BridgeOperationError,
+  CHALLENGE_TTL_MS,
   CHUNK_THRESHOLD_BYTES,
   DEADLINE_SAFETY_MARGIN_MS,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_TIMEOUT_MS,
+  MAX_CLOCK_SKEW_MS,
   MAX_HOST_FRAME_BYTES,
   NATIVE_HOST_NAME,
   PROTOCOL_VERSION,
@@ -198,9 +200,13 @@ interface HandshakeState {
   serverNonce: string | null;
   expectedSessionId: string | null;
   pairKeyBytes: Uint8Array | null;
+  pendingBootstrapPairKey: string | null;
   hostVersion: string | null;
   epoch: string | null;
 }
+
+const MIN_HOST_FRAME_BYTES = 4_096;
+const MIN_CHUNK_THRESHOLD_BYTES = 1_024;
 
 export class NativePortManager {
   private readonly deps: NativePortDeps;
@@ -301,14 +307,23 @@ export class NativePortManager {
     this.reassembler.clear();
 
     port.onMessage.addListener((message: unknown) => {
-      void this.handlePortMessage(message);
+      if (this.port !== port) return;
+      void this.handlePortMessage(port, message);
     });
     port.onDisconnect.addListener(() => {
+      if (this.port !== port) return;
       this.handlePortDisconnect("port_disconnected");
     });
 
+    await this.beginHelloHandshake(port);
+  }
+
+  private async beginHelloHandshake(activePort: chrome.runtime.Port): Promise<void> {
     try {
       const identity = await this.deps.identityStore.loadOrCreate();
+      if (this.port !== activePort) {
+        return;
+      }
       const clientNonce = generateNonce();
       const { browserFamily, chromeVersion } = detectBrowserFamilyAndVersion(
         this.deps.getUserAgent(),
@@ -319,6 +334,7 @@ export class NativePortManager {
         serverNonce: null,
         expectedSessionId: null,
         pairKeyBytes: identity.pairKey ? decodePairKeyBytes(identity.pairKey) : null,
+        pendingBootstrapPairKey: null,
         hostVersion: null,
         epoch: null,
       };
@@ -333,6 +349,7 @@ export class NativePortManager {
       });
       this.postRawFrame(hello);
     } catch (err) {
+      if (this.port !== activePort) return;
       this.lastErrorCode = "handshake_init_failed";
       this.lastErrorMessage = toErrorMessage(err);
       this.disconnectInternal("handshake_init_failed", true);
@@ -374,15 +391,16 @@ export class NativePortManager {
    * pre-auth 16 KiB + duplicate-key scanning before JSON.parse.
    */
   async handleRawJsonString(raw: string): Promise<void> {
+    const activePort = this.port;
     if (!this.authenticated) {
       const parsed = parseStrictPreAuthJson(raw);
-      await this.handleDecodedObject(parsed);
+      await this.handleDecodedObject(activePort, parsed);
       return;
     }
     rejectDuplicateJsonObjectKeys(raw);
     const parsed: unknown = JSON.parse(raw);
     if (isRecord(parsed)) {
-      await this.handleDecodedObject(parsed);
+      await this.handleDecodedObject(activePort, parsed);
     }
   }
 
@@ -409,7 +427,11 @@ export class NativePortManager {
     });
   }
 
-  private async handlePortMessage(message: unknown): Promise<void> {
+  private async handlePortMessage(
+    activePort: chrome.runtime.Port,
+    message: unknown,
+  ): Promise<void> {
+    if (this.port !== activePort) return;
     try {
       if (typeof message === "string") {
         await this.handleRawJsonString(message);
@@ -419,28 +441,45 @@ export class NativePortManager {
         return;
       }
       if (isChunkFrame(message)) {
+        // Pre-auth control frames are strictly <= 16 KiB single frames; never buffer 8 MiB chunks pre-auth.
+        if (!this.authenticated) {
+          this.lastErrorCode = "invalid_frame";
+          this.lastErrorMessage = "Chunked frames are rejected before authentication.";
+          this.disconnectInternal("invalid_frame", true);
+          return;
+        }
         const reassembled = this.reassembler.feed(message, this.clock.wallNow());
         if (reassembled !== null) {
           await this.handleRawJsonString(reassembled);
         }
         return;
       }
-      await this.handleDecodedObject(message);
+      await this.handleDecodedObject(activePort, message);
     } catch (err) {
+      if (this.port !== activePort) return;
       this.lastErrorCode = "invalid_frame";
       this.lastErrorMessage = toErrorMessage(err);
       this.disconnectInternal("invalid_frame", true);
     }
   }
 
-  private async handleDecodedObject(msg: Record<string, unknown>): Promise<void> {
+  private async handleDecodedObject(
+    activePort: chrome.runtime.Port | null,
+    msg: Record<string, unknown>,
+  ): Promise<void> {
+    if (activePort !== null && this.port !== activePort) return;
     const t = msg["t"];
     if (typeof t !== "string") return;
 
     if (t === "host_status") {
       if (msg["running"] === false) {
+        this.stopHeartbeat();
         this.authenticated = false;
+        this.handshake = null;
+        this.reassembler.clear();
         this.setStatus("connecting");
+      } else if (msg["running"] === true && !this.authenticated && this.port !== null) {
+        await this.beginHelloHandshake(this.port);
       }
       return;
     }
@@ -462,7 +501,9 @@ export class NativePortManager {
     }
 
     if (!this.authenticated) {
-      await this.handleHandshakeMessage(msg);
+      if (activePort !== null) {
+        await this.handleHandshakeMessage(activePort, msg);
+      }
       return;
     }
 
@@ -494,17 +535,42 @@ export class NativePortManager {
     }
   }
 
-  private async handleHandshakeMessage(msg: Record<string, unknown>): Promise<void> {
+  private async handleHandshakeMessage(
+    activePort: chrome.runtime.Port,
+    msg: Record<string, unknown>,
+  ): Promise<void> {
     const hs = this.handshake;
-    if (!hs) return;
+    if (!hs || this.port !== activePort) return;
 
     const challenge = parseAuthChallengeFrame(msg);
     if (challenge !== null) {
-      if (challenge.bootstrapPairKey !== undefined) {
-        const persisted = await this.deps.identityStore.persistBootstrapPairKeyOnce(
-          challenge.bootstrapPairKey,
+      const nowMs = this.clock.wallNow();
+      if (Math.abs(nowMs - challenge.issuedAtMs) > MAX_CLOCK_SKEW_MS) {
+        this.lastErrorCode = "clock_skew_exceeded";
+        this.lastErrorMessage = describeAuthErrorCode(
+          "clock_skew_exceeded",
+          "Clock skew exceeded 30 seconds on auth.challenge.",
         );
-        hs.pairKeyBytes = decodePairKeyBytes(persisted);
+        this.setStatus("error");
+        this.disconnectInternal("clock_skew_exceeded", true);
+        return;
+      }
+      const effectiveTtlMs = Math.min(challenge.expiresInMs, CHALLENGE_TTL_MS);
+      if (effectiveTtlMs <= 0 || nowMs - challenge.issuedAtMs > effectiveTtlMs) {
+        this.lastErrorCode = "challenge_expired";
+        this.lastErrorMessage = describeAuthErrorCode(
+          "challenge_expired",
+          "Authentication challenge already expired.",
+        );
+        this.setStatus("error");
+        this.disconnectInternal("challenge_expired", true);
+        return;
+      }
+
+      // Hold bootstrapPairKey in memory ONLY when unpaired; never persist until auth.ok verifies serverProof!
+      if (challenge.bootstrapPairKey !== undefined && hs.pairKeyBytes === null) {
+        hs.pairKeyBytes = decodePairKeyBytes(challenge.bootstrapPairKey);
+        hs.pendingBootstrapPairKey = challenge.bootstrapPairKey;
       }
       if (!hs.pairKeyBytes) {
         this.lastErrorCode = "invalid_proof";
@@ -525,6 +591,10 @@ export class NativePortManager {
         challenge,
         respondedAtMs: this.clock.wallNow(),
       });
+      // Guard across async boundary: abort if port disconnected or handshake was replaced.
+      if (this.port !== activePort || this.handshake !== hs) {
+        return;
+      }
       hs.expectedSessionId = response.sessionId;
       this.postRawFrame(response);
       return;
@@ -532,7 +602,7 @@ export class NativePortManager {
 
     const okFrame = parseAuthOkFrame(msg);
     if (okFrame !== null) {
-      if (!hs.pairKeyBytes || !hs.serverNonce || !hs.expectedSessionId) {
+      if (!hs.pairKeyBytes || !hs.serverNonce || !hs.expectedSessionId || !hs.epoch) {
         this.lastErrorCode = "invalid_proof";
         this.lastErrorMessage = "Received auth.ok before auth.challenge.";
         this.setStatus("error");
@@ -545,23 +615,43 @@ export class NativePortManager {
         instanceId: hs.instanceId,
         clientNonce: hs.clientNonce,
         serverNonce: hs.serverNonce,
+        expectedEpoch: hs.epoch,
         expectedSessionId: hs.expectedSessionId,
         okFrame,
       });
+      // Guard across async boundary: abort if port disconnected or handshake was replaced.
+      if (this.port !== activePort || this.handshake !== hs) {
+        return;
+      }
       if (!verified) {
+        hs.pendingBootstrapPairKey = null;
         this.lastErrorCode = "invalid_proof";
-        this.lastErrorMessage = "Host serverProof verification failed.";
+        this.lastErrorMessage = "Host serverProof or epoch verification failed.";
         this.setStatus("error");
         this.disconnectInternal("invalid_server_proof", true);
         return;
+      }
+
+      // Persist bootstrap pair key ONLY after mutual serverProof verification succeeds!
+      if (hs.pendingBootstrapPairKey !== null) {
+        await this.deps.identityStore.persistBootstrapPairKeyOnce(hs.pendingBootstrapPairKey);
+        if (this.port !== activePort || this.handshake !== hs) {
+          return;
+        }
       }
 
       this.authenticated = true;
       this.epoch = okFrame.epoch;
       this.profileKey = okFrame.profileKey;
       this.hostVersion = hs.hostVersion;
-      this.maxOutboundFrameBytes = Math.min(okFrame.maxHostFrameBytes, MAX_HOST_FRAME_BYTES);
-      this.chunkThresholdBytes = Math.min(okFrame.chunkThresholdBytes, CHUNK_THRESHOLD_BYTES);
+      this.maxOutboundFrameBytes = Math.max(
+        MIN_HOST_FRAME_BYTES,
+        Math.min(okFrame.maxHostFrameBytes, MAX_HOST_FRAME_BYTES),
+      );
+      this.chunkThresholdBytes = Math.max(
+        MIN_CHUNK_THRESHOLD_BYTES,
+        Math.min(okFrame.chunkThresholdBytes, CHUNK_THRESHOLD_BYTES, this.maxOutboundFrameBytes),
+      );
       this.reconnectDelayMs = RECONNECT_BASE_MS;
       this.lastErrorCode = null;
       this.lastErrorMessage = null;
@@ -630,31 +720,20 @@ export class NativePortManager {
       ...(isRecord(msg["payload"]) ? { payload: msg["payload"] } : {}),
     };
 
-    const startedMono = this.clock.monoNow();
     let response: OutboundBridgeFrame;
     try {
-      const value = await this.handlers.onLifecycleReq(reqFrame, effectiveBudgetMs);
-      if (this.clock.monoNow() - startedMono > effectiveBudgetMs + DEADLINE_SAFETY_MARGIN_MS) {
-        response = {
-          v: PROTOCOL_VERSION,
-          t: "lifecycle.res",
-          reqId,
-          ok: false,
-          error: {
-            code: "timeout",
-            message: "Lifecycle request exceeded budget.",
-            nothingSent: false,
-          },
-        };
-      } else {
-        response = {
-          v: PROTOCOL_VERSION,
-          t: "lifecycle.res",
-          reqId,
-          ok: true,
-          value,
-        };
-      }
+      const value = await this.raceWithBudget(
+        this.handlers.onLifecycleReq(reqFrame, effectiveBudgetMs),
+        effectiveBudgetMs,
+        "Lifecycle request exceeded budget.",
+      );
+      response = {
+        v: PROTOCOL_VERSION,
+        t: "lifecycle.res",
+        reqId,
+        ok: true,
+        value,
+      };
     } catch (err) {
       response = {
         v: PROTOCOL_VERSION,
@@ -731,7 +810,11 @@ export class NativePortManager {
 
     let response: OutboundBridgeFrame;
     try {
-      const result = await this.handlers.onCdpCall(callFrame, effectiveBudgetMs);
+      const result = await this.raceWithBudget(
+        this.handlers.onCdpCall(callFrame, effectiveBudgetMs),
+        effectiveBudgetMs,
+        "CDP call exceeded budget.",
+      );
       response = {
         v: PROTOCOL_VERSION,
         t: "cdp.res",
@@ -753,6 +836,32 @@ export class NativePortManager {
 
     this.reqDedupe.markDone(reqId, response);
     this.sendFrame(response);
+  }
+
+  private async raceWithBudget<T>(
+    work: Promise<T>,
+    effectiveBudgetMs: number,
+    timeoutMessage: string,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = this.clock.setTimeout(() => {
+          reject(
+            new BridgeOperationError({
+              code: "timeout",
+              message: timeoutMessage,
+              nothingSent: false,
+            }),
+          );
+        }, effectiveBudgetMs);
+      });
+      return await Promise.race([work, timeoutPromise]);
+    } finally {
+      if (timer !== null) {
+        this.clock.clearTimeout(timer);
+      }
+    }
   }
 
   private postRawFrame(frame: OutboundBridgeFrame): void {

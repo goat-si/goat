@@ -229,14 +229,27 @@ export class ChunkReassembler {
   }
 
   feed(frame: ChunkFrame, nowMs: number): string | null {
-    this.evictExpired(nowMs);
-
     if (frame.v !== PROTOCOL_VERSION || frame.t !== "chunk") {
+      this.evictExpired(nowMs);
       throw new FramingError("invalid_chunk", "invalid chunk version or type");
     }
     if (!CHUNK_ID_PATTERN.test(frame.id)) {
+      this.evictExpired(nowMs);
       throw new FramingError("invalid_chunk", "invalid chunk stream id");
     }
+
+    // Check expiration on the addressed stream before general sweep so follow-up chunks
+    // on an expired stream report `chunk_expired` instead of `invalid_chunk`.
+    if (frame.seq > 0) {
+      const existing = this.streams.get(frame.id);
+      if (existing && nowMs - existing.createdAtMs > this.ttlMs) {
+        this.streams.delete(frame.id);
+        this.evictExpired(nowMs);
+        throw new FramingError("chunk_expired", "chunk stream expired");
+      }
+    }
+
+    this.evictExpired(nowMs);
     if (
       !Number.isInteger(frame.total) ||
       frame.total <= 0 ||

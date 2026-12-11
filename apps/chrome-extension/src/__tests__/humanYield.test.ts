@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   HumanYieldManager,
   OVERLAY_HOST_ID,
+  buildAgentInputWindowScript,
   buildOverlayInstallScript,
   buildOverlayRemoveScript,
   buildOverlayVisibilityScript,
@@ -97,5 +98,25 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(watcherScript).toContain("pointerdown");
     expect(watcherScript).toContain("keydown");
     expect(watcherScript).toContain("wheel");
+
+    // P1-5: Recreates existing closed shadow host cleanly so Take over rebinds in fresh isolated worlds
+    expect(installScript).toContain("existingHost.remove()");
+
+    // P1-4: Ref-counted agent input window prevents nested input clobbering
+    expect(buildAgentInputWindowScript(true)).toContain("__goat2AgentInputCount");
+    expect(buildAgentInputWindowScript(false)).toContain("Math.max(0, cur - 1)");
+  });
+
+  it("P1-7: rehydrates mustLookAgainTabs across SW restarts", () => {
+    const mgr = new HumanYieldManager({
+      emitYield: () => {},
+      emitResume: () => {},
+      detachTabOnYield: async () => {},
+    });
+    mgr.rehydrateMustLookAgainTabs([42]);
+    expect(mgr.getMustLookAgainTabIds()).toEqual([42]);
+    expect(() => mgr.assertCommandAllowed(42, "Input.dispatchMouseEvent")).toThrow(
+      expect.objectContaining({ code: "stale_generation", nothingSent: true }),
+    );
   });
 });

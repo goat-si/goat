@@ -50,6 +50,8 @@ export interface TabLifecycleSessionSnapshot {
   readonly agentTabIds: readonly number[];
   readonly claimedTabIds: readonly number[];
   readonly groupIdByThread: Readonly<Record<string, number>>;
+  readonly threadByTabId: Readonly<Record<string, string>>;
+  readonly expectedGroupByTabId: Readonly<Record<string, number>>;
 }
 
 export class TabLifecycleManager {
@@ -92,6 +94,22 @@ export class TabLifecycleManager {
         }
       }
     }
+    if (snapshot.threadByTabId && typeof snapshot.threadByTabId === "object") {
+      for (const [rawTabId, threadKey] of Object.entries(snapshot.threadByTabId)) {
+        const tabId = Number(rawTabId);
+        if (Number.isInteger(tabId) && typeof threadKey === "string" && threadKey.length > 0) {
+          this.threadByTabId.set(tabId, threadKey);
+        }
+      }
+    }
+    if (snapshot.expectedGroupByTabId && typeof snapshot.expectedGroupByTabId === "object") {
+      for (const [rawTabId, groupId] of Object.entries(snapshot.expectedGroupByTabId)) {
+        const tabId = Number(rawTabId);
+        if (Number.isInteger(tabId) && typeof groupId === "number") {
+          this.expectedGroupByTabId.set(tabId, groupId);
+        }
+      }
+    }
   }
 
   getSessionSnapshot(): TabLifecycleSessionSnapshot {
@@ -99,10 +117,20 @@ export class TabLifecycleManager {
     for (const [threadKey, groupId] of this.groupIdByThread) {
       groupObj[threadKey] = groupId;
     }
+    const threadObj: Record<string, string> = {};
+    for (const [tabId, threadKey] of this.threadByTabId) {
+      threadObj[String(tabId)] = threadKey;
+    }
+    const expectedGroupObj: Record<string, number> = {};
+    for (const [tabId, groupId] of this.expectedGroupByTabId) {
+      expectedGroupObj[String(tabId)] = groupId;
+    }
     return {
       agentTabIds: [...this.agentTabIds],
       claimedTabIds: [...this.claimedTabIds],
       groupIdByThread: groupObj,
+      threadByTabId: threadObj,
+      expectedGroupByTabId: expectedGroupObj,
     };
   }
 
@@ -290,20 +318,44 @@ export class TabLifecycleManager {
   }
 
   /**
-   * Close an agent-owned tab. Refuses to close a user-owned claimed tab unless explicitly authorized.
-   * ALWAYS ungroups the tab before removing it so Saved Tab Groups leave zero orphan chips.
+   * Fail-closed ownership gate checked BEFORE detaching or removing a tab.
+   * Agent-owned tabs may always be closed; claimed user tabs require explicit `allowUserOwned: true`;
+   * arbitrary untracked user tabs are ALWAYS refused.
    */
-  async closeTab(
+  assertCanCloseTab(
     externalTabId: number,
     options: { readonly allowUserOwned?: boolean } = {},
-  ): Promise<void> {
-    if (this.isClaimedUserTab(externalTabId) && options.allowUserOwned !== true) {
+  ): void {
+    if (this.isAgentOwned(externalTabId)) {
+      return;
+    }
+    if (this.claimedTabIds.has(externalTabId)) {
+      if (options.allowUserOwned === true) {
+        return;
+      }
       throw new BridgeOperationError({
         code: "user_owned_tab",
         message: "Refused to close a user-owned claimed tab without explicit authorization.",
         nothingSent: true,
       });
     }
+    throw new BridgeOperationError({
+      code: "user_owned_tab",
+      message: "Refused to close an untracked user tab that was not opened or claimed by GOAT.",
+      nothingSent: true,
+    });
+  }
+
+  /**
+   * Close an agent-owned tab. Refuses to close any user-owned claimed tab (without explicit
+   * authorization) or arbitrary untracked tab.
+   * ALWAYS ungroups the tab before removing it so Saved Tab Groups leave zero orphan chips.
+   */
+  async closeTab(
+    externalTabId: number,
+    options: { readonly allowUserOwned?: boolean } = {},
+  ): Promise<void> {
+    this.assertCanCloseTab(externalTabId, options);
 
     const tab = await this.api.getTab(externalTabId);
     if (!tab) {

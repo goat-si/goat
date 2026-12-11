@@ -108,10 +108,31 @@ describe("auth: HMAC-SHA256 transcript parity with Rust chrome_bridge/auth.rs", 
         instanceId: VALID_INSTANCE_ID,
         clientNonce,
         serverNonce: challenge.serverNonce,
+        expectedEpoch: challenge.epoch,
         expectedSessionId: response.sessionId,
         okFrame,
       }),
     ).toBe(true);
+
+    // Mismatched epoch fails even if serverProof was signed with the wrong epoch (P1-1)
+    const wrongEpoch = "ffeeddccbbaa99887766554433221100";
+    const wrongEpochProof = await deriveHmacTag(
+      TEST_KEY_BYTES,
+      { ...ctx, epoch: wrongEpoch },
+      "server",
+    );
+    expect(
+      await verifyAuthOk({
+        pairKeyBytes: TEST_KEY_BYTES,
+        extensionId: VALID_EXT_ID,
+        instanceId: VALID_INSTANCE_ID,
+        clientNonce,
+        serverNonce: challenge.serverNonce,
+        expectedEpoch: challenge.epoch,
+        expectedSessionId: response.sessionId,
+        okFrame: { ...okFrame, epoch: wrongEpoch, serverProof: wrongEpochProof },
+      }),
+    ).toBe(false);
 
     // Tampered serverProof fails
     const badProofBytes = base64UrlDecode(serverProof);
@@ -123,6 +144,7 @@ describe("auth: HMAC-SHA256 transcript parity with Rust chrome_bridge/auth.rs", 
         instanceId: VALID_INSTANCE_ID,
         clientNonce,
         serverNonce: challenge.serverNonce,
+        expectedEpoch: challenge.epoch,
         expectedSessionId: response.sessionId,
         okFrame: { ...okFrame, serverProof: base64UrlEncode(badProofBytes) },
       }),
@@ -136,6 +158,7 @@ describe("auth: HMAC-SHA256 transcript parity with Rust chrome_bridge/auth.rs", 
         instanceId: VALID_INSTANCE_ID,
         clientNonce,
         serverNonce: challenge.serverNonce,
+        expectedEpoch: challenge.epoch,
         expectedSessionId: "wrong_session_id",
         okFrame,
       }),

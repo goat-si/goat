@@ -82,6 +82,12 @@ function initOptions(): void {
       })
       .then((snap) => {
         if (snap) renderDiagnostics(snap);
+      })
+      .catch((err: unknown) => {
+        downloadsToggle.checked = !desired;
+        setFeedback(
+          `Could not update downloads permission: ${err instanceof Error ? err.message : String(err)}`,
+        );
       });
   });
 
@@ -96,6 +102,12 @@ function initOptions(): void {
       })
       .then((snap) => {
         if (snap) renderDiagnostics(snap);
+      })
+      .catch((err: unknown) => {
+        notificationsToggle.checked = !desired;
+        setFeedback(
+          `Could not update notifications permission: ${err instanceof Error ? err.message : String(err)}`,
+        );
       });
   });
 

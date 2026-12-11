@@ -243,6 +243,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     await performMockHandshake(port, clock, authenticatedPromise);
     expect(mgr.isAuthenticated()).toBe(true);
     expect(mgr.getStatus()).toBe("on");
+    expect((await identityStore.loadOrCreate()).pairKey).toBe(PAIR_KEY_B64);
 
     // 1. Budget <= 1000 ms fails immediately with timeout + nothingSent: true without calling handler
     port.emitMessage({
@@ -348,5 +349,244 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     expect(mgr.getLastError().code).toBe("extension_update_required");
     // Did not thrash reconnects
     expect(ports.length).toBe(1);
+  });
+
+  it("P0-1: does NOT persist bootstrapPairKey until auth.ok verifies serverProof (failed handshake leaves storage clean)", async () => {
+    const clock = new FakeClock();
+    const storage = new MemoryStorage();
+    const identityStore = new PersistentIdentityStore(storage);
+    const ports: MockPort[] = [];
+
+    let resolveDisconnected: (reason: string) => void = () => {};
+    const disconnectedPromise = new Promise<string>((resolve) => {
+      resolveDisconnected = resolve;
+    });
+
+    const mgr = new NativePortManager(
+      {
+        connectNative: (hostName) => {
+          const p = new MockPort(hostName);
+          ports.push(p);
+          return p;
+        },
+        getExtensionId: () => VALID_EXT_ID,
+        getExtensionVersion: () => "0.1.0",
+        getUserAgent: () => "Chrome/125.0.0.0",
+        identityStore,
+        clock,
+      },
+      {
+        onLifecycleReq: async () => ({}),
+        onCdpCall: async () => ({}),
+        getAttachedTabIds: () => [],
+        onDisconnected: (reason) => resolveDisconnected(reason),
+      },
+    );
+
+    await mgr.connect();
+    const port = ports[0];
+    expect(port).toBeDefined();
+    if (!port) return;
+    await port.waitForSentCount(1);
+
+    // Send challenge with bootstrapPairKey
+    const badEpoch = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    port.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: "auth.challenge",
+      hostVersion: "0.2.0",
+      epoch: badEpoch,
+      serverNonce: "srv_nonce_0123456789abcdef012345",
+      issuedAtMs: clock.wallNow(),
+      expiresInMs: 10_000,
+      negotiatedCapabilities: ["cdp_flat_session_125"],
+      bootstrapPairKey: PAIR_KEY_B64,
+    });
+    await port.waitForSentCount(2);
+
+    // BEFORE auth.ok: pairKey MUST NOT be persisted yet!
+    const beforeOk = await identityStore.loadOrCreate();
+    expect(beforeOk.pairKey).toBeNull();
+
+    // Send auth.ok with invalid serverProof -> must fail and still NOT persist pairKey!
+    const authRes = port.sent[1];
+    const sessionId = isRecord(authRes) ? String(authRes["sessionId"]) : "";
+    port.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: "auth.ok",
+      epoch: badEpoch,
+      sessionId,
+      profileKey: "chrome:00000000",
+      serverProof: base64UrlEncode(new Uint8Array(32).fill(0)),
+      maxHostFrameBytes: 900_000,
+      chunkThresholdBytes: 786_432,
+    });
+    const discReason = await disconnectedPromise;
+
+    expect(discReason).toBe("invalid_server_proof");
+    expect(mgr.isAuthenticated()).toBe(false);
+    expect(mgr.getLastError().code).toBe("invalid_proof");
+    const afterFailedOk = await identityStore.loadOrCreate();
+    expect(afterFailedOk.pairKey).toBeNull();
+  });
+
+  it("P1-1 & P2-2/P2-3: guards disconnect across handshake await, rejects pre-auth chunks & expired challenges, recovers on host_status, and times out hanging CDP calls", async () => {
+    const clock = new FakeClock();
+    const storage = new MemoryStorage();
+    const identityStore = new PersistentIdentityStore(storage);
+    const ports: MockPort[] = [];
+
+    let resolveAuthenticated: () => void = () => {};
+    let authenticatedPromise = new Promise<void>((resolve) => {
+      resolveAuthenticated = resolve;
+    });
+
+    const mgr = new NativePortManager(
+      {
+        connectNative: (hostName) => {
+          const p = new MockPort(hostName);
+          ports.push(p);
+          return p;
+        },
+        getExtensionId: () => VALID_EXT_ID,
+        getExtensionVersion: () => "0.1.0",
+        getUserAgent: () => "Chrome/125.0.0.0",
+        identityStore,
+        clock,
+      },
+      {
+        onLifecycleReq: async () => ({}),
+        onCdpCall: async () =>
+          new Promise<unknown>(() => {
+            // Never resolves -> tests budget timeout enforcement
+          }),
+        getAttachedTabIds: () => [],
+        onAuthenticated: () => resolveAuthenticated(),
+      },
+    );
+
+    // 1. Pre-auth chunk rejected fail-closed
+    await mgr.connect();
+    ports[0]?.emitMessage({
+      v: 1,
+      t: "chunk",
+      id: "chk_preauth",
+      seq: 0,
+      total: 2,
+      data: "{}",
+    });
+    await clock.advanceAsync(0);
+    expect(mgr.getLastError().code).toBe("invalid_frame");
+
+    // 2. Expired challenge rejected fail-closed
+    await mgr.reconnectNow();
+    const p2 = ports[ports.length - 1];
+    expect(p2).toBeDefined();
+    if (!p2) return;
+    await p2.waitForSentCount(1);
+    p2.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: "auth.challenge",
+      hostVersion: "0.2.0",
+      epoch: "11223344556677889900aabbccddeeff",
+      serverNonce: "srv_nonce_0123456789abcdef012345",
+      issuedAtMs: clock.wallNow() - 15_000,
+      expiresInMs: 10_000,
+      negotiatedCapabilities: [],
+      bootstrapPairKey: PAIR_KEY_B64,
+    });
+    await clock.advanceAsync(0);
+    expect(mgr.getLastError().code).toBe("challenge_expired");
+
+    // 3. Disconnect mid-auth.ok does NOT leave authenticated=true
+    await mgr.reconnectNow();
+    const p3 = ports[ports.length - 1];
+    expect(p3).toBeDefined();
+    if (!p3) return;
+    await p3.waitForSentCount(1);
+    const hello3 = p3.sent[0];
+    if (!isRecord(hello3)) return;
+    const epoch3 = "33333333333333333333333333333333";
+    const srvNonce3 = "srv_nonce_3333333333333333333333";
+    p3.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: "auth.challenge",
+      hostVersion: "0.2.0",
+      epoch: epoch3,
+      serverNonce: srvNonce3,
+      issuedAtMs: clock.wallNow(),
+      expiresInMs: 10_000,
+      negotiatedCapabilities: [],
+      bootstrapPairKey: PAIR_KEY_B64,
+    });
+    await p3.waitForSentCount(2);
+    const res3 = p3.sent[1];
+    const sid3 = isRecord(res3) ? String(res3["sessionId"]) : "";
+    const srvProof3 = await deriveHmacTag(
+      PAIR_KEY_BYTES,
+      {
+        extensionId: VALID_EXT_ID,
+        instanceId: String(hello3["instanceId"]),
+        clientNonce: String(hello3["clientNonce"]),
+        serverNonce: srvNonce3,
+        epoch: epoch3,
+      },
+      "server",
+    );
+    p3.emitMessage({
+      v: PROTOCOL_VERSION,
+      t: "auth.ok",
+      epoch: epoch3,
+      sessionId: sid3,
+      profileKey: "chrome:33333333",
+      serverProof: srvProof3,
+      maxHostFrameBytes: 900_000,
+      chunkThresholdBytes: 786_432,
+    });
+    // Disconnect immediately while verifyAuthOk() is awaiting crypto.subtle
+    mgr.disconnect("abort_mid_handshake");
+    await clock.advanceAsync(50);
+    expect(mgr.isAuthenticated()).toBe(false);
+    expect(mgr.getStatus()).toBe("off");
+
+    // 4. Full auth + hanging non-screenshot cdp.call times out at effectiveBudgetMs + host_status recovery
+    authenticatedPromise = new Promise<void>((resolve) => {
+      resolveAuthenticated = resolve;
+    });
+    await mgr.reconnectNow();
+    const p4 = ports[ports.length - 1];
+    expect(p4).toBeDefined();
+    if (!p4) return;
+    await performMockHandshake(p4, clock, authenticatedPromise);
+    expect(mgr.isAuthenticated()).toBe(true);
+
+    const beforeCdpSent = p4.sent.length;
+    p4.emitMessage({
+      v: 1,
+      t: "cdp.call",
+      reqId: "req_hang_cdp",
+      deadlineMs: clock.wallNow() + 3_000,
+      budgetMs: 3_000,
+      tabId: 10,
+      method: "DOM.getDocument",
+    });
+    await clock.advanceAsync(2_050);
+    expect(p4.sent.length).toBeGreaterThan(beforeCdpSent);
+    expect(p4.sent[p4.sent.length - 1]).toMatchObject({
+      t: "cdp.res",
+      reqId: "req_hang_cdp",
+      ok: false,
+      error: { code: "timeout" },
+    });
+
+    // host_status running: false resets auth & stops heartbeat; running: true re-sends hello
+    const sentBeforeHostDrop = p4.sent.length;
+    p4.emitMessage({ v: 1, t: "host_status", running: false });
+    await clock.advanceAsync(0);
+    expect(mgr.isAuthenticated()).toBe(false);
+    expect(mgr.getStatus()).toBe("connecting");
+    p4.emitMessage({ v: 1, t: "host_status", running: true });
+    await p4.waitForSentCount(sentBeforeHostDrop + 1);
+    expect(p4.sent[sentBeforeHostDrop]).toMatchObject({ t: "hello" });
   });
 });

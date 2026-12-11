@@ -106,9 +106,16 @@ describe("framing: ChunkReassembler fail-closed invariants", () => {
     );
     expect(r.activeStreamCount()).toBe(0);
 
-    // 30 s TTL expiry
+    // 30 s TTL expiry reports chunk_expired specifically
     expect(r.feed(chunk({ id: "chk_ttl", seq: 0, total: 2 }), 1_000)).toBeNull();
-    expect(() => r.feed(chunk({ id: "chk_ttl", seq: 1, total: 2 }), 32_000)).toThrow(FramingError);
+    let ttlErr: unknown;
+    try {
+      r.feed(chunk({ id: "chk_ttl", seq: 1, total: 2 }), 32_000);
+    } catch (e) {
+      ttlErr = e;
+    }
+    expect(ttlErr).toBeInstanceOf(FramingError);
+    expect((ttlErr as FramingError).code).toBe("chunk_expired");
     expect(r.activeStreamCount()).toBe(0);
 
     // max 8 concurrent streams

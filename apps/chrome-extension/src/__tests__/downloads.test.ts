@@ -115,13 +115,35 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
     changed?.({ id: 101, state: { current: "complete" } });
     expect(h.events[1]?.state).toBe("complete");
 
-    // Automatically disarms after 30 s
+    // P1-8: Guard window expires while a second download is still in flight ->
+    // onDeterminingFilename detaches at 30s, but onChanged stays attached until download completes!
+    listener?.(
+      {
+        id: 102,
+        url: "https://example.com/large.zip",
+        filename: "large.zip",
+        mime: "application/zip",
+        totalBytes: 50_000_000,
+      },
+      vi.fn(),
+    );
     h.clock.advance(DEFAULT_DOWNLOAD_GUARD_MS + 10);
     expect(h.mgr.isListenerAttached()).toBe(false);
     expect(h.filenameListeners.size).toBe(0);
+    expect(h.mgr.isChangedListenerAttached()).toBe(true);
+    expect(h.changedListeners.size).toBe(1);
+
+    // Completing the slow download emits complete and THEN detaches onChanged
+    changed?.({ id: 102, state: { current: "complete" } });
+    expect(h.events[h.events.length - 1]).toMatchObject({
+      downloadId: "102",
+      state: "complete",
+    });
+    expect(h.mgr.isChangedListenerAttached()).toBe(false);
+    expect(h.changedListeners.size).toBe(0);
   });
 
-  it("fail-closed blocks all executable extensions and cancels download", async () => {
+  it("fail-closed blocks all executable extensions, returns async true from listener, and waits for cancelDownload before suggest()", async () => {
     const executables = [
       "setup.exe",
       "installer.MSI",
@@ -149,10 +171,17 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
     );
 
     const h = createDownloadsHarness(true);
+    let releaseCancel: () => void = () => {};
+    h.cancelSpy.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseCancel = resolve;
+        }),
+    );
     await h.mgr.armDownloadGuard(10, "s1", 30_000);
     const listener = [...h.filenameListeners][0];
     const suggest = vi.fn();
-    listener?.(
+    const isAsync = listener?.(
       {
         id: 202,
         url: "https://example.com/malware.dmg",
@@ -163,7 +192,15 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
       suggest,
     );
 
+    // P1-8: Returns true for async suggest and does NOT call suggest() until cancelDownload settles
+    expect(isAsync).toBe(true);
     expect(h.cancelSpy).toHaveBeenCalledWith(202);
+    expect(suggest).not.toHaveBeenCalled();
+
+    releaseCancel();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(suggest).toHaveBeenCalledTimes(1);
     expect(h.events).toHaveLength(1);
     expect(h.events[0]).toMatchObject({
       t: "download.event",

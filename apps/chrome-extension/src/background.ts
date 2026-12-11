@@ -30,7 +30,11 @@ interface PersistedSessionState {
   readonly agentTabIds: readonly number[];
   readonly claimedTabIds: readonly number[];
   readonly groupIdByThread: Readonly<Record<string, number>>;
+  readonly threadByTabId: Readonly<Record<string, string>>;
+  readonly expectedGroupByTabId: Readonly<Record<string, number>>;
   readonly pausedTabIds: readonly number[];
+  readonly mustLookAgainTabIds: readonly number[];
+  readonly blockedHosts: readonly string[];
   readonly profileLabel: string;
   readonly epoch: string | null;
 }
@@ -47,8 +51,13 @@ export class BridgeController {
   private updatePending = false;
   private cachedIdentity: ProfileIdentity | null = null;
   private started = false;
+  private readyPromise: Promise<void>;
+  private resolveReady: () => void = () => {};
 
   constructor() {
+    this.readyPromise = new Promise<void>((resolve) => {
+      this.resolveReady = resolve;
+    });
     this.urlGuard = new UrlGuard();
     this.identityStore = new PersistentIdentityStore(chrome.storage.local);
 
@@ -65,6 +74,9 @@ export class BridgeController {
       onPauseStateChanged: () => {
         void this.persistSessionState();
         this.updateActionBadge();
+      },
+      onMustLookAgainChanged: () => {
+        void this.persistSessionState();
       },
       detachTabOnYield: async (tabId) => {
         await this.debuggerManager.detachTab(tabId);
@@ -201,13 +213,17 @@ export class BridgeController {
     this.started = true;
 
     this.registerChromeListeners();
-    this.cachedIdentity = await this.identityStore.loadOrCreate();
+    try {
+      this.cachedIdentity = await this.identityStore.loadOrCreate();
 
-    // 1. Rehydrate lightweight non-secret state from chrome.storage.session
-    await this.rehydrateSessionState();
+      // 1. Rehydrate lightweight non-secret state from chrome.storage.session
+      await this.rehydrateSessionState();
 
-    // 2. Clean up any crash-orphaned downloads.onDeterminingFilename listener
-    await this.downloadGuard.cleanupOrphanListenerOnBoot();
+      // 2. Clean up any crash-orphaned downloads.onDeterminingFilename listener
+      await this.downloadGuard.cleanupOrphanListenerOnBoot();
+    } finally {
+      this.resolveReady();
+    }
 
     // 3. Arm 0.5-minute watchdog alarm to revive SW / recover native port
     chrome.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
@@ -227,29 +243,37 @@ export class BridgeController {
 
   private registerChromeListeners(): void {
     chrome.debugger.onEvent.addListener((source, method, params) => {
-      this.debuggerManager.handleDebuggerEvent(source, method, params);
+      void this.readyPromise.then(() => {
+        this.debuggerManager.handleDebuggerEvent(source, method, params);
+      });
     });
 
     chrome.debugger.onDetach.addListener((source, reason) => {
-      void this.debuggerManager.handleDebuggerDetach(source, reason);
+      void this.readyPromise.then(() => this.debuggerManager.handleDebuggerDetach(source, reason));
     });
 
     chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-      this.tabLifecycle.handleTabUpdated(tabId, changeInfo, tab);
+      void this.readyPromise.then(() => {
+        this.tabLifecycle.handleTabUpdated(tabId, changeInfo, tab);
+      });
     });
 
     chrome.tabs.onRemoved.addListener((tabId) => {
-      this.tabLifecycle.handleTabRemoved(tabId);
-      this.downloadGuard.disarmTab(tabId);
+      void this.readyPromise.then(() => {
+        this.tabLifecycle.handleTabRemoved(tabId);
+        this.downloadGuard.disarmTab(tabId);
+      });
     });
 
     chrome.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name === WATCHDOG_ALARM_NAME) {
-        this.nativePort.ensureConnected();
-        this.maybeApplyDeferredUpdateReload();
-      } else if (alarm.name === DEFERRED_RELOAD_ALARM_NAME) {
-        this.maybeApplyDeferredUpdateReload();
-      }
+      void this.readyPromise.then(() => {
+        if (alarm.name === WATCHDOG_ALARM_NAME) {
+          this.nativePort.ensureConnected();
+          this.maybeApplyDeferredUpdateReload();
+        } else if (alarm.name === DEFERRED_RELOAD_ALARM_NAME) {
+          this.maybeApplyDeferredUpdateReload();
+        }
+      });
     });
 
     chrome.runtime.onUpdateAvailable.addListener(() => {
@@ -266,7 +290,8 @@ export class BridgeController {
       if (!isUiMessage(message)) {
         return undefined;
       }
-      void this.handleUiMessage(message)
+      void this.readyPromise
+        .then(() => this.handleUiMessage(message))
         .then((res) => sendResponse({ ok: true, data: res }))
         .catch((err: unknown) =>
           sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
@@ -328,6 +353,8 @@ export class BridgeController {
       case "close_tab": {
         const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
         const allowUserOwned = payload["allowUserOwned"] === true;
+        // Verify ownership BEFORE detaching debugger so unauthorized close_tab causes zero side effects.
+        this.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
         await this.debuggerManager.detachTab(tabId);
         await this.tabLifecycle.closeTab(tabId, { allowUserOwned });
         this.humanYield.clearTab(tabId);
@@ -353,6 +380,7 @@ export class BridgeController {
           ? payload["hosts"].filter((h): h is string => typeof h === "string")
           : [];
         this.tabLifecycle.syncBlockedHosts(hosts);
+        await this.persistSessionState();
         return { count: hosts.length };
       }
       default:
@@ -522,12 +550,28 @@ export class BridgeController {
         ...(isRecord(data["groupIdByThread"])
           ? { groupIdByThread: filterNumberRecord(data["groupIdByThread"]) }
           : {}),
+        ...(isRecord(data["threadByTabId"])
+          ? { threadByTabId: filterStringRecord(data["threadByTabId"]) }
+          : {}),
+        ...(isRecord(data["expectedGroupByTabId"])
+          ? { expectedGroupByTabId: filterNumberRecord(data["expectedGroupByTabId"]) }
+          : {}),
       };
       this.tabLifecycle.rehydrate(snapshot);
 
       if (Array.isArray(data["pausedTabIds"])) {
         const paused = data["pausedTabIds"].filter((v): v is number => typeof v === "number");
         this.humanYield.rehydratePausedTabs(paused);
+      }
+      if (Array.isArray(data["mustLookAgainTabIds"])) {
+        const lookAgain = data["mustLookAgainTabIds"].filter(
+          (v): v is number => typeof v === "number",
+        );
+        this.humanYield.rehydrateMustLookAgainTabs(lookAgain);
+      }
+      if (Array.isArray(data["blockedHosts"])) {
+        const hosts = data["blockedHosts"].filter((v): v is string => typeof v === "string");
+        this.urlGuard.setBlockedHosts(hosts);
       }
     } catch {
       // storage.session may be empty on fresh Chrome startup.
@@ -540,7 +584,11 @@ export class BridgeController {
       agentTabIds: lifecycle.agentTabIds,
       claimedTabIds: lifecycle.claimedTabIds,
       groupIdByThread: lifecycle.groupIdByThread,
+      threadByTabId: lifecycle.threadByTabId,
+      expectedGroupByTabId: lifecycle.expectedGroupByTabId,
       pausedTabIds: this.humanYield.getPausedTabIds(),
+      mustLookAgainTabIds: this.humanYield.getMustLookAgainTabIds(),
+      blockedHosts: this.urlGuard.getBlockedHosts(),
       profileLabel: this.cachedIdentity?.profileLabel ?? "Profile",
       epoch: this.nativePort.getEpoch(),
     };
@@ -556,6 +604,14 @@ function filterNumberRecord(obj: Record<string, unknown>): Record<string, number
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (typeof v === "number") out[k] = v;
+  }
+  return out;
+}
+
+function filterStringRecord(obj: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "string") out[k] = v;
   }
   return out;
 }

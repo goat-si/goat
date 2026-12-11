@@ -404,5 +404,126 @@ describe("debugger: error mapping & orphan reconciliation", () => {
     expect(result.detached).toEqual([99]);
     expect(h.dbg.isAttached(10)).toBe(true);
     expect(h.detachSpy).toHaveBeenCalledWith({ tabId: 99 });
+    // P1-5: adopted runtime rearms Page.enable + Target.setAutoAttach
+    const methods = h.sentCommands.map((c) => c.method);
+    expect(methods).toContain("Page.enable");
+    expect(methods).toContain("Target.setAutoAttach");
+  });
+
+  it("P1-2 & P2-4: blocks Page.navigate and commands on blocked/restricted URLs, and stops COOP reattach without emitting tab.removed for live tabs", async () => {
+    const h = createHarness();
+    await h.dbg.attachTab(10);
+
+    // Page.navigate to SSRF/CWS fails closed before calling chrome.debugger.sendCommand
+    h.sentCommands.length = 0;
+    await expect(
+      h.dbg.sendCommand(10, "Page.navigate", { url: "http://169.254.169.254/latest/meta-data/" }),
+    ).rejects.toMatchObject({ code: "blocked_host", nothingSent: true });
+    await expect(
+      h.dbg.sendCommand(10, "Page.navigate", { url: "https://chromewebstore.google.com/detail/x" }),
+    ).rejects.toMatchObject({ code: "restricted_url", nothingSent: true });
+    expect(h.sentCommands.filter((c) => c.method === "Page.navigate")).toHaveLength(0);
+
+    // Already-attached tab whose URL navigated onto chrome://settings fails closed on sendCommand
+    h.tabs.set(10, {
+      id: 10,
+      windowId: 1,
+      url: "chrome://settings",
+      title: "Settings",
+      active: true,
+      pinned: false,
+      incognito: false,
+      discarded: false,
+    });
+    await expect(h.dbg.sendCommand(10, "DOM.getDocument")).rejects.toMatchObject({
+      code: "restricted_url",
+      nothingSent: true,
+    });
+
+    // COOP target_closed onto chrome://settings does NOT reattach and does NOT emit tab.removed (tab is still open)
+    h.attachSpy.mockClear();
+    const detachPromise = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.clock.advanceAsync(1_500);
+    await detachPromise;
+    expect(h.attachSpy).not.toHaveBeenCalled();
+    expect(h.dbg.getTabState(10)).toBe("detached_idle");
+    expect(h.cdpDetaches).toHaveLength(1);
+    expect(h.tabRemovals).toHaveLength(0);
+  });
+
+  it("P1-4, P1-5, P2-5: serializes sendCommand per tab, remounts overlay on navigation, and detaches non-iframe/restricted child targets", async () => {
+    const order: string[] = [];
+    let releaseFirst: () => void = () => {};
+    let firstStarted: () => void = () => {};
+    const firstStartedPromise = new Promise<void>((r) => {
+      firstStarted = r;
+    });
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+
+    const h = createHarness({
+      sendCommandHandler: async (_target, method) => {
+        if (method === "Input.dispatchMouseEvent") {
+          order.push("mouse:start");
+          firstStarted();
+          await firstGate;
+          order.push("mouse:end");
+          return {};
+        }
+        if (method === "Input.dispatchKeyEvent") {
+          order.push("key:start");
+          order.push("key:end");
+          return {};
+        }
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "frame-main" } } };
+        }
+        if (method === "Page.createIsolatedWorld") {
+          return { executionContextId: 42 };
+        }
+        return {};
+      },
+    });
+
+    await h.dbg.attachTab(10);
+
+    // P1-4: Concurrent Input.* calls execute strictly serially
+    const pMouse = h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { type: "mousePressed" });
+    const pKey = h.dbg.sendCommand(10, "Input.dispatchKeyEvent", { type: "keyDown" });
+    await firstStartedPromise;
+    expect(order).toEqual(["mouse:start"]);
+    releaseFirst();
+    await Promise.all([pMouse, pKey]);
+    expect(order).toEqual(["mouse:start", "mouse:end", "key:start", "key:end"]);
+
+    // P1-5: Main-frame Page.frameNavigated remounts overlay & watcher
+    const mountSpy = vi.spyOn(h.humanYield, "mountOverlayAndWatch");
+    h.dbg.handleDebuggerEvent(
+      { tabId: 10 },
+      "Page.frameNavigated",
+      { frame: { id: "frame-next" } },
+    );
+    expect(mountSpy).toHaveBeenCalledWith(10);
+
+    // P2-5: Non-iframe and chrome-extension:// child targets are detached immediately
+    h.sentCommands.length = 0;
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sid-worker",
+      targetInfo: { targetId: "w1", type: "service_worker", url: "https://example.com/sw.js" },
+    });
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "sid-ext-iframe",
+      targetInfo: {
+        targetId: "f1",
+        type: "iframe",
+        url: "chrome-extension://abcdefghijklmnopabcdefghijklmnop/frame.html",
+      },
+    });
+    expect(h.dbg.getChildSessionCount(10)).toBe(0);
+    const detachedSids = h.sentCommands
+      .filter((c) => c.method === "Target.detachFromTarget")
+      .map((c) => c.params?.["sessionId"]);
+    expect(detachedSids).toEqual(["sid-worker", "sid-ext-iframe"]);
   });
 });

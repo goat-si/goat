@@ -214,6 +214,54 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
       nothingSent: true,
     });
     expect(h.tabs.has(77)).toBe(true);
+
+    // P1-6: Refuses to close arbitrary untracked user tab even with allowUserOwned: true
+    h.tabs.set(88, {
+      id: 88,
+      windowId: 1,
+      url: "https://personal.example.com",
+      title: "Personal",
+      active: false,
+      pinned: false,
+      incognito: false,
+    });
+    await expect(h.manager.closeTab(88)).rejects.toMatchObject({
+      code: "user_owned_tab",
+      nothingSent: true,
+    });
+    await expect(h.manager.closeTab(88, { allowUserOwned: true })).rejects.toMatchObject({
+      code: "user_owned_tab",
+      nothingSent: true,
+    });
+    expect(h.tabs.has(88)).toBe(true);
+  });
+
+  it("P1-7: persists and rehydrates threadByTabId and expectedGroupByTabId across SW restarts", async () => {
+    const h = createLifecycleHarness();
+    const opened = await h.manager.openTab("thread-persist", "https://example.com/app");
+    const snap = h.manager.getSessionSnapshot();
+    expect(snap.threadByTabId[String(opened.externalTabId)]).toBe("thread-persist");
+    expect(snap.expectedGroupByTabId[String(opened.externalTabId)]).toBe(opened.groupId);
+
+    // Recreate TabLifecycleManager simulating a fresh SW startup and rehydrate
+    const draggedAfterRestart: number[] = [];
+    const restored = new TabLifecycleManager(h.api, h.urlGuard, {
+      emitTabUpdated: () => {},
+      emitTabRemoved: () => {},
+      onTabDraggedOut: async (tabId) => {
+        draggedAfterRestart.push(tabId);
+      },
+    });
+    restored.rehydrate(snap);
+    expect(restored.getTabIdsForThread("thread-persist")).toEqual([opened.externalTabId]);
+
+    const raw = h.tabs.get(opened.externalTabId);
+    if (raw) {
+      const dragged: chrome.tabs.Tab = { ...raw, groupId: -1 };
+      h.tabs.set(opened.externalTabId, dragged);
+      restored.handleTabUpdated(opened.externalTabId, { groupId: -1 }, dragged);
+    }
+    expect(draggedAfterRestart).toEqual([opened.externalTabId]);
   });
 
   it("emits tab_dragged_out human yield when user drags an agent tab out of GOAT group", async () => {
@@ -280,12 +328,48 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
 describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, and incognito guard", () => {
   it("blocks restricted schemes, extension stores, SSRF/metadata/IPv4-mapped IPv6, UNC, incognito, and blocked_browser_hosts", () => {
     const guard = new UrlGuard();
-    guard.setBlockedHosts(["bank.example.com", "*.corp.internal"]);
+    guard.setBlockedHosts(["bank.example.com", "*.corp.internal", "strict.example:443", "[::1]:8080"]);
 
     expect(guard.checkUrl("https://example.com/path").allowed).toBe(true);
     expect(guard.checkUrl("http://localhost:3000/").allowed).toBe(true);
     expect(guard.checkUrl("file:///tmp/demo.html", { allowFileScheme: false }).allowed).toBe(false);
     expect(guard.checkUrl("file:///tmp/demo.html", { allowFileScheme: true }).allowed).toBe(true);
+    // P1-3: Backslash and host-only file:// UNC forms MUST be blocked even with allowFileScheme: true
+    expect(
+      guard.checkUrl("file://evil.com\\share\\secret.txt", { allowFileScheme: true }),
+    ).toMatchObject({ allowed: false, code: "restricted_url", nothingSent: true });
+    expect(guard.checkUrl("file://evil.com", { allowFileScheme: true })).toMatchObject({
+      allowed: false,
+      code: "restricted_url",
+      nothingSent: true,
+    });
+    // P1-3: checkTab rejects tabs whose pendingUrl navigates toward a blocked/restricted URL
+    expect(
+      guard.checkTab({
+        url: "https://example.com/safe",
+        pendingUrl: "http://169.254.169.254/latest/meta-data/",
+        incognito: false,
+      }),
+    ).toMatchObject({ allowed: false, code: "blocked_host", nothingSent: true });
+    expect(
+      guard.checkTab({
+        url: "https://example.com/safe",
+        pendingUrl: "chrome://settings",
+        incognito: false,
+      }),
+    ).toMatchObject({ allowed: false, code: "restricted_url", nothingSent: true });
+    // P2-6: Default-port and bracketed IPv6-with-port rules match accurately
+    expect(guard.checkUrl("https://strict.example/login")).toMatchObject({
+      allowed: false,
+      code: "blocked_host",
+      nothingSent: true,
+    });
+    expect(guard.checkUrl("http://strict.example/login").allowed).toBe(true);
+    expect(guard.checkUrl("http://[::1]:8080/admin")).toMatchObject({
+      allowed: false,
+      code: "blocked_host",
+      nothingSent: true,
+    });
     expect(guard.checkUrl("https://example.com", { incognito: true })).toMatchObject({
       allowed: false,
       code: "restricted_url",
