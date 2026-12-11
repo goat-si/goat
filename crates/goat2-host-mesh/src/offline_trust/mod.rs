@@ -36,7 +36,7 @@ pub use envelope::{
 };
 pub use queue::{Direction, Lease, LeasedEntry};
 pub use store::{AcceptedUplink, Dek, Limits, OfflineTrustStore, QueuedEnvelope};
-pub use tombstone::{Tombstone, TombstoneReason, revoke_devices};
+pub use tombstone::{PENDING_REVOCATIONS_FILE, Tombstone, TombstoneReason, revoke_devices};
 
 use std::path::{Path, PathBuf};
 

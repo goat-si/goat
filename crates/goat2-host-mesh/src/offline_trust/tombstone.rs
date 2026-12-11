@@ -7,8 +7,15 @@
 //! may be issued a new key) but whose epoch floor refuses every envelope sealed under the old keys,
 //! so a stale approval re-queued from before the loss cannot come back. Tombstones are never deleted:
 //! re-pairing lifts the active refusal and keeps the floor.
+//!
+//! A revocation is journaled to `offline-trust.pending-revocations.json` next to the database before
+//! the database is written, and leaves the journal only once the tombstone is committed. Opening the
+//! store replays the journal first and refuses to open while it cannot, so a revocation that could not
+//! reach the database (a locked or unwritable file, a crash) is never lost.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -97,25 +104,122 @@ fn write_tombstone(
     Ok(())
 }
 
-fn revoke_in(conn: &Connection, device_ids: &[String], now_ms: u64) -> Result<usize> {
+/// Device id -> revocation time (ms), not yet committed to the database.
+type PendingRevocations = BTreeMap<String, u64>;
+
+/// The pending-revocation journal next to the database.
+pub const PENDING_REVOCATIONS_FILE: &str = "offline-trust.pending-revocations.json";
+
+fn pending_path(db: &Path) -> PathBuf {
+    db.with_file_name(PENDING_REVOCATIONS_FILE)
+}
+
+fn read_pending(path: &Path) -> Result<PendingRevocations> {
+    match std::fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|e| OfflineTrustError::Io(std::io::Error::other(e))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PendingRevocations::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Owner-only temp file, synced, renamed over the journal (an empty journal is removed).
+fn write_pending(path: &Path, map: &PendingRevocations) -> std::io::Result<()> {
+    if map.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let bytes = serde_json::to_vec(map).map_err(std::io::Error::other)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+fn revoke_in(conn: &Connection, revocations: &PendingRevocations) -> Result<usize> {
     let mut wiped = 0;
-    for device_id in device_ids.iter().filter(|d| !d.is_empty()) {
-        write_tombstone(conn, device_id, TombstoneReason::Revoked, true, now_ms)?;
+    for (device_id, at_ms) in revocations.iter().filter(|(d, _)| !d.is_empty()) {
+        write_tombstone(conn, device_id, TombstoneReason::Revoked, true, *at_ms)?;
         wiped += conn.execute("DELETE FROM queue WHERE device_id=?1", [device_id])?;
         conn.execute("DELETE FROM uplink_keys WHERE device_id=?1", [device_id])?;
     }
     Ok(wiped)
 }
 
+/// Commits the journal plus `extra` to the database, then empties the journal.
+fn apply_pending(conn: &Connection, db: &Path, extra: &PendingRevocations) -> Result<usize> {
+    let journal = pending_path(db);
+    let mut all = read_pending(&journal)?;
+    for (id, at) in extra {
+        let e = all.entry(id.clone()).or_insert(*at);
+        *e = (*e).max(*at);
+    }
+    if all.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let wiped = revoke_in(&tx, &all)?;
+    tx.commit()?;
+    write_pending(&journal, &PendingRevocations::new())?;
+    Ok(wiped)
+}
+
+/// Opening the store: commits journaled revocations first; an error keeps the store closed.
+pub(super) fn replay_pending(conn: &Connection, db: &Path) -> Result<usize> {
+    apply_pending(conn, db, &PendingRevocations::new())
+}
+
 /// Revokes devices in the database at `path` (created if missing) without its data key: tombstones
 /// them and wipes their queues and uplink keys. Returns the queue entries removed. Phone removal calls
-/// this, so revocation works even while the data key is unavailable.
+/// this, so revocation works even while the data key is unavailable. The revocation is journaled
+/// first: if the database cannot take it now, the journal keeps it and the next open of the store
+/// commits it (or refuses to open). The error is still returned so the caller reports and retries.
 pub fn revoke_devices(path: &Path, device_ids: &[String], now_ms: u64) -> Result<usize> {
+    let extra: PendingRevocations = device_ids
+        .iter()
+        .filter(|d| !d.is_empty())
+        .map(|d| (d.clone(), now_ms))
+        .collect();
+    if extra.is_empty() {
+        return Ok(0);
+    }
+    let journal = pending_path(path);
+    let journaled = read_pending(&journal).and_then(|mut map| {
+        for (id, at) in &extra {
+            let v = map.entry(id.clone()).or_insert(*at);
+            *v = (*v).max(*at);
+        }
+        write_pending(&journal, &map).map_err(Into::into)
+    });
+    if let Err(e) = journaled {
+        tracing::warn!(%e, "offline revocations could not be journaled; committing them directly");
+    }
     let conn = open_connection(path)?;
-    let tx = conn.unchecked_transaction()?;
-    let wiped = revoke_in(&tx, device_ids, now_ms)?;
-    tx.commit()?;
-    Ok(wiped)
+    apply_pending(&conn, path, &extra)
 }
 
 /// Wipes everything sealed under the lost data key and tombstones every device it touched.
@@ -147,7 +251,10 @@ impl OfflineTrustStore {
     pub fn revoke_device(&self, device_id: &str, now_ms: u64) -> Result<usize> {
         let conn = self.lock();
         let tx = conn.unchecked_transaction()?;
-        let wiped = revoke_in(&tx, &[device_id.to_owned()], now_ms)?;
+        let wiped = revoke_in(
+            &tx,
+            &PendingRevocations::from([(device_id.to_owned(), now_ms)]),
+        )?;
         tx.commit()?;
         Ok(wiped)
     }

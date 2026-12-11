@@ -231,6 +231,8 @@ impl OfflineTrustStore {
     ) -> Result<Self> {
         valid_id(host_node_id)?;
         let conn = open_connection(path)?;
+        // revocations journaled while the database could not take them land before anything else
+        tombstone::replay_pending(&conn, path)?;
         let check: Option<Vec<u8>> = conn
             .query_row("SELECT v FROM meta WHERE k=?1", [DEK_CHECK_KEY], |r| {
                 r.get(0)

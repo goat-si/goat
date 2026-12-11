@@ -55,6 +55,37 @@ impl Phones {
             .map(|_| ())
     }
 
+    /// Tombstones `removed` plus any earlier removal the offline store has not taken; whatever fails
+    /// stays in memory for the next removal (the store's own journal keeps it across a restart when
+    /// it could be written). True when nothing is left.
+    pub(super) fn tombstone_offline_trust_with_retry(
+        &self,
+        removed: Vec<String>,
+        at_ms: u64,
+    ) -> bool {
+        let mut held = self
+            .offline_unrevoked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut ids = std::mem::take(&mut *held);
+        for id in removed {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return true;
+        }
+        match self.tombstone_offline_trust(&ids, at_ms) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(%e, "removed phones could not be tombstoned in the offline trust store; retried with the next removal");
+                *held = ids;
+                false
+            }
+        }
+    }
+
     /// The journaled revocations; a journal that does not parse is moved aside (its phones are
     /// already gone from this machine's list) so it never blocks the ones journaled after it.
     fn read_room_revocations(path: &Path) -> std::io::Result<RoomRevocations> {

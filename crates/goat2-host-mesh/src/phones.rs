@@ -369,6 +369,9 @@ pub struct Phones {
     room_flush: tokio::sync::Mutex<()>,
     /// A background replay task is running.
     room_rotating: std::sync::atomic::AtomicBool,
+    /// Removed phones the offline trust store took neither in its journal nor its database; retried
+    /// with every later removal (offline_trust/tombstone.rs).
+    offline_unrevoked: Mutex<Vec<String>>,
 }
 
 /// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
@@ -545,6 +548,7 @@ impl Phones {
             room_unjournaled: Mutex::new(Default::default()),
             room_flush: tokio::sync::Mutex::new(()),
             room_rotating: std::sync::atomic::AtomicBool::new(false),
+            offline_unrevoked: Mutex::new(Vec::new()),
         }
     }
 
@@ -846,14 +850,7 @@ impl Phones {
             };
         // The offline trust store refuses the removed phones from here on (offline_trust/tombstone.rs):
         // their queued envelopes and uplink keys are wiped before the list changes.
-        let tombstoned = removed_ids.is_empty()
-            || {
-                let res = self.tombstone_offline_trust(&removed_ids, removed_at);
-                if let Err(e) = &res {
-                    tracing::warn!(%e, "removed phones could not be tombstoned in the offline trust store");
-                }
-                res.is_ok()
-            };
+        let tombstoned = self.tombstone_offline_trust_with_retry(removed_ids, removed_at);
         let removed = {
             let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
             let before = list.len();

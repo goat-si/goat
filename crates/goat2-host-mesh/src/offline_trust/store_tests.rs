@@ -464,3 +464,57 @@ async fn removing_a_phone_tombstones_it_in_the_offline_store() {
         Err(OfflineTrustError::Revoked(_))
     ));
 }
+
+#[test]
+fn a_revocation_the_database_could_not_take_is_committed_by_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("o.sqlite");
+    let store = open(&path, dek(1), Limits::default()).unwrap();
+    let p = Phone::pair(&store);
+    drop(store);
+    // the database cannot be opened (a directory stands at its path); the journal still takes it
+    let db_backup = dir.path().join("o.sqlite.real");
+    std::fs::rename(&path, &db_backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(revoke_devices(&path, &[DEVICE.to_owned()], T0 + 10).is_err());
+    let journal = dir.path().join("offline-trust.pending-revocations.json");
+    assert!(journal.exists());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&db_backup, &path).unwrap();
+
+    let store = open(&path, dek(1), Limits::default()).unwrap();
+    let t = store.tombstone(DEVICE).unwrap().unwrap();
+    assert!(t.active && t.at_ms == T0 + 10 && t.epoch_floor == p.epoch);
+    assert!(!journal.exists());
+    assert_eq!(store.pending(DEVICE, Direction::Downlink).unwrap(), 0);
+}
+
+#[test]
+fn a_journal_that_does_not_read_keeps_the_store_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("o.sqlite");
+    std::fs::write(
+        dir.path().join("offline-trust.pending-revocations.json"),
+        b"{not json",
+    )
+    .unwrap();
+    assert!(open(&path, dek(1), Limits::default()).is_err());
+}
+
+#[tokio::test]
+async fn phone_removal_retries_a_revocation_neither_file_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+    phones.add_phone_for_test(DEVICE, &"A".repeat(43));
+    let db = db_path(dir.path());
+    let journal = db.with_file_name("offline-trust.pending-revocations.json");
+    std::fs::create_dir_all(&db).unwrap();
+    std::fs::create_dir_all(&journal).unwrap();
+    assert!(phones.remove(&[DEVICE.to_owned()]).await.is_err());
+    std::fs::remove_dir(&db).unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+    // the phone is no longer listed; the next removal (of anything) still lands the revocation
+    let _ = phones.remove(&[]).await;
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
+}
