@@ -175,6 +175,7 @@ outside the repository; every capture was opened and read, and header, title and
 | L15 | S3 | "v3 available" was vague (ko 사용 가능, ja 利用できます and zh 可用 read as translationese); zh and ja described Keep my draft as overwriting or saving; ko and ja read "viewing v2 of v3" backwards; ko glued particles to version numbers (버전 2을, v4(으)로) | copy process, Korean UX writing | a newer-version label in all 9 locales; ko, ja and zh keep-draft and viewing lines; ko pin, restore and restored labels without a particle on the number |
 | L16 | S3 | e2e specs wrote screenshots to one Mac's home folder | repository hygiene | back under `e2e/.results` |
 | L17 | S3 | the filter popover ran over the rail (left edge 30px, sidebar 53px); its e2e looked for it inside the sidebar although it renders in a portal, so the test could never pass | the lane's own rule that the popover stays over the sidebar | 13rem wide; the test finds the portaled popover and keeps its bounds check |
+| L18 | S3 | found in the after captures: at 768 the narrow sidebar wrapped a row's meta onto two lines ("3 hours / ago") | ROW-TRUNCATE-01 | one meta line with an ellipsis |
 
 L17 began as dropped (D2 below, no rule) and was kept once the e2e run showed the lane's own written rule; its test
 selector was corrected while its bounds check stayed the same.
@@ -216,7 +217,7 @@ matrix cells; measured: the older-version header went from 123px to 87px (three 
 1024 in Korean from 67px to 51px (no wrapped segments), the Studio header at 768 from 147px to 51px, and the thread
 panel's title from 0px to 143px at 1024 and from truncated to 143px at 1440, with no control past the panel edge.
 
-### Verification (head `fd201dcb48f`)
+### Verification (head `fd201dcb48f`; the L18 commit after it reran Playwright, 44 passed, and the 768 captures)
 
 | Check | Result |
 |---|---|
