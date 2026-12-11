@@ -39,12 +39,11 @@ use self::probe::RefusingToolRunner;
 #[cfg(test)]
 use self::probe::inspect_avd_folder;
 use self::probe::{
-    AvdRow, SimulatorRow, parse_avd_list, parse_emu_avd_name, parse_rfc3339, parse_simulator_list,
-    valid_avd_name,
+    AvdRow, SimulatorRow, parse_adb_serials_strict, parse_avd_list, parse_emu_avd_name,
+    parse_rfc3339, parse_simulator_list, valid_avd_name,
 };
 pub use self::probe::{SystemAvdFolderView, SystemCleanupToolRunner};
 use super::DeviceService;
-use super::android_adb::{AdbTransportKind, parse_adb_devices_l};
 use super::operations::{is_android_emulator_serial, validate_simulator_uuid};
 
 /// A device counts as unused once its last use is at least this old (inclusive).
@@ -495,25 +494,25 @@ impl UnusedDeviceCleaner {
         Ok(AndroidView { avds, running })
     }
 
-    /// Every running emulator adb knows, by AVD name. Any emulator whose AVD name cannot be read
-    /// fails the whole discovery: an unknown emulator could be running any AVD.
+    /// Every running emulator adb knows, by AVD name. A listing that is not read in full (missing
+    /// header, truncated or unknown line) or any emulator whose AVD name cannot be read fails the
+    /// whole discovery: an unknown emulator could be running any AVD.
     async fn running_emulators(&self) -> Result<BTreeMap<String, String>, PlatformSkipReason> {
+        let step = "listing running emulators";
         let stdout = self
-            .run_checked(CleanupTool::Adb, &["devices"], "listing running emulators")
+            .run_checked(CleanupTool::Adb, &["devices"], step)
             .await?;
+        let serials = parse_adb_serials_strict(&stdout)
+            .map_err(|detail| PlatformSkipReason::DiscoveryFailed { step, detail })?;
         let mut running = BTreeMap::new();
-        for entry in parse_adb_devices_l(&stdout)
-            .into_iter()
-            .filter(|e| may_be_emulator(&e.serial, &e.transport))
-        {
-            let name = self
-                .running_avd_name(&entry.serial)
-                .await
-                .map_err(|detail| PlatformSkipReason::UnresolvedRunningEmulator {
-                    serial: entry.serial.clone(),
+        for serial in serials.into_iter().filter(|s| may_be_emulator(s)) {
+            let name = self.running_avd_name(&serial).await.map_err(|detail| {
+                PlatformSkipReason::UnresolvedRunningEmulator {
+                    serial: serial.clone(),
                     detail,
-                })?;
-            running.insert(name, entry.serial);
+                }
+            })?;
+            running.insert(name, serial);
         }
         Ok(running)
     }
@@ -699,11 +698,10 @@ fn judge_age(last_used: Option<SystemTime>, now: SystemTime) -> Verdict {
     }
 }
 
-fn may_be_emulator(serial: &str, transport: &AdbTransportKind) -> bool {
+fn may_be_emulator(serial: &str) -> bool {
     // An emulator attached over loopback TCP is treated as an emulator too: if its AVD name cannot
     // be read, Android is skipped rather than guessing that it is a phone.
-    *transport == AdbTransportKind::Emulator
-        || is_android_emulator_serial(serial)
+    is_android_emulator_serial(serial)
         || serial.starts_with("127.0.0.1:")
         || serial.starts_with("localhost:")
 }

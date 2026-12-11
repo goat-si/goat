@@ -1,6 +1,7 @@
 //! Reading platform state for the unused device cleaner: the Simulator tool's JSON device list,
-//! the AVD tool's `list avd` report, emulator console replies, RFC 3339 timestamps and AVD folders,
-//! plus the real tool runner. Parsers fail the whole list on anything unexpected.
+//! the AVD tool's `list avd` report, adb's device list, emulator console replies, RFC 3339
+//! timestamps and AVD folders, plus the real tool runner. Parsers fail the whole list on anything
+//! unexpected.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -136,8 +137,94 @@ pub(super) fn parse_emu_avd_name(stdout: &str) -> Result<String, String> {
         .ok_or_else(|| "the emulator console returned no AVD name".to_owned())
 }
 
+/// Connection states adb prints after a serial. Any other state fails the listing.
+const ADB_STATES: [&str; 10] = [
+    "device",
+    "offline",
+    "unauthorized",
+    "authorizing",
+    "connecting",
+    "bootloader",
+    "recovery",
+    "rescue",
+    "sideload",
+    "host",
+];
+/// `key:value` fields adb adds in its long listing.
+const ADB_LONG_FIELDS: [&str; 5] = ["usb", "product", "model", "device", "transport_id"];
+const ADB_HEADER: &str = "List of devices attached";
+
+/// Every serial in an `adb devices` listing, read strictly so a truncated or unexpected listing can
+/// never pass for "no emulator is running". Before the `List of devices attached` header only adb's
+/// own `* daemon ...` start-up lines may appear; the header is required; after it every non-empty
+/// line must be a serial, a known state and nothing else (or long-listing `key:value` fields, or
+/// adb's `no permissions ...` note). Anything else fails the whole listing.
+///
+/// The shared `android_adb::parse_adb_devices_l` stays lenient for device listings; only the
+/// cleaner needs a listing that proves what is running.
+pub(super) fn parse_adb_serials_strict(stdout: &str) -> Result<Vec<String>, String> {
+    let mut header = false;
+    let mut serials = Vec::new();
+    for line in stdout.lines().map(str::trim) {
+        if line.is_empty() {
+            continue;
+        }
+        if header {
+            serials.push(parse_adb_line(line)?);
+        } else if line == ADB_HEADER {
+            header = true;
+        } else if !line.starts_with("* daemon ") {
+            return Err(format!(
+                "unexpected line before the device list: {}",
+                excerpt(line)
+            ));
+        }
+    }
+    if !header {
+        return Err("the device list header is missing".to_owned());
+    }
+    Ok(serials)
+}
+
+fn parse_adb_line(line: &str) -> Result<String, String> {
+    let unreadable = || format!("unreadable device line: {}", excerpt(line));
+    let mut fields = line.split_whitespace();
+    let serial = fields
+        .next()
+        .filter(|s| !s.starts_with('-'))
+        .ok_or_else(unreadable)?;
+    let state = fields.next().ok_or_else(unreadable)?;
+    if state == "no" {
+        // `no permissions (...); see [...]`: free text follows, only for USB phones.
+        return match fields.next() {
+            Some("permissions") => Ok(serial.to_owned()),
+            _ => Err(unreadable()),
+        };
+    }
+    if !ADB_STATES.contains(&state) {
+        return Err(format!(
+            "unknown state {} for {}",
+            excerpt(state),
+            excerpt(serial)
+        ));
+    }
+    for field in fields {
+        match field.split_once(':') {
+            Some((key, value)) if ADB_LONG_FIELDS.contains(&key) && !value.is_empty() => {}
+            _ => return Err(unreadable()),
+        }
+    }
+    Ok(serial.to_owned())
+}
+
+fn excerpt(text: &str) -> String {
+    text.chars().take(80).collect()
+}
+
 /// Parses an RFC 3339 timestamp (`2026-10-01T08:30:00.123Z`, `...+09:00`); `None` for anything else.
-/// Fractions of a second are dropped and a leap second counts as the second before it.
+/// Fractions of a second are kept to the nanosecond; further digits round up to the next nanosecond.
+/// A leap second (`:60`) counts as the start of the next minute. Both round toward "used more
+/// recently", so a device is never judged older than it is.
 pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     let b = text.as_bytes();
     let at = |i: usize, c: u8| b.get(i) == Some(&c);
@@ -159,14 +246,28 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
         return None;
     }
     let mut i = 19;
+    let mut nanos: u64 = 0;
     if at(i, b'.') {
         i += 1;
         let start = i;
-        while b.get(i).is_some_and(u8::is_ascii_digit) {
+        let mut round_up = false;
+        while let Some(&digit) = b.get(i).filter(|c| c.is_ascii_digit()) {
+            let digit = u64::from(digit - b'0');
+            if i - start < 9 {
+                nanos = nanos * 10 + digit;
+            } else if digit != 0 {
+                round_up = true;
+            }
             i += 1;
         }
         if i == start {
             return None;
+        }
+        for _ in (i - start)..9 {
+            nanos *= 10;
+        }
+        if round_up {
+            nanos += 1;
         }
     }
     let offset = match b.get(i)? {
@@ -195,14 +296,17 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     {
         return None;
     }
+    if second == 60 {
+        nanos = 0;
+    }
     let secs =
-        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second.min(59)
-            - offset;
-    if secs >= 0 {
+        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    let whole = if secs >= 0 {
         UNIX_EPOCH.checked_add(Duration::from_secs(secs.unsigned_abs()))
     } else {
         UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
-    }
+    }?;
+    whole.checked_add(Duration::from_nanos(nanos))
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
