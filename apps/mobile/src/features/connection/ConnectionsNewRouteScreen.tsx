@@ -2,7 +2,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
-import { useHeaderHeight } from "@react-navigation/elements";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   StackActions,
   useIsFocused,
@@ -18,7 +18,7 @@ import { diagnosePairingFailure, type PairingDiagnosis } from "@goat2/client-run
 import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
 import { settlePromise } from "@goat2/client-runtime/state/runtime";
 import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { use, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Linking, Platform, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -198,7 +198,7 @@ export function ConnectionsNewRouteScreen({
     (params.autoConnect === "1" || params.autoConnect === "true");
 
   const insets = useSafeAreaInsets();
-  const headerHeight = useHeaderHeight(); // The iOS sheet glass header floats over the form.
+  const headerHeight = use(HeaderHeightContext) ?? 56; // iOS Pair sheets have no header context; 56pt is its glass header.
   const [hostInput, setHostInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [lastEditedManualField, setLastEditedManualField] = useState<"hub" | "pen">("hub");

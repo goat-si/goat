@@ -42,7 +42,7 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
       torch: undefined as boolean | undefined,
       scrollProps: null as Record<string, unknown> | null,
-      headerHeight: 0,
+      headerHeight: undefined as number | undefined,
       dismissKeyboard: vi.fn(),
       scrollTo: vi.fn(),
       scrollToEnd: vi.fn(),
@@ -129,7 +129,23 @@ vi.mock("react-native-svg", () => ({
   Stop: () => null,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => harness.headerHeight }));
+// Like the library: the context is undefined outside a navigator header, and the hook then throws.
+vi.mock("@react-navigation/elements", async () => {
+  const { createContext, use } = await import("react");
+  const HeaderHeightContext = createContext<number | undefined>(undefined);
+  return {
+    HeaderHeightContext,
+    useHeaderHeight: () => {
+      const height = use(HeaderHeightContext);
+      if (height === undefined) {
+        throw new Error(
+          "Couldn't find the header height. Are you inside a screen in a navigator with a header?",
+        );
+      }
+      return height;
+    },
+  };
+});
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
   useIsFocused: () => true,
@@ -300,6 +316,7 @@ vi.mock("../../connection/penPairingPlatform", () => ({
 }));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   setPendingConnectionError,
   useRemoteConnections,
@@ -320,7 +337,7 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.onBarcodeScanned = null;
   harness.torch = undefined;
   harness.scrollProps = null;
-  harness.headerHeight = 56;
+  harness.headerHeight = undefined;
   harness.clipboardText = "";
   harness.isDevice = true;
   harness.appVariant = appVariant;
@@ -352,11 +369,17 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
     return null;
   }
   function Screen({ params: nextParams }: { params: Params }) {
-    return (
+    const screen = (
       <>
         <ErrorProbe />
         <ConnectionsNewRouteScreen route={{ params: nextParams }} />
       </>
+    );
+    // The iOS Pair form sheet renders without a header height context; a pushed screen has one.
+    return harness.headerHeight === undefined ? (
+      screen
+    ) : (
+      <HeaderHeightContext value={harness.headerHeight}>{screen}</HeaderHeightContext>
     );
   }
   function rerender(nextParams = params) {
@@ -1347,12 +1370,19 @@ it("lights the QR code with the torch while scanning, and turns it off when the 
 });
 
 it("dismisses the keyboard on drag and clears the measured sheet header at the top", () => {
-  harness.headerHeight = 0;
   using screen = setup();
   harness.headerHeight = 72;
   screen.rerender();
   expect(harness.scrollProps).toMatchObject({
     keyboardDismissMode: "on-drag",
     contentContainerStyle: expect.objectContaining({ paddingTop: 80 }),
+  });
+});
+
+it("opens the iOS pairing sheet without a header height context and keeps the 64pt top inset", () => {
+  using screen = setup();
+  expect(screen.container.textContent).not.toContain("Couldn't find the header height");
+  expect(harness.scrollProps).toMatchObject({
+    contentContainerStyle: expect.objectContaining({ paddingTop: 64 }),
   });
 });
