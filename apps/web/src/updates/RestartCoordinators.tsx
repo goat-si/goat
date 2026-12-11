@@ -200,6 +200,8 @@ export function RestartProgressOverlay({
   if (!active || state === null) return null;
 
   const stalled = state.restart?.stalled === true || elapsedSeconds >= OVERLAY_STALLED_REVEAL_S;
+  // During a swap only the app knows whether force quit is safe (an installer helper may own the relaunch).
+  const canForceQuit = state.status !== "restarting_swapping" || state.restart?.stalled === true;
   const showElapsed = !stalled && elapsedSeconds >= OVERLAY_ELAPSED_REVEAL_S;
   const version = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
   const manualUrl = version ? desktopReleasePageUrl(version) : null;
@@ -257,17 +259,19 @@ export function RestartProgressOverlay({
               {t("desktop.updates.restartTakingLong")}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                data-restart-force-quit=""
-                onClick={() => {
-                  void desktop.forceQuitAndRelaunch();
-                }}
-              >
-                {t("desktop.updates.forceQuitReopen")}
-              </Button>
+              {canForceQuit ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  data-restart-force-quit=""
+                  onClick={() => {
+                    void desktop.forceQuitAndRelaunch();
+                  }}
+                >
+                  {t("desktop.updates.forceQuitReopen")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="xs"

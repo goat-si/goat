@@ -53,6 +53,8 @@ export interface DesktopUpdatesOptions {
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
   restartStallTimeoutMs?: number;
+  /** A hung swap may be force-quit: false where an installer helper owns the relaunch (Windows NSIS handoff). */
+  swapEscapeHatch?: boolean;
   presence?: PresencePort;
   awayRecheckMs?: number;
   autoDownload?: boolean;
@@ -774,8 +776,8 @@ export class DesktopUpdates {
       });
       this.clearRestartStallTimer();
       this.restartStallTimer = setTimeout(() => {
-        // A swap that hangs (quitAndInstall never settles) is as stuck as a stop that hangs: both get the escape hatch.
-        const restarting = this.state.status === "restarting_stopping_work" || this.state.status === "restarting_swapping";
+        // A hung swap (quitAndInstall never settles) gets the escape hatch too, where no installer helper owns the relaunch.
+        const restarting = this.state.status === "restarting_stopping_work" || (this.state.status === "restarting_swapping" && this.options.swapEscapeHatch === true);
         if (this.disposed || !restarting || this.state.restart?.attemptId !== attemptId) {
           return;
         }
