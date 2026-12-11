@@ -74,7 +74,7 @@ describe("bot home typography", () => {
       expect(source).toContain("var(--font-sans)");
       if (file.endsWith(".css")) {
         for (const declaration of source.matchAll(/font-family:\s*([^;]+);/g)) {
-          expect(declaration[1].trim()).toBe("var(--font-sans)");
+          expect(declaration[1]?.trim()).toBe("var(--font-sans)");
         }
       }
     }
