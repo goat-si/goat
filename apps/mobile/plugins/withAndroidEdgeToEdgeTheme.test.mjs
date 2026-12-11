@@ -102,6 +102,17 @@ describe("Android edge-to-edge theme and manifest parity", () => {
     expect(out.styles).toMatch(
       /<item name="android:enforceStatusBarContrast"[^>]*>false<\/item>/,
     );
+    expect(out.styles).toMatch(
+      /<item name="android:windowLayoutInDisplayCutoutMode"[^>]*>shortEdges<\/item>/,
+    );
+    expect(out.manifest).toContain('android:resizeableActivity="true"');
+    const configChangesMatch = out.manifest.match(/android:configChanges="([^"]+)"/);
+    expect(configChangesMatch).not.toBeNull();
+    const configTokens = (configChangesMatch?.[1] ?? "").split("|");
+    for (const token of ["density", "fontScale", "fontWeightAdjustment", "layoutDirection"]) {
+      expect(configTokens).toContain(token);
+      expect(configTokens.filter((entry) => entry === token)).toHaveLength(1);
+    }
     expect(out.colors).toContain(
       `<color name="app_window_background">${themeVariables.light["--color-screen"]}</color>`,
     );
@@ -110,6 +121,10 @@ describe("Android edge-to-edge theme and manifest parity", () => {
     );
 
     const second = await runAndroidResourceAndManifestMods(out);
+    expect(second.manifest.match(/android:configChanges="([^"]+)"/)?.[1]).toBe(
+      configChangesMatch?.[1],
+    );
+    expect(second.manifest).toContain('android:resizeableActivity="true"');
     expect(second.styles).toBe(out.styles);
     expect(second.colors).toBe(out.colors);
     expect(second.colorsNight).toBe(out.colorsNight);

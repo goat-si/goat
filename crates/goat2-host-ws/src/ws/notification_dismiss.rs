@@ -13,10 +13,6 @@ use tokio::sync::broadcast::error::RecvError;
 /// Whether the connection may still get phone alerts (its pairing's live scopes), checked per alert.
 pub(super) type AlertReader = Arc<dyn Fn() -> bool + Send + Sync>;
 
-pub(super) async fn forward(rx: DismissReceiver, tx: Tx) {
-    forward_all(Some(rx), None, tx).await;
-}
-
 async fn next<T: Clone>(rx: &mut Option<Receiver<T>>) -> Result<T, RecvError> {
     match rx {
         Some(rx) => rx.recv().await,

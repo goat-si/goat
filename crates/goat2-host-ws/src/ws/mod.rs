@@ -1,5 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod codec;
 mod conn_support;
 mod connection;
 use self::conn_support::*;
@@ -8,6 +9,7 @@ use self::fanout::*;
 mod frames;
 use self::frames::*;
 mod outgoing;
+mod transport_negotiation;
 use self::connection::connection;
 use self::outgoing::*;
 mod cards_answer;
@@ -132,6 +134,10 @@ pub struct WsOptions {
     /// The host's phone alert feed (capability [goat2_contracts::PHONE_ALERTS_CAPABILITY]): paired phones that sent
     /// `set_client_presence` get each alert the doorbell let through as `phone_alert`. None: this router serves none.
     pub phone_alerts: Option<goat2_host_ports::push::phone_alerts::PhoneAlertHub>,
+    /// Grant SchemaBinary frames and the S2 credit window to clients that offer them (Part 9 P9-1).
+    /// Off by default until the phone's native bridge ships; \`GOAT2_SCHEMA_BINARY=1\` turns it on
+    /// ([schema_binary_from_env]). Off, an offer gets an empty grant and binary frames close with 1003.
+    pub schema_binary: bool,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -143,8 +149,15 @@ impl Default for WsOptions {
             first_remote_wait: FIRST_REMOTE_CAUGHT_UP_WAIT,
             push: push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()),
             phone_alerts: None,
+            schema_binary: schema_binary_from_env(
+                std::env::var("GOAT2_SCHEMA_BINARY").ok().as_deref(),
+            ),
         }
     }
+}
+/// `GOAT2_SCHEMA_BINARY`: SchemaBinary is granted only when the variable says `1`, `true` or `on`.
+pub fn schema_binary_from_env(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
 }
 /// `GOAT2_PUSH`: push/1 is served unless the variable says `0`, `false` or `off` (the opt-out).
 pub fn push_from_env(value: Option<&str>) -> bool {
@@ -557,6 +570,10 @@ pub use goat2_host_peer::overflow::OverflowTrigger;
 mod problem_report_http_tests;
 #[cfg(test)]
 mod tests;
+
+// Part 9 P9-1: SchemaBinary negotiation, the 1003 close and the S2 credit window on a real connection.
+#[cfg(test)]
+mod transport_tests;
 
 // Perf-R8: shared fanout frames (byte identity, bounds) and the fanout benchmark.
 #[cfg(test)]

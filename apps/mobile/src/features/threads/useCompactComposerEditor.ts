@@ -1,5 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { I18nManager, Platform } from "react-native";
+import { I18nManager, Platform, useWindowDimensions } from "react-native";
 import {
   ReduceMotion,
   runOnJS,
@@ -35,6 +35,7 @@ export function useCompactComposerEditor(
   value: string,
   options?: { readonly forceExpanded?: boolean },
 ) {
+  const { fontScale } = useWindowDimensions();
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
   // An empty editor is one line. Send clears the draft before the editor reports its new size;
@@ -45,10 +46,14 @@ export function useCompactComposerEditor(
   const editorWidth = useSharedValue(0);
   const inset =
     Platform.OS === "android" ? COLLAPSED_EDITOR_DEFAULT_INSET : collapsedEditorInset(text);
-  const minimum = Math.max(INLINE_EDITOR_HEIGHT, Math.ceil(text.lineHeight) + 2 * inset);
+  // Android EditText applies system fontScale (COMPLEX_UNIT_SP) while resolveComposerTextRole
+  // returns unscaled dp metrics; scale the line-height thresholds to match One UI Font Size.
+  const effectiveLineHeight =
+    Platform.OS === "android" ? text.lineHeight * Math.max(1, fontScale) : text.lineHeight;
+  const minimum = Math.max(INLINE_EDITOR_HEIGHT, Math.ceil(effectiveLineHeight) + 2 * inset);
   const height = Math.max(
     minimum,
-    Math.min(text.lineHeight * 4 + 2 * inset, contentHeight + 2 * inset),
+    Math.min(effectiveLineHeight * 4 + 2 * inset, contentHeight + 2 * inset),
   );
   // A line that fits the expanded editor may still overflow its compact slot.
   // Compare its measured width too so widening cannot trigger a collapse loop.
@@ -56,7 +61,7 @@ export function useCompactComposerEditor(
   const isExpanded =
     options?.forceExpanded === true ||
     (value.length > 0 &&
-      (contentHeight > text.lineHeight * 1.5 ||
+      (contentHeight > effectiveLineHeight * 1.5 ||
         (compactWidth > 0 && contentSize.width > compactWidth)));
   // The editor rises out of the toolbar row inside its compact slot; only once it has left the
   // row does it widen and the model label expand, so text never draws over the row's controls.
@@ -146,7 +151,7 @@ export function useCompactComposerEditor(
     },
     editorProps: {
       singleLineCentered: !isExpanded,
-      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      scrollEnabled: Platform.OS === "android" || contentHeight >= effectiveLineHeight * 4,
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);

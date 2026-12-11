@@ -63,15 +63,16 @@ describe("withAndroidWindowDisplayMetrics", () => {
       /^super\.setContentView\(view\)\s+DisplayMetricsHolder\.initDisplayMetrics\(this\)$/,
     );
     expect(methodBody(result, "onConfigurationChanged")).toMatch(
-      /^super\.onConfigurationChanged\(newConfig\)\s+DisplayMetricsHolder\.initDisplayMetrics\(this\)\s+applyTabletOrientation\(\)$/,
+      /^super\.onConfigurationChanged\(newConfig\)\s+DisplayMetricsHolder\.initDisplayMetrics\(this\)\s+applyTabletOrientation\(newConfig\)$/,
     );
     const onCreate = methodBody(result, "onCreate");
     expect(onCreate).toContain("applyTabletOrientation()");
     expect(onCreate).not.toContain("DisplayMetricsHolder.initDisplayMetrics(this)");
     expect(methodBody(result, "applyTabletOrientation")).toMatch(
-      /requestedOrientation = if \(resources\.configuration\.smallestScreenWidthDp >= 600\) \{\s+ActivityInfo\.SCREEN_ORIENTATION_FULL_USER\s+\} else \{\s+ActivityInfo\.SCREEN_ORIENTATION_PORTRAIT\s+\}/,
+      /val multiWindow = Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N && isInMultiWindowMode\s+requestedOrientation = if \(multiWindow \|\| config\.smallestScreenWidthDp >= 600\) \{\s+ActivityInfo\.SCREEN_ORIENTATION_FULL_USER\s+\} else \{\s+ActivityInfo\.SCREEN_ORIENTATION_PORTRAIT\s+\}/,
     );
 
+    expect(result).toContain("import android.os.Build");
     expect(result).toContain("import android.view.View");
     expect(result).toContain("import com.facebook.react.uimanager.DisplayMetricsHolder");
     expect(result.match(/^import android\.content\.res\.Configuration$/gm)).toHaveLength(1);

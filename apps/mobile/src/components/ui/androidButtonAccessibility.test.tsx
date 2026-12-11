@@ -140,6 +140,7 @@ vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
 }));
 vi.mock("expo-haptics", () => ({ impactAsync: () => undefined, ImpactFeedbackStyle: {} }));
 vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false },
   useKeyboardState: (pick: (state: { isVisible: boolean; height: number }) => unknown) =>
     pick({ isVisible: false, height: 0 }),
 }));
