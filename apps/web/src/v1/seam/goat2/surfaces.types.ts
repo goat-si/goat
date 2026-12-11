@@ -302,7 +302,7 @@ export declare const SidebarResizeHandle: ComponentType<{
 }>;
 
 /** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
-export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts";
+export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];

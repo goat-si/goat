@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { describe, it } from "node:test";
+import { readFileSync } from "node:fs";
+import { createIdleMemoryReclaim, type ReclaimProbeRequest } from "./idleMemoryReclaimWindow.ts";
+
+const MiB = 1024 * 1024;
+
+function fakeClock(start = 5_000_000) {
+  let current = start;
+  let seq = 0;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  return {
+    now: () => current,
+    setTimer: (run: () => void, ms: number): unknown => {
+      seq += 1;
+      timers.set(seq, { at: current + ms, run });
+      return seq;
+    },
+    clearTimer: (handle: unknown) => void timers.delete(handle as number),
+    pending: () => timers.size,
+    async advance(ms: number): Promise<void> {
+      const target = current + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (due === undefined) break;
+        timers.delete(due[0]);
+        current = due[1].at;
+        due[1].run();
+        await settle();
+      }
+      current = Math.max(current, target);
+      await settle();
+    },
+    settle,
+  };
+}
+
+function fakeWindow() {
+  const win = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const contents = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  const mainFrame = { name: "main" };
+  const debuggerCalls: string[] = [];
+  let attached = false;
+  Object.assign(contents, {
+    id: 7,
+    mainFrame,
+    isDestroyed: () => false,
+    debugger: {
+      isAttached: () => attached,
+      attach: () => {
+        attached = true;
+        debuggerCalls.push("attach");
+      },
+      detach: () => {
+        attached = false;
+        debuggerCalls.push("detach");
+      },
+      sendCommand: async (method: string) => {
+        debuggerCalls.push(method);
+        return {};
+      },
+    },
+  });
+  let visible = false;
+  Object.assign(win, {
+    webContents: contents,
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => false,
+    setVisible: (value: boolean) => (visible = value),
+  });
+  return { win, contents, mainFrame, debuggerCalls };
+}
+
+function setup(enabled = true) {
+  const clock = fakeClock();
+  const probes: ReclaimProbeRequest[] = [];
+  const lines: string[] = [];
+  const reclaim = createIdleMemoryReclaim<{ readonly sender: unknown; readonly senderFrame: unknown; readonly trusted?: boolean }>({
+    enabled,
+    clock,
+    log: (line) => lines.push(line),
+    trusted: (event) => event.trusted !== false,
+    sendProbe: (_contents, request) => probes.push(request),
+  });
+  return { clock, probes, lines, reclaim };
+}
+
+const heavySample = { heapUsedBytes: 100 * MiB, heapTotalBytes: 140 * MiB, blinkAllocatedBytes: 20 * MiB, webCacheReclaimableBytes: 0 };
+const lightSample = { heapUsedBytes: 80 * MiB, heapTotalBytes: 84 * MiB, blinkAllocatedBytes: 20 * MiB, webCacheReclaimableBytes: 0 };
+
+describe("idle memory reclaim window wiring", () => {
+  it("does nothing at all behind the kill switch", async () => {
+    const { clock, probes, lines, reclaim } = setup(false);
+    assert.deepEqual(lines, ["idle reclaim: off (GOAT2_RENDERER_IDLE_RECLAIM=0)"]);
+    const { win, contents, mainFrame } = fakeWindow();
+    reclaim.attach(win as never);
+    assert.equal(win.listenerCount("hide"), 0);
+    assert.equal(contents.listenerCount("input-event"), 0);
+    win.emit("hide");
+    reclaim.activity({ sender: contents, senderFrame: mainFrame }, "thread-switch");
+    assert.equal(clock.pending(), 0);
+    await clock.advance(120_000);
+    assert.deepEqual(probes, []);
+    assert.equal(reclaim.reclaimerFor(contents), null);
+  });
+
+  it("arms on hide, probes the renderer's top frame and collects garbage through the page's own debugger", async () => {
+    const { clock, probes, lines, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    reclaim.attach(win as never);
+    assert.equal(clock.pending(), 0, "attaching arms nothing");
+    win.emit("hide");
+    assert.equal(clock.pending(), 1);
+    await clock.advance(30_000);
+    assert.deepEqual(probes.map((p) => p.op), ["sample"]);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    await clock.settle();
+    assert.deepEqual(debuggerCalls, ["attach", "HeapProfiler.collectGarbage", "detach"]);
+    assert.deepEqual(probes.map((p) => p.op), ["sample", "sample"]);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[1]?.id, ...lightSample });
+    await clock.settle();
+    await clock.settle();
+    assert.equal(clock.pending(), 0, "nothing stays armed after the reclaim");
+    assert.match(lines.join("\n"), /idle reclaim: full \(unused-heap\)/u);
+  });
+
+  it("leaves a debugger someone else attached in place", async () => {
+    const { clock, probes, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    (contents.debugger as { attach: () => void }).attach();
+    debuggerCalls.length = 0;
+    reclaim.attach(win as never);
+    win.emit("show");
+    win.emit("blur");
+    await clock.advance(20_000);
+    reclaim.sample({ sender: contents, senderFrame: mainFrame }, { id: probes[0]?.id, ...heavySample });
+    await clock.settle();
+    assert.deepEqual(debuggerCalls, ["HeapProfiler.collectGarbage"]);
+  });
+
+  it("takes renderer signals and samples only from the trusted top frame of that window", async () => {
+    const { clock, probes, reclaim } = setup();
+    const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
+    const other = fakeWindow();
+    reclaim.attach(win as never);
+    win.emit("show");
+    reclaim.activity({ sender: contents, senderFrame: { name: "iframe" } }, "thread-switch");
+    reclaim.activity({ sender: contents, senderFrame: mainFrame, trusted: false }, "thread-switch");
+    reclaim.activity({ sender: other.contents, senderFrame: other.mainFrame }, "thread-switch");
+    reclaim.activity({ sender: contents, senderFrame: mainFrame }, "window-hidden");
+    assert.equal(clock.pending(), 0, "subframe, untrusted, unknown-window and unknown-kind signals arm nothing");
+    reclaim.activity({ sender: contents, senderFrame: mainFrame }, "thread-switch");
+    assert.equal(clock.pending(), 1);
+    await clock.advance(20_000);
+    const id = probes[0]?.id;
+    reclaim.sample({ sender: contents, senderFrame: { name: "iframe" } }, { id, ...heavySample });
+    reclaim.sample({ sender: other.contents, senderFrame: other.mainFrame }, { id, ...heavySample });
+    reclaim.sample({ sender: contents, senderFrame: mainFrame, trusted: false }, { id, ...heavySample });
+    await clock.settle();
+    assert.deepEqual(debuggerCalls, [], "a sample from anywhere but the probed top frame is ignored");
+    await clock.advance(5_000);
+    assert.equal(clock.pending(), 0, "the unanswered probe timed out and the reclaim was skipped");
+    assert.deepEqual(debuggerCalls, []);
+  });
+
+  it("feeds input, focus and stream state to the window's reclaimer and drops it when the window closes", async () => {
+    const { clock, reclaim } = setup();
+    const { win, contents, mainFrame } = fakeWindow();
+    reclaim.attach(win as never);
+    const reclaimer = reclaim.reclaimerFor(contents);
+    assert.ok(reclaimer);
+    assert.equal(reclaimer.snapshot().hidden, true, "a window created with show:false starts hidden");
+    win.emit("show");
+    assert.equal(reclaimer.snapshot().hidden, false);
+    win.emit("minimize");
+    assert.equal(reclaimer.snapshot().hidden, true);
+    win.emit("restore");
+    reclaim.activity({ sender: contents, senderFrame: mainFrame }, "stream-busy");
+    assert.equal(reclaimer.snapshot().busy, true);
+    contents.emit("did-navigate");
+    assert.equal(reclaimer.snapshot().busy, false, "a new page starts idle");
+    contents.emit("input-event", {}, { type: "keyDown" });
+    assert.equal(clock.pending(), 1, "only the minimize armed a timer");
+    win.emit("closed");
+    assert.equal(clock.pending(), 0);
+    assert.equal(reclaim.reclaimerFor(contents), null);
+  });
+
+  it("never reaches guest webviews: the guest preload has no reclaim channel", () => {
+    const guest = readFileSync(new URL("../preview/guestPreload.cts", import.meta.url), "utf8");
+    assert.doesNotMatch(guest, /renderer-activity|renderer-memory|noteRendererActivity/u);
+    const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(main, /expose-gc|js-flags/u, "no global GC flag reaches any renderer, guests included");
+  });
+});

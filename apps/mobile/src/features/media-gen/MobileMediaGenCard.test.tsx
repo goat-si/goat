@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
 import { fetchMobileMediaCapabilities, generateMobileVideo } from "./api";
 import {
-  closeMobileMediaGenStudio,
-  openMobileMediaGenStudio,
+  openMobileMediaStudio,
 } from "./events";
 
 const FAKE_TARGET = {
@@ -78,12 +77,6 @@ describe("mobile media-gen Pen HTTP client & studio events", () => {
   });
 
   it("opens and closes studio prefill events without throwing in Hermes/Node", () => {
-    openMobileMediaGenStudio({
-      environmentId: "env-1" as never,
-      threadId: "thr_mob_1",
-      operation: "generate_video",
-      prompt: "Orbiting camera",
-    });
-    closeMobileMediaGenStudio();
+    openMobileMediaStudio({ environmentId: "env-1" as never, mode: "video", prompt: "Orbiting camera" });
   });
 });

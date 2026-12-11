@@ -5,6 +5,7 @@ import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { deriveCloudTaskState } from "@goat/client-runtime/state/cloud-task";
 import { formatDiffCount } from "@goat/client-runtime/diff-count";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { LegendList } from "@legendapp/list/react-native";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { AppBar } from "../../components/ui/AppBar";
@@ -15,13 +16,13 @@ import { Screen, ScreenStack, ScreenStackHeaderConfig } from "react-native-scree
 import {
   type Ref,
   type ReactElement,
+  memo,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from "react";
 import {
-  FlatList,
   Platform,
   Pressable,
   RefreshControl,
@@ -263,7 +264,10 @@ interface ReviewNavigatorFile {
   readonly deletions: number;
 }
 
-const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
+// `min-h-12` plus the row's `mt-1`; two-line paths measure taller.
+const REVIEW_FILE_ROW_ESTIMATED_HEIGHT = 52;
+
+const ReviewFileNavigatorRow = memo(function ReviewFileNavigatorRow(props: {
   readonly file: ReviewNavigatorFile;
   readonly selected: boolean;
   readonly onSelectFile: (fileId: string | null) => void;
@@ -309,7 +313,7 @@ const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
       </View>
     </Pressable>
   );
-};
+});
 
 interface ReviewFileNavigatorHandle {
   readonly setVisibleFile: (fileId: string | null) => void;
@@ -376,11 +380,15 @@ function ReviewFileNavigator({
     />
   );
 
+  // Recycled containers re-render a row only when its data or extraData changes.
+  const fileListExtraData = { selectedFileId, handleSelectFile };
   const fileList = (
-    <FlatList
+    <LegendList
       data={files}
-      extraData={selectedFileId}
+      extraData={fileListExtraData}
       keyExtractor={(file) => file.id}
+      recycleItems
+      estimatedItemSize={REVIEW_FILE_ROW_ESTIMATED_HEIGHT}
       contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
       contentContainerStyle={{ paddingHorizontal: 8, paddingVertical: 8 }}
       renderItem={renderFile}

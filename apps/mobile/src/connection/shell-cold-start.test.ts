@@ -212,10 +212,10 @@ describe("compact cold-start shell index", () => {
       machines: ["Mac Studio", "local"],
     });
 
-    // Still under the legacy cap: the same single string as before, no index.
+    // More than 256 cards switches to the compact index, even below the byte cap.
     persistence.saveBaseline(ENV, loaded!);
-    expect(kv.getStringSync(LEGACY_KEY)).toBe(legacy);
-    expect(kv.getStringSync(INDEX_PREFIX + ENV)).toBeNull();
+    expect(kv.getStringSync(LEGACY_KEY)).toBeNull();
+    expect(kv.getStringSync(INDEX_PREFIX + ENV)).not.toBeNull();
 
     // The account grows past 512 KiB: the index takes over and the legacy string goes.
     const grown = makeCards(700);
@@ -227,10 +227,10 @@ describe("compact cold-start shell index", () => {
     expect(reread).toEqual({ cursor: cursorFor(grown), cards: jsonCopy(grown), inbox: inboxItems });
     expect(summary(reread!.cards as ReadonlyArray<ThreadCard>)).toEqual(summary(grown));
 
-    // ...and shrinks again: back to the single string, index removed.
+    // ...and shrinks again: the compact index remains readable.
     persistence.saveBaseline(ENV, { cursor, cards, inbox: inboxItems });
-    expect(kv.getStringSync(LEGACY_KEY)).toBe(legacy);
-    expect(kv.keys().filter((key) => key.startsWith(INDEX_PREFIX))).toEqual([]);
+    expect(kv.getStringSync(LEGACY_KEY)).toBeNull();
+    expect(kv.getStringSync(INDEX_PREFIX + ENV)).not.toBeNull();
     expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)).toEqual({
       cursor,
       cards: jsonCopy(cards),
@@ -290,6 +290,27 @@ describe("compact cold-start shell index", () => {
     };
     process.stdout.write("shell-cold-index metrics " + JSON.stringify(metrics) + "\n");
     expect(metrics.compactParseMs).toBeLessThan(metrics.legacyParseMs * 2 + 1);
+  });
+
+  it("skips full fleet serialization in compact mode and reloads after shrinking", () => {
+    const kv = countingKv();
+    const persistence = createMobileGoat2CursorPersistence(kv).shell;
+    const cards = makeCards(1_000);
+    persistence.saveBaseline(ENV, { cursor: cursorFor(cards), cards, inbox: [] });
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      persistence.saveBaseline(ENV, { cursor: cursorFor(cards), cards, inbox: [] });
+      const fullFleetCalls = stringify.mock.calls.filter(([value]) =>
+        value != null && typeof value === "object" && Array.isArray((value as { cards?: unknown }).cards) &&
+        (value as { cards: unknown[] }).cards.length === 1_000,
+      );
+      expect(fullFleetCalls).toHaveLength(0);
+    } finally {
+      stringify.mockRestore();
+    }
+    const small = cards.slice(0, 10);
+    persistence.saveBaseline(ENV, { cursor: cursorFor(small), cards: small, inbox: [] });
+    expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)?.cards).toEqual(jsonCopy(small));
   });
 
   it("writes only the chunk that changed and leaves unchanged chunks alone", () => {

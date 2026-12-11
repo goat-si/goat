@@ -36,12 +36,14 @@ interface MockWebViewProps {
 }
 
 const mocks = vi.hoisted(() => ({
+  routeFocused: true,
   platformOs: "android" as "ios" | "android",
   assetUrl: "http://127.0.0.1:43123/api/assets/tok/app.html",
   webViews: [] as MockWebViewProps[],
   canOpenURL: vi.fn(async () => true),
   openURL: vi.fn(async () => undefined),
   reset() {
+    this.routeFocused = true;
     this.webViews = [];
     this.canOpenURL.mockClear();
     this.openURL.mockClear();
@@ -104,6 +106,7 @@ vi.mock("../../lib/openExternalUrl", async () => {
   );
   return { ...actual, tryOpenExternalUrl: vi.fn(async () => true) };
 });
+vi.mock("../../lib/screenActivity", () => ({ useRouteFocused: () => mocks.routeFocused }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-secret-1234" }));
 vi.mock("../../state/assets", () => ({
   useAssetUrlState: () => ({ _tag: "Success" as const, url: mocks.assetUrl }),
@@ -161,6 +164,26 @@ describe("McpAppWebView security hardening", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it("releases the inline WebView while covered and restores it", async () => {
+    const render = () => root.render(
+      <ThreadMcpApp environmentId={EnvironmentId.make("env-1")}
+        threadId={ThreadId.make("thread-1")} conversationThreadId={ThreadId.make("thread-1")}
+        itemId={TurnItemId.make("focus-item")} revision="1" width={360}
+        app={{ attachmentId: "att-1", server: "demo", tool: "render", resourceUri: "ui://demo/app" }} />,
+    );
+    await act(async () => render());
+    expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBeNull();
+    mocks.routeFocused = false;
+    await act(async () => render());
+    expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
+    mocks.routeFocused = true;
+    await act(async () => render());
+    // The pool re-mounts a returning slot after its hydration debounce.
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-testid="mcp-webview"]')).not.toBeNull(),
+    );
   });
 
   it.each(["android", "ios"] as const)(

@@ -1,7 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
-import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -10,7 +9,6 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useHardwareBack } from "../../lib/backHandler";
-import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import {
   GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
@@ -18,7 +16,13 @@ import {
   useGoat2PhoneCapabilities,
 } from "../../state/goat2PhoneCapabilities";
 import { useWorkspaceState } from "../../state/workspace";
-import { hotShellSnapshotAtom } from "../../state/threads";
+import { environmentProjects as projectAtoms } from "../../state/projects";
+import { environmentThreadShells, hotShellSnapshotAtom } from "../../state/threads";
+import { useAtomValueWhileVisible, useHomeRouteVisibility } from "../home/home-route-visibility";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import {
@@ -35,6 +39,7 @@ import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
 import { HostMemoryBrowser } from "../library/HostMemoryBrowser";
 import { ArtifactsBrowser } from "../artifacts/ArtifactsBrowser";
+import { openMobileMediaStudio } from "../media-gen/events";
 import { submittedThreadParams } from "../threads/thread-route-state";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -113,9 +118,17 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const workspace = useWorkspaceState();
   const fleetUi = useFleetUiState();
   const { presentationById } = useEnvironments();
-  const projects = useProjects();
-  const threads = useThreadShells();
-  const hotShell = useAtomValue(hotShellSnapshotAtom);
+  // Library stays mounted under an open thread, whose streaming rewrites thread shells many times a
+  // second. While covered it holds the last values; it reads current ones as it starts to reappear.
+  // An iPad primary column stays on screen while the detail route has the focus, so there the
+  // column's presentation decides, as for Home.
+  const { visible: routeVisible } = useHomeRouteVisibility();
+  const primaryColumn = use(NativePrimaryColumnContext);
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : routeVisible;
+  const projects = useAtomValueWhileVisible(projectAtoms.projectsAtom, onScreen);
+  const threads = useAtomValueWhileVisible(environmentThreadShells.threadShellsAtom, onScreen);
+  const hotShell = useAtomValueWhileVisible(hotShellSnapshotAtom, onScreen);
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
 
@@ -320,11 +333,15 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         onOpenAccountMenu={props.onOpenAccountMenu}
         title={<WorkspaceTabHeaderTitle>{gt("Library")}</WorkspaceTabHeaderTitle>}
         trailing={
-          <WorkspaceTabHeaderButton
+          <>{effectiveEnvId !== null ? <WorkspaceTabHeaderButton
+            accessibilityLabel={gt("Media")}
+            icon="photo"
+            onPress={() => openMobileMediaStudio({ environmentId: effectiveEnvId })}
+          /> : null}<WorkspaceTabHeaderButton
             accessibilityLabel={gt("Filter library")}
             icon={searchOpen ? "xmark" : "magnifyingglass"}
             onPress={handleToggleSearch}
-          />
+          /></>
         }
       />
 

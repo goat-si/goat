@@ -104,7 +104,7 @@ export {
 };
 
 export const TEXT_APPEND_BATCH_MS = 100;
-export const THREAD_BASELINE_PERSIST_EVERY_MS = 2_000;
+export const THREAD_BASELINE_PERSIST_EVERY_MS = 15_000;
 
 export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 

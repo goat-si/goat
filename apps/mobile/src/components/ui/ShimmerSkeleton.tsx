@@ -80,6 +80,8 @@ export function ThreadListSkeleton(props: {
   readonly rows?: number;
   readonly className?: string;
   readonly label?: string;
+  /** False while a route covers the list: a native-driver loop would keep the UI thread busy. */
+  readonly animated?: boolean;
 }) {
   const gt = useSafeGT();
   const count = props.rows ?? 5;
@@ -94,18 +96,20 @@ export function ThreadListSkeleton(props: {
           key={index}
           className="h-[72px] flex-row items-center gap-3 rounded-card border border-border bg-card px-3.5 py-3"
         >
-          <ShimmerBlock className="h-9 w-9 rounded-full" />
+          <ShimmerBlock className="h-9 w-9 rounded-full" animated={props.animated} />
           <View className="flex-1 gap-2">
             <View className="flex-row items-center justify-between gap-3">
               <ShimmerBlock
                 className="h-3.5 rounded-md"
                 style={{ width: index % 2 === 0 ? "62%" : "48%" }}
+                animated={props.animated}
               />
-              <ShimmerBlock className="h-3 w-10 rounded-md" />
+              <ShimmerBlock className="h-3 w-10 rounded-md" animated={props.animated} />
             </View>
             <ShimmerBlock
               className="h-3 rounded-md"
               style={{ width: index % 3 === 0 ? "84%" : "70%" }}
+              animated={props.animated}
             />
           </View>
         </View>

@@ -23,7 +23,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   private var lastDeliveryNs: [Key: UInt64] = [:]
 
   init(
-    windowNs: UInt64 = 2_000_000,
+    windowNs: UInt64 = 16_000_000,
     maxFrames: Int = 64,
     maxBytes: Int = 256 * 1024,
     now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },

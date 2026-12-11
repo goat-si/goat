@@ -3,6 +3,8 @@ import { type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
+import { RailMedia } from "../media-gen/RailMedia.tsx";
+import { GalleryIcon } from "../media-gen/icons.tsx";
 import { type BotRowData } from "../host/store.ts";
 import { useUi } from "../ui-state/uiState.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -206,6 +208,26 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
             {
               "data-active": uiMode === "artifacts",
               ...(uiMode === "artifacts" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+    media: {
+      label: webTForLocale("mediaGen.nav", undefined, locale),
+      live: true,
+      icon: <span style={{ color: "var(--goat2-muted)", display: "inline-flex" }}><GalleryIcon className="size-3.5" /></span>,
+      onOpen: () => setUi({ mode: "media" }),
+      renderRailItem: (trigger) => (
+        <RailMedia
+          key="media"
+          button={railTrigger(btn(
+            webTForLocale("mediaGen.nav", undefined, locale),
+            () => setUi({ mode: "media" }),
+            {
+              "data-active": uiMode === "media",
+              "data-rail-media": "",
+              ...(uiMode === "media" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
