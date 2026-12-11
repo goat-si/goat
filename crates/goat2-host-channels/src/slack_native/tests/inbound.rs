@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::mock::{APP_TOKEN, Answer, BOT_TOKEN, Harness, dm, events_api};
-use crate::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use crate::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_test_checks_both_tokens_and_refuses_without_echoing_them() {

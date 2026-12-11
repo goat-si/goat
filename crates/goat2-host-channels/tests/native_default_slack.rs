@@ -1,6 +1,4 @@
-//! Node Exit EH-1: with GOAT2_SLACK_NATIVE unset, the host's Slack transport is the native Rust
-//! runtime even when the engine helper is configured, and starting it spawns no Node process;
-//! `=0` (or `false`/`off`/`no`) goes back to the helper.
+//! Slack stays native with the retired switch unset or set to 0, even when a helper is configured.
 //!
 //! "node" here is a shell script that records every start. One test in this binary, on a
 //! current-thread runtime that runs only inside `block_on`, so no other thread is running while it
@@ -8,9 +6,9 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use goat2_host_channels::slack_bridge::{SLACK_NATIVE_ENV, helper_factory_from_env};
+use goat2_host_channels::slack_bridge::slack_factory;
 use tokio::sync::mpsc;
 
 fn recording_node(dir: &Path) -> (PathBuf, PathBuf) {
@@ -46,7 +44,7 @@ unsafe fn set(name: &str, value: Option<&std::ffi::OsStr>) {
 }
 
 #[test]
-fn slack_runs_natively_by_default_and_the_helper_only_with_an_explicit_off() {
+fn slack_stays_native_with_the_retired_switch_unset_or_off() {
     let dir = tempfile::tempdir().unwrap();
     let (node, record) = recording_node(dir.path());
     let entry = dir.path().join("engine-helper/dist/main.js");
@@ -59,55 +57,30 @@ fn slack_runs_natively_by_default_and_the_helper_only_with_an_explicit_off() {
         set("GOAT2_ENGINE_HELPER_RUN_AS_NODE", None);
         set("GOAT2_ENGINE_HELPER_ENTRY", Some(entry.as_os_str()));
         set("GOAT2_ENGINE_HELPER_NODE", Some(node.as_os_str()));
-        set(SLACK_NATIVE_ENV, None);
+        set("GOAT2_SLACK_NATIVE", None);
     }
 
-    // Default: the helper is configured, but the native runtime serves Slack and nothing spawns.
-    let factory = helper_factory_from_env().expect("Slack is served by default");
-    let (events, _rx) = mpsc::unbounded_channel();
-    let transport = factory(events).expect("the native transport starts");
-    runtime.block_on(transport.close());
-    // discipline-allow: test-fixed-sleep negative check: a spawned helper would write the record at once
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        spawns(&record),
-        0,
-        "the default Slack transport started the engine helper"
-    );
-    // Default with no helper at all: Slack is still served (natively).
-    unsafe { set("GOAT2_ENGINE_HELPER_ENTRY", None) };
-    assert!(
-        helper_factory_from_env().is_some(),
-        "native Slack needs no helper"
-    );
-
-    for off in ["0", "false", "off", "no"] {
-        unsafe {
-            set(SLACK_NATIVE_ENV, Some(off.as_ref()));
-            set("GOAT2_ENGINE_HELPER_ENTRY", None);
-        }
-        assert!(
-            helper_factory_from_env().is_none(),
-            "{off}: switched off with no helper, Slack is unavailable"
-        );
-        unsafe { set("GOAT2_ENGINE_HELPER_ENTRY", Some(entry.as_os_str())) };
-        let before = spawns(&record);
-        let factory = helper_factory_from_env().expect("the helper serves Slack");
+    for value in [None, Some("0")] {
+        unsafe { set("GOAT2_SLACK_NATIVE", value.map(std::ffi::OsStr::new)) };
+        let factory = slack_factory();
         let (events, _rx) = mpsc::unbounded_channel();
-        let started = factory(events);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while spawns(&record) == before {
-            assert!(
-                Instant::now() < deadline,
-                "{off}: the helper fallback never started the helper ({:?})",
-                started.as_ref().err()
-            );
-            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the recording script
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if let Ok(transport) = started {
-            runtime.block_on(transport.close());
-        }
+        let transport = factory(events).expect("the native transport starts");
+        let answer = runtime
+            .block_on(transport.request(
+                "slack/stop",
+                serde_json::json!({ "connectionId": "probe" }),
+                Duration::from_secs(10),
+            ))
+            .expect("native transport answers");
+        assert_eq!(answer, serde_json::json!({ "stopped": false }));
+        runtime.block_on(transport.close());
+        // discipline-allow: test-fixed-sleep negative check: a spawned helper would write the record at once
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            spawns(&record),
+            0,
+            "retired switch value {value:?} spawned Node"
+        );
     }
-    unsafe { set(SLACK_NATIVE_ENV, None) };
+    unsafe { set("GOAT2_SLACK_NATIVE", None) };
 }

@@ -1,5 +1,4 @@
-//! Mock-Slack integration tests of the native runtime, and the differential parity run against the
-//! engine-helper's TypeScript `SlackIpc`.
+//! Mock-Slack integration tests of the native runtime and recorded parity transcripts.
 
 mod inbound;
 mod mock;

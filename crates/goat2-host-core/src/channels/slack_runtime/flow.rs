@@ -1,4 +1,4 @@
-//! Inbound Slack messages into bot threads, helper events, and bot notifications back out
+//! Inbound Slack messages into bot threads, transport events, and bot notifications back out
 //! (the flow half of [super]).
 
 #[allow(clippy::wildcard_imports)]
@@ -56,7 +56,7 @@ pub(super) async fn event_loop(
     }
 }
 
-/// The helper ended: its bridges are gone. Each is marked reconnecting and started again.
+/// The transport ended: its bridges are gone. Each is marked reconnecting and started again.
 async fn helper_exited(host: &Host, rt: &Arc<SlackRuntime>, reason: &str) {
     rt.slot.forget().await;
     let _ops = rt.bridge_ops.lock().await;
@@ -92,7 +92,7 @@ async fn sidecar_event(host: &Host, rt: &Arc<SlackRuntime>, connection_id: &str,
         "interaction" => return super::agent::interaction(host, rt, connection_id, event).await,
         _ => {}
     }
-    // The helper's own lease watchdog fired (renewals did not arrive in time): start again under
+    // The transport’s own lease watchdog fired (renewals did not arrive in time): start again under
     // a new lease, like a lease the host lost.
     if kind == "lease_lost" {
         let lost = event.get("leaseSeq").and_then(Value::as_u64);
@@ -135,7 +135,7 @@ async fn sidecar_event(host: &Host, rt: &Arc<SlackRuntime>, connection_id: &str,
 // ---------------------------------------------------------------------------------------------
 // Inbound
 
-/// Commits one inbound Slack message; Ok = the helper may ACK it to Slack.
+/// Commits one inbound Slack message; Ok = the transport may ACK it to Slack.
 pub(crate) async fn handle_inbound(
     host: &Host,
     rt: &Arc<SlackRuntime>,

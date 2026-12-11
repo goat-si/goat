@@ -17,9 +17,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::slack_helper::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use crate::slack_native::sidecar::ReconnectPolicy;
 use crate::slack_native::transport::{NativeSlackOptions, NativeSlackTransport};
+use crate::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 pub const BOT_TOKEN: &str = "xoxb-1111-2222-botsecretvalue";
 pub const APP_TOKEN: &str = "xapp-1-A0111-3333-appsecretvalue";
