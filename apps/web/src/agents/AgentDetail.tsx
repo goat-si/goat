@@ -86,6 +86,10 @@ export type AgentDetailData =
         streamKinds: Readonly<Record<string, ContentStreamKind>>;
         cwd?: string | undefined;
         stopped?: boolean | undefined;
+        /** Settled turns the host's replay folded, the pages loading them and the loader (Perf-R6a). */
+        foldedTurns?: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined;
+        foldPages?: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined;
+        onExpandFoldedTurn?: ((runId: string) => void) | undefined;
       };
     }
   | { kind: 'error'; message: string }

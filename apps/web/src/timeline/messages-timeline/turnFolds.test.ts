@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+// Perf-R6a: a settled turn the host's replay folded (subscribe_thread foldSettledTurns) arrives without its work; its
+// fold row still shows, carries the host's duration and opens by loading the omitted lines.
+import { RunId } from "@goat2/contracts";
+import { line, item } from "../../host/fakeHost.ts";
+import type { LogLine } from "../../host/wire.ts";
+import { projectGoat2Thread } from "../projectThread.ts";
+import { deriveTimelineEntriesFromVisibleTurnItems, formatDuration } from "../../session-logic.ts";
+import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic.ts";
+import { hostFoldedTurnsByRunId, type HostFoldedTurn } from "./turnFolds.ts";
+
+const T = "2026-12-12T01:00:00.000Z";
+const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
+const accepted = (seq: number, id: string, text: string): LogLine =>
+  line(seq, at(seq), { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
+const started = (seq: number, runId: string, inputIds: string[]): LogLine =>
+  line(seq, at(seq), { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
+const finished = (seq: number, runId: string): LogLine => line(seq, at(seq), { type: "run.finished", runId, outcome: "completed" });
+const answer = (seq: number, runId: string, id: string, text: string): LogLine =>
+  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false }) });
+const command = (seq: number, runId: string, id: string, input: string): LogLine =>
+  line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "command_execution", input, exitCode: 0, output: "ok" }) });
+
+// r1 is settled and folded by the host: its command (seq 3) is not in the replay. r2 is the latest turn, sent whole.
+const foldedReplay = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), answer(4, "r1", "a1", "Done with the first."), finished(5, "r1"),
+  accepted(6, "i2", "second"), started(7, "r2", ["i2"]), command(8, "r2", "c2", "ls"), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
+const r1 = RunId.make("r1");
+
+function rows(lines: LogLine[], extra: { hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn>; expandedRunIds?: ReadonlySet<RunId> } = {}) {
+  const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
+  const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
+  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, ...extra });
+}
+const turnFolds = (list: ReturnType<typeof rows>) => list.flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
+
+describe("host-folded turns (Perf-R6a)", () => {
+  it("a folded turn without its work has no fold row unless the host said it folded it", () => {
+    expect(turnFolds(rows(foldedReplay)).map((row) => row.runId)).toEqual(["r2"]);
+    const folds = turnFolds(rows(foldedReplay, { hostFoldedTurns: new Map([[r1, { durationMs: 65_000, loading: false, error: null }]]) }));
+    expect(folds.map((row) => row.runId)).toEqual(["r1", "r2"]);
+    expect(folds[0]).toMatchObject({ expanded: false, hostFold: { loading: false, error: null } });
+    // The host's run time wins over the entry timestamps, which miss the folded work.
+    expect(folds[0]?.duration).toBe(formatDuration(65_000));
+    expect(folds[1]?.hostFold).toBeUndefined();
+  });
+
+  it("an opened folded turn shows its loading state until the work arrives, then folds as any other turn", () => {
+    const loading = turnFolds(rows(foldedReplay, { hostFoldedTurns: new Map([[r1, { loading: true, error: null }]]), expandedRunIds: new Set([r1]) }));
+    expect(loading[0]).toMatchObject({ runId: "r1", expanded: true, hostFold: { loading: true, error: null } });
+    const loaded = [...foldedReplay.slice(0, 2), command(3, "r1", "c1", "ls"), ...foldedReplay.slice(2)];
+    const after = rows(loaded, { expandedRunIds: new Set([r1]) });
+    expect(turnFolds(after)[0]).toMatchObject({ runId: "r1", expanded: true });
+    expect(turnFolds(after)[0]?.hostFold).toBeUndefined();
+    expect(after.some((row) => row.kind === "work")).toBe(true);
+  });
+
+  it("builds the host-folded map from the view's digests and pages", () => {
+    const digest = (runId: string, durationMs?: number) => ({ turnIndex: 0, runId, fromSeq: 1, toSeq: 2, omittedItems: 1, omittedBytes: 1, ...(durationMs === undefined ? {} : { durationMs }) });
+    expect(hostFoldedTurnsByRunId(undefined, undefined)).toBeUndefined();
+    const map = hostFoldedTurnsByRunId([digest("r1", 5), digest("r2"), digest("r3")], { r2: { reqId: "fold:r2:3" }, r3: { reqId: null, error: "boom" } });
+    expect([...map!.entries()]).toEqual([
+      ["r1", { durationMs: 5, loading: false, error: null }],
+      ["r2", { loading: true, error: null }],
+      ["r3", { loading: false, error: "boom" }],
+    ]);
+  });
+});

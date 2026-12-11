@@ -45,6 +45,17 @@ describe("hydrateCachedState", () => {
     expect([...acceptedIds]).toEqual(["c-1"]);
   });
 
+  it("gives a cached thread back the folded-turn digests saved with its lines (Perf-R6a)", () => {
+    const digest = { turnIndex: 0, runId: "r1", fromSeq: 3, toSeq: 4, omittedItems: 2, omittedBytes: 10 };
+    const cached: CacheSnapshot = {
+      cards: { t1: card("t1", "1") },
+      bots: {} as CacheSnapshot["bots"],
+      lines: { t1: [line(2), line(5)] },
+      foldedTurns: { t1: [digest] },
+    };
+    expect(hydrateCachedState(cached, 8).state.threads.t1?.foldedTurns).toEqual([digest]);
+  });
+
   it("keeps the newest threads by card time and lists them oldest first as closed", () => {
     const cached: CacheSnapshot = {
       cards: { a: card("a", "2026-01-03"), b: card("b", "2026-01-01"), c: card("c", "2026-01-02") },

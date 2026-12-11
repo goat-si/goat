@@ -62,7 +62,8 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
         const activity = items.filter((item) => item.type !== "assistant_message" && item.type !== "user_message").slice(-20).map((item) => item.title || item.type.replaceAll("_", " ")).join("\n") || null;
         const childCard = client.getSnapshot().state.cards[child];
         const childCwd = effectiveThreadCwd(childCard);
-        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds, ...(childCwd ? { cwd: childCwd } : {}), ...(childCard?.fenced ? { stopped: true } : {}) } };
+        const folds = view.foldedTurns ? { foldedTurns: view.foldedTurns, foldPages: view.foldPages, onExpandFoldedTurn: (runId: string) => client.expandFoldedTurn(child, runId) } : {};
+        const data = { kind: "available" as const, activity, finalResponse: response && response.type === "assistant_message" ? response.text : null, thread: { lines: view.lines, streaming: view.streaming, running: view.running, streamKinds: view.streamKinds, ...(childCwd ? { cwd: childCwd } : {}), ...(childCard?.fenced ? { stopped: true } : {}), ...folds } };
         if (settled) onUpdate?.(data); else { settled = true; resolve(data); }
       };
       unsubscribe = client.subscribe(update);

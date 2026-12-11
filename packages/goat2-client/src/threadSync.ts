@@ -3,11 +3,15 @@
 import {
   COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,
+  type ClientFrame,
   type ContentStreamKind,
+  type FoldedTurnDigest,
   type LogLine,
+  type MachineRef,
   type ThreadCursor,
   type TurnItem,
 } from "@goat2/contracts-rs";
+import { threadKeyParts } from "./threadIdentity.ts";
 
 /** UTF-16 stream slice held as `{ base, text }` where `text` starts at UTF-16 offset `base`. */
 export interface StreamBuffer {
@@ -320,4 +324,60 @@ export function applyTextAppendUpdate(
 /** Value equality for nullable `ThreadCursor` pairs (`epoch` and `seq`). */
 export function threadCursorEquals(a: ThreadCursor | null, b: ThreadCursor | null): boolean {
   return a === b || (a !== null && b !== null && a.epoch === b.epoch && a.seq === b.seq);
+}
+
+// ---- Folded settled turns (subscribe_thread foldSettledTurns, Perf-R6a) ----
+
+/** Lines one read_page asks for while a folded turn expands (FoldedTurnDigest: "paged by 500"). */
+export const FOLDED_TURN_PAGE_LINES = 500;
+
+/** A folded turn being expanded: the read_page in flight (null once it failed) and the seq it reads below. */
+export interface FoldPage {
+  readonly reqId: string | null;
+  readonly before: number;
+  readonly error?: string;
+}
+
+/**
+ * The read_page that loads the part of a folded turn's omitted range below `before` (newest first, at most
+ * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. The reqId names the run and the seq, so
+ * its answer is told apart from scroll-back pages and detached history pages.
+ */
+export function foldedTurnReadPage(input: {
+  readonly threadKey: string;
+  readonly machine: MachineRef | undefined;
+  readonly digest: Pick<FoldedTurnDigest, "runId" | "fromSeq">;
+  readonly before: number;
+}): Extract<ClientFrame, { type: "read_page" }> | null {
+  const { threadKey, machine, digest, before } = input;
+  if (before <= digest.fromSeq) return null;
+  const parts = threadKeyParts(threadKey);
+  return {
+    type: "read_page", reqId: `fold:${digest.runId}:${before}`, threadId: parts?.threadId ?? threadKey, before,
+    limit: Math.min(before - digest.fromSeq, FOLDED_TURN_PAGE_LINES),
+    ...(parts && machine ? { machine } : {}),
+  };
+}
+
+/**
+ * Where a folded turn's next page starts after an answer with `lines`: below the lowest line returned, or null when
+ * the range is loaded (the lowest line is at or under `fromSeq`, the page was empty, or the host has nothing older).
+ */
+export function nextFoldedTurnBefore(
+  digest: Pick<FoldedTurnDigest, "fromSeq">,
+  lines: ReadonlyArray<{ readonly seq: number }>,
+  hasMore: boolean,
+): number | null {
+  let lowest = Infinity;
+  for (const line of lines) lowest = Math.min(lowest, line.seq);
+  return hasMore && Number.isFinite(lowest) && lowest > digest.fromSeq ? lowest : null;
+}
+
+/** The digests whose omitted range reaches seq `firstSeq` or later (the ones a cached tail of lines still needs). */
+export function foldedTurnsFrom<D extends Pick<FoldedTurnDigest, "toSeq">>(
+  digests: ReadonlyArray<D> | undefined,
+  firstSeq: number,
+): D[] | undefined {
+  const kept = digests?.filter((digest) => digest.toSeq >= firstSeq);
+  return kept && kept.length > 0 ? kept : undefined;
 }

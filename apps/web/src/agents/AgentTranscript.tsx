@@ -255,7 +255,8 @@ export function AgentTranscript({ agent, data, onOpenThread, scrollToEndDock = n
           lines={thread?.lines ?? native}
           streaming={thread?.streaming ?? {}}
           {...(thread
-            ? { running: thread.running, streamKinds: thread.streamKinds, ...(thread.cwd ? { cwd: thread.cwd } : {}), ...(thread.stopped !== undefined ? { stopped: thread.stopped } : {}) }
+            ? { running: thread.running, streamKinds: thread.streamKinds, ...(thread.cwd ? { cwd: thread.cwd } : {}), ...(thread.stopped !== undefined ? { stopped: thread.stopped } : {}),
+              ...(thread.foldedTurns ? { foldedTurns: thread.foldedTurns, foldPages: thread.foldPages, onExpandFoldedTurn: thread.onExpandFoldedTurn } : {}) }
             : { stopped: nativeSettled })}
           onOpenThread={onOpenThread}
           scrollToEndDock={scrollToEndDock}

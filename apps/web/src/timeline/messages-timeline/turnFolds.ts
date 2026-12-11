@@ -30,6 +30,37 @@ export interface TurnFold {
   entryIds: ReadonlySet<string>;
   status: TurnFoldStatus;
   duration: string | null;
+  /** Set when the host's replay left this turn's work out (Perf-R6a): opening the fold loads it. */
+  hostFold?: HostFoldedTurn;
+}
+
+/**
+ * A settled turn the host's replay sent without its work (subscribe_thread foldSettledTurns, Perf-R6a): its fold row shows
+ * even when nothing here is left to hide, and opening it loads the omitted lines (HostClient.expandFoldedTurn).
+ */
+export interface HostFoldedTurn {
+  /** The run's time as the host measured it (FoldedTurnDigest.durationMs); the folded work is missing here. */
+  readonly durationMs?: number | undefined;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
+
+/** The host-folded turns by run, from a thread view's digests and the pages loading them; undefined when none. */
+export function hostFoldedTurnsByRunId(
+  digests: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined,
+  pages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
+): ReadonlyMap<RunId, HostFoldedTurn> | undefined {
+  if (digests === undefined || digests.length === 0) return undefined;
+  const byRunId = new Map<RunId, HostFoldedTurn>();
+  for (const digest of digests) {
+    const page = pages?.[digest.runId];
+    byRunId.set(RunId.make(digest.runId), {
+      ...(digest.durationMs === undefined ? {} : { durationMs: digest.durationMs }),
+      loading: page?.reqId != null,
+      error: page?.reqId == null ? (page?.error ?? null) : null,
+    });
+  }
+  return byRunId;
 }
 
 export interface SupersededAttemptFold {
@@ -235,6 +266,8 @@ export function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  /** Turns the host's replay folded (Perf-R6a): each keeps a fold row whatever is left here to hide. */
+  hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -334,11 +367,15 @@ export function deriveTurnFolds(input: {
 
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
   for (const [runId, group] of groupsByRunId) {
+    // The host folds settled turns only (never the latest or a running one), and their work is not here to show
+    // unfolded: the row is the only way to reach it.
+    const hostFold = input.hostFoldedTurns?.get(runId);
     if (
-      input.unfoldedRunIds.has(runId) ||
-      interruptedRunIds.has(runId) ||
-      runlessFailedKeys.has(runId) ||
-      (input.runlessWorkActive && runId === runlessKey)
+      hostFold === undefined &&
+      (input.unfoldedRunIds.has(runId) ||
+        interruptedRunIds.has(runId) ||
+        runlessFailedKeys.has(runId) ||
+        (input.runlessWorkActive && runId === runlessKey))
     ) {
       continue;
     }
@@ -406,12 +443,12 @@ export function deriveTurnFolds(input: {
       if (entry.kind === "work" && entry.entry.questionAnswer !== undefined) continue;
       hiddenEntryIds.add(entry.id);
     }
-    if (hiddenEntryIds.size === 0) {
+    if (hiddenEntryIds.size === 0 && hostFold === undefined) {
       continue;
     }
     const hidesNonCompactionWork = (entries: ReadonlyArray<TimelineEntry>) =>
       entries.some((entry) => hiddenEntryIds.has(entry.id) && !timelineEntryIsCompaction(entry));
-    if (!hidesNonCompactionWork(group.entries)) {
+    if (!hidesNonCompactionWork(group.entries) && hostFold === undefined) {
       continue;
     }
 
@@ -427,7 +464,9 @@ export function deriveTurnFolds(input: {
     // terminal message — take whichever ended last.
     const lastEntryEnd = timelineEntryEnd(lastEntry);
     const elapsedMs =
-      input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
+      hostFold?.durationMs !== undefined
+        ? hostFold.durationMs
+        : input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
         ? computeElapsedMs(input.latestRun.startedAt, input.latestRun.completedAt)
         : computeElapsedMs(
             group.startBoundary ?? firstEntry.createdAt,
@@ -441,7 +480,7 @@ export function deriveTurnFolds(input: {
     const segmentHiddenIds = (entries: ReadonlyArray<TimelineEntry>) =>
       new Set(entries.flatMap((entry) => (hiddenEntryIds.has(entry.id) ? [entry.id] : [])));
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
-    if (hidesNonCompactionWork(firstSegment)) {
+    if (hidesNonCompactionWork(firstSegment) || hostFold !== undefined) {
       foldsByAnchorEntryId.set(group.anchorEntryId, {
         runId,
         anchorEntryId: group.anchorEntryId,
@@ -450,6 +489,7 @@ export function deriveTurnFolds(input: {
         entryIds: new Set(firstSegment.map((entry) => entry.id)),
         status: isLatestInterruptedTurn ? "stopped" : "worked",
         duration,
+        ...(hostFold === undefined ? {} : { hostFold }),
       });
     }
     for (const [index, { startIndex, steer }] of group.steerSegments.entries()) {
