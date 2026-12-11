@@ -54,6 +54,21 @@ Observed while reading the code:
   opacity) with neutral chrome.
 - **Timezones.** Hours are folded by hour of day, so a merged fleet whose machines sit in other zones still reads
   as 24 hours. Day keys stay in each host's own zone, as before.
+- **Mixed-version fleets.** When any merged machine has usage today but sends no hourly rows (an older build), the
+  merged ledger sends no hours, and the page shows the day as one column. A partial hourly chart is never shown
+  next to totals that cover every machine.
+
+## Review
+
+Independent review with Codex gpt-6.1-terra (high), two rounds:
+
+- Round 1 at 356358b0bf: P0 0, P1 1, P2 2. P1: the per-peer ledger cache answered before the enabled, binding,
+  identity-alert and member-incarnation checks, so a disabled, flagged or rejoined machine could still read as
+  reporting for up to 30 s. Fixed with a RED-first test (`cached_peer_usage_is_refused_once_the_machine_is_disabled_flagged_or_rejoined`
+  failed before the fix and passes after). The cache now stores the member incarnation, re-validates it on every
+  hit, and caches only when the incarnation is unchanged after the read. P2s fixed with tests: a merge with an older
+  host now drops partial hours, and the scoped hook keeps answers per target behind a newest-request sequence.
+- Round 2 at 9a3a29c81d: P0 0, P1 0, P2 0, P3 0.
 
 ## Active Branches/SHAs
 
