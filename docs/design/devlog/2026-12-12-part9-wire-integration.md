@@ -67,9 +67,9 @@ SchemaBinary still off unless both sides negotiate it.
 ## Verification Proofs
 
 - Red first, observed: each new test failed before its wiring (`offlineRevocation`, `localAgentActivity`,
-  `localAgentActivityRuntime`, `gatedWidgetPublisher`: module missing; `penSocket.path`, `platform`,
-  `penMachines`, `foregroundNotificationBehavior`, `notificationFatiguePolicy`,
-  `publishSubscriptionUsage.android`: assertion failures), then passed.
+  `localAgentActivityRuntime`: module missing; `penSocket.path`, `platform`,
+  `penMachines`, `foregroundNotificationBehavior`, `notificationFatiguePolicy`:
+  assertion failures), then passed.
 - Observed: `pnpm test` in `apps/mobile`: 992 of 995 files pass. The three failing files were
   `reactCompilerCoverage` (a bailout this change caused, fixed, now 1866/1866) and `GoatBotComposer` plus
   `thread-settings-sheet-state`, which fail the same 16 tests on the baseline `bb25a0a15b`
