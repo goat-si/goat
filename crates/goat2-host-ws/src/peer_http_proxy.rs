@@ -108,9 +108,7 @@ fn safe_header_value(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 256
-        || trimmed
-            .bytes()
-            .any(|b| b == b'\r' || b == b'\n' || b == 0)
+        || trimmed.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
     {
         return None;
     }
@@ -120,9 +118,7 @@ fn safe_header_value(raw: &str) -> Option<&str> {
 fn safe_request_target(path_and_query: &str) -> bool {
     path_and_query.starts_with('/')
         && path_and_query.len() <= 2048
-        && !path_and_query
-            .bytes()
-            .any(|b| b <= 0x20 || b == 0x7f)
+        && !path_and_query.bytes().any(|b| b <= 0x20 || b == 0x7f)
 }
 
 /// Sends a single bounded HTTP/1.1 request over an open bound Pen 2 peer stream (`Connection: close`).
@@ -195,7 +191,10 @@ where
             .await
             .map_err(|_| PeerProxyError::BadGateway)?;
     }
-    stream.flush().await.map_err(|_| PeerProxyError::BadGateway)?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| PeerProxyError::BadGateway)?;
 
     read_http_response(&mut stream, max_response_bytes).await
 }
@@ -227,8 +226,8 @@ async fn read_http_response<S: AsyncRead + Unpin>(
         raw.extend_from_slice(&chunk[..n]);
     };
 
-    let head_str = std::str::from_utf8(&raw[..header_end - 4])
-        .map_err(|_| PeerProxyError::BadGateway)?;
+    let head_str =
+        std::str::from_utf8(&raw[..header_end - 4]).map_err(|_| PeerProxyError::BadGateway)?;
     let mut lines = head_str.split("\r\n");
     let status_line = lines.next().ok_or(PeerProxyError::BadGateway)?;
     let status_code = status_line

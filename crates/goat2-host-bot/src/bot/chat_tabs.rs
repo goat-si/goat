@@ -285,7 +285,9 @@ mod tests {
                 face: goat2_contracts::BotFace {
                     shape: "circle".into(),
                     color: "#225588".into(),
-                    goat: false, image_url: None, image_crop: None,
+                    goat: false,
+                    image_url: None,
+                    image_crop: None,
                 },
                 model_selection: selection("gpt-5"),
                 approved_fallbacks: None,

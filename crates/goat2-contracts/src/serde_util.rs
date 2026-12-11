@@ -412,7 +412,9 @@ mod part2_tests {
             face: BotFace {
                 shape: "round".into(),
                 color: "blue".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             role: BotRole::Member,
             session_thread_id: ThreadId::from("thr-1"),

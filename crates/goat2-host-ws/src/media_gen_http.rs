@@ -746,7 +746,8 @@ mod tests {
     #[tokio::test]
     async fn local_router_enforces_bearer_token_and_returns_capabilities() {
         let (_tmp, state) = make_state(false);
-        let unauth = handle_capabilities(State(state.clone()), RawQuery(None), HeaderMap::new()).await;
+        let unauth =
+            handle_capabilities(State(state.clone()), RawQuery(None), HeaderMap::new()).await;
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
         let mut headers = HeaderMap::new();

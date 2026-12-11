@@ -529,7 +529,9 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
             face: BotFace {
                 shape: "circle".into(),
                 color: "blue".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

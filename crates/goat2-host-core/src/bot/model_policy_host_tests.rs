@@ -114,7 +114,9 @@ fn member(host: &Host, name: &str, selection: ModelSelection) -> goat2_contracts
         goat2_contracts::BotFace {
             shape: "round".into(),
             color: "#10A37F".into(),
-            goat: false, image_url: None, image_crop: None,
+            goat: false,
+            image_url: None,
+            image_crop: None,
         },
         selection,
         goat2_contracts::BotRole::Member,

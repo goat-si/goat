@@ -121,7 +121,9 @@ async fn create_bot_thread(host: &Host, key: &str) -> ThreadId {
             face: goat2_contracts::BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),

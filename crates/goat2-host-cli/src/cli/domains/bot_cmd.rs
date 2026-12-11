@@ -219,7 +219,9 @@ async fn execute_create(
     let face = BotFace {
         shape: DEFAULT_BOT_FACE_SHAPE.to_owned(),
         color: DEFAULT_BOT_FACE_COLOR.to_owned(),
-        goat: false, image_url: None, image_crop: None,
+        goat: false,
+        image_url: None,
+        image_crop: None,
     };
     let purpose = format!("Bot {trimmed_name}");
 

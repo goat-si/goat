@@ -1506,7 +1506,9 @@ async fn existing_conversation_does_not_route_messages_to_archived_bot() {
         goat2_contracts::BotFace {
             shape: "squircle".into(),
             color: "zinc".into(),
-            goat: false, image_url: None, image_crop: None,
+            goat: false,
+            image_url: None,
+            image_crop: None,
         },
         crate::bot::registry::initial_main_bot_selection(&h.host),
         goat2_contracts::BotRole::Member,

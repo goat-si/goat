@@ -19,7 +19,9 @@ async fn create_member_bot(host: &Host, key: &str, name: &str) -> goat2_contract
             face: goat2_contracts::BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::new("codex"),

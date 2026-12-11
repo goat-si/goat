@@ -696,7 +696,9 @@ async fn the_switch_off_gates_nothing_and_on_it_fails_closed_without_a_record() 
             face: goat2_contracts::BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::new("codex"),

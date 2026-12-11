@@ -131,7 +131,9 @@ async fn bot_thread(host: &Host, key: &str) -> ThreadId {
             face: BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: selection(),
             approved_fallbacks: None,
@@ -461,7 +463,9 @@ async fn a_bots_workers_inherit_its_exact_model_selection() {
             face: BotFace {
                 shape: "circle".into(),
                 color: "#225588".into(),
-                goat: false, image_url: None, image_crop: None,
+                goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: with_effort.clone(),
             approved_fallbacks: None,

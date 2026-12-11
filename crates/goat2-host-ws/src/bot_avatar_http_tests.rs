@@ -39,7 +39,13 @@ impl WsHost for StubWsHost {
     fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<CardUpdate> {
         tokio::sync::broadcast::channel(1).1
     }
-    fn watch_thread(&self, _: &ThreadId) -> (tokio::sync::broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+    fn watch_thread(
+        &self,
+        _: &ThreadId,
+    ) -> (
+        tokio::sync::broadcast::Receiver<ThreadLive>,
+        Vec<StreamingItem>,
+    ) {
         (tokio::sync::broadcast::channel(1).1, Vec::new())
     }
     fn live_streams(&self, _: &ThreadId, _: &[u64]) -> HashSet<u64> {
@@ -65,7 +71,11 @@ impl WsHost for StubWsHost {
     }
 }
 
-fn make_stub_host(data_dir: PathBuf, node_id: &str, dialer: Option<Arc<dyn PeerDialer>>) -> Arc<dyn WsHost> {
+fn make_stub_host(
+    data_dir: PathBuf,
+    node_id: &str,
+    dialer: Option<Arc<dyn PeerDialer>>,
+) -> Arc<dyn WsHost> {
     let (store, _) = goat2_host_store::LaneAStore::open(&data_dir).unwrap();
     Arc::new(StubWsHost {
         data_dir,
@@ -155,10 +165,7 @@ async fn upload_and_get_bot_avatar_enforces_auth_and_magic_bytes() {
         .await
         .unwrap();
     assert_eq!(fetched.status(), StatusCode::OK);
-    assert_eq!(
-        fetched.headers().get("content-type").unwrap(),
-        "image/png"
-    );
+    assert_eq!(fetched.headers().get("content-type").unwrap(), "image/png");
     assert_eq!(
         fetched.headers().get("x-content-type-options").unwrap(),
         "nosniff"
@@ -238,7 +245,9 @@ impl PeerDialer for InMemoryPeerDialer {
         self.tx
             .send((peer_io(Vec::new(), server_io), peer))
             .await
-            .map_err(|_| crate::mcp::remote_dispatch::RemoteDialError::UnknownPeer(host.to_owned()))?;
+            .map_err(|_| {
+                crate::mcp::remote_dispatch::RemoteDialError::UnknownPeer(host.to_owned())
+            })?;
         Ok(OpenedPeerStream {
             stream: peer_io(Vec::new(), client_io),
             peer_node_id: "peer-pen-node".into(),
@@ -285,7 +294,13 @@ async fn remote_machine_bot_avatar_proxies_upload_and_get_to_owning_peer() {
     let avatar_path = body["avatarPath"].as_str().unwrap();
     assert!(goat2_contracts::bot::is_valid_bot_avatar_path(avatar_path));
     let filename = avatar_path.rsplit('/').next().unwrap();
-    assert!(remote_dir.path().join("bots/avatars").join(filename).is_file());
+    assert!(
+        remote_dir
+            .path()
+            .join("bots/avatars")
+            .join(filename)
+            .is_file()
+    );
     assert!(!home_dir.path().join("bots/avatars").join(filename).exists());
 
     // Local GET without `?machine=` returns 404; GET with `?machine=remote-node` proxies from owning peer!
@@ -302,7 +317,10 @@ async fn remote_machine_bot_avatar_proxies_upload_and_get_to_owning_peer() {
         .await
         .unwrap();
     assert_eq!(remote_hit.status(), StatusCode::OK);
-    assert_eq!(remote_hit.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(
+        remote_hit.headers().get("content-type").unwrap(),
+        "image/png"
+    );
     assert_eq!(
         remote_hit.headers().get("x-content-type-options").unwrap(),
         "nosniff"
@@ -320,10 +338,17 @@ async fn remote_machine_bot_avatar_proxies_upload_and_get_to_owning_peer() {
         tx: peer_tx,
     });
     let denied_dir = tempfile::tempdir().unwrap();
-    let denied_home = make_stub_host(denied_dir.path().to_path_buf(), "denied-home", Some(denied_dialer));
-    let (denied_base, denied_srv) = spawn_test_server(denied_home, denied_dir.path().to_path_buf()).await;
+    let denied_home = make_stub_host(
+        denied_dir.path().to_path_buf(),
+        "denied-home",
+        Some(denied_dialer),
+    );
+    let (denied_base, denied_srv) =
+        spawn_test_server(denied_home, denied_dir.path().to_path_buf()).await;
     let denied = client
-        .post(format!("{denied_base}/api/bots/avatars?machine=remote-node"))
+        .post(format!(
+            "{denied_base}/api/bots/avatars?machine=remote-node"
+        ))
         .header("authorization", "Bearer test-token")
         .header("content-type", "image/png")
         .body(TINY_PNG)

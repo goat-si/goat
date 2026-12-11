@@ -423,8 +423,7 @@ pub(super) async fn file(
                 .await
                 {
                     Ok(resp) if resp.status == StatusCode::OK => {
-                        let Some(mime) =
-                            goat2_host_media_gen::inputs::sniff_image_mime(&resp.body)
+                        let Some(mime) = goat2_host_media_gen::inputs::sniff_image_mime(&resp.body)
                         else {
                             return not_found(&state, &headers);
                         };

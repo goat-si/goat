@@ -165,10 +165,7 @@ fn err_resp(
     finish(
         state,
         headers,
-        json_response(
-            status,
-            json!({"error": {"code": code, "message": message}}),
-        ),
+        json_response(status, json!({"error": {"code": code, "message": message}})),
     )
 }
 
@@ -217,7 +214,10 @@ fn ensure_avatars_dir(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn persist_avatar_bytes(data_dir: &Path, bytes: &[u8]) -> Result<(String, &'static str, usize), String> {
+fn persist_avatar_bytes(
+    data_dir: &Path,
+    bytes: &[u8],
+) -> Result<(String, &'static str, usize), String> {
     if bytes.is_empty() {
         return Err("Avatar image is empty.".into());
     }
@@ -299,7 +299,13 @@ async fn handle_upload(
         Ok(Some(Some((machine_id, _)))) => Some(machine_id),
         Ok(_) => None,
         Err(msg) => {
-            return err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_request", msg);
+            return err_resp(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                msg,
+            );
         }
     };
     let content_type = headers
@@ -380,7 +386,13 @@ async fn handle_upload(
                 }),
             ),
         ),
-        Ok(Err(msg)) => err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_request", &msg),
+        Ok(Err(msg)) => err_resp(
+            &state,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            &msg,
+        ),
         Err(_) => err_resp(
             &state,
             &headers,
@@ -409,7 +421,13 @@ async fn handle_from_media(
         Ok(Some(Some((machine_id, _)))) => Some(machine_id),
         Ok(_) => None,
         Err(msg) => {
-            return err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_request", msg);
+            return err_resp(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                msg,
+            );
         }
     };
     let bytes = match read_bounded_body(&headers, body, MAX_JSON_BODY_BYTES).await {
@@ -467,31 +485,33 @@ async fn handle_from_media(
         };
     }
     let data = state.data_dir.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<(String, &'static str, usize), (StatusCode, String)> {
-        let lib = MediaLibrary::new(&data)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.safe_message()))?;
-        let Some(item) = lib
-            .get(&id)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.safe_message()))?
-        else {
-            return Err((StatusCode::NOT_FOUND, "Media item not found.".into()));
-        };
-        let (mut file, len) = lib
-            .open_item(&item)
-            .map_err(|e| (StatusCode::NOT_FOUND, e.safe_message()))?;
-        if len as usize > MAX_BOT_AVATAR_BYTES {
-            return Err((
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Generated image exceeds 5 MiB avatar limit.".into(),
-            ));
-        }
-        let mut buf = Vec::with_capacity(len as usize);
-        file.by_ref()
-            .take((MAX_BOT_AVATAR_BYTES + 1) as u64)
-            .read_to_end(&mut buf)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        persist_avatar_bytes(&data, &buf).map_err(|msg| (StatusCode::BAD_REQUEST, msg))
-    })
+    let result = tokio::task::spawn_blocking(
+        move || -> Result<(String, &'static str, usize), (StatusCode, String)> {
+            let lib = MediaLibrary::new(&data)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.safe_message()))?;
+            let Some(item) = lib
+                .get(&id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.safe_message()))?
+            else {
+                return Err((StatusCode::NOT_FOUND, "Media item not found.".into()));
+            };
+            let (mut file, len) = lib
+                .open_item(&item)
+                .map_err(|e| (StatusCode::NOT_FOUND, e.safe_message()))?;
+            if len as usize > MAX_BOT_AVATAR_BYTES {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Generated image exceeds 5 MiB avatar limit.".into(),
+                ));
+            }
+            let mut buf = Vec::with_capacity(len as usize);
+            file.by_ref()
+                .take((MAX_BOT_AVATAR_BYTES + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            persist_avatar_bytes(&data, &buf).map_err(|msg| (StatusCode::BAD_REQUEST, msg))
+        },
+    )
     .await;
     match result {
         Ok(Ok((avatar_path, mime_type, size_bytes))) => finish(
@@ -550,7 +570,13 @@ async fn handle_get(
         Ok(Some(Some((machine_id, _)))) => Some(machine_id),
         Ok(_) => None,
         Err(msg) => {
-            return err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_request", msg);
+            return err_resp(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                msg,
+            );
         }
     };
     let bytes = if let (Some(host), Some(machine_id)) = (state.host.as_deref(), remote_machine) {
@@ -637,8 +663,14 @@ async fn handle_get(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, bytes.len())
-        .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
-        .header(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
+        .header(
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        )
+        .header(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        )
         .header(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'none'; sandbox"),
