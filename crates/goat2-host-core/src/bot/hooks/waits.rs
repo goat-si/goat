@@ -18,11 +18,7 @@ pub fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     host.bot_runtime().wake_fence_valid(host, thread)
 }
 
-pub async fn wait_until(
-    host: &Host,
-    caller: &Caller,
-    args: BotWaitUntilArgs,
-) -> SurfaceResult {
+pub async fn wait_until(host: &Host, caller: &Caller, args: BotWaitUntilArgs) -> SurfaceResult {
     host.bot_runtime().wait_until(host, caller, args).await
 }
 

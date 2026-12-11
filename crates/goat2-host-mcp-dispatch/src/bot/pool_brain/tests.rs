@@ -191,6 +191,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let mut options = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    options.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     options.bot_guards.child_result_fallback_after = Duration::from_millis(100);
     options.bot_guards.check_every = Duration::from_millis(20);
     let host = Host::open(
@@ -435,7 +436,11 @@ async fn open_host(dir: &std::path::Path) -> Host {
 async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::FakeScript) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(script)),
         StallRecorder::open(dir).unwrap(),
@@ -1281,7 +1286,11 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake.clone(),
         StallRecorder::open(dir.path()).unwrap(),

@@ -125,10 +125,7 @@ pub fn deadline_refusal() -> crate::api::SurfaceResult {
     )
 }
 
-pub fn output_permit(
-    host: &Host,
-    thread: &ThreadId,
-) -> Result<Option<BrainPermit>, BrainRefusal> {
+pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermit>, BrainRefusal> {
     host.bot_runtime().output_permit(host, thread)
 }
 

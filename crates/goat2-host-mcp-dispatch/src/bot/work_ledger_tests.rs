@@ -619,6 +619,7 @@ async fn test_host_with_fake(
         },
     ));
     let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
     // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
     opts.bot_watchdog = false;

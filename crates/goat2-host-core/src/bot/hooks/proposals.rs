@@ -21,11 +21,7 @@ pub async fn list(host: &Host) -> Result<CommandValue, CommandError> {
     host.bot_runtime().proposals_list(host).await
 }
 
-pub async fn resolve(
-    host: &Host,
-    id: &str,
-    accept: bool,
-) -> Result<CommandValue, CommandError> {
+pub async fn resolve(host: &Host, id: &str, accept: bool) -> Result<CommandValue, CommandError> {
     host.bot_runtime().proposals_resolve(host, id, accept).await
 }
 
@@ -47,10 +43,7 @@ pub async fn expire(host: &Host) -> Result<(), String> {
     host.bot_runtime().proposals_expire(host).await
 }
 
-pub async fn forget_creation(
-    host: &Host,
-    bot_id: &goat2_contracts::BotId,
-) -> Result<(), String> {
+pub async fn forget_creation(host: &Host, bot_id: &goat2_contracts::BotId) -> Result<(), String> {
     host.bot_runtime()
         .proposals_forget_creation(host, bot_id)
         .await
