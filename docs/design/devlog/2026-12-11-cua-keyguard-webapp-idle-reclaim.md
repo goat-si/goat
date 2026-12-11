@@ -34,9 +34,12 @@ Baseline `origin/goat2` at `c216b865b0` (2026-12-11). Read in code (inferred unl
   `excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps`.
 - `hard_denied_app` fell to Tier 2 in `refusal_routing.rs`. Observed RED:
   `two_tier_classification_matrix_and_os_neutral_save_panel`.
-- `pending_approvals` was cleared only by the agent retrying the same app or by emergency stop;
-  `on_turn_ended` left it, and the idle loop counts it as busy with no deadline. Observed RED:
-  `idle_reclaim_resumes_after_turn_end_drops_an_unanswered_approval` (stop never completed).
+- `pending_approvals` was cleared only by the agent retrying the same app or by emergency stop,
+  and the idle loop counts it as busy with no deadline. No production code calls the engine's
+  `on_turn_ended` (review round 1, confirmed by search), and app leases of ended runs are freed
+  lazily (expiry, or `desk.run_active` in `engine/gate.rs`), so nothing ever cleared a prompt
+  left open by an ended run. Observed RED: `idle_reclaim_drops_approval_prompts_left_by_ended_runs`
+  ("the ended run's prompt is dropped").
 
 ## Decisions
 - Reuse the existing Tier 1 refusal `destructive_shortcut_requires_flag` (override
@@ -51,16 +54,21 @@ Baseline `origin/goat2` at `c216b865b0` (2026-12-11). Read in code (inferred unl
   recorded in `docs/structure/40_deps.md`.
 - New vault names are whole-word matched beside the existing name pattern, leaving its literal
   line untouched.
-- The ended thread's pending approvals are dropped in `on_turn_ended` (exact thread id only) and
-  the idle loop signal is bumped; the loop reads the tracker's own deadline.
+- The idle loop drops pending approvals whose thread has no active run (`desk.run_active`, the
+  test call admission already uses for stale leases), rechecking every 30 s while any prompt is
+  open; the badge recomputes on the next call (`engine/gate.rs`). A first version cleaned up in
+  `on_turn_ended`; it was reverted after review because nothing calls that hook in production,
+  and wiring the daemon `turn_ended` RPC from host-core is a separate change. The loop reads the
+  tracker's own deadline.
+- Unicode keysyms naming a space or control character resolve to that key (`U+0020` is Space).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_p0-cua-keyguard-webapp-idle-reclaim` | P0 CUA hardening lane | items above | RED `c3682ef12f`, fix `939dc8c2cc` (2026-12-11) |
+| `goat2_p0-cua-keyguard-webapp-idle-reclaim` | P0 CUA hardening lane | items above | RED `c3682ef12f`, fix `939dc8c2cc`, review fix `5b6ede437b` (2026-12-11) |
 
 ## Verification Proofs
-On `939dc8c2cc` (Linux):
+On `5b6ede437b` (Linux):
 - `cargo test -p goat2-host-cua` -> 798 passed, 0 failed, 10 ignored.
 - `cargo test -p goat2-host-skills` -> 57 passed, 0 failed.
 - `cargo clippy -p goat2-host-cua -p goat2-host-screen --all-targets -- -D warnings` -> exit 0.
@@ -69,6 +77,10 @@ On `939dc8c2cc` (Linux):
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - RED run on `c3682ef12f` (new names stubbed to the old behavior): the nine tests named above failed,
   every other test in those modules passed.
+- RED run of `idle_reclaim_drops_approval_prompts_left_by_ended_runs` and of the `U+0020` keysym
+  cases on `939dc8c2cc` with the hook-based cleanup reverted: both failed; pass on `5b6ede437b`.
+- Load proof: `idle_reclaim_drops_approval_prompts_left_by_ended_runs` 50 runs with
+  `RUST_TEST_THREADS=4` and a busy loop on each of 16 cores -> 0 failures.
 
 NOT RUN: `scripts/test-computer-use-helper.sh` (Swift helper tests need macOS; this lane ran on Linux).
 NOT RUN: Windows and macOS hosts (`HostOs::current` branches are covered by OS-parameterized unit tests).
