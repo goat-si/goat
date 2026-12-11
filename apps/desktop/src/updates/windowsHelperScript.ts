@@ -337,20 +337,27 @@ try {
     }
   }
 
-  # Recheck the prepared installer after the app exits and before execution.
+  # W3: Non-destructive FileShare.None lock probe on main exe and bundled host before invoking setup.exe /S.
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, $ExeName)))
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, 'resources\bin\goat2-host.exe')))
+
+  # Recheck the prepared installer after the app exits, through one handle that denies writes, deletes and renames
+  # and stays open until the installer process exists, so the file that runs is the file that was hashed.
   $setupHash = ''
-  try { $setupHash = [string](Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256).Hash } catch { }
+  $setupLock = $null
+  try {
+    $setupLock = [System.IO.File]::Open($SetupPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $setupHash = [BitConverter]::ToString($sha.ComputeHash($setupLock)).Replace('-', '') } finally { $sha.Dispose() }
+  } catch { }
   if ($setupHash -ne $ExpectedSetupSha256) {
+    if ($null -ne $setupLock) { $setupLock.Dispose() }
     Write-Log 'the installer digest changed; installed app left unchanged'
     Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail 'the installer digest could not be verified'
     Release-Lock
     Start-Previous
     exit 8
   }
-
-  # W3: Non-destructive FileShare.None lock probe on main exe and bundled host before invoking setup.exe /S.
-  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, $ExeName)))
-  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, 'resources\bin\goat2-host.exe')))
 
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -359,7 +366,7 @@ try {
   $info.UseShellExecute = $false
   $info.CreateNoWindow = $true
   $info.WorkingDirectory = $neutralDir
-  $installer = [System.Diagnostics.Process]::Start($info)
+  try { $installer = [System.Diagnostics.Process]::Start($info) } finally { $setupLock.Dispose() }
   if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
     # W7 + transactional recovery proof (C-Gate Round 2 P1 #4 & #6): kill stalled installer tree,
     # require taskkill exit 0/128, verify parent exit AND zero remaining descendant/install-tree

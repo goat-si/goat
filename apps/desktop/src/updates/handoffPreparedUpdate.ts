@@ -122,7 +122,7 @@ export async function handoffPreparedUpdate(
   if (handle.method === "windows-installer") {
     const intact = await verifyPreparedHandleIntact(handle);
     if (!intact || (request.expectedDownloadSha256 !== undefined &&
-      handle.expectedSealSha256 !== request.expectedDownloadSha256)) throw new UpdateDiagnostic("updateArtifactSwap");
+      handle.expectedSealSha256.toLowerCase() !== request.expectedDownloadSha256.toLowerCase())) throw new UpdateDiagnostic("updateArtifactSwap");
     if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) return { kind: "deferred" };
     const started = await startWindowsUpdateInstall(
       {
