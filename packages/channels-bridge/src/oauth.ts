@@ -507,20 +507,12 @@ async function redeemTelegramBoundHandoff(
     );
   }
 
-  const freshHandoff = await consumeNonceAtomically(
-    env.DB,
-    `tg-handoff:${handoffCode}`,
-    "telegram_handoff",
-    row.expires_at + 3600,
-    nowSec,
-  );
-  const deleted = await env.DB.prepare(
-    "DELETE FROM telegram_bound_handoffs WHERE handoff_code = ? AND account_id = ? AND host_node_id = ?",
-  )
-    .bind(handoffCode, identity.accountId, identity.nodeId)
-    .run();
-
-  if (!freshHandoff || (deleted.meta.changes ?? 0) !== 1) {
+  // Idempotent host-bound read before explicit /v1/channels/oauth/ack so a dropped HTTP response,
+  // process crash, or local DB fault between redeem and commit never strands the handoff.
+  const alreadySpent = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
+    .bind(`tg-handoff:${handoffCode}`)
+    .first<{ readonly nonce: string }>();
+  if (alreadySpent !== null) {
     throw new BridgeError(
       409,
       "handoff_replayed",
@@ -542,6 +534,48 @@ async function redeemTelegramBoundHandoff(
       boundAt: row.bound_at,
     },
   });
+}
+
+async function ackTelegramBoundHandoff(
+  rawBody: Record<string, unknown>,
+  identity: { readonly accountId: string; readonly nodeId: string },
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
+  const suppliedHostState = readStringField(rawBody, "hostState")?.trim() ?? "";
+  const suppliedNonce = readStringField(rawBody, "nonce")?.trim() ?? "";
+  if (handoffCode.length < 8) {
+    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode");
+  }
+  const nowSec = runtime.nowSec();
+  const row = await env.DB.prepare(
+    "SELECT handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at " +
+      "FROM telegram_bound_handoffs WHERE handoff_code = ?",
+  )
+    .bind(handoffCode)
+    .first<TelegramBoundHandoffRow>();
+  if (row === null) {
+    return jsonResponse({ ok: true, acked: true });
+  }
+  if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
+    throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
+  }
+  if (suppliedNonce.length > 0 && !constantTimeEqualText(suppliedNonce, row.nonce)) {
+    throw new BridgeError(403, "state_mismatch", "nonce does not match Telegram deep-link handoff");
+  }
+  if (suppliedHostState.length > 0 && !constantTimeEqualText(suppliedHostState, row.nonce)) {
+    throw new BridgeError(403, "state_mismatch", "hostState does not match Telegram deep-link handoff");
+  }
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO spent_nonces (nonce, purpose, expires_at, spent_at) VALUES (?, ?, ?, ?) ON CONFLICT(nonce) DO NOTHING",
+    ).bind(`tg-handoff:${handoffCode}`, "telegram_handoff", row.expires_at + 3600, nowSec),
+    env.DB.prepare(
+      "DELETE FROM telegram_bound_handoffs WHERE handoff_code = ? AND account_id = ? AND host_node_id = ?",
+    ).bind(handoffCode, identity.accountId, identity.nodeId),
+  ]);
+  return jsonResponse({ ok: true, acked: true });
 }
 
 export async function handleOAuthRedeem(
@@ -612,26 +646,69 @@ export async function handleOAuthRedeem(
     throw new BridgeError(403, "state_mismatch", "hostState does not match OAuth transaction");
   }
 
-  // Atomically mark spent and delete the handoff row so workspace tokens never stay at rest.
-  const freshHandoff = await consumeNonceAtomically(
-    env.DB,
-    `handoff:${handoffCode}`,
-    "oauth_handoff",
-    row.expires_at + 3600,
-    nowSec,
-  );
-  const deleted = await env.DB.prepare(
-    "DELETE FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff' AND account_id = ? AND host_node_id = ?",
-  )
-    .bind(handoffCode, identity.accountId, identity.nodeId)
-    .run();
-
-  if (!freshHandoff || (deleted.meta.changes ?? 0) !== 1) {
+  // Idempotent host-bound read until explicit /v1/channels/oauth/ack commits and purges the row.
+  const alreadySpent = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
+    .bind(`handoff:${handoffCode}`)
+    .first<{ readonly nonce: string }>();
+  if (alreadySpent !== null) {
     throw new BridgeError(409, "handoff_replayed", "OAuth handoff code has already been redeemed");
   }
 
   const payload: unknown = JSON.parse(row.payload_json);
   return jsonResponse({ ok: true, handoff: payload });
+}
+
+export async function handleOAuthAck(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  const rawBody = await parseJsonBody<unknown>(request, MAX_CONTROL_BODY_BYTES);
+  if (!isRecord(rawBody)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  const requestedPlatform = readStringField(rawBody, "platform")?.trim().toLowerCase() ?? "";
+  if (requestedPlatform === "telegram") {
+    return ackTelegramBoundHandoff(rawBody, identity, env, runtime);
+  }
+  const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
+  const hostState = readStringField(rawBody, "hostState")?.trim() ?? "";
+  if (handoffCode.length < 8) {
+    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode");
+  }
+  const nowSec = runtime.nowSec();
+  const row = await env.DB.prepare(
+    "SELECT handoff_code, platform, account_id, host_node_id, host_state_hash, payload_json, expires_at " +
+      "FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff'",
+  )
+    .bind(handoffCode)
+    .first<PendingHandoffRow>();
+  if (row === null) {
+    return jsonResponse({ ok: true, acked: true });
+  }
+  if (requestedPlatform.length > 0 && row.platform !== requestedPlatform) {
+    throw new BridgeError(403, "platform_mismatch", "Handoff platform does not match request");
+  }
+  if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
+    throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
+  }
+  if (hostState.length > 0) {
+    const presentedHash = await sha256Base64Url(hostState);
+    if (!constantTimeEqualText(presentedHash, row.host_state_hash)) {
+      throw new BridgeError(403, "state_mismatch", "hostState does not match OAuth transaction");
+    }
+  }
+  // Atomically mark spent and purge the handoff row so 0 workspace tokens remain at rest in D1.
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO spent_nonces (nonce, purpose, expires_at, spent_at) VALUES (?, ?, ?, ?) ON CONFLICT(nonce) DO NOTHING",
+    ).bind(`handoff:${handoffCode}`, "oauth_handoff", row.expires_at + 3600, nowSec),
+    env.DB.prepare(
+      "DELETE FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff' AND account_id = ? AND host_node_id = ?",
+    ).bind(handoffCode, identity.accountId, identity.nodeId),
+  ]);
+  return jsonResponse({ ok: true, acked: true });
 }
 
 export async function handleTelegramDeepLinkStart(

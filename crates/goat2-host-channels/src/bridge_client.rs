@@ -110,8 +110,6 @@ pub struct PendingChannelOAuth {
     pub code_verifier: Option<String>,
     pub code_challenge: Option<String>,
     pub bridge_nonce: Option<String>,
-    #[serde(default)]
-    pub redeemed_grant: Option<RedeemedOAuthGrant>,
     pub expires_at_ms: u64,
 }
 impl std::fmt::Debug for PendingChannelOAuth {
@@ -233,7 +231,6 @@ impl PendingChannelOAuthStore {
             code_verifier,
             code_challenge,
             bridge_nonce: None,
-            redeemed_grant: None,
             expires_at_ms: now.saturating_add(self.ttl_ms),
         };
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -255,22 +252,6 @@ impl PendingChannelOAuthStore {
             .find(|e| e.state == state)
             .ok_or(BridgeError::OAuthStateNotFound)?;
         entry.bridge_nonce = Some(bridge_nonce.to_owned());
-        self.persist_locked(&next)?;
-        *g = next;
-        Ok(())
-    }
-    pub fn set_redeemed_grant(
-        &self,
-        state: &str,
-        grant: RedeemedOAuthGrant,
-    ) -> Result<(), BridgeError> {
-        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        let mut next = g.clone();
-        let entry = next
-            .iter_mut()
-            .find(|e| e.state == state)
-            .ok_or(BridgeError::OAuthStateNotFound)?;
-        entry.redeemed_grant = Some(grant);
         self.persist_locked(&next)?;
         *g = next;
         Ok(())
@@ -411,7 +392,7 @@ impl BridgeClientConfig {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub enum RedeemedOAuthGrant {
     Slack {
         connection_id: String,
@@ -591,6 +572,12 @@ impl BridgeHttpClient {
                 })
             }
         }
+    }
+    pub async fn ack_oauth(
+        &self, jwt: &str, node: &str, plat: ChannelPlatform, code: &str, state: &str,
+    ) -> Result<(), BridgeError> {
+        let body = json!({ "platform": plat_str(plat), "handoffCode": code, "hostState": state });
+        self.post("/v1/channels/oauth/ack", jwt, node, body).await.map(|_| ())
     }
     pub async fn start_telegram_deeplink(
         &self,

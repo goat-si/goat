@@ -13,6 +13,7 @@ import {
   handleBindingUnbind,
   handleDiscordOAuthCallback,
   handleDiscordOAuthInit,
+  handleOAuthAck,
   handleOAuthRedeem,
   handleSlackOAuthCallback,
   handleSlackOAuthInit,
@@ -98,6 +99,9 @@ export async function handleFetch(
     }
     if (path === "/v1/channels/oauth/redeem" && method === "POST") {
       return await handleOAuthRedeem(request, env, runtime);
+    }
+    if (path === "/v1/channels/oauth/ack" && method === "POST") {
+      return await handleOAuthAck(request, env, runtime);
     }
     if (path === "/v1/channels/telegram/deeplink/start" && method === "POST") {
       return await handleTelegramDeepLinkStart(request, env, runtime);

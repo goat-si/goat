@@ -146,7 +146,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect(replayCb.status).toBe(409);
     expect((await replayCb.json() as { error: string }).error).toBe("state_replayed");
 
-    // Redeem hands xoxb- + refreshToken once and immediately deletes from bridge storage
+    // Redeem is idempotent for the owning host until explicit /ack (survives dropped HTTP response / pre-commit crash)
     const redeemRes = await handleFetch(
       new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
         method: "POST",
@@ -166,10 +166,34 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect(redeemed.handoff.refreshToken).toBe("xoxe-1-refresh-token-888");
     expect(redeemed.handoff.bindingVersion).toBe(1);
 
+    // Simulated dropped response before local durable write -> same owning host can replay redeem cleanly
+    const retryBeforeAck = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(retryBeforeAck.status).toBe(200);
+
+    // Explicit host ACK after local AES-256-GCM seal purges handoff from D1 and marks spent
+    const ackRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackRes.status).toBe(200);
+
     // 0 workspace tokens remain at rest in bridge D1!
     expect(ctx.db.pendingOAuth.size).toBe(0);
 
-    // Replaying handoff code -> 409 handoff_replayed
+    // Replaying handoff code after ACK -> 409 handoff_replayed
     const replayRedeem = await handleFetch(
       new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
         method: "POST",
@@ -486,9 +510,33 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect(redeemed.handoff.telegramUserId).toBe("999888777");
     expect(redeemed.handoff.chatTitle).toBe("Jun Kim");
     expect(redeemed.handoff.botUsername).toBe("Goat2Bot");
+
+    // 6b. Simulated interruption after redeem and before local commit -> same owning host retries idempotently
+    const retryTgRedeem = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(retryTgRedeem.status).toBe(200);
+
+    // 6c. Explicit ACK after local commit purges telegram_bound_handoffs and marks spent
+    const ackTgRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackTgRes.status).toBe(200);
     expect(ctx.db.telegramBoundHandoffs.size).toBe(0);
 
-    // 7. Replaying consumed handoff -> 409 handoff_replayed
+    // 7. Replaying consumed handoff after ACK -> 409 handoff_replayed
     const replayRes = await handleFetch(
       new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
         method: "POST",

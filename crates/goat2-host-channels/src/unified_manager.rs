@@ -273,33 +273,34 @@ impl UnifiedBotChannelsManager {
     async fn complete_pending_oauth(
         &self, p: PendingChannelOAuth, handoff: &str, ctx: &ChannelOpContext,
     ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
-        let grant = if let Some(cached) = p.redeemed_grant.clone() {
-            cached
-        } else {
-            let (jwt, nid) = self.require_bridge_auth(ctx)?;
-            let redeemed = match p.platform {
-                ChannelPlatform::Slack | ChannelPlatform::Discord => self
-                    .bridge_http
-                    .redeem_oauth(&jwt, &nid, p.platform, handoff, &p.state, p.code_verifier.as_deref())
-                    .await
-                    .map_err(map_bridge_err)?,
-                ChannelPlatform::Telegram => {
-                    let bridge_nonce = p
-                        .bridge_nonce
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or(UnifiedChannelError::InvalidState)?;
-                    self.bridge_http
-                        .redeem_oauth(&jwt, &nid, ChannelPlatform::Telegram, handoff, bridge_nonce, None)
-                        .await
-                        .map_err(map_bridge_err)?
-                }
-            };
-            // Persist redeemed grant atomically BEFORE local DB commit so post-redeem faults or host restarts replay idempotently without re-redeeming the single-use bridge handoff.
-            self.pending_oauth.set_redeemed_grant(&p.state, redeemed.clone()).map_err(map_bridge_err)?;
-            redeemed
+        let (jwt, nid) = self.require_bridge_auth(ctx)?;
+        let ack_state = match p.platform {
+            ChannelPlatform::Slack | ChannelPlatform::Discord => p.state.clone(),
+            ChannelPlatform::Telegram => p
+                .bridge_nonce
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or(UnifiedChannelError::InvalidState)?
+                .to_owned(),
         };
+        // Two-phase host-bound commit: bridge /redeem is idempotent for this host until /ack,
+        // so plaintext Slack tokens are NEVER written to pending_oauth.json (only AES-256-GCM sealed
+        // in SlackOAuthTokenStore), and any interruption before local commit replays safely.
+        let grant = self
+            .bridge_http
+            .redeem_oauth(
+                &jwt,
+                &nid,
+                p.platform,
+                handoff,
+                &ack_state,
+                matches!(p.platform, ChannelPlatform::Slack | ChannelPlatform::Discord)
+                    .then_some(p.code_verifier.as_deref())
+                    .flatten(),
+            )
+            .await
+            .map_err(map_bridge_err)?;
 
         let res = match (p.platform, grant) {
             (ChannelPlatform::Slack, RedeemedOAuthGrant::Slack {
@@ -337,6 +338,7 @@ impl UnifiedBotChannelsManager {
             }
             _ => return Err(UnifiedChannelError::Upstream("unexpected grant type".into())),
         };
+        let _ = self.bridge_http.ack_oauth(&jwt, &nid, p.platform, handoff, &ack_state).await;
         self.pending_oauth.remove_by_state(&p.state).map_err(map_bridge_err)?;
         self.supervisor.sync_connection(p.platform, &res.0.connection_id);
         Ok(res)
