@@ -54,6 +54,7 @@
   "artifacts.viewer.code": "Код",
   "artifacts.viewer.compareAria": "Сравнить с",
   "artifacts.viewer.compareWith": "с v{version}",
+  "artifacts.viewer.deleted": "Этот артефакт был удалён.",
   "artifacts.viewer.diff": "Изменения",
   "artifacts.viewer.loading": "Загрузка…",
   "artifacts.viewer.noOlderVersion": "Это первая версия, сравнивать не с чем.",

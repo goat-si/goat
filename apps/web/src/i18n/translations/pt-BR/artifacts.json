@@ -54,6 +54,7 @@
   "artifacts.viewer.code": "Código",
   "artifacts.viewer.compareAria": "Comparar com",
   "artifacts.viewer.compareWith": "com v{version}",
+  "artifacts.viewer.deleted": "Este artefato foi excluído.",
   "artifacts.viewer.diff": "Diferenças",
   "artifacts.viewer.loading": "Carregando…",
   "artifacts.viewer.noOlderVersion": "Esta é a primeira versão, então não há nada para comparar.",

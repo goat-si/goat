@@ -54,6 +54,7 @@
   "artifacts.viewer.code": "代码",
   "artifacts.viewer.compareAria": "比较对象",
   "artifacts.viewer.compareWith": "与 v{version} 比较",
+  "artifacts.viewer.deleted": "此工件已被删除。",
   "artifacts.viewer.diff": "差异",
   "artifacts.viewer.loading": "正在加载…",
   "artifacts.viewer.noOlderVersion": "这是第一个版本，没有可比较的内容。",

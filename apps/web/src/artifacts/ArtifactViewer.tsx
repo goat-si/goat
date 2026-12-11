@@ -72,6 +72,7 @@ export interface ArtifactViewerProps {
   readonly initialVersion?: number | null;
   /** The fleet says the owning machine is not online: show it as offline without waiting for a timeout. */
   readonly machineOffline?: boolean;
+  readonly deleted?: boolean;
 }
 
 type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string; readonly reason: string | null };
@@ -148,6 +149,10 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? "";
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
   const offlineState = <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />;
+
+  if (props.deleted) {
+    return <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}><div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.deleted")}</div></div>;
+  }
 
   if (!current) {
     return (

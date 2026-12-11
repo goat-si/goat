@@ -54,6 +54,7 @@
   "artifacts.viewer.code": "コード",
   "artifacts.viewer.compareAria": "比較対象",
   "artifacts.viewer.compareWith": "v{version} と比較",
+  "artifacts.viewer.deleted": "このアーティファクトは削除されました。",
   "artifacts.viewer.diff": "差分",
   "artifacts.viewer.loading": "読み込み中…",
   "artifacts.viewer.noOlderVersion": "最初のバージョンのため、比較する対象がありません。",

@@ -8,6 +8,7 @@ import { ArtifactViewer } from "../../../../artifacts/ArtifactViewer.tsx";
 import { findArtifact } from "../../../../artifacts/artifactGroups.ts";
 import { useArtifactMachineOffline } from "../../../../artifacts/artifactMachines.ts";
 import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
+import { artifactsScopeKey } from "../../../../host/artifacts.ts";
 import { V1BotMarkdown } from "../BotMarkdown.tsx";
 
 export function ArtifactPanelSurface(props: {
@@ -28,6 +29,7 @@ export function ArtifactPanelSurface(props: {
         client={client}
         artifact={{ artifactId: props.artifactId, machine: props.machine }}
         record={findArtifact(feed, props.machine, props.artifactId)}
+        deleted={feed.scopes[artifactsScopeKey(props.machine)]?.deletedArtifactIds.includes(props.artifactId) ?? false}
         machineLabel={props.machine ? props.machine.name || props.machine.nodeId : null}
         placement="panel"
         initialVersion={props.version ?? null}

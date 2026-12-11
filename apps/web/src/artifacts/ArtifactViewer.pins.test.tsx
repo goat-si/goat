@@ -48,14 +48,14 @@ async function flush() {
   for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-async function render(host: ArtifactHost) {
+async function render(host: ArtifactHost, deleted = false) {
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(createElement(ArtifactViewer, {
-      client, artifact: { artifactId: "art_1", machine: null }, record, machineLabel: null, placement: "well",
+      client, artifact: { artifactId: "art_1", machine: null }, record, machineLabel: null, placement: "well", deleted,
       renderMarkdown: (text: string) => createElement("pre", null, text),
     }));
   });
@@ -67,6 +67,11 @@ async function render(host: ArtifactHost) {
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
+  it("replaces a deleted artifact with a calm status even if the cached record remains", async () => {
+    const container = await render(new ArtifactHost(), true);
+    expect(container.textContent).toContain("This artifact was deleted");
+    expect(container.querySelector("[data-artifact-version-picker]")).toBeNull();
+  });
   it("pins the shown version and then offers to unpin it", async () => {
     const host = new ArtifactHost();
     const container = await render(host);
