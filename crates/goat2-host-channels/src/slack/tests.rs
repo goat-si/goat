@@ -2628,6 +2628,74 @@ mod control_node_backend {
         nodes[0].shutdown().await;
     }
 
+    /// A Slack outbox floor far above the record's index (fences the in-memory backend issued):
+    /// fences stay above it, on the machine that raised it and on one that never saw it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn control_node_backend_fences_stay_above_the_outbox_floor() {
+        let clock = Arc::new(AtomicU64::new(T0));
+        let (_mesh, nodes) = record(3, &clock).await;
+        let backend_a = Arc::new(ControlNodeLeaseBackend::new(nodes[0].clone()));
+        until_elected(|| backend_a.clock_ms()).expect("the record answers");
+        backend_a.seed_min_fence(50_000);
+        let mac_a = SlackLeaseCoordinator::new(backend_a);
+        let mac_b =
+            SlackLeaseCoordinator::new(Arc::new(ControlNodeLeaseBackend::new(nodes[2].clone())));
+        let lease = mac_a.acquire("conn", "mac-a", T0).expect("mac-a acquires");
+        assert!(lease.lease_seq > 50_000, "{}", lease.lease_seq);
+        match mac_b.acquire("conn", "mac-b", T0) {
+            Err(LeaseError::HeldByOther { current_fence, .. }) => {
+                assert_eq!(current_fence, lease.lease_seq);
+            }
+            other => panic!("mac-b must see mac-a's fence: {other:?}"),
+        }
+        mac_b
+            .verify_fence("conn", "mac-a", lease.lease_seq, T0)
+            .expect("the floor is the record's, so mac-b agrees");
+        for node in &nodes {
+            node.shutdown().await;
+        }
+    }
+
+    /// A machine moves to another record whose tokens repeat the old one's numbers (a new Home, or
+    /// a split promotion): its outbox floor keeps every new fence above the old ones, so an old
+    /// token never verifies or renews on the new record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_token_from_another_record_never_verifies_on_the_new_one() {
+        let clock = Arc::new(AtomicU64::new(T0));
+        let (_old_mesh, old_nodes) = record(1, &clock).await;
+        let old = SlackLeaseCoordinator::new(Arc::new(ControlNodeLeaseBackend::new(
+            old_nodes[0].clone(),
+        )));
+        until_elected(|| old.state("conn", T0)).expect("the old record answers");
+        // The old record's log runs well ahead of the new one's, so equal-looking numbers repeat.
+        for _ in 0..30 {
+            old.state("conn", T0).expect("read on the old record");
+        }
+        let old_lease = old
+            .acquire("conn", "mac-a", T0)
+            .expect("acquired on the old record");
+
+        let (_new_mesh, new_nodes) = record(1, &clock).await;
+        let backend = Arc::new(ControlNodeLeaseBackend::new(new_nodes[0].clone()));
+        until_elected(|| backend.clock_ms()).expect("the new record answers");
+        // What SlackChannelManager::open_at seeds: the highest fence the outbox stored.
+        backend.seed_min_fence(old_lease.lease_seq);
+        let new = SlackLeaseCoordinator::new(backend);
+        let new_lease = new
+            .acquire("conn", "mac-a", T0)
+            .expect("acquired on the new record");
+        assert!(new_lease.lease_seq > old_lease.lease_seq);
+        assert!(matches!(
+            new.verify_fence("conn", "mac-a", old_lease.lease_seq, T0),
+            Err(LeaseError::StaleFence { .. })
+        ));
+        assert!(new.renew("conn", "mac-a", old_lease.lease_seq, T0).is_err());
+        new.verify_fence("conn", "mac-a", new_lease.lease_seq, T0)
+            .expect("the new fence is live");
+        old_nodes[0].shutdown().await;
+        new_nodes[0].shutdown().await;
+    }
+
     #[tokio::test]
     async fn control_node_backend_refuses_a_current_thread_runtime() {
         let clock = Arc::new(AtomicU64::new(T0));
