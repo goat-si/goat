@@ -101,12 +101,48 @@ Made by the Bundle 2 lane (coordinator thread) unless noted.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_bundle2-mcp-fork-acp-mergeproof` | Bundle 2 lane | items 1-4 | (pending) |
+| `goat2_bundle2-mcp-fork-acp-mergeproof` | Bundle 2 lane | items 1-4 | code verified at `38bdcd5e85` (2026-12-11), base `669d0d4ec0`; this devlog commit follows |
 
 ## Verification Proofs
 
-(pending)
+RED before each fix (observed, this lane, 2026-12-11):
+
+- Codex fork, crates/goat2-engine-codex/tests/fork.rs: 4 of 6 failed with `Err(Unsupported("fork"))` (the two
+  "is Unsupported" cases passed, as they must).
+- ACP fork, crates/goat2-engine-acp/tests/fork.rs: 4 of 5 failed (`Unsupported("fork")`, no initialize sent).
+- ACP HTTP forwarding (slice C2): the reworked ordering test failed `left: 2, right: 3`.
+- Catalog: the recursive `$ref` listing expansion overflowed its stack (slice A2); the recursive
+  shape test failed because `$ref` arguments had no shape; goat_call `thread.send mode: "queue"` returned
+  no `allowedValues`.
+- mergeProof: 13 of 18 scanner tests failed against a stub returning clean; the host read test got
+  the backend's forged report; the long-path test produced a 40,025,007-byte report.
+
+Gate on `38bdcd5e85` (one sequential run, `CARGO_BUILD_JOBS=2`):
+
+- `cargo fmt --all -- --check` -> ok.
+- `cargo clippy -p goat2-host-mcp-catalog -p goat2-contracts -p goat2-host-ports -p goat2-host-mcp -p goat2-engine-codex -p goat2-engine-acp -p goat2-host-forge --all-targets -- -D warnings` -> ok.
+- `cargo test --no-fail-fast` on the same seven crates -> ok, 212 test binaries, 0 failed.
+- `cargo check -p goat2-host --all-targets` -> ok.
+- `pnpm check:ratchets` -> ok (prompt-budget 15094 / 15206, unchanged by this bundle).
+- `pnpm check:parity` -> 0 findings (wire-frames waived in the commit message: the new field is opt-in).
+- `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` -> ok, 0 violations.
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `ls target/debug/deps/*.dSYM | wc -l` -> 0.
+- Independent review (2 rounds): round 1 one P1 (unbounded merge-proof paths), fixed in `80cd398adf`;
+  round 2 confirmed the fix, 0 P0/P1.
+
+NOT RUN: `cargo test --workspace` and `cargo test -p goat2-host` (compile-checked only),
+`cargo test -p goat2-host-engines` / `goat2-engine-cursor` (unchanged; they wrap the ACP factory),
+`pnpm -r typecheck` (generated contract TS gained only optional fields and new types), macOS and
+Windows runs, a live Codex or ACP agent fork against a real runtime (fakes only).
 
 ## Open Gaps
 
-(pending)
+1. Registry ACP agents (crates/goat2-host-engines/src/engine/acp/registry_engine.rs) keep fixed
+   capabilities and build a fresh ACP factory per launch, so they stay on the portable fork even when
+   the agent advertises session fork. Next step: carry the advertised flag on the registry source and
+   delegate `fork` to the launched factory.
+2. No surface asks for `mergeProof` yet. Next step: the PR panel requests it with the diff and shows
+   the verdict, then the merge path can gate on `block` with `complete: true`.
+3. A live fork against a real Codex app-server and an ACP agent that advertises session fork has not
+   been run; the protocol is checked against the pinned 0.167.0 schema and fakes.
