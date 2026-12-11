@@ -226,7 +226,9 @@ no new state:
 - C-Gate delta round 1 (on `a6d5e2304b`): BLOCK, 1 P1 (an older build's lenient layout decode erased newer slots in
   the layout, history and review baseline on its next write; fixed with the `preserved` map, D10), P2 `fontScale`
   schema bounds refused values the host clamps (bounds removed, clamp described), P2 `compact-bar` hid the access and
-  model labels (they stay now). Round 2: see the PR body.
+  model labels (they stay now). Round 2 (on `a597a64fef`): APPROVE, 0 P0/P1. P2 fixed forward later: a future
+  non-boolean `toolbarVisibility` entry is filtered, not preserved (`appearance.rs` lenient decode); preserving it
+  needs that field's own preserved map.
 - C-Gate round 2 (on `3b457522b7`): APPROVE, 0 P0/P1; each round-1 P1 verified.
 - C-Gate round 1 (codex gpt-6.1-terra high, on `11df11063c`): BLOCK, 4 P1, fixed in `3b457522b7`: a window's first-sync
   upload no longer treats a host with an agent layout, review or history as fresh (it would have closed the review as
