@@ -319,6 +319,16 @@
   padding: 0 0.5rem 0.5rem;
 }
 
+.artifact-list-select-row {
+  align-items: center;
+  display: flex;
+}
+
+.artifact-list-select-row .artifact-list-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .artifact-list-filters select,
 .artifact-list-filters button {
   background: var(--surface-code-well);
@@ -437,6 +447,19 @@
   justify-content: space-between;
   line-height: 16px;
   padding: 4px 8px;
+}
+
+.artifact-list-heading button {
+  background: transparent;
+  border: 0;
+  border-radius: 0.375rem;
+  color: var(--fg-secondary);
+  font: inherit;
+  padding: 0.25rem 0.375rem;
+}
+
+.artifact-list-heading button:hover {
+  background: var(--surface-row-hover);
 }
 
 .artifact-list-count {

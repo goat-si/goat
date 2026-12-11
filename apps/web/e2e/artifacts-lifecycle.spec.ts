@@ -20,3 +20,17 @@ for (const theme of ["light", "dark"] as const) test(`artifact filters and viewe
   await expect(viewer.locator("[data-artifact-delete-confirm]")).toContainText("Release checklist");
   await page.screenshot({ path: join(destination, `rename-delete-${theme}.png`), animations: "disabled" });
 });
+
+test("bulk selection confirms one delete for selected artifacts", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await expect(page.locator("[data-artifacts-select-mode]")).toBeVisible({ timeout: 3000 });
+  await page.locator("[data-artifacts-select-mode]").click();
+  await page.locator("[data-artifact-select]").nth(0).check();
+  await page.locator("[data-artifact-select]").nth(1).check();
+  await expect(page.locator("[data-artifacts-bulk-delete]")).toContainText("2");
+  await page.locator("[data-artifacts-bulk-delete]").click();
+  await expect(page.locator("[data-artifacts-bulk-confirm]")).toContainText("2");
+  await page.locator("[data-artifacts-bulk-confirm]").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.locator("[data-artifacts-count]")).toHaveText("2");
+});
