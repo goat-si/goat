@@ -26,6 +26,7 @@ import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import koCatalog from "../i18n/translations/ko.ts";
+import { useLocation } from "../npm-shims/tanstack-react-router.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -316,12 +317,23 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
 
   it("preserves scopeMachine in the V1 location bridge when opening a search result", () => {
     const onOpen = vi.fn();
+    let capturedLocation: { pathname: string; hash: string; search: Record<string, unknown> } | null = null;
+    function LocationProbe() {
+      const loc = useLocation();
+      capturedLocation = { pathname: loc.pathname, hash: loc.hash, search: loc.search };
+      return null;
+    }
     const host = render(
-      createElement(SettingsNav, {
-        path: SETTINGS_GENERAL_PATH,
-        onOpen,
-        currentSearch: { scopeMachine: "node-mac-b" },
-      }),
+      createElement(
+        "div",
+        null,
+        createElement(LocationProbe),
+        createElement(SettingsNav, {
+          path: SETTINGS_GENERAL_PATH,
+          onOpen,
+          currentSearch: { scopeMachine: "node-mac-b" },
+        }),
+      ),
     );
     const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
     act(() => {
@@ -333,6 +345,11 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
       option.click();
     });
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_BROWSER_PATH, "#chrome-extension-bridge");
+    expect(capturedLocation).toEqual({
+      pathname: SETTINGS_BROWSER_PATH,
+      hash: "#chrome-extension-bridge",
+      search: { scopeMachine: "node-mac-b" },
+    });
   });
 
   it("renders localized search result titles and section subtitles in Korean", async () => {

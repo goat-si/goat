@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "詳細を隠す",
   "settings.browser.extensionPoint1": "プロファイル単位でペアリングするローカルIPC（Unixソケット/Windowsパイプ）のみを使用し、TCPポートは開きません。",
   "settings.browser.extensionPoint2": "上で設定したブロック対象サイトは、GOATのデスクトップおよびヘッドレスブラウザにリアルタイムで適用されます。",
-  "settings.browser.extensionPoint3": "ローカルのNative Messagingマニフェストは goat2-host chrome-bridge status で確認できます。",
+  "settings.browser.extensionPoint3": "ローカルのNative Messagingマニフェストは goat2-host chrome-bridge status で確認でき、goat2-host chrome-bridge install でインストールできます。",
   "settings.browser.extensionStatusBuiltin": "内蔵ブラウザが有効",
   "settings.browser.extensionStatusDetail": "現在は分離されたGOAT内蔵ブラウザを使用しています。外部ブラウザセッションは拡張機能のインストールとペアリング後に接続されます。",
   "settings.browser.extensionTitle": "Chrome拡張機能ブリッジ",

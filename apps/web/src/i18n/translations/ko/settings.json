@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "세부 정보 숨기기",
   "settings.browser.extensionPoint1": "프로필별 페어링을 쓰는 로컬 전용 IPC(Unix 소켓 또는 Windows 파이프)로 통신하며 TCP 디버깅 포트를 열지 않아요.",
   "settings.browser.extensionPoint2": "위에서 설정한 차단 사이트 목록은 GOAT의 데스크톱 및 헤드리스 브라우저 엔진에 실시간으로 적용돼요.",
-  "settings.browser.extensionPoint3": "터미널에서 goat2-host chrome-bridge status 명령으로 로컬 네이티브 메시징 매니페스트 상태를 언제든 확인할 수 있어요.",
+  "settings.browser.extensionPoint3": "터미널에서 goat2-host chrome-bridge status로 로컬 네이티브 메시징 매니페스트 상태를 확인하거나, goat2-host chrome-bridge install로 설치할 수 있어요.",
   "settings.browser.extensionStatusBuiltin": "내장 브라우저 사용 중",
   "settings.browser.extensionStatusDetail": "지금은 격리된 GOAT 내장 브라우저를 사용해요. 외부 브라우저 세션은 확장 프로그램을 설치하고 페어링한 뒤 연결돼요.",
   "settings.browser.extensionTitle": "Chrome 확장 연결",

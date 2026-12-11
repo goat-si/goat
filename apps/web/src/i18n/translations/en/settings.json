@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "Hide details",
   "settings.browser.extensionPoint1": "Local-only IPC (Unix socket or Windows named pipe) with per-profile pairing — never opens a TCP debugging port.",
   "settings.browser.extensionPoint2": "Your blocked sites list above is enforced live across GOAT's desktop and headless browser engines.",
-  "settings.browser.extensionPoint3": "Check or install the local Native Messaging manifest anytime with goat2-host chrome-bridge status.",
+  "settings.browser.extensionPoint3": "Check the local Native Messaging manifest with goat2-host chrome-bridge status, or install it with goat2-host chrome-bridge install.",
   "settings.browser.extensionStatusBuiltin": "Built-in browser active",
   "settings.browser.extensionStatusDetail": "Agents currently browse in GOAT's isolated built-in browser. External browser sessions connect once the companion extension is installed and paired.",
   "settings.browser.extensionTitle": "Chrome extension",

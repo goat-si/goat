@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "Скрыть подробности",
   "settings.browser.extensionPoint1": "Только локальный IPC (Unix-сокет или именованный канал Windows) с привязкой к профилю — без открытых TCP-портов.",
   "settings.browser.extensionPoint2": "Список заблокированных сайтов применяется в реальном времени во встроенном и headless-браузерах GOAT.",
-  "settings.browser.extensionPoint3": "Проверить локальный манифест Native Messaging можно командой goat2-host chrome-bridge status.",
+  "settings.browser.extensionPoint3": "Проверить локальный манифест Native Messaging можно командой goat2-host chrome-bridge status, а установить — командой goat2-host chrome-bridge install.",
   "settings.browser.extensionStatusBuiltin": "Встроенный браузер активен",
   "settings.browser.extensionStatusDetail": "Сейчас агенты работают в изолированном встроенном браузере. Внешние сессии подключаются после установки и привязки расширения.",
   "settings.browser.extensionTitle": "Расширение Chrome",

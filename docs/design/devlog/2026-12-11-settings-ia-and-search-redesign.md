@@ -40,6 +40,8 @@ Redesign GOAT 2 Settings (`apps/web/src/settings/`, `settingsSearch.ts`, i18n ac
   - Resolved P1 #2 by tightening Chrome extension card copy across all 9 locales so every statement matches shipped host capabilities (`E2` CLI bridge present; blocked-site enforcement stated accurately for desktop & headless engines).
   - Resolved P2 #1 by passing `currentSearch` into `SettingsNav` and preserving `?scopeMachine=` in `setV1Location` on search jump.
   - Resolved P3 by removing hardcoded hex fallbacks in `BrowserSettingsPage.tsx` and `ComputerUseSettingsPage.tsx`.
+- **Round 2 (`codex / gpt-6.1-terra`, high)**: `P0: 0, P1: 0, P2: 1, P3: 1`.
+  - Addressed the remaining P2 copy precision (`chrome-bridge status` vs `chrome-bridge install` across all 9 locales) and added explicit `useLocation()` assertion in `SettingsNav.test.tsx` proving `scopeMachine` preservation in the V1 location bridge.
 
 ## Verification Proofs
 - `pnpm -r typecheck` -> 16/16 workspace packages passed (exit 0).

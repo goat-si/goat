@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "Details ausblenden",
   "settings.browser.extensionPoint1": "Lokales IPC (Unix-Socket oder Windows-Named-Pipe) mit Profil-Kopplung – kein offener TCP-Debug-Port.",
   "settings.browser.extensionPoint2": "Ihre Liste gesperrter Websites wird live in den Desktop- und Headless-Browser-Engines von GOAT durchgesetzt.",
-  "settings.browser.extensionPoint3": "Prüfen Sie das lokale Native-Messaging-Manifest jederzeit mit goat2-host chrome-bridge status.",
+  "settings.browser.extensionPoint3": "Prüfen Sie das lokale Native-Messaging-Manifest mit goat2-host chrome-bridge status oder installieren Sie es mit goat2-host chrome-bridge install.",
   "settings.browser.extensionStatusBuiltin": "Integrierter Browser aktiv",
   "settings.browser.extensionStatusDetail": "Agenten nutzen derzeit den isolierten integrierten Browser. Externe Browsersitzungen verbinden sich nach Installation und Kopplung der Erweiterung.",
   "settings.browser.extensionTitle": "Chrome-Erweiterung",

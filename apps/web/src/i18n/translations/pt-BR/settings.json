@@ -6,7 +6,7 @@
   "settings.browser.extensionHowItWorksHide": "Ocultar detalhes",
   "settings.browser.extensionPoint1": "IPC somente local (socket Unix ou pipe nomeado do Windows) com pareamento por perfil — sem portas TCP abertas.",
   "settings.browser.extensionPoint2": "Sua lista de sites bloqueados é aplicada em tempo real nos navegadores desktop e headless do GOAT.",
-  "settings.browser.extensionPoint3": "Verifique o manifesto local de Native Messaging com goat2-host chrome-bridge status.",
+  "settings.browser.extensionPoint3": "Verifique o manifesto local de Native Messaging com goat2-host chrome-bridge status ou instale-o com goat2-host chrome-bridge install.",
   "settings.browser.extensionStatusBuiltin": "Navegador integrado ativo",
   "settings.browser.extensionStatusDetail": "Os agentes usam atualmente o navegador integrado isolado. Sessões externas conectam-se após instalar e parear a extensão.",
   "settings.browser.extensionTitle": "Extensão do Chrome",
