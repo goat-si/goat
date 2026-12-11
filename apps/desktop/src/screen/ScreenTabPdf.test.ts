@@ -9,6 +9,7 @@ import { makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import type { AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
+import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import type { DomSnapshot } from "../preview/automation/ObservationDraftBuilder.ts";
 import { extractInlinePdfText } from "./InlinePdfRead.ts";
 import { serveRequest } from "./ScreenRelay.ts";
@@ -171,5 +172,25 @@ test("tab.read() of a PDF tab answers the document's text even when the viewer s
   assert.equal(value.contentType, "application/pdf");
   assert.equal(value.text, CHROME_REPORT_TEXT);
   destroy();
+});
+
+
+// The fetch runs in the page: run its expression against a fetch that answers these bytes.
+test("the page's fetch hands a PDF over byte for byte, past the text cap, when the server labels it as a download", async () => {
+  const pdf = Buffer.concat([fixture("chrome-report.pdf"), Buffer.alloc(300_000, 0x20)]);
+  const helpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method: string, params?: Record<string, unknown>) => {
+      if (method !== "Runtime.evaluate") return {};
+      const pageFetch = async () => new Response(pdf, { headers: { "content-type": "application/octet-stream" } });
+      const run = new Function("window", "fetch", "return " + String(params?.["expression"]));
+      return { result: { value: await run({ location: { href: "https://docs.example.test/" } }, pageFetch) } };
+    },
+  }));
+  const fetched = await helpers.fetchInTab("tab-1", "https://docs.example.test/download?id=7", { format: "text", timeoutMs: 5_000 });
+  assert.ok(fetched !== null && typeof fetched === "object" && fetched.kind === "ok", JSON.stringify(fetched).slice(0, 200));
+  assert.equal(fetched.truncated, false);
+  assert.ok(Buffer.from(fetched.text, "latin1").equals(pdf), "the PDF bytes arrive intact");
 });
 
