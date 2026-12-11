@@ -11,9 +11,14 @@ import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/Au
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import type { DomSnapshot } from "../preview/automation/ObservationDraftBuilder.ts";
-import { extractInlinePdfText } from "./InlinePdfRead.ts";
-import { scanPdfText } from "./PdfText.ts";
+import { extractPdfText, scanPdfText } from "./PdfText.ts";
 import { serveRequest } from "./ScreenRelay.ts";
+
+/** A PDF's readable text, or null when it gives none (the contract the inline PDF read kept before PdfText.ts). */
+const extractInlinePdfText = (raw: string | Uint8Array): string | null => {
+  const result = extractPdfText(typeof raw === "string" ? Buffer.from(raw, "latin1") : raw);
+  return result.status === "text" ? result.text : null;
+};
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "local:thread-pdf-read";

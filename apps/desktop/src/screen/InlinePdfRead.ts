@@ -22,16 +22,6 @@ export function looksLikePdfBody(body: string): boolean {
   return body.slice(0, 1024).includes("%PDF-");
 }
 
-/**
- * The readable text of a PDF payload (a latin1 string holds one byte per character, or the bytes), or null when it
- * gives none (encrypted, scanned, fonts without a Unicode map, not a PDF).
- */
-export function extractInlinePdfText(rawPdf: string | Uint8Array): string | null {
-  const bytes = typeof rawPdf === "string" ? Buffer.from(rawPdf, "latin1") : rawPdf;
-  const result = extractPdfText(bytes);
-  return result.status === "text" ? result.text : null;
-}
-
 /** What tab.fetch() and tab.read() say about a PDF next to its text. */
 export interface PdfFetchInfo {
   readonly status: PdfTextStatus;
