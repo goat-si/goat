@@ -22,6 +22,7 @@ struct TouchCancelGuard {
     control_epoch: u64,
     contact_id: u8,
     expected_fg: Option<String>,
+    expected_peer: Option<UdsPeerIdentity>,
     use_sidecar: bool,
     sidecar: Arc<SidecarTransport>,
     engine: Arc<CommandEngine>,
@@ -56,6 +57,7 @@ impl Drop for TouchCancelGuard {
             let control_epoch = self.control_epoch;
             let contact_id = self.contact_id;
             let expected_fg = self.expected_fg.clone();
+            let expected_peer = self.expected_peer;
             let use_sidecar = self.use_sidecar;
             let sidecar = Arc::clone(&self.sidecar);
             let engine = Arc::clone(&self.engine);
@@ -64,11 +66,12 @@ impl Drop for TouchCancelGuard {
                 let cancel = LiveInputEvent::TouchCancel { contact_id };
                 let res = if use_sidecar {
                     sidecar
-                        .live_input_with_foreground(
+                        .live_input_with_foreground_bound(
                             &device_id,
                             control_epoch,
                             &cancel,
                             expected_fg.as_deref(),
+                            expected_peer,
                         )
                         .await
                 } else {
@@ -102,6 +105,7 @@ impl Drop for TouchCancelGuard {
             control_epoch: self.control_epoch,
             contact_id: self.contact_id,
             expected_fg: self.expected_fg.clone(),
+            expected_peer: self.expected_peer,
             use_sidecar: self.use_sidecar,
         });
         tainted.insert(
@@ -184,6 +188,7 @@ impl Goat2PhoneAdapter {
         control_epoch: u64,
         contact_id: u8,
         expected_fg: Option<&str>,
+        expected_peer: Option<UdsPeerIdentity>,
         use_sidecar: bool,
     ) {
         // Install pending-release taint synchronously BEFORE awaiting TouchCancel so no
@@ -196,13 +201,20 @@ impl Goat2PhoneAdapter {
                 control_epoch,
                 contact_id,
                 expected_fg: expected_fg.map(str::to_owned),
+                expected_peer,
                 use_sidecar,
             }),
         );
         let cancel = LiveInputEvent::TouchCancel { contact_id };
         let res = if use_sidecar {
             self.sidecar
-                .live_input_with_foreground(device_id, control_epoch, &cancel, expected_fg)
+                .live_input_with_foreground_bound(
+                    device_id,
+                    control_epoch,
+                    &cancel,
+                    expected_fg,
+                    expected_peer,
+                )
                 .await
         } else {
             self.engine
@@ -410,6 +422,7 @@ impl Goat2PhoneAdapter {
                 control_epoch: active_epoch,
                 contact_id: 1,
                 expected_fg: verified_fg.clone(),
+                expected_peer: verified_peer,
                 use_sidecar,
                 sidecar: Arc::clone(&self.sidecar),
                 engine: Arc::clone(&self.engine),
@@ -456,6 +469,7 @@ impl Goat2PhoneAdapter {
                         active_epoch,
                         1,
                         verified_fg.as_deref(),
+                        verified_peer,
                         use_sidecar,
                     )
                     .await;
@@ -506,6 +520,7 @@ impl Goat2PhoneAdapter {
                         active_epoch,
                         1,
                         verified_fg.as_deref(),
+                        verified_peer,
                         use_sidecar,
                     )
                     .await;
@@ -574,6 +589,7 @@ impl Goat2PhoneAdapter {
                             active_epoch,
                             1,
                             verified_fg.as_deref(),
+                            verified_peer,
                             use_sidecar,
                         )
                         .await;

@@ -659,13 +659,30 @@ impl SidecarTransport {
         &self,
         target: &CommandTarget,
     ) -> Result<CommandReceipt, PhoneError> {
+        self.observe_background_with_identity(target)
+            .await
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Like [`Self::observe_background`], also returning the connected peer socket identity that
+    /// answered the probe so subsequent mutations can bind dispatch to that exact daemon instance.
+    pub(crate) async fn observe_background_with_identity(
+        &self,
+        target: &CommandTarget,
+    ) -> Result<(CommandReceipt, UdsPeerIdentity), PhoneError> {
         let mut params = target_params(target);
         if let Some(map) = params.as_object_mut() {
             map.insert("background".to_owned(), Value::Bool(true));
         }
-        let val = self.call_result("observe", params).await?;
-        serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
+        let (resp, peer_id) = self.call_raw_bound("observe", params, None).await?;
+        let val = if resp.ok {
+            resp.result.unwrap_or(Value::Null)
+        } else {
+            return Err(map_uds_error(resp.error));
+        };
+        let receipt = serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))?;
+        Ok((receipt, peer_id))
     }
 
     pub async fn observe_with_image(

@@ -314,6 +314,34 @@ fn spawn_fake_sidecar_at(
                                     "detail": { "method": format!("phone.{cmd_type}"), "reason": "foreground mismatch at dispatch" }
                                 }
                             })
+                        } else if c.atomic_swipe_secure_screening
+                            && cmd_type == "swipe"
+                            && st.include_secure_box.load(Ordering::SeqCst)
+                            && crate::swipe::segment_intersects_box(
+                                params["command"]["startX"].as_f64().unwrap_or(0.0),
+                                params["command"]["startY"].as_f64().unwrap_or(0.0),
+                                params["command"]["endX"].as_f64().unwrap_or(0.0),
+                                params["command"]["endY"].as_f64().unwrap_or(0.0),
+                                &crate::BoundingBox {
+                                    x: 50.0,
+                                    y: 50.0,
+                                    width: 120.0,
+                                    height: 40.0,
+                                },
+                            )
+                        {
+                            json!({
+                                "id": id,
+                                "ok": true,
+                                "result": {
+                                    "verdict": "refused",
+                                    "effect": "not_sent",
+                                    "snapshotId": null,
+                                    "errorCode": "policy_denied",
+                                    "nothingSent": true,
+                                    "detail": { "method": "phone.swipe", "reason": "swipe crosses secure box at dispatch" }
+                                }
+                            })
                         } else if cmd_type == "tap" {
                             let req_snap = params["command"]["snapshotId"].as_str();
                             let active = st.active_snapshot.lock().unwrap().clone();
@@ -424,6 +452,28 @@ fn spawn_fake_sidecar_at(
                                     "id": id,
                                     "ok": false,
                                     "error": { "code": "policy_denied", "message": "foreground mismatch at live_input dispatch" }
+                                })
+                            } else if !lifts
+                                && c.atomic_swipe_secure_screening
+                                && st.include_secure_box.load(Ordering::SeqCst)
+                                && matches!(ev_type, "touchBegin" | "touchMove")
+                                && crate::swipe::segment_intersects_box(
+                                    params["event"]["x"].as_f64().unwrap_or(0.0),
+                                    params["event"]["y"].as_f64().unwrap_or(0.0),
+                                    params["event"]["x"].as_f64().unwrap_or(0.0),
+                                    params["event"]["y"].as_f64().unwrap_or(0.0),
+                                    &crate::BoundingBox {
+                                        x: 50.0,
+                                        y: 50.0,
+                                        width: 120.0,
+                                        height: 40.0,
+                                    },
+                                )
+                            {
+                                json!({
+                                    "id": id,
+                                    "ok": false,
+                                    "error": { "code": "policy_denied", "message": "touch intersects secure box at dispatch" }
                                 })
                             } else {
                                 if ev_type == "touchMove" {
@@ -1539,6 +1589,7 @@ async fn held_observe_across_release_untainted_begin_window_and_overlapping_clea
             control_epoch: 7,
             contact_id: 1,
             expected_fg: Some("com.example.shop".to_owned()),
+            expected_peer: None,
             use_sidecar: true,
         }),
     );
@@ -1986,4 +2037,215 @@ async fn paced_move_rechecks_newly_appeared_secure_box_and_fast_path_live_input_
             .any(|e| e["event"]["type"] == "touchCancel"),
         "fast-path live_input lock refusal must cancel touch: {live_fast:?}"
     );
+}
+
+#[tokio::test]
+async fn r4_batch_swipe_screening_local_batch_lock_and_bound_touch_cancel() {
+    use crate::BatchActionRequest;
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+
+    // 1) R4-P1-1: Local in-process batch respects per-device recovery lock & adapter taint.
+    let (local_adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let local_id = local_adapter.default_device_id().await.unwrap();
+    let lease = local_adapter.claim_control(&local_id, "op").await.unwrap();
+    let (_tx_l, rx_l) = tokio::sync::watch::channel(Some(Err(())));
+    local_adapter.mark_adapter_tainted_with_release(
+        &local_id,
+        Some(crate::adapter::PendingContactRelease {
+            status: rx_l,
+            control_epoch: lease.control_epoch,
+            contact_id: 1,
+            expected_fg: None,
+            expected_peer: None,
+            use_sidecar: false,
+        }),
+    );
+    let local_batch = local_adapter
+        .act_batch(
+            CommandTarget::with_epoch(&local_id, lease.control_epoch),
+            BatchActionRequest::new(vec![PhoneCommand::Button {
+                button: "home".to_owned(),
+            }]),
+        )
+        .await;
+    assert_eq!(local_batch.final_verdict, CommandVerdict::Refused);
+    assert_eq!(
+        local_batch.receipts[0].error_code.as_deref(),
+        Some("tainted_session")
+    );
+
+    // 2) R4-P1-2: Sidecar batch containing a Swipe step on a daemon without
+    //    atomicSwipeSecureScreening routes step-by-step via `act` and refuses a crossing swipe
+    //    after discovering a newly appeared secure box (0 swipe `act` RPCs sent).
+    let srv_batch = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            atomic_swipe_secure_screening: false,
+            background_observe: true,
+        },
+        true,
+    );
+    let batch_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_batch.sock);
+    assert_eq!(
+        batch_adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    srv_batch
+        .state
+        .include_secure_box
+        .store(true, Ordering::SeqCst);
+    let batch_res = batch_adapter
+        .act_batch(
+            target.clone(),
+            BatchActionRequest::new(vec![
+                PhoneCommand::PressKey {
+                    key: "Return".to_owned(),
+                },
+                PhoneCommand::Swipe {
+                    start_x: 20,
+                    start_y: 70,
+                    end_x: 220,
+                    end_y: 70,
+                    duration_ms: 200,
+                    motion: SwipeMotion::Place,
+                    edge: DigitizerEdge::Bottom,
+                },
+            ]),
+        )
+        .await;
+    assert_eq!(batch_res.final_verdict, CommandVerdict::Refused);
+    assert_eq!(batch_res.completed_steps, 1);
+    assert_eq!(
+        batch_res.receipts[1].error_code.as_deref(),
+        Some("policy_denied")
+    );
+    assert!(
+        !srv_batch
+            .state
+            .act_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a["command"]["type"] == "swipe"),
+        "crossing swipe inside batch must be blocked before hitting sidecar"
+    );
+
+    // 3) R4-P1-4: Replacement daemon CANNOT falsely confirm TouchCancel for an aborted gesture
+    //    that started on the original daemon instance; taint MUST remain retained!
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cancel-bound.sock");
+    let srv1 = spawn_fake_sidecar_at(
+        sock.clone(),
+        None,
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: false,
+            atomic_swipe_secure_screening: true,
+            background_observe: true,
+        },
+        true,
+    );
+    srv1.state.block_touch_move.store(true, Ordering::SeqCst);
+    let cancel_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    assert_eq!(
+        cancel_adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+
+    let move_notified = srv1.state.touch_move_notify.notified();
+    let srv2: FakeSidecar;
+    {
+        let swipe_fut = cancel_adapter.swipe_with_options(
+            target.clone(),
+            SwipeRequest {
+                start_x: 200.0,
+                start_y: 700.0,
+                end_x: 200.0,
+                end_y: 250.0,
+                duration_ms: 200,
+                motion: SwipeMotion::Place,
+                edge: DigitizerEdge::None,
+            },
+        );
+        tokio::pin!(swipe_fut);
+        tokio::select! {
+            _ = &mut swipe_fut => panic!("swipe unexpectedly completed while blocked"),
+            _ = move_notified => {}
+        }
+        // Swap daemon on disk BEFORE dropping swipe_fut so TouchCancelGuard targets srv1's
+        // verified peer identity, NOT the replacement srv2!
+        drop(srv1);
+        let _ = std::fs::remove_file(&sock);
+        srv2 = spawn_fake_sidecar_at(
+            sock.clone(),
+            None,
+            FakeCaps {
+                fg_binding: true,
+                dispatch_security_guard: true,
+                atomic_swipe: false,
+                atomic_swipe_secure_screening: true,
+                background_observe: true,
+            },
+            true,
+        );
+    }
+
+    assert!(cancel_adapter.is_tainted(DEVICE).await.unwrap());
+    let fresh_obs = cancel_adapter.observe(target.clone()).await;
+    let fresh_snap = fresh_obs.snapshot_id.unwrap();
+    let err = cancel_adapter
+        .clear_taint(DEVICE, &fresh_snap)
+        .await
+        .expect_err(
+            "replacement daemon must not be accepted as TouchCancel confirmation for old instance",
+        );
+    assert!(
+        matches!(err, PhoneError::TaintedSession { .. }),
+        "expected TaintedSession when original daemon cannot confirm cancel, got {err:?}"
+    );
+    assert!(
+        srv2.state.live_input_calls.lock().unwrap().is_empty(),
+        "replacement daemon must never receive a TouchCancel bound to the old daemon instance"
+    );
+
+    // 4) Fake sidecar advertising atomicSwipeSecureScreening: true enforces trajectory screening at dispatch.
+    let srv_screen = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            atomic_swipe: true,
+            atomic_swipe_secure_screening: true,
+            background_observe: true,
+        },
+        true,
+    );
+    let screen_adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv_screen.sock);
+    assert_eq!(
+        screen_adapter.observe(target.clone()).await.verdict,
+        CommandVerdict::Confirmed
+    );
+    srv_screen
+        .state
+        .include_secure_box
+        .store(true, Ordering::SeqCst);
+    let screen_refused = screen_adapter
+        .swipe_with_options(
+            target,
+            SwipeRequest {
+                start_x: 20.0,
+                start_y: 70.0,
+                end_x: 220.0,
+                end_y: 70.0,
+                duration_ms: 200,
+                motion: SwipeMotion::Place,
+                edge: DigitizerEdge::Bottom,
+            },
+        )
+        .await;
+    assert_eq!(screen_refused.verdict, CommandVerdict::Refused);
+    assert_eq!(screen_refused.error_code.as_deref(), Some("policy_denied"));
+    assert!(screen_refused.nothing_sent);
 }

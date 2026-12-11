@@ -484,9 +484,19 @@ impl Goat2PhoneAdapter {
                     }],
                 };
             }
-            if request.steps.iter().any(is_wait_step) {
-                // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
-                // order instead, each through act (which polls waits), with the engine's batch rules.
+            let has_swipe_step = request
+                .steps
+                .iter()
+                .any(|s| matches!(s, PhoneCommand::Swipe { .. }));
+            let needs_stepwise_swipe_screening = has_swipe_step
+                && !self
+                    .sidecar_capabilities()
+                    .await
+                    .atomic_swipe_secure_screening;
+            if request.steps.iter().any(is_wait_step) || needs_stepwise_swipe_screening {
+                // Waits cannot run unguarded in one daemon batch, and swipes on a sidecar without
+                // atomic trajectory screening must probe fresh secure boxes before each swipe step
+                // (since earlier steps can change the screen). Run steps in order through `act`.
                 let mut batch =
                     crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
                         self.act(target.clone(), step)
@@ -605,6 +615,30 @@ impl Goat2PhoneAdapter {
             };
             redact_batch_receipts(&mut batch);
             return batch;
+        }
+        let dev_lock = has_effect.then(|| self.device_recovery_lock(&target.device_id));
+        let _recovery_guard = match &dev_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        if has_mutating && self.is_adapter_tainted(&target.device_id) {
+            return BatchActionReceipt {
+                completed_steps: 0,
+                total_steps: request.steps.len(),
+                halted: true,
+                final_verdict: CommandVerdict::Refused,
+                receipts: vec![CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("tainted_session".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.batch",
+                        "reason": "session is tainted; observe and clear_taint before batch",
+                    }),
+                }],
+            };
         }
         let mut batch = self.engine.execute_batch(target, request).await;
         redact_batch_receipts(&mut batch);

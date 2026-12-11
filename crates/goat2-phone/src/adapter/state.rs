@@ -215,11 +215,12 @@ impl Goat2PhoneAdapter {
                             };
                             let retry_res = if pending.use_sidecar {
                                 self.sidecar
-                                    .live_input_with_foreground(
+                                    .live_input_with_foreground_bound(
                                         device_id,
                                         pending.control_epoch,
                                         &cancel,
                                         pending.expected_fg.as_deref(),
+                                        pending.expected_peer,
                                     )
                                     .await
                             } else {
@@ -715,11 +716,11 @@ impl Goat2PhoneAdapter {
 
         // Fast path ONLY when the sidecar explicitly advertises atomic `foregroundBinding` +
         // `dispatchSecurityGuard` (and `atomicSwipeSecureScreening` when trajectory screening is
-        // required). Host `policy_guard` still evaluates every call, and `expected_peer` binds the
-        // actual dispatch socket to this exact verified daemon instance BEFORE writing.
+        // required) AND we hold a verified `expected_peer` to bind the dispatch socket.
         if caps.foreground_binding
             && caps.dispatch_security_guard
             && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
+            && expected_peer.is_some()
         {
             let cached = self
                 .last_observed
@@ -764,26 +765,39 @@ impl Goat2PhoneAdapter {
             }
         }
 
-        // Live security verification via `observe_background` (`background: true`): verifies fresh
-        // lock state, secure-screen status, secure boxes, foreground bundle, and host policy.
+        // Live security verification via `observe_background_with_identity` (`background: true`):
+        // verifies fresh lock state, secure-screen status, secure boxes, foreground bundle, and
+        // captures the answering daemon's peer identity so dispatch stays bound to that exact instance.
         let prev_fg = self.last_foreground_bundle(device_id);
         let prev_snap = self.cached_snapshot_id(device_id);
-        let fresh_obs = match self.sidecar.observe_background(target).await {
-            Ok(r) if r.verdict == CommandVerdict::Confirmed => r,
-            Ok(r) => {
-                let code = r.error_code.as_deref().unwrap_or("foreground_app_unknown");
-                return Err(refused(
-                    code,
-                    "could not verify live foreground app before mutating",
-                ));
-            }
-            Err(_) => {
-                return Err(refused(
-                    "foreground_app_unknown",
-                    "could not verify live foreground app before mutating",
-                ));
-            }
-        };
+        let (fresh_obs, probe_peer) =
+            match self.sidecar.observe_background_with_identity(target).await {
+                Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => (r, peer),
+                Ok((r, _)) => {
+                    let code = r.error_code.as_deref().unwrap_or("foreground_app_unknown");
+                    return Err(refused(
+                        code,
+                        "could not verify live foreground app before mutating",
+                    ));
+                }
+                Err(_) => {
+                    return Err(refused(
+                        "foreground_app_unknown",
+                        "could not verify live foreground app before mutating",
+                    ));
+                }
+            };
+        // If we already verified a capability peer above and the observation answered from a
+        // different daemon instance, fail closed instead of mixing capabilities across instances.
+        if let Some(cap_peer) = expected_peer
+            && cap_peer != probe_peer
+        {
+            *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err(refused(
+                "control_locked",
+                "sidecar daemon identity changed during foreground verification; retry",
+            ));
+        }
         let fresh_guard = parse_cached_observation(&fresh_obs);
         let fresh_fg = fresh_guard.foreground_bundle.clone();
         let fresh_locked = fresh_guard.locked;
@@ -832,7 +846,7 @@ impl Goat2PhoneAdapter {
         }
         Ok(VerifiedSidecarForeground {
             bundle: fresh_fg,
-            expected_peer,
+            expected_peer: Some(probe_peer),
         })
     }
 }

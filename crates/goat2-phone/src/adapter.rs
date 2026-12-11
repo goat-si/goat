@@ -44,6 +44,7 @@ pub(crate) struct PendingContactRelease {
     pub control_epoch: u64,
     pub contact_id: u8,
     pub expected_fg: Option<String>,
+    pub expected_peer: Option<UdsPeerIdentity>,
     pub use_sidecar: bool,
 }
 
