@@ -898,4 +898,18 @@ describe("debugger: MV3 recovery against Chrome's debugger state", () => {
     await expect(h.dbg.sendCommand(10, "DOM.getDocument")).resolves.toEqual({});
     expect(h.attachSpy).not.toHaveBeenCalled();
   });
+
+  it("a tracked orphan on a tab a person already controls is released, never adopted", async () => {
+    const chrome = new FakeChromeDebugger();
+    chrome.ours.add(10);
+    const h = createHarness({ chrome });
+    await h.humanYield.triggerYield(10, "canceled_by_user", { alreadyDetached: true });
+
+    const result = await h.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+    expect(result).toEqual({ adopted: [], detached: [10] });
+    expect(h.sentCommands.filter((c) => c.method === "Target.getTargetInfo")).toHaveLength(0);
+    expect(chrome.ours.has(10)).toBe(false);
+    expect(h.dbg.isAttached(10)).toBe(false);
+    expect(h.dbg.getTabState(10)).toBe("user_in_control");
+  });
 });

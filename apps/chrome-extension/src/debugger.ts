@@ -65,6 +65,12 @@ interface ChildSessionMeta {
   readonly depth: number;
 }
 
+/** A debugger attachment found after a worker restart, with the tab's epoch when it was found. */
+interface OrphanCandidate {
+  readonly tabId: number;
+  readonly epoch: number;
+}
+
 interface PendingDialogMeta {
   readonly dialogSeq: number;
   readonly type: string;
@@ -130,6 +136,11 @@ export class DebuggerManager {
   private readonly tabStates = new Map<number, TabDebuggerState>();
   private readonly surfaceGenerations = new Map<number, number>();
   private readonly tabQueues = new Map<number, Promise<void>>();
+  /**
+   * Bumped whenever this manager's hold on a tab changes: an attach, a detach, a lost attachment
+   * or any `chrome.debugger.onDetach` event. Orphan reconciliation compares it after every await.
+   */
+  private readonly tabEpochs = new Map<number, number>();
   private readonly reattachWaiters = new Map<
     number,
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
@@ -737,6 +748,12 @@ export class DebuggerManager {
    * Reconcile any debugger targets left attached across Service Worker restarts.
    * Tracked tabs are adopted if the host reconnects within `graceMs` (10 s); all other
    * orphan attachments are detached immediately so stale yellow banners disappear.
+   *
+   * Each tab's adopt or release runs in that tab's queue, so no attach, command or detach of the
+   * manager interleaves with it. `onDetach` events are not queued (a person's cancel must land at
+   * once), so after every await the tab must still be as it was found: same epoch and not held
+   * by the manager. Otherwise reconciliation leaves the tab alone, so a person's cancel always
+   * wins. Only a `detached_idle` tab is adopted; a tab a person controls is released instead.
    */
   async reconcileOrphanAttachments(
     trackedTabIds: ReadonlySet<number>,
@@ -748,28 +765,26 @@ export class DebuggerManager {
     // Chrome names page targets by tab only (`extensionId` is set for background pages), so an
     // attached tab may be this extension's or another debugger's. Chrome settles it: only the
     // extension that attached may send to or detach a tab, so a foreign one is left alone.
-    const ownAttached = targets.filter(
-      (t) =>
-        t.attached &&
-        t.tabId !== undefined &&
-        (t.extensionId === undefined || t.extensionId === extId) &&
-        !this.attachedTabs.has(t.tabId),
-    );
-    if (ownAttached.length === 0) {
+    const orphans: OrphanCandidate[] = [];
+    for (const t of targets) {
+      if (!t.attached || t.tabId === undefined) continue;
+      if (t.extensionId !== undefined && t.extensionId !== extId) continue;
+      if (this.attachedTabs.has(t.tabId)) continue;
+      orphans.push({ tabId: t.tabId, epoch: this.tabEpoch(t.tabId) });
+    }
+    if (orphans.length === 0) {
       return { adopted: [], detached: [] };
     }
 
     const adopted: number[] = [];
     const detached: number[] = [];
-    const candidatesToAdopt: number[] = [];
+    const candidatesToAdopt: OrphanCandidate[] = [];
 
-    for (const target of ownAttached) {
-      const tabId = target.tabId;
-      if (tabId === undefined) continue;
-      if (trackedTabIds.has(tabId)) {
-        candidatesToAdopt.push(tabId);
-      } else if (await this.releaseAttachment(tabId)) {
-        detached.push(tabId);
+    for (const orphan of orphans) {
+      if (trackedTabIds.has(orphan.tabId)) {
+        candidatesToAdopt.push(orphan);
+      } else if (await this.enqueueTabOp(orphan.tabId, () => this.releaseOrphanLocked(orphan))) {
+        detached.push(orphan.tabId);
       }
     }
 
@@ -786,19 +801,14 @@ export class DebuggerManager {
       }
     }
 
-    for (const tabId of candidatesToAdopt) {
-      if (isHostConnected()) {
-        try {
-          await this.api.sendCommand({ tabId }, "Target.getTargetInfo");
-          await this.registerAdoptedRuntime(tabId);
-          adopted.push(tabId);
-          continue;
-        } catch {
-          // Probe failed; fall through to detach.
-        }
-      }
-      if (await this.releaseAttachment(tabId)) {
-        detached.push(tabId);
+    for (const orphan of candidatesToAdopt) {
+      const outcome = await this.enqueueTabOp(orphan.tabId, () =>
+        this.adoptOrReleaseOrphanLocked(orphan, isHostConnected),
+      );
+      if (outcome === "adopted") {
+        adopted.push(orphan.tabId);
+      } else if (outcome === "detached") {
+        detached.push(orphan.tabId);
       }
     }
 
@@ -806,6 +816,45 @@ export class DebuggerManager {
       this.notifyAttachedChanged();
     }
     return { adopted, detached };
+  }
+
+  /** True while `orphan` is as reconciliation found it (see reconcileOrphanAttachments). */
+  private orphanUnchanged(orphan: OrphanCandidate): boolean {
+    return this.tabEpoch(orphan.tabId) === orphan.epoch && !this.attachedTabs.has(orphan.tabId);
+  }
+
+  /** Runs in the tab's queue: releases an untracked orphan unless the tab changed meanwhile. */
+  private async releaseOrphanLocked(orphan: OrphanCandidate): Promise<boolean> {
+    if (!this.orphanUnchanged(orphan)) return false;
+    return this.releaseAttachment(orphan.tabId);
+  }
+
+  /**
+   * Runs in the tab's queue: adopts a tracked orphan once the host is back and Chrome still lets
+   * this extension talk to it and no person controls the tab, else releases it; a tab that
+   * changed during any await is left as it now is.
+   */
+  private async adoptOrReleaseOrphanLocked(
+    orphan: OrphanCandidate,
+    isHostConnected: () => boolean,
+  ): Promise<"adopted" | "detached" | "left"> {
+    if (!this.orphanUnchanged(orphan)) return "left";
+    const mayAdopt = (): boolean => this.getTabState(orphan.tabId) === "detached_idle";
+    if (isHostConnected() && mayAdopt()) {
+      let probed = false;
+      try {
+        await this.api.sendCommand({ tabId: orphan.tabId }, "Target.getTargetInfo");
+        probed = true;
+      } catch {
+        // Probe failed; release below.
+      }
+      if (!this.orphanUnchanged(orphan)) return "left";
+      if (probed && mayAdopt()) {
+        return (await this.registerAdoptedRuntime(orphan.tabId)) ? "adopted" : "left";
+      }
+    }
+    if (!(await this.releaseAttachment(orphan.tabId))) return "left";
+    return "detached";
   }
 
   private async attachAndRearmDomains(tabId: number): Promise<void> {
@@ -837,6 +886,7 @@ export class DebuggerManager {
       pinned: false,
       mainFrameId: null,
     };
+    this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
     this.resetIdleTimer(runtime);
@@ -892,8 +942,13 @@ export class DebuggerManager {
     await this.humanYield.mountOverlayAndWatch(tabId);
   }
 
-  private async registerAdoptedRuntime(tabId: number): Promise<void> {
-    if (this.attachedTabs.has(tabId)) return;
+  /**
+   * Holds an orphan attachment this extension still owns. False when an `onDetach` (a person's
+   * cancel, DevTools, a closed tab) arrived while its domains were re-armed: that event's state
+   * stands and the tab is not reported adopted.
+   */
+  private async registerAdoptedRuntime(tabId: number): Promise<boolean> {
+    if (this.attachedTabs.has(tabId)) return false;
     const runtime: AttachedTabRuntime = {
       tabId,
       childSessions: new Map(),
@@ -903,10 +958,12 @@ export class DebuggerManager {
       pinned: false,
       mainFrameId: null,
     };
+    const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
     this.resetIdleTimer(runtime);
     await this.rearmAttachedDomainsAndOverlay(tabId);
+    return this.tabEpoch(tabId) === epoch && this.attachedTabs.get(tabId) === runtime;
   }
 
   private async armFlatAutoAttach(target: ChromeDebuggee): Promise<void> {
@@ -1058,6 +1115,7 @@ export class DebuggerManager {
   }
 
   private purgePerTabMaps(tabId: number): void {
+    this.bumpTabEpoch(tabId);
     const runtime = this.attachedTabs.get(tabId);
     if (runtime) {
       this.clearIdleTimer(runtime);
@@ -1101,6 +1159,16 @@ export class DebuggerManager {
         this.tabQueues.delete(tabId);
       }
     });
+    return next;
+  }
+
+  private tabEpoch(tabId: number): number {
+    return this.tabEpochs.get(tabId) ?? 0;
+  }
+
+  private bumpTabEpoch(tabId: number): number {
+    const next = this.tabEpoch(tabId) + 1;
+    this.tabEpochs.set(tabId, next);
     return next;
   }
 
