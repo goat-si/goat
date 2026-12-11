@@ -129,7 +129,12 @@ export function resolveAppearance(preferences: AppearancePreferences): ResolvedA
   };
 }
 
-export function resolveMobileCodeSurface(codeFontSize: number): ResolvedMobileCodeSurface {
+/**
+ * fontScale is the system text size for surfaces whose line numbers are React Native text, which follows it while the
+ * gutter is a fixed width. Native code views take the default 1: Android scales its own geometry, iOS draws at the
+ * given sizes.
+ */
+export function resolveMobileCodeSurface(codeFontSize: number, fontScale = 1): ResolvedMobileCodeSurface {
   const fontSize = normalizeCodeFontSize(codeFontSize);
   const scale = fontSize / DEFAULT_CODE_FONT_SIZE;
 
@@ -137,7 +142,11 @@ export function resolveMobileCodeSurface(codeFontSize: number): ResolvedMobileCo
     fontSize,
     lineNumberFontSize: Math.max(8, Math.round(MOBILE_CODE_SURFACE.lineNumberFontSize * scale)),
     rowHeight: Math.max(14, Math.round(MOBILE_CODE_SURFACE.rowHeight * scale)),
-    gutterWidth: MOBILE_CODE_SURFACE.gutterWidth,
+    // Grows with the line numbers; never narrower than the default, whose trailing padding does not shrink.
+    gutterWidth: Math.max(
+      MOBILE_CODE_SURFACE.gutterWidth,
+      Math.round(MOBILE_CODE_SURFACE.gutterWidth * scale * fontScale),
+    ),
     codePadding: MOBILE_CODE_SURFACE.codePadding,
     textVerticalInset: MOBILE_CODE_SURFACE.textVerticalInset,
   };

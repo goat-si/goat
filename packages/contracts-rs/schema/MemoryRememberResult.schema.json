@@ -1,5 +1,40 @@
 {
   "$defs": {
+    "MemoryCategory": {
+      "description": "Where `memory.remember` files a user-scope fact (Memory v3 taxonomy).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The host classifies the fact against `TAXONOMY.md`; unclassified facts go to `MEMORY.md`.",
+          "type": "string"
+        },
+        {
+          "const": "rules",
+          "description": "`MEMORY.md` (operating rules and lasting preferences), the pre-v3 target.",
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "`entities/<subject>.md`.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "`work/<subject>.md`.",
+          "type": "string"
+        },
+        {
+          "const": "playbook",
+          "description": "`playbooks/<subject>.md`.",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "`tasks/<list>.md` (`tasks/open.md` by default).",
+          "type": "string"
+        }
+      ]
+    },
     "MemoryScope": {
       "description": "Scope of a remembered fact or search query.",
       "enum": [
@@ -13,6 +48,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Result of remembering a structured fact into memory.",
   "properties": {
+    "category": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MemoryCategory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Taxonomy folder the fact was filed under (absent for project and thread scope)."
+    },
     "memoryId": {
       "type": "string"
     },

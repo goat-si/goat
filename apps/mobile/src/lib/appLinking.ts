@@ -45,15 +45,27 @@ export function parseWorkspaceTabLinkPath(path: string): WorkspaceTabLinkTarget 
 }
 
 /**
+ * `threads/:environmentId/:threadId` with a part missing (`threads/env-1`, `threads//thread-1`).
+ * Both thread params are optional so `threads` alone stays a tab link, which lets such a link
+ * match `Thread` and open a thread screen with nothing to load.
+ */
+export function isIncompleteThreadLinkPath(path: string): boolean {
+  const segments = (path.split(/[?#]/)[0] ?? "").replace(/^\/+|\/+$/g, "").split("/");
+  if (segments[0]?.toLowerCase() !== "threads" || segments.length < 2) return false;
+  return segments.length === 2 || segments[1] === "" || segments[2] === "";
+}
+
+/**
  * Map top-level tab deep links (`goat2://inbox`, `goat2-dev://threads`, `bots`, `library`)
  * to `Home` with the requested workspace tab instead of falling through to `NotFound` (404)
- * or matching `Thread` with empty optional params.
+ * or matching `Thread` with empty optional params. An incomplete thread link lands on Threads.
  */
 export function restoreWorkspaceTabLinkState(
   state: PartialState<NavigationState> | undefined,
   path: string,
 ): PartialState<NavigationState> | undefined {
-  const tab = parseWorkspaceTabLinkPath(path);
+  const tab =
+    parseWorkspaceTabLinkPath(path) ?? (isIncompleteThreadLinkPath(path) ? "threads" : null);
   if (!tab) return state;
   return {
     index: 0,

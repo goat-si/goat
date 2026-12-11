@@ -18,6 +18,37 @@ pub const INDEX_DIR: &str = ".index";
 pub const SYNC_DIR: &str = ".sync";
 pub const DREAM_DIR: &str = ".dream";
 
+/// Memory v3 personal-assistant folders (docs/design/memory-v3-personal-assistant.md). Each also
+/// exists bot-private as `bots/<botId>/<folder>/<slug>.md`.
+pub const TAXONOMY_DIRS: &[&str] = &["entities", "work", "playbooks", "tasks"];
+
+/// Every top-level folder of `<folder>/<slug>.md` pages (and their family members), in listing order.
+/// `threads` is listed separately because its pages are private to one thread.
+pub const SCOPED_PAGE_DIRS: &[&str] = &[
+    "projects",
+    "machines",
+    "companies",
+    "concepts",
+    "agent",
+    "people",
+    "sites",
+    "entities",
+    "work",
+    "playbooks",
+    "tasks",
+];
+
+/// File kind of a [TAXONOMY_DIRS] folder.
+pub fn taxonomy_dir_kind(dir: &str) -> Option<MemoryFileKind> {
+    match dir {
+        "entities" => Some(MemoryFileKind::Entity),
+        "work" => Some(MemoryFileKind::Work),
+        "playbooks" => Some(MemoryFileKind::Playbook),
+        "tasks" => Some(MemoryFileKind::Task),
+        _ => None,
+    }
+}
+
 /// Normalizes a logical memory path to Unicode NFC so equivalent representations
 /// (e.g. macOS APFS NFD vs Linux NFC Hangul) map to one canonical byte sequence.
 pub fn normalize_logical_path(raw: &str) -> String {
@@ -134,6 +165,18 @@ pub fn classify_path(raw: &str) -> Result<MemoryPathInfo, MemoryError> {
                     true,
                     MEMORY_PAGE_MAX_BYTES,
                 )
+            }
+            [dir, file] if TAXONOMY_DIRS.contains(dir) => {
+                require_md_slug(file, &norm)?;
+                let kind = taxonomy_dir_kind(dir).unwrap_or(MemoryFileKind::Concept);
+                (kind, true, false, true, MEMORY_PAGE_MAX_BYTES)
+            }
+            // Bot-private taxonomy pages: single pages, no family members (A-gate round 1 P2).
+            ["bots", bot_id, dir, file] if TAXONOMY_DIRS.contains(dir) => {
+                validate_slug(bot_id, &norm)?;
+                require_md_slug(file, &norm)?;
+                let kind = taxonomy_dir_kind(dir).unwrap_or(MemoryFileKind::Concept);
+                (kind, true, false, true, MEMORY_PAGE_MAX_BYTES)
             }
             ["threads", file] => {
                 require_md_slug(file, &norm)?;

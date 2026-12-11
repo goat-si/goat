@@ -429,14 +429,7 @@ pub(super) fn append_demoted_bullets_to_l2_content(
 /// across all topic directories on disk (used to verify archive proof on pending L1 approval).
 pub(super) fn collect_archived_demoted_keys_from_disk(memory_root: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for sub in [
-        "concepts",
-        "projects",
-        "sites",
-        "people",
-        "machines",
-        "companies",
-    ] {
+    for &sub in goat2_memory::paths::SCOPED_PAGE_DIRS {
         let Ok(dir) = resolve_no_symlinks(memory_root, Path::new(sub)) else {
             continue;
         };

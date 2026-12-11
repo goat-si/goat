@@ -1,0 +1,71 @@
+//! Sign-in lifecycle around the gateway: a disabled server, needs-sign-in announcements and a
+//! token the server refuses even after a refresh.
+
+use super::*;
+
+fn set_server(e: &Env, enabled: bool, url: Option<String>) {
+    let url = url.unwrap_or_else(|| format!("{}/mcp", base(&e.fake)));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "fake".into(),
+                McpServerConfig::Http {
+                    enabled,
+                    url,
+                    headers: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_gateway_refuses_a_server_turned_off_during_a_session() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 200, "{body}");
+    let seen = e.fake.upstream_auth_seen.lock().unwrap().len();
+    set_server(&e, false, None);
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("mcp_gateway_server_disabled"), "{body}");
+    assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), seen);
+}
+
+#[tokio::test]
+async fn a_refused_refresh_is_announced() {
+    let e = env().await;
+    signed_in(&e).await;
+    let mut rx = e.broker.watch_changes();
+    rx.borrow_and_update();
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    let current = e.broker.access_token("fake").await.unwrap();
+    assert!(e.broker.refresh("fake", &current).await.is_err());
+    assert_eq!(state_of(&e), McpOAuthState::NeedsSignIn);
+    assert!(
+        rx.has_changed().unwrap(),
+        "the UI hears that the server needs a new sign-in"
+    );
+}
+
+#[tokio::test]
+async fn a_server_refusing_even_a_fresh_token_needs_sign_in() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let mut rx = e.broker.watch_changes();
+    rx.borrow_and_update();
+    e.fake.mcp_always_unauthorized.store(true, Ordering::SeqCst);
+    let (status, _, body) = call(&g, &g.token, &[]).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["error"]["data"]["reason"], "mcp_oauth_sign_in_required");
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(state_of(&e), McpOAuthState::NeedsSignIn);
+    assert!(rx.has_changed().unwrap());
+    // The next call does not refresh again: the person has to sign in.
+    let _ = call(&g, &g.token, &[]).await;
+    assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 1);
+}

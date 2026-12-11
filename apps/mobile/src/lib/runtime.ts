@@ -38,7 +38,8 @@ const layerRuntime = Layer.merge(
   Layer.provideMerge(Tracing.layer.pipe(Layer.provide(layerHttpClient))),
   Layer.provideMerge(Persistence.layer),
   // These layers read the keychain and the database while they build, and a
-  // failed build is kept for the life of the process.
+  // failed build is kept for the life of the process. The managed relay signer
+  // also starts loading its DPoP proof key in the background once built.
   Layer.provide(Layer.effectDiscard(Effect.promise(whenProtectedDataAvailable))),
 );
 

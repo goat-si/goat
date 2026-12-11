@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@goat2/contracts";
 
+import type { SafeGTFn } from "../../i18n/safeGT";
 import type { WorkspaceState } from "../../state/workspaceModel";
 
 /**
@@ -17,8 +18,56 @@ export interface WorkspaceConnectionStatusPresentation {
   readonly showsProgress: boolean;
   readonly kind: "syncing" | "degraded" | "failover";
   readonly delayMs: number;
-  /** Set for "failover": the standby serving the fleet and the preferred hub it stands in for. */
-  readonly failover?: { readonly via: string; readonly offline: string | null };
+  /**
+   * Set for "failover": the standby serving the fleet, the preferred hub it stands in for and
+   * how far that hub has recovered.
+   */
+  readonly failover?: {
+    readonly via: string;
+    readonly offline: string | null;
+    readonly recovery: StandbyHubRecovery;
+  };
+}
+
+/**
+ * The preferred hub while a standby serves: "checking" while it is dialed or probed, "back" once
+ * it answers again (the phone moves back after it stays healthy), else "offline".
+ */
+export type StandbyHubRecovery = "offline" | "checking" | "back";
+
+export function standbyHubRecovery(
+  preferredConnectionState: string | null,
+  probing: boolean,
+): StandbyHubRecovery {
+  if (preferredConnectionState === "connected") return "back";
+  if (
+    probing ||
+    preferredConnectionState === "connecting" ||
+    preferredConnectionState === "reconnecting"
+  ) {
+    return "checking";
+  }
+  return "offline";
+}
+
+/** What the standby notices (banner, connection notice) say about the preferred hub. */
+export function standbyHubRecoveryDetail(
+  gt: SafeGTFn,
+  hub: string,
+  recovery: StandbyHubRecovery,
+): string {
+  switch (recovery) {
+    case "offline":
+      return gt("{hub} is offline. This phone moves back to it automatically when it returns.", {
+        hub,
+      });
+    case "checking":
+      return gt("Checking whether {hub} is back. This phone moves back to it automatically.", {
+        hub,
+      });
+    case "back":
+      return gt("{hub} is back. Moving back to it shortly.", { hub });
+  }
 }
 
 export interface WorkspaceConnectionStatusOptions {
@@ -136,7 +185,7 @@ export function workspaceConnectionStatusPresentation(
 
 /**
  * The quiet line while another machine stands in for the preferred hub, as
- * "Connected via Mac Studio (MacBook Pro offline)". Only once that machine is connected, and
+ * "Standby Hub Mac Studio · MacBook Pro offline". Only once that machine is connected, and
  * never over a connection problem, which the regular status reports first.
  */
 export function hubFailoverStatusPresentation(
@@ -144,6 +193,7 @@ export function hubFailoverStatusPresentation(
     readonly failedOver: boolean;
     readonly activeHubId: EnvironmentId | null;
     readonly preferredHubId: EnvironmentId | null;
+    readonly failbackProbeId?: EnvironmentId | null;
   },
   environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -159,11 +209,31 @@ export function hubFailoverStatusPresentation(
   }
   const preferred = environments.find((entry) => entry.environmentId === failover.preferredHubId);
   const offline = preferred?.environmentLabel.trim() || null;
+  const recovery = standbyHubRecovery(
+    preferred?.connectionState ?? null,
+    preferred !== undefined && failover.failbackProbeId === preferred.environmentId,
+  );
   return {
-    label: offline === null ? `Connected via ${via}` : `Connected via ${via} (${offline} offline)`,
+    label: standbyHubStatusLabel(via, offline, recovery),
     showsProgress: false,
     kind: "failover",
     delayMs: QUIET_RESUME_MS,
-    failover: { via, offline },
+    failover: { via, offline, recovery },
   };
+}
+
+function standbyHubStatusLabel(
+  via: string,
+  offline: string | null,
+  recovery: StandbyHubRecovery,
+): string {
+  if (offline === null) return `Standby Hub ${via}`;
+  switch (recovery) {
+    case "offline":
+      return `Standby Hub ${via} · ${offline} offline`;
+    case "checking":
+      return `Standby Hub ${via} · checking ${offline}`;
+    case "back":
+      return `Standby Hub ${via} · ${offline} is back`;
+  }
 }

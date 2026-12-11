@@ -115,7 +115,7 @@ describe("MemoryFileView anti-slop blockquote, sections, and v2 actions", () => 
     expect(container.textContent).not.toContain("—");
   });
 
-  it("renders Dream in progress banner, Effective Prompt button, and inline Remove confirmation", () => {
+  it("renders Dreaming in progress banner, Effective Prompt button, and inline Remove confirmation", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const container = document.createElement("div");
     document.body.append(container);
@@ -152,7 +152,7 @@ describe("MemoryFileView anti-slop blockquote, sections, and v2 actions", () => 
 
     const dreamBanner = container.querySelector<HTMLElement>("[data-memory-dream-banner]");
     expect(dreamBanner).not.toBeNull();
-    expect(dreamBanner?.textContent).toContain("Dream in progress (consolidate)");
+    expect(dreamBanner?.textContent).toContain("Dreaming in progress (consolidate)");
     expect(dreamBanner?.style.border).toContain("1px solid");
 
     const promptBtn = container.querySelector<HTMLButtonElement>("[data-memory-effective-prompt-btn]");

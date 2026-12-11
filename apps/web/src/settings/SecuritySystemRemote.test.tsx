@@ -125,4 +125,38 @@ describe("Settings > Security & System on another machine", () => {
     const os = await mount(client, transport, "os-permissions");
     expect(os.querySelector("[data-os-permissions-remote]")?.textContent).toContain("Mac B");
   });
+
+  it("rebinds RemoteSecrets to the new host client when HostProvider swaps clients", async () => {
+    const hostA = makeHost(true);
+    const hostB = makeHost(true);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push(async () => {
+      await act(async () => { root.unmount(); });
+      container.remove();
+      hostA.client.close();
+      hostB.client.close();
+    });
+
+    const renderHost = async (host: ReturnType<typeof makeHost>) => {
+      await act(async () => {
+        root.render(createElement(HostProvider, {
+          value: { client: host.client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => host.transport.send(f), transport: host.transport, rawTransport: host.transport },
+          children: createElement(SettingsScopeProvider, {
+            pathname: SETTINGS_SECURITY_SYSTEM_PATH, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
+            children: <SecuritySystemSettingsMain tab="secrets" onOpenComputerUse={() => {}} />,
+          }),
+        } as never));
+        await flush();
+      });
+      await act(async () => { await flush(); });
+    };
+
+    await renderHost(hostA);
+    expect(forMacB2(hostA.sent).length).toBeGreaterThan(0);
+
+    await renderHost(hostB);
+    expect(forMacB2(hostB.sent).length).toBeGreaterThan(0);
+  });
 });

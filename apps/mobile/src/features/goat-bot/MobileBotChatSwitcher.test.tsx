@@ -27,6 +27,11 @@ vi.mock("react-native", () => ({
 const host = vi.hoisted(() => ({ run: vi.fn(), capable: true, titles: {} as Record<string, string> }));
 vi.mock("@goat2/client-runtime/environment", () => ({ scopeThreadRef: (environmentId: string, threadId: string) => ({ environmentId, threadId }) }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: Props & { maxFontSizeMultiplier?: number }) => (
+    <span data-app-text="" data-max-scale={props.maxFontSizeMultiplier}>{props.children}</span>
+  ),
+}));
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: { threadId: string }) => (host.titles[ref.threadId] ? { title: host.titles[ref.threadId] } : null),
 }));
@@ -84,6 +89,15 @@ it("offers New chat, opens a tab through channel.botChatTab and switches to it",
   await show({ ...base, chatTabs: [{ threadId: ThreadId.make("t-1") }] });
   expect(seen.chat).toBe("t-1");
   expect(q("goat-bot-chat-t-1")!.getAttribute("aria-selected")).toBe("true");
+});
+
+it("draws chip titles and action glyphs as app text that stops growing at the chrome font limit", async () => {
+  await show({ ...base, chatTabs: [{ threadId: ThreadId.make("t-1") }] });
+  for (const id of ["goat-bot-chat-t-s", "goat-bot-chat-t-1", "goat-bot-chat-new"]) {
+    const label = q(id)!.querySelector("span");
+    expect(label?.hasAttribute("data-app-text")).toBe(true);
+    expect(label?.getAttribute("data-max-scale")).toBe("1.4");
+  }
 });
 
 it("switches between chats, closes a tab after confirming, and reopens the last closed one", async () => {

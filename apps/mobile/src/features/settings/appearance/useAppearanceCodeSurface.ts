@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useWindowDimensions } from "react-native";
 
 import {
   resolveMobileCodeSurface,
@@ -15,14 +16,21 @@ export function useAppearanceCodeSurface(): {
   readonly nativeReviewDiffStyle: ReturnType<typeof createNativeReviewDiffStyle>;
 } {
   const { appearance } = useAppearancePreferences();
+  const { fontScale } = useWindowDimensions();
+  // React Native line numbers follow the system text size, so their gutter does too.
   const codeSurface = useMemo(
+    () => resolveMobileCodeSurface(appearance.codeFontSize, fontScale),
+    [appearance.codeFontSize, fontScale],
+  );
+  // Native views scale their own text (Android) or draw at the given sizes (iOS): no system scale here.
+  const nativeCodeSurface = useMemo(
     () => resolveMobileCodeSurface(appearance.codeFontSize),
     [appearance.codeFontSize],
   );
-  const nativeSourceStyle = useMemo(() => createNativeSourceStyle(codeSurface), [codeSurface]);
+  const nativeSourceStyle = useMemo(() => createNativeSourceStyle(nativeCodeSurface), [nativeCodeSurface]);
   const nativeReviewDiffStyle = useMemo(
-    () => createNativeReviewDiffStyle(codeSurface, appearance.codeWordBreak),
-    [appearance.codeWordBreak, codeSurface],
+    () => createNativeReviewDiffStyle(nativeCodeSurface, appearance.codeWordBreak),
+    [appearance.codeWordBreak, nativeCodeSurface],
   );
 
   return {

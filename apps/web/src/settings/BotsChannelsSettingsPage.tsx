@@ -168,7 +168,7 @@ function BotsChannelsInner({
   // Drill-down 2: Single Bot Detail (720px single column)
   if (botId) {
     const bot = resolveBot(bots, botId);
-    const loading = bot === null && !caughtUp;
+    const loading = online && bot === null && !caughtUp;
     const archived = Boolean(bot?.archivedAt);
     const editable = online && !archived;
     return (
@@ -227,7 +227,7 @@ function BotsChannelsInner({
   }
 
   // Top-level 720px single-column vertical stack: Bots + Channels
-  const loading = flatBots.length === 0 && !caughtUp;
+  const loading = online && flatBots.length === 0 && !caughtUp;
   return (
     <SettingsPageShell dataPage="bots-channels">
       <header style={{ alignItems: "flex-start", display: "flex", gap: 16, justifyContent: "space-between", flexWrap: "wrap" }}>

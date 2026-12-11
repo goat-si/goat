@@ -21,10 +21,13 @@ import {
   constantTimeEqual,
   createMobilePkceSession,
   isAllowedMobileOAuthRedirectUri,
+  MOBILE_APPROVAL_MAX_WAIT_MS,
+  mobileApprovalPollDeadlineMs,
   openSystemAuthBrowser,
   parseMobileOAuthCallback,
   pollSignedMobileDeviceTokenOnce,
   redeemMobileOAuthHandoff,
+  resolveMobileOAuthScheme,
   sanitizeLoginBaseUrl,
   sanitizeMobileAuthError,
 } from "./mobileOAuth";
@@ -67,6 +70,59 @@ describe("mobileOAuth security invariants", () => {
       expect(isAllowedMobileOAuthRedirectUri(bad), bad).toBe(false);
     }
     expect(() => buildMobileOAuthRedirectUri("evil")).toThrow();
+  });
+
+  it("accepts the auth service's ?handoff= callback parameter (account_oauth_handoff contract)", () => {
+    const expectedRedirect = "goat2://oauth/callback";
+    const expectedState = "abcdef0123456789ABCDEF0123456789";
+    // auth.trygoat.ai returns `<callback>?state=<state>&handoff=<g2h_ code>` after the direct-handoff OAuth start.
+    expect(
+      parseMobileOAuthCallback(
+        "goat2://oauth/callback?state=" + expectedState + "&handoff=g2h_handoff_code_123",
+        expectedRedirect,
+        expectedState,
+      ),
+    ).toEqual({ ok: true, code: "g2h_handoff_code_123", state: expectedState });
+    // When both are present the service's handoff code wins over a generic code parameter.
+    expect(
+      parseMobileOAuthCallback(
+        "goat2://oauth/callback?code=other_code_1&state=" + expectedState + "&handoff=g2h_handoff_code_123",
+        expectedRedirect,
+        expectedState,
+      ),
+    ).toEqual({ ok: true, code: "g2h_handoff_code_123", state: expectedState });
+    // The state check still guards the handoff parameter.
+    expect(
+      parseMobileOAuthCallback(
+        "goat2://oauth/callback?state=wrong_state_value_000000000000&handoff=g2h_handoff_code_123",
+        expectedRedirect,
+        expectedState,
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("resolves the redirect scheme from the build's expoConfig, never from process.env (Hermes does not inline it)", () => {
+    expect(resolveMobileOAuthScheme({ scheme: "goat2-dev" })).toBe("goat2-dev");
+    expect(resolveMobileOAuthScheme({ scheme: ["goat2-preview", "goat2"] })).toBe("goat2-preview");
+    expect(resolveMobileOAuthScheme({ extra: { appVariant: "development" } })).toBe("goat2-dev");
+    expect(resolveMobileOAuthScheme({ extra: { appVariant: "preview" } })).toBe("goat2-preview");
+    // An unknown or foreign scheme never becomes the redirect target; production is the fallback.
+    expect(resolveMobileOAuthScheme({ scheme: "evilapp", extra: { appVariant: "development" } })).toBe("goat2-dev");
+    expect(resolveMobileOAuthScheme({ scheme: "evilapp" })).toBe("goat2");
+    expect(resolveMobileOAuthScheme(null)).toBe("goat2");
+    expect(resolveMobileOAuthScheme(undefined)).toBe("goat2");
+    expect(buildMobileOAuthRedirectUri(resolveMobileOAuthScheme({ scheme: "goat2-dev" }))).toBe("goat2-dev://oauth/callback");
+  });
+
+  it("caps the Desktop approval wait at the request's expiry, or a fixed maximum when expiry is missing or too far", () => {
+    const started = Date.parse("2026-12-12T00:00:00.000Z");
+    expect(mobileApprovalPollDeadlineMs("2026-12-12T00:02:00.000Z", started)).toBe(started + 120_000);
+    // Unparseable, already-past and absurdly far expiries are all bounded.
+    expect(mobileApprovalPollDeadlineMs("not-a-date", started)).toBe(started + MOBILE_APPROVAL_MAX_WAIT_MS);
+    expect(mobileApprovalPollDeadlineMs("", started)).toBe(started + MOBILE_APPROVAL_MAX_WAIT_MS);
+    expect(mobileApprovalPollDeadlineMs("2026-12-11T23:00:00.000Z", started)).toBe(Date.parse("2026-12-11T23:00:00.000Z"));
+    expect(mobileApprovalPollDeadlineMs("2027-12-12T00:00:00.000Z", started)).toBe(started + MOBILE_APPROVAL_MAX_WAIT_MS);
+    expect(MOBILE_APPROVAL_MAX_WAIT_MS).toBeLessThanOrEqual(15 * 60_000);
   });
 
   it("rejects mismatched state, wrong scheme, or missing code on OAuth callback", () => {

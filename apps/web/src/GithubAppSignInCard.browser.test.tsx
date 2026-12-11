@@ -14,18 +14,31 @@ import { GithubAppSignInCard } from "./settings/GithubAppSignInCard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** Answers every forge_github_app frame with one fixed status. */
+/** Answers every forge_github_app frame with one fixed status or a transient error. */
 class AnsweringTransport implements Transport {
-  private readonly status: ForgeGithubAppStatus;
+  private readonly status: ForgeGithubAppStatus | null;
+  private readonly errorMessage: string | null;
   state: ConnectionState = "open";
   private frames = new Set<(f: HostFrame) => void>();
-  constructor(status: ForgeGithubAppStatus) {
+  constructor(status: ForgeGithubAppStatus | null, errorMessage: string | null = null) {
     this.status = status;
+    this.errorMessage = errorMessage;
   }
   send(f: ClientFrame) {
     if (f.type !== "forge_github_app") return;
     queueMicrotask(() => {
-      for (const cb of this.frames) cb({ type: "command_result", reqId: f.reqId, ok: true, value: { forgeGithubApp: this.status } });
+      for (const cb of this.frames) {
+        if (this.errorMessage !== null) {
+          cb({
+            type: "command_result",
+            reqId: f.reqId,
+            ok: false,
+            error: { code: "unavailable", reason: "disconnected", message: this.errorMessage, retryable: true },
+          });
+        } else {
+          cb({ type: "command_result", reqId: f.reqId, ok: true, value: { forgeGithubApp: this.status! } });
+        }
+      }
     });
   }
   onFrame(cb: (f: HostFrame) => void) {
@@ -45,7 +58,12 @@ const memoryOutbox = () => {
 };
 
 const in15 = Date.now() + 15 * 60_000;
-const SCENES: ReadonlyArray<{ readonly name: string; readonly expectText: string; readonly status: ForgeGithubAppStatus }> = [
+const SCENES: ReadonlyArray<{
+  readonly name: string;
+  readonly expectText: string;
+  readonly status: ForgeGithubAppStatus | null;
+  readonly errorMessage?: string;
+}> = [
   {
     name: "pending",
     expectText: "WDJB-MJHT",
@@ -82,6 +100,12 @@ const SCENES: ReadonlyArray<{ readonly name: string; readonly expectText: string
       hosts: [],
     },
   },
+  {
+    name: "error-retry",
+    expectText: "Retry",
+    status: null,
+    errorMessage: "Host disconnected while checking GitHub App sign-in status.",
+  },
 ];
 
 for (const theme of ["light", "dark"] as const) {
@@ -90,7 +114,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.viewport(900, 520);
       document.documentElement.classList.toggle("dark", theme === "dark");
       document.documentElement.style.colorScheme = theme;
-      const client = new HostClient(new AnsweringTransport(scene.status), { outbox: memoryOutbox(), cache: null, demo: null });
+      const client = new HostClient(new AnsweringTransport(scene.status, scene.errorMessage ?? null), { outbox: memoryOutbox(), cache: null, demo: null });
       const host = document.createElement("div");
       host.style.cssText = "width:720px;padding:24px;background:var(--goat2-canvas)";
       document.body.append(host);

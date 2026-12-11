@@ -191,6 +191,16 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             options,
             search_gate: crate::search::ws::Gate::default(),
         });
+    // Another machine's UI signs in to this machine's HTTP MCP servers: its home host relays the
+    // sign-in here; this machine exchanges the code and keeps the tokens (mcp_oauth_relay).
+    if let Some(api) = host.mcp_oauth_api() {
+        router = router.merge(crate::mcp_oauth_relay::peer_router(api).layer(
+            middleware::from_fn_with_state(
+                (access.clone(), PeerCapability::ManageSettings),
+                require_peer_capability,
+            ),
+        ));
+    }
     if let Some(data_dir) = host.files_internal_dir() {
         let avatar_reads = crate::bot_avatar_http::peer_read_router(data_dir.clone()).layer(
             middleware::from_fn_with_state(

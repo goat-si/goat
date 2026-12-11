@@ -65,9 +65,23 @@ function createRemoteBotsReader(
 
 export function RemoteBotsScope({ machine, children }: { readonly machine: MachineRef; readonly children: ReactNode }) {
   const hostCtx = useHostContext();
+  const { nodeId, name } = machine;
   const [state, setState] = useState<Omit<RemoteBots, "machine">>({ bots: {}, loaded: false, error: null });
-  const [reader] = useState(() => createRemoteBotsReader(hostCtx.client, machine, setState));
-  const [client] = useState(() => remoteBotsClient(hostCtx.client, machine, reader.read));
+  const [binding, setBinding] = useState(() => {
+    const reader = createRemoteBotsReader(hostCtx.client, machine, setState);
+    const client = remoteBotsClient(hostCtx.client, machine, reader.read);
+    return { hostClient: hostCtx.client, nodeId, name, reader, client };
+  });
+  let activeBinding = binding;
+  if (binding.hostClient !== hostCtx.client || binding.nodeId !== nodeId || binding.name !== name) {
+    const nextMachine: MachineRef = { nodeId, name };
+    const reader = createRemoteBotsReader(hostCtx.client, nextMachine, setState);
+    const client = remoteBotsClient(hostCtx.client, nextMachine, reader.read);
+    activeBinding = { hostClient: hostCtx.client, nodeId, name, reader, client };
+    setBinding(activeBinding);
+    setState({ bots: {}, loaded: false, error: null });
+  }
+  const { reader, client } = activeBinding;
   // That machine's bots run on its own providers: every model picker on the page lists them.
   const providers = useMachineProviders(machine);
   // oxlint-disable-next-line goat/react-effect-budget -- reads that machine's bots while its page is open; a later read wins

@@ -2,6 +2,8 @@
 // the stage. Thread rows keep v1's own pointer drag (threadContextDrag); both feed the stage's one resolver, so the
 // composer-first precedence holds for every source. A drag starts after 4px, Escape or a lost pointer cancels it.
 import { useSyncExternalStore } from "react";
+import { consumeEscape } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { MuxEntity } from "./spaces.ts";
 
 export const MUX_DRAG_START_PX = 4;
@@ -23,6 +25,7 @@ type DropHandler = (state: MuxDragState) => void;
 
 let current: MuxDragState | null = null;
 let dropHandler: DropHandler | null = null;
+let activeCancel: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 function publish(next: MuxDragState | null) {
@@ -53,10 +56,15 @@ export interface PointerStart {
   readonly pointerType: string;
 }
 
-/** Begins tracking a possible drag from a pointerdown; document listeners end it on release, Escape or blur. */
+/** Begins tracking a possible drag from a pointerdown; document/window listeners end it on release, Escape, blur or tab hide. */
 export function beginMuxDrag(start: PointerStart, payload: MuxDragPayload, target: Pick<Document, "addEventListener" | "removeEventListener"> = document): void {
   if (start.button !== 0 || !start.isPrimary || start.pointerType === "touch") return;
+  activeCancel?.();
   let active = false;
+  let ended = false;
+  const view =
+    (target as Partial<Document>).defaultView ??
+    (typeof window !== "undefined" && target === document ? window : null);
   const move = (event: PointerEvent) => {
     if (!active && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < MUX_DRAG_START_PX) return;
     active = true;
@@ -64,10 +72,15 @@ export function beginMuxDrag(start: PointerStart, payload: MuxDragPayload, targe
     publish({ payload, x: event.clientX, y: event.clientY });
   };
   const finish = (drop: boolean) => {
+    if (ended) return;
+    ended = true;
+    if (activeCancel === cancel) activeCancel = null;
     target.removeEventListener("pointermove", move as EventListener);
     target.removeEventListener("pointerup", up as EventListener);
     target.removeEventListener("pointercancel", cancel);
     target.removeEventListener("keydown", key as EventListener);
+    target.removeEventListener("visibilitychange", onVisibilityChange);
+    view?.removeEventListener("blur", cancel);
     const last = current;
     publish(null);
     if (drop && active && last) dropHandler?.(last);
@@ -77,10 +90,21 @@ export function beginMuxDrag(start: PointerStart, payload: MuxDragPayload, targe
     finish(true);
   };
   const cancel = () => finish(false);
-  const key = (event: KeyboardEvent) => { if (event.key === "Escape") finish(false); };
+  const onVisibilityChange = () => {
+    const state = (target as Partial<Document>).visibilityState;
+    if (state === undefined || state === "hidden") finish(false);
+  };
+  const key = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+    if (active) consumeEscape(event);
+    finish(false);
+  };
+  activeCancel = cancel;
   target.addEventListener("pointermove", move as EventListener);
   target.addEventListener("pointerup", up as EventListener);
   target.addEventListener("pointercancel", cancel);
   target.addEventListener("keydown", key as EventListener);
+  target.addEventListener("visibilitychange", onVisibilityChange);
+  view?.addEventListener("blur", cancel);
 }
 

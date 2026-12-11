@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Konfiguriere Aufbewahrungsregeln für Worktrees, Snapshots und die Datenträgerbereinigung.",
   "settings.general.related.storageTitle": "Worktree-Bereinigung & Speicher",
   "settings.general.related.title": "Verwandte Einstellungen",
-  "settings.general.related.updatesDescription": "Zeige App-Version, Build-Details und Open-Source-Hinweise an. Automatische Updates folgen bald.",
+  "settings.general.related.updatesDescription": "Zeige App-Version, Build-Details, automatische Updates und Open-Source-Hinweise an.",
   "settings.general.related.updatesTitle": "Updates & Version",
   "settings.general.residencyDescription": "Blendet GOAT beim Schließen des Fensters in die Menüleiste aus, damit der lokale Host und aktive Läufe weiterlaufen.",
   "settings.general.residencySectionTitle": "Menüleiste & Hintergrund",

@@ -522,10 +522,10 @@ export function MemoryFileView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "0 1 auto", minWidth: 0 }}>
-          <Button onClick={onEdit}>
+          {file.kind !== "external" && !file.path.startsWith("external/") ? <Button onClick={onEdit}>
             <EditIcon size={13} />
             {webT("settings.memory.file.edit")}
-          </Button>
+          </Button> : null}
           {onOpenEffectivePrompt ? (
             <button
               type="button"
@@ -557,7 +557,7 @@ export function MemoryFileView({
               {webT("settings.memory.file.revisions")}
             </span>
           </button>
-          {onRemoveFile ? (
+          {onRemoveFile && file.kind !== "external" && !file.path.startsWith("external/") ? (
             <button
               type="button"
               className="memory-chip-btn"

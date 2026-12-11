@@ -64,7 +64,7 @@ describe("getLocalVoiceTranscriber", () => {
   it("tries preferred languages in order before the app locale", async () => {
     mocks.languages = ["gsw-CH", "ko-KR", "en-US"];
     mocks.prepare.mockImplementation(async (locale) => {
-      if (locale === "gsw-CH")
+      if (locale === "gsw-CH" || locale === "gsw")
         throw Object.assign(new Error("unsupported"), {
           code: "AppleTranscriptionUnsupportedLocale",
         });
@@ -74,14 +74,36 @@ describe("getLocalVoiceTranscriber", () => {
       signal: new AbortController().signal,
     });
     expect(prepared.locale).toBe("ko-KR");
-    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["gsw-CH", "ko-KR"]);
+    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["gsw-CH", "gsw", "ko-KR"]);
+  });
+
+  it("tries a language's base before the next language when its region has no model", async () => {
+    // iOS pairs a language with the device region (Korean on a US-region phone is ko-US); models exist per language.
+    mocks.languages = ["ko-US", "zh-Hant-US", "en-US"];
+    const unsupported = new Set(["ko-US", "zh-Hant-US"]);
+    mocks.prepare.mockImplementation(async (locale) => {
+      if (unsupported.has(locale)) {
+        throw Object.assign(new Error("unsupported"), { code: "AppleTranscriptionUnsupportedLocale" });
+      }
+      return locale === "ko" ? "ko-KR" : locale;
+    });
+    const prepared = await getLocalVoiceTranscriber()!.prepare({ signal: new AbortController().signal });
+    expect(prepared.locale).toBe("ko-KR");
+    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["ko-US", "ko"]);
+
+    unsupported.add("ko");
+    mocks.prepare.mockClear();
+    const chinese = await getLocalVoiceTranscriber()!.prepare({ signal: new AbortController().signal });
+    // A script stays with its language: zh-Hant-US falls back to zh-Hant, never to plain zh.
+    expect(chinese.locale).toBe("zh-Hant");
+    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["ko-US", "ko", "zh-Hant-US", "zh-Hant"]);
   });
 
   it("tries the app locale after unsupported preferred languages", async () => {
     mocks.languages = ["gsw-CH"];
     const appLocale = Intl.DateTimeFormat().resolvedOptions().locale;
     mocks.prepare.mockImplementation(async (locale) => {
-      if (locale === "gsw-CH") {
+      if (locale === "gsw-CH" || locale === "gsw") {
         throw Object.assign(new Error("unsupported"), {
           code: "AppleTranscriptionUnsupportedLocale",
         });
@@ -92,7 +114,7 @@ describe("getLocalVoiceTranscriber", () => {
       signal: new AbortController().signal,
     });
     expect(prepared.locale).toBe(appLocale);
-    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["gsw-CH", appLocale]);
+    expect(mocks.prepare.mock.calls.map(([locale]) => locale)).toEqual(["gsw-CH", "gsw", appLocale]);
   });
 
   it("falls back to the environment after all preferred languages are unsupported", async () => {
@@ -109,8 +131,9 @@ describe("getLocalVoiceTranscriber", () => {
     expect(
       await prepared.transcribe("file:///voice.m4a", { signal: new AbortController().signal }),
     ).toBe("remote");
-    expect(mocks.prepare.mock.calls.map(([locale]) => locale).slice(0, 2)).toEqual([
+    expect(mocks.prepare.mock.calls.map(([locale]) => locale).slice(0, 3)).toEqual([
       "gsw-CH",
+      "gsw",
       "yi",
     ]);
     expect(remote.prepare).toHaveBeenCalledOnce();
@@ -153,7 +176,8 @@ describe("getLocalVoiceTranscriber", () => {
       kind: "this-device",
     });
     for (const code of ["AppleTranscriptionUnsupportedLocale", "AppleTranscriptionUnavailable"]) {
-      mocks.prepare.mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+      // Every local language (and its base) is rejected, so the environment transcribes.
+      mocks.prepare.mockRejectedValue(Object.assign(new Error(code), { code }));
       expect((await getVoiceTranscriber(remote)!.prepare(options)).location).toEqual(environment);
     }
   });

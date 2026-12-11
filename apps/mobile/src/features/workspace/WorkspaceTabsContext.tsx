@@ -1,14 +1,11 @@
 import { resolveSelectedNavigationTab } from "./navigation-tab-order";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
 import {
-  createContext,
-  use,
   useCallback,
   useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
-  type Dispatch,
   type ReactNode,
 } from "react";
 import {
@@ -16,25 +13,10 @@ import {
   workspaceTabsReducer,
   type WorkspaceSearchTab,
   type WorkspaceTab,
-  type WorkspaceTabsAction,
-  type WorkspaceTabsState,
 } from "./workspace-tabs-state";
+import { WorkspaceTabsContext } from "./workspace-tabs-context";
 
-export const WorkspaceTabsContext = createContext<{
-  readonly state: WorkspaceTabsState;
-  readonly dispatch: Dispatch<WorkspaceTabsAction>;
-  readonly isTabActive: (tab: WorkspaceSearchTab) => boolean;
-  readonly bottomClearance: number;
-  /** The window's bottom safe area, which the workspace zeroes for content under floating tabs. */
-  readonly bottomSafeArea?: number;
-  readonly settingsOpen: boolean;
-  readonly getScrollOffset: (tab: WorkspaceSearchTab) => number;
-  readonly recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => void;
-} | null>(null);
-
-export function useWorkspaceTabs() {
-  return use(WorkspaceTabsContext);
-}
+export { WorkspaceTabsContext, useWorkspaceTabs } from "./workspace-tabs-context";
 
 export function WorkspaceTabsProvider(props: {
   readonly children: ReactNode;

@@ -20,6 +20,7 @@ import type { DraftId } from "../composerDraftStore";
 import { FileMarkdownSelectionToolbar } from "../components/files/FileMarkdownSelectionToolbar";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { useWebT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   markdownBodyToWysiwygHtml,
   splitMarkdownFrontmatter,
@@ -123,12 +124,72 @@ export function FileMarkdownWysiwyg({
   const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const [frontmatterOpen, setFrontmatterOpen] = useState(false);
 
-  const envelope = splitMarkdownFrontmatter(contents);
-  const envelopeRef = useLatestRef(envelope);
+  const [appliedEnvelope, setAppliedEnvelope] = useState(() => splitMarkdownFrontmatter(contents));
+  const appliedEnvelopeRef = useRef(appliedEnvelope);
 
   const lastEmittedRef = useRef<string>(contents);
   const onChangeRef = useLatestRef(onChange);
   const onSaveNowRef = useLatestRef(onSaveNow);
+  const isDirtyRef = useLatestRef(isDirty);
+  const composingRef = useRef(false);
+  const pendingExternalContentsRef = useRef<string | null>(null);
+  const deferredSyncTimerRef = useRef<number | null>(null);
+  const deferredSyncAttemptsRef = useRef(0);
+  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const compositionBaselineDocRef = useRef<NonNullable<ReturnType<typeof useEditor>>["state"]["doc"] | null>(null);
+  const lastCleanDocRef = useRef<NonNullable<ReturnType<typeof useEditor>>["state"]["doc"] | null>(null);
+
+  const clearDeferredSyncTimer = () => {
+    if (deferredSyncTimerRef.current !== null) {
+      window.clearTimeout(deferredSyncTimerRef.current);
+      deferredSyncTimerRef.current = null;
+    }
+    deferredSyncAttemptsRef.current = 0;
+  };
+
+  const applyExternalContents = (
+    activeEditor: NonNullable<ReturnType<typeof useEditor>>,
+    nextContents: string,
+  ) => {
+    lastEmittedRef.current = nextContents;
+    const nextEnv = splitMarkdownFrontmatter(nextContents);
+    appliedEnvelopeRef.current = nextEnv;
+    setAppliedEnvelope(nextEnv);
+    activeEditor.commands.setContent(markdownBodyToWysiwygHtml(nextEnv.body), { emitUpdate: false });
+    lastCleanDocRef.current = activeEditor.state.doc;
+    compositionBaselineDocRef.current = null;
+  };
+
+  const scheduleDeferredExternalSync = () => {
+    if (pendingExternalContentsRef.current === null) return;
+    if (deferredSyncTimerRef.current !== null) {
+      window.clearTimeout(deferredSyncTimerRef.current);
+      deferredSyncTimerRef.current = null;
+    }
+    const flush = () => {
+      deferredSyncTimerRef.current = null;
+      const activeEditor = editorRef.current;
+      if (!activeEditor || activeEditor.isDestroyed) return;
+      if (composingRef.current || activeEditor.view.composing) {
+        if (deferredSyncAttemptsRef.current < 5) {
+          deferredSyncAttemptsRef.current += 1;
+          deferredSyncTimerRef.current = window.setTimeout(flush, 60);
+        }
+        return;
+      }
+      deferredSyncAttemptsRef.current = 0;
+      const pending = pendingExternalContentsRef.current;
+      pendingExternalContentsRef.current = null;
+      const baselineDoc = compositionBaselineDocRef.current ?? lastCleanDocRef.current;
+      compositionBaselineDocRef.current = null;
+      if (pending === null || isDirtyRef.current || pending === lastEmittedRef.current) return;
+      if (baselineDoc !== null && !activeEditor.state.doc.eq(baselineDoc)) {
+        return;
+      }
+      applyExternalContents(activeEditor, pending);
+    };
+    deferredSyncTimerRef.current = window.setTimeout(flush, 60);
+  };
   const lastSeparator = Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"));
   const imageBaseDir =
     lastSeparator >= 0
@@ -162,8 +223,11 @@ export function FileMarkdownWysiwyg({
       rawBlockExtension,
       RawInlineMarkdownExtension,
     ],
-    content: markdownBodyToWysiwygHtml(envelope.body),
+    content: markdownBodyToWysiwygHtml(appliedEnvelope.body),
     editable: !readOnly,
+    onCreate: ({ editor: created }) => {
+      lastCleanDocRef.current = created.state.doc;
+    },
     editorProps: {
       attributes: {
         role: "textbox",
@@ -172,40 +236,74 @@ export function FileMarkdownWysiwyg({
         "data-file-markdown-wysiwyg-canvas": "",
         class: "goat2-md-wysiwyg-canvas",
       },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
         if (
           (event.metaKey || event.ctrlKey) &&
           (event.key.toLowerCase() === "s" || event.code === "KeyS")
         ) {
           event.preventDefault();
-          if (!event.isComposing) {
+          if (!isImeComposingEvent(event) && !view.composing && !composingRef.current) {
             onSaveNowRef.current();
           }
           return true;
         }
         return false;
       },
+      handleDOMEvents: {
+        compositionstart: (view) => {
+          composingRef.current = true;
+          compositionBaselineDocRef.current = view.state.doc;
+          clearDeferredSyncTimer();
+          return false;
+        },
+        compositionend: () => {
+          composingRef.current = false;
+          scheduleDeferredExternalSync();
+          return false;
+        },
+      },
     },
     onUpdate: ({ editor: activeEditor }) => {
-      const nextMarkdown = wysiwygDocToMarkdown(activeEditor.getJSON(), envelopeRef.current);
+      const nextMarkdown = wysiwygDocToMarkdown(activeEditor.getJSON(), appliedEnvelopeRef.current);
       if (nextMarkdown === lastEmittedRef.current) return;
+      pendingExternalContentsRef.current = null;
+      clearDeferredSyncTimer();
       lastEmittedRef.current = nextMarkdown;
       onChangeRef.current(nextMarkdown);
+    },
+    onDestroy: () => {
+      composingRef.current = false;
+      pendingExternalContentsRef.current = null;
+      clearDeferredSyncTimer();
     },
   });
 
   // Sync external file updates (e.g. agent edits on disk) into TipTap when the user has no pending local edits.
   // ratchet-allow react-effect-hooks -- synchronizes external file revisions into the imperative TipTap editor instance
   useEffect(() => {
+    editorRef.current = editor;
     if (!editor) return;
     if (editor.isEditable !== !readOnly) {
       editor.setEditable(!readOnly);
     }
-    if (contents === lastEmittedRef.current || isDirty) return;
-    lastEmittedRef.current = contents;
-    const nextEnv = splitMarkdownFrontmatter(contents);
-    envelopeRef.current = nextEnv;
-    editor.commands.setContent(markdownBodyToWysiwygHtml(nextEnv.body), { emitUpdate: false });
+    if (contents === lastEmittedRef.current || isDirty) {
+      if (!isDirty && !editor.view.composing && !composingRef.current) {
+        lastCleanDocRef.current = editor.state.doc;
+      }
+      pendingExternalContentsRef.current = null;
+      clearDeferredSyncTimer();
+      return;
+    }
+    if (editor.view.composing || composingRef.current) {
+      pendingExternalContentsRef.current = contents;
+      if (!composingRef.current) {
+        scheduleDeferredExternalSync();
+      }
+      return;
+    }
+    pendingExternalContentsRef.current = null;
+    clearDeferredSyncTimer();
+    applyExternalContents(editor, contents);
   }, [contents, editor, isDirty, readOnly]);
 
   const toolbarState = useEditorState({
@@ -414,7 +512,7 @@ export function FileMarkdownWysiwyg({
 
       <ScrollArea className="min-h-0 flex-1">
         <div ref={setViewport} className="min-h-full">
-          {envelope.frontmatter ? (
+          {appliedEnvelope.frontmatter ? (
             <div className="goat2-md-frontmatter" data-file-markdown-frontmatter="">
               <div className="goat2-md-frontmatter-header">
                 <button
@@ -437,7 +535,7 @@ export function FileMarkdownWysiwyg({
                 ) : null}
               </div>
               {frontmatterOpen ? (
-                <pre className="goat2-md-frontmatter-pre">{envelope.frontmatter.trim()}</pre>
+                <pre className="goat2-md-frontmatter-pre">{appliedEnvelope.frontmatter.trim()}</pre>
               ) : null}
             </div>
           ) : null}

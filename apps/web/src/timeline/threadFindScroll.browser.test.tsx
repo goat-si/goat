@@ -20,6 +20,7 @@ import { OWNER_LONG_THREAD, withOwnerLoad } from '../host/demoOwnerLoad'
 import { wireFrames } from '../host/demoPerfSubagents'
 import type { LogLine } from '../host/wire'
 import { UiStore } from '../ui-state/uiState'
+import { isMacPlatform } from '../ui-state/shortcuts'
 import { frames } from '../perf/mainThreadProbe'
 import { quiet, until } from '../perf/ownerLoadProbe'
 
@@ -93,7 +94,8 @@ async function mountStreamingLongThread(markers: Readonly<Record<number, string>
 
 async function openFind(scroller: HTMLElement, query: string) {
   scroller.focus()
-  await userEvent.keyboard('{Meta>}f{/Meta}')
+  // Find is ⌘F on macOS and Ctrl+F elsewhere (the Linux CI browser), as the shortcut resolver reads the platform.
+  await userEvent.keyboard(isMacPlatform(navigator.platform) ? '{Meta>}f{/Meta}' : '{Control>}f{/Control}')
   await until(() => document.querySelector('input[aria-label="Find in thread"]') !== null)
   await userEvent.fill(document.querySelector('input[aria-label="Find in thread"]') as HTMLInputElement, query)
 }

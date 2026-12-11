@@ -2,23 +2,52 @@
   "$defs": {
     "MemoryFileKind": {
       "description": "Classification of a file inside the memory store.",
-      "enum": [
-        "l1",
-        "project",
-        "machine",
-        "company",
-        "concept",
-        "agent",
-        "people",
-        "site",
-        "bot",
-        "routine",
-        "thread",
-        "episodic",
-        "conflict",
-        "tombstone"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "l1",
+            "project",
+            "machine",
+            "company",
+            "concept",
+            "agent",
+            "people",
+            "site",
+            "bot",
+            "routine",
+            "thread",
+            "episodic",
+            "conflict",
+            "tombstone"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "`entities/<slug>.md` (Memory v3): a person, organization, school, course, service or place.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "`work/<slug>.md` (Memory v3): a non-coding project, class, contract or life project.",
+          "type": "string"
+        },
+        {
+          "const": "playbook",
+          "description": "`playbooks/<slug>.md` (Memory v3): a recurring procedure or service usage rule.",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "`tasks/<slug>.md` (Memory v3): a ledger of commitments and action items.",
+          "type": "string"
+        },
+        {
+          "const": "external",
+          "description": "A file from an external read-only markdown folder (`external/<sourceId>/<relPath>`); never\na file of the memory store itself.",
+          "type": "string"
+        }
+      ]
     },
     "MemoryHistoryEntry": {
       "description": "One historical revision of a memory file.",

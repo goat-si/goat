@@ -11,6 +11,10 @@ import {
   buildMemoryCommandBody,
   classifyMemoryCommandError,
   memoryReadFile,
+  memoryExternalSources,
+  memoryExternalSourceAdd,
+  memoryExternalSourceRefresh,
+  memoryExternalSourceRemove,
   memoryWriteFile,
   readMemoryStatusDetail,
   runMemoryCommand,
@@ -36,6 +40,29 @@ const snapshot = { enabled: true } as unknown as MemoryStatusSnapshot;
 const ok = (value: unknown): CommandResult => ({ type: "command_result", reqId: "r", ok: true, value }) as unknown as CommandResult;
 const fail = (code: string, reason: string, details?: unknown): CommandResult =>
   ({ type: "command_result", reqId: "r", ok: false, error: { code, reason, message: "raw", retryable: false, ...(details ? { details } : {}) } }) as unknown as CommandResult;
+
+describe("external memory sources", () => {
+  it("sends each command and returns the host's source list", async () => {
+    const sent: unknown[] = [];
+    const value = { sources: [], supported: true };
+    const client: MemoryClientLike = { command: async (body) => { sent.push(body); return ok({ memoryExternalSources: value }); } };
+    expect(await memoryExternalSources(client)).toEqual({ ok: true, value });
+    expect(await memoryExternalSourceAdd(client, { path: "/data/notes", label: "Notes" })).toEqual({ ok: true, value });
+    expect(await memoryExternalSourceRefresh(client, { sourceId: "src-1" })).toEqual({ ok: true, value });
+    expect(await memoryExternalSourceRemove(client, { sourceId: "src-1" })).toEqual({ ok: true, value });
+    expect(sent).toEqual([
+      { type: "memory_external_sources" },
+      { type: "memory_external_source_add", path: "/data/notes", label: "Notes" },
+      { type: "memory_external_source_refresh", sourceId: "src-1" },
+      { type: "memory_external_source_remove", sourceId: "src-1" },
+    ]);
+  });
+
+  it("preserves the host reason so the caller can localize failures", async () => {
+    const client: MemoryClientLike = { command: async () => fail("invalid_argument", "external_source_not_absolute") };
+    expect(await memoryExternalSourceAdd(client, { path: "Notes" })).toMatchObject({ ok: false, reason: "external_source_not_absolute" });
+  });
+});
 
 describe("MemoryStatusFeedController", () => {
   it("arms its reply deadline on the injected timer port and reports unavailable when the host stays silent", () => {

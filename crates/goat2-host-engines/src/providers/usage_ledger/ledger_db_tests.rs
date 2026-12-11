@@ -446,6 +446,121 @@ fn a_corrupt_database_is_kept_aside_and_rebuilt() {
     assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()));
 }
 
+/// Opens the database of `data` directly and says whether that open ran `PRAGMA quick_check`.
+fn open_direct(data: &Path) -> (LedgerDb, bool) {
+    let (db, _) = LedgerDb::open(&legacy_path(data)).unwrap();
+    let checked = db.integrity_checked_on_open();
+    (db, checked)
+}
+
+/// After a crash the next open is checked; its close clears the crashed holder and keeps the database
+/// dirty, so one more open is checked; after that a reopen skips the check again.
+fn assert_recovers_after_crash(data: &Path, why: &str) {
+    assert!(open_direct(data).1, "{why}");
+    assert!(
+        open_direct(data).1,
+        "{why}: the close after a crash keeps the database dirty once"
+    );
+    assert!(!open_direct(data).1, "{why}: clean again");
+}
+
+#[test]
+fn quick_check_runs_only_on_a_dirty_or_stale_open() {
+    let tmp = TempDir::new().unwrap();
+    let data = tmp.path().join("data");
+
+    let (db, checked) = open_direct(&data);
+    assert!(checked, "a new database is checked");
+    drop(db);
+    let (db, checked) = open_direct(&data);
+    assert!(!checked, "a reopen after a clean close skips the check");
+
+    // A host that never closed (crash, kill) leaves the database dirty.
+    db.simulate_crash();
+    assert_recovers_after_crash(&data, "a reopen after an unclean exit is checked");
+
+    // A clean database whose last check is older than a week is checked again (slow disk damage).
+    let (db, checked) = open_direct(&data);
+    assert!(!checked);
+    let stale = now_secs_for_test() - 8 * 24 * 60 * 60;
+    db.connection()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'quick_check_at'",
+            [stale.to_string()],
+        )
+        .unwrap();
+    drop(db);
+    let (db, checked) = open_direct(&data);
+    assert!(checked, "a week-old check runs again");
+    drop(db);
+    let (_db, checked) = open_direct(&data);
+    assert!(!checked);
+}
+
+#[test]
+fn a_close_while_another_connection_is_open_leaves_the_database_dirty() {
+    let tmp = TempDir::new().unwrap();
+    let data = tmp.path().join("data");
+    drop(open_direct(&data).0);
+
+    // The earlier connection closes first; the later one then crashes.
+    let (first, checked) = open_direct(&data);
+    assert!(!checked);
+    let (second, checked) = open_direct(&data);
+    assert!(
+        checked,
+        "the first connection is still open, so the database is in use"
+    );
+    drop(first);
+    second.simulate_crash();
+    assert_recovers_after_crash(&data, "the second connection never closed");
+
+    // The later connection closes first; the earlier one then crashes.
+    let (first, _) = open_direct(&data);
+    let (second, _) = open_direct(&data);
+    drop(second);
+    first.simulate_crash();
+    assert_recovers_after_crash(&data, "the first connection never closed");
+
+    // One connection crashes while another is open; the survivor then closes last and cleanly: that
+    // close clears the crashed holder and keeps the database dirty, so one checked open follows.
+    let (first, _) = open_direct(&data);
+    let (second, _) = open_direct(&data);
+    first.simulate_crash();
+    drop(second);
+    assert!(
+        open_direct(&data).1,
+        "a connection crashed before the last clean close"
+    );
+    assert!(!open_direct(&data).1);
+}
+
+#[test]
+fn an_open_waits_out_a_brief_exclusive_lock_instead_of_running_read_only() {
+    let tmp = TempDir::new().unwrap();
+    let data = tmp.path().join("data");
+    drop(open_direct(&data).0);
+    let db_path = db_path_for(&legacy_path(&data));
+    let lock_path = PathBuf::from(format!("{}.lock", db_path.display()));
+    let holder = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
+    holder.try_lock().unwrap();
+    let release = std::thread::spawn(move || {
+        // discipline-allow: test-fixed-sleep the sleep is the lock hold under test (no child output is read after it); the open waits up to LOCK_WAIT (1 s), over 6x the hold
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        holder.unlock().unwrap();
+    });
+    let opened = LedgerDb::open(&legacy_path(&data));
+    release.join().unwrap();
+    assert!(opened.is_ok(), "{:?}", opened.err());
+}
+
+fn now_secs_for_test() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
 #[test]
 fn an_archive_change_commits_only_with_its_checkpoint() {
     let tmp = TempDir::new().unwrap();
