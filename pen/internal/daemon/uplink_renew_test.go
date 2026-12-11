@@ -396,3 +396,36 @@ func TestARenewalUplinkTheRelayTakesAfterItWasGivenUpDoesNotStrandTheRelay(t *te
 		return rs1.Online(n.d.NodeID()) && rs1.UplinkSockets(n.d.NodeID()) == 1 && n.d.uplinksRenewedTo(tokB)
 	})
 }
+
+// An entitlement whose claims turn relaying off (relayAllowed: false, a waitlisted or pre-register account) is never
+// sent on an uplink, as on client sockets (issue #4252): a relay that checks entitlements refuses every socket
+// carrying it, while a relay that takes anonymous uplinks takes the node without one.
+func TestAnUplinkSendsNoEntitlementThatTurnsRelayingOff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pub, priv := genEntKey(t)
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}, Issuer: "https://auth.example"}
+	rs.Relay.AllowAnonymousUplink = true
+	rs.Start()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "hub")
+	if _, err := mesh.Found(st, id, "hub", 1); err != nil {
+		t.Fatal(err)
+	}
+	waitlisted, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID: "acct_waitlist", NodeID: id.NodeID(), Scopes: []string{"account"}, Tier: "waitlist",
+		RelayAllowed: false, IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(30 * time.Minute).Unix(),
+		Issuer: "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := startDaemonNoWait(t, ctx, Options{Store: st})
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_waitlist", EntitlementRaw: []byte(waitlisted)})
+	n.d.redialUplinks()
+	if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatalf("the uplink carrying a relayAllowed:false entitlement never came up: %v", err)
+	}
+}

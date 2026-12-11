@@ -354,6 +354,8 @@ type Daemon struct {
 	dialSlots         chan struct{}
 	entRefreshCh      chan struct{}
 	entAuthRejectedCh chan struct{}
+	// entRefreshPokes counts the pokes of the entitlement refresh loop (tests).
+	entRefreshPokes atomic.Uint64
 
 	khMu sync.Mutex
 	// sshUser is published in this node's hostkeys records.
@@ -853,6 +855,11 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 	sl.up.Entitlement = func() string {
 		tok := d.entitlementToken()
 		sl.setDialed(tokenDigest(tok))
+		if EntitlementRefusesRelay(tok) {
+			// A relay that checks entitlements refuses every socket carrying this one, and one that takes anonymous
+			// uplinks takes the node without it (issue #4252, as for client sockets).
+			return ""
+		}
 		return tok
 	}
 	sl.up.OnAuthRejected = d.onUplinkAuthRejected

@@ -115,3 +115,36 @@ func TestRefreshAuthOnARelayWithoutTheCapabilitySendsNothing(t *testing.T) {
 	default:
 	}
 }
+
+// A relay that ends a live uplink 4403 (its entitlement expired, or was refused on renewal) asks the node for a fresh
+// one, as a 401 or 403 on the upgrade does: otherwise the uplink would redial with the same expired token.
+func TestAnUplinkEnded4403AsksForAFreshEntitlement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rs, priv := entitledRelay(t, true)
+	id := newID(t)
+	tok := uplinkToken(t, priv, id, time.Now().Add(1500*time.Millisecond))
+	u := relay.NewUplink(rs.URL, id)
+	// No redial within the test: only the live socket's 4403 can ask.
+	u.MinBackoff, u.MaxBackoff = time.Hour, time.Hour
+	u.Entitlement = func() string { return tok }
+	rejected := make(chan int, 4)
+	u.OnAuthRejected = func(status int) { rejected <- status }
+	ev := make(chan bool, 16)
+	u.OnState = func(up bool) { ev <- up }
+	go u.Run(ctx)
+	if !<-ev {
+		t.Fatal("uplink did not come up")
+	}
+	if <-ev {
+		t.Fatal("uplink came up twice")
+	}
+	select {
+	case status := <-rejected:
+		if status != 403 {
+			t.Fatalf("OnAuthRejected(%d), want 403", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an uplink the relay ended 4403 did not ask for a fresh entitlement")
+	}
+}

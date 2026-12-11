@@ -299,6 +299,11 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	}
 	code := statusCode(err)
 	m.failAll(&CloseError{Code: wire.CodeOffline})
+	if code == wire.CodeRelayAuth && u.OnAuthRejected != nil {
+		// The relay ended the live uplink for its entitlement (expired, or refused on renewal): ask for a fresh one
+		// before the redial, as a 401 or 403 on the upgrade does.
+		u.OnAuthRejected(http.StatusForbidden)
+	}
 	if code == wire.CodeReplaced {
 		return ErrReplaced
 	}
@@ -517,7 +522,7 @@ func (u *Uplink) AuthRefreshOffered() bool {
 	return m != nil && m.authCap.Load()
 }
 
-// RefreshAuth hands the relay a renewed entitlement token on the live socket (contract "Relay entitlement", v1.21):
+// RefreshAuth hands the relay a renewed entitlement token on the live socket (contract "Entitlement renewal on the uplink", v1.21):
 // nil once the relay took it, so the socket, and every session it carries, outlives the token it dialed with. A relay
 // that refuses the token answers why, and the socket keeps running on its current token. Later dials send whatever
 // Entitlement returns, as before.

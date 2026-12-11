@@ -73,6 +73,7 @@ func EntitlementRefusesRelay(rawJWT string) bool {
 }
 
 func (d *Daemon) pokeEntitlementRefresh() {
+	d.entRefreshPokes.Add(1)
 	if d.entRefreshCh == nil {
 		return
 	}

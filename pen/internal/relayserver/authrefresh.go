@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// In-band entitlement renewal (contract "Relay entitlement", v1.21).
+// In-band entitlement renewal (contract "Entitlement renewal on the uplink", v1.21).
 //
 // A relay that checks entitlements reads an uplink's token on the upgrade and ends the uplink 4403 when that token
 // expires (armEntitlementExpiry). Without a way to hand it a fresh token, a node had to replace its uplink with a new
