@@ -425,6 +425,8 @@ export class DesktopUpdates {
         this.options.updater.checkForUpdates(),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpdateCheckTimeout()), this.options.checkTimeoutMs ?? 120_000); }),
       ]);
+      // The app on disk was replaced while the feed answered: its restart warning outranks any check result.
+      if (this.disposed || this.isBundleUnlinked()) return;
       const offer = this.checkOffer as UpdateInfo | "none" | null;
       if (offer === "none") {
         if (this.state.pendingUpdate && !this.readyVersion()) await this.options.storage.writePendingUpdate(null);
@@ -448,7 +450,7 @@ export class DesktopUpdates {
   }
 
   async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
-    try { await this.ready; } catch { return { checked: false, state: this.state }; }
+    try { await this.ready; } catch { if (!(await this.retryRestore())) return { checked: false, state: this.state }; }
     if (this.action === "check" && this.checkInFlight) return this.checkInFlight;
     if (!this.configured || this.disposed || this.state.channel === "dev" || this.action || this.state.status === "unlinked_bundle_restart_required") {
       return { checked: false, state: this.state };
@@ -465,34 +467,47 @@ export class DesktopUpdates {
     this.set(checkStart(this.state, this.timestamp()));
     try { await this.checkFeed(); }
     catch (error) {
-      this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null });
+      if (!this.isBundleUnlinked()) this.set({ ...checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp()), recoveryStatus: this.state.pendingUpdate ? "needs-network" : null });
     } finally { this.action = null; }
     return { checked: true, state: this.state };
+  }
+  private isBundleUnlinked(): boolean { return this.state.status === "unlinked_bundle_restart_required"; }
+  /** A startup restore that failed (a transient storage error) runs again once per failure; concurrent callers share it. */
+  private async retryRestore(): Promise<boolean> {
+    if (!this.configured || this.disposed) return false;
+    const failed = this.ready;
+    try { await failed; return true; } catch { /* rerun below */ }
+    if (this.ready === failed) { this.ready = this.restore(); void this.ready.catch(() => {}); }
+    try { await this.ready; return true; } catch { return false; }
   }
 
   async setChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState> {
     await this.ready;
     if (this.action) throw new UpdateDiagnostic("updateChannelBusy", { action: this.action });
     if (this.state.channel === channel) return this.state;
-    this.clearIdleInstallSchedule();
-    this.clearRestartStallTimer();
-    await this.options.updater.invalidatePreparedUpdate?.().catch(() => undefined);
-    await this.options.storage.writePendingUpdate(null);
-    this.downloadedFile = undefined;
-    const { notAppliedVersion, lastInstallFailure } = this.state;
-    this.set({
-      ...initialState(this.options.currentVersion, channel, this.epoch),
-      installPolicy: this.state.installPolicy,
-      ...this.options.runtimeInfo,
-      ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
-      ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
-    });
-    if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
-    if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
-    this.action = "channel"; this.options.updater.allowDowngrade = true;
-    try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
-    catch (error) { this.set(checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp())); }
-    finally { this.options.updater.allowDowngrade = false; this.action = null; }
+    // Reserved before the first await: a download, install or check started meanwhile would act on the old channel.
+    this.action = "channel";
+    try {
+      this.clearIdleInstallSchedule();
+      this.clearRestartStallTimer();
+      await this.options.updater.invalidatePreparedUpdate?.().catch(() => undefined);
+      await this.options.storage.writePendingUpdate(null);
+      this.downloadedFile = undefined;
+      const { notAppliedVersion, lastInstallFailure } = this.state;
+      this.set({
+        ...initialState(this.options.currentVersion, channel, this.epoch),
+        installPolicy: this.state.installPolicy,
+        ...this.options.runtimeInfo,
+        ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
+        ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
+      });
+      if (channel === "dev") { if (this.configured) this.detach(); return this.state; }
+      if (!this.configured) { this.configure(); await this.ready; } else this.applyChannel(channel);
+      this.options.updater.allowDowngrade = true;
+      try { this.options.log?.("updates: checking for updates (manual/ipc)"); this.set(checkStart(this.state, this.timestamp())); await this.checkFeed(); }
+      catch (error) { if (!this.isBundleUnlinked()) this.set(checkFailure(this.state, this.failureMessage(error, () => checkFailureMessage(describeUpdateErrorCause(error))), this.timestamp())); }
+      finally { this.options.updater.allowDowngrade = false; }
+    } finally { this.action = null; }
     if (this.wantsAutomaticDownload()) await this.automaticDownload();
     return this.state;
   }
