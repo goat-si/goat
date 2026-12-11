@@ -78,7 +78,7 @@ pub(crate) fn run_changed(host: &Host, rt: &Arc<SlackRuntime>, thread_id: &str, 
     respin_status(rt, thread_id);
 }
 
-/// Runs [reconcile_status] on its own task (it waits on the helper).
+/// Runs [reconcile_status] on its own task (it waits on the transport).
 pub(crate) fn respin_status(rt: &Arc<SlackRuntime>, thread_id: &str) {
     let owner = rt.clone();
     let id = thread_id.to_owned();

@@ -891,13 +891,6 @@ pnpm --filter @goat2/desktop build
 # Lane P3-B slice 2a: dist carries @goat2/secret-redaction compiled from packages/secret-redaction; the shipped
 # rules.json must equal the package's and dist code must resolve that copy.
 (cd apps/desktop && node --test src/preview/secretRedactionDist.test.ts)
-# Lane P2-S: the SDK engine helper (Cursor, OpenCode, Muse) ships as package.json + dist/ +
-# production node_modules with the SDKs unbundled (the Cursor SDK loads Webpack chunks and native
-# modules from disk). scripts/stage-engine-helper.sh makes that tree slim: one effect, no pnpm hash
-# layout, no .map/.d.ts/src/docs, and a size budget (PRD part2/engine-helper-size.md).
-echo "==> apps/engine-helper (tsc, pnpm deploy --prod, prune)"
-HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
-"$REPO/scripts/stage-engine-helper.sh" "$HELPER_DEPLOY"
 # Stage the native engine for the host's speech worker.
 echo "==> native speech engine"
 SPEECH_ENGINE_DEPLOY="$REPO/build/speech-engine-deploy"
@@ -1122,10 +1115,6 @@ mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
-mkdir -p "$RES/engine-helper"
-cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
-ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
-ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
 # Use the same pinned, checksum-verified Node distribution as the server release.
 node --input-type=module -e '
@@ -1210,21 +1199,6 @@ VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
 
-# The runtime the host starts the engine helper on must load every engine and its SDK from the bundle with
-# the security fuses and minimal entitlements active using the Node shipped at Resources/node/bin/node.
-echo "==> checks: engine helper loads its engines in the signed app"
-ENGINE_LOAD_CHECK='
-    const { engineLoaders } = await import("./dist/engines.js");
-    for (const name of ["cursor", "opencode", "muse"]) {
-      const engine = await engineLoaders[name]();
-      if (typeof engine !== "object" || engine === null) throw new Error(name + " did not load");
-    }
-    for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) await import(sdk);
-    console.log("engine helper: cursor, opencode, muse and their SDKs load");
-  '
-(cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" \
-  "$RES/node/bin/node" --input-type=module -e "$ENGINE_LOAD_CHECK") \
-  || { echo "the bundled engine helper does not load on the shipped Node: not installing $APP_NAME" >&2; exit 1; }
 echo "==> checks: speech worker loads the signed native engine"
 SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
   env -i PATH=/usr/bin:/bin HOME="$HOME" "$RES/bin/goat2-host" --speech-worker "$RES/bin/speech-engine")" \

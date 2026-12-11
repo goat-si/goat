@@ -2,8 +2,8 @@
 //!
 //! The engine helper's browser sign-in (`@cursor/sdk` `Cursor.auth.login`) saved a Cursor API key
 //! that Cursor minted for GOAT in a private file per instance
-//! (apps/engine-helper/src/engines/cursor/credentialStore.ts, path rule crates/goat2-engine-sdk/src/helper.rs
-//! `credential_path`). The native driver reads that same file, so a person who signed in through the
+//! (apps/engine-helper/src/engines/cursor/credentialStore.ts and the helper supervisor's `credential_path`, both
+//! deleted in Node Exit EH-2). The native driver reads that same file, so a person who signed in through the
 //! helper stays signed in: a valid key for the instance's backend reaches every `cursor-agent` it
 //! starts as `CURSOR_API_KEY`, the variable the Cursor CLI documents for API keys. Nothing here
 //! talks to Cursor's private login service.

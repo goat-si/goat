@@ -1,10 +1,10 @@
-//! The bridge: lease, helper sidecar, flush loop (the settings command is [super::command]).
+//! The bridge: lease, transport sidecar, flush loop (the settings command is [super::command]).
 
 // discipline-allow: suppression-reason split out of slack_runtime.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// Acquires the lease, starts the helper's Socket Mode sidecar and the lease and flush loops
+/// Acquires the lease, starts the transport’s Socket Mode sidecar and the lease and flush loops
 /// (replacing a bridge that runs).
 pub(crate) async fn start_bridge(
     host: &Host,
@@ -168,7 +168,7 @@ pub(super) async fn fail_bridge(
     reason.to_owned()
 }
 
-/// Stops the helper's sidecar and this host's loops for the connection (the lease stays).
+/// Stops the transport’s sidecar and this host's loops for the connection (the lease stays).
 pub(crate) async fn stop_bridge(rt: &SlackRuntime, connection_id: &str, reason: &str) {
     let removed = rt
         .bridges
@@ -230,7 +230,7 @@ pub(super) async fn lease_loop(
     }
 }
 
-/// The bridge running under `lost_seq` lost its lease: end it (its loops aborted, the helper's
+/// The bridge running under `lost_seq` lost its lease: end it (its loops aborted, the transport’s
 /// sidecar stopped) and schedule one restart under a new lease. A notice about another lease (a
 /// repeated or late one, or one for a bridge already ended) changes nothing. A row a stopped flush
 /// had in flight is settled by the next lease.
@@ -311,7 +311,7 @@ pub(super) async fn flush_loop(rt: Arc<SlackRuntime>, connection_id: String, lea
     }
 }
 
-/// Posts due outbox rows through the helper, one at a time, under the bridge's lease.
+/// Posts due outbox rows through the transport, one at a time, under the bridge's lease.
 pub(crate) async fn flush_once(rt: &Arc<SlackRuntime>, connection_id: &str, lease_seq: u64) {
     let manager = rt.manager.clone();
     let holder = rt.holder.clone();

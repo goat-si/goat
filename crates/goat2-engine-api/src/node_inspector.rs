@@ -1,5 +1,6 @@
 //! No Node inspector in a child the host starts (owner 2026-11-30). Electron's
-//! EnableNodeCliInspectArguments fuse does not cover run-as-node mode (the engine helper), and a host
+//! EnableNodeCliInspectArguments fuse does not cover run-as-node mode (a Node helper run on the app's
+//! Electron binary), and a host
 //! may have been started by an older app or by hand with an inspector in NODE_OPTIONS; a child that
 //! inherits it opens (and with -brk/-wait pauses on) a debugger before any guard of its own runs.
 //! Every engine driver's spawn and the host's own child spawns call [strip_inspector_args] and
@@ -50,7 +51,7 @@ fn inspector_flag(arg: &str) -> Option<bool> {
 /// Whether the child is the Node runtime itself, judged by the executable that will actually run:
 /// the program as given, the file it resolves to (a symlink such as `my-node` -> node counts; a bare
 /// name is looked up on the child's PATH), or ELECTRON_RUN_AS_NODE=1 in the child's environment (set
-/// for it, or inherited when `inherits`), as the engine helper runs. Relative paths resolve against the
+/// for it, or inherited when `inherits`), as a helper on the app's binary runs. Relative paths resolve against the
 /// child's working directory `cwd` (None: this process's own). Only then are argv options
 /// Node's own; any other program's argv belongs to the program (Codex, Claude, Pi, ACP agents) and
 /// Node reads only NODE_OPTIONS there, which is removed separately. Residual: a renamed copy of the
@@ -362,7 +363,7 @@ mod tests {
             kept,
             os(&["--no-warnings", "--require", "hook.js", "-e", "code"])
         );
-        // The engine helper: the app's Electron binary run as Node.
+        // A helper on the app's Electron binary run as Node.
         let electron = OsStr::new("/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)");
         let env = vec![(OsString::from("ELECTRON_RUN_AS_NODE"), OsString::from("1"))];
         let (kept, _) = strip_inspector_args_decided(

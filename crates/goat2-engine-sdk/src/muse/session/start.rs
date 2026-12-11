@@ -15,13 +15,13 @@ use super::scrub::Scrubber;
 use super::state::State;
 use super::stream::DeltaStage;
 use super::{Config, Inner, MuseSession};
-use crate::helper::AttachmentResolver;
-use crate::helper::translator::Translator;
-use crate::helper_redaction::{HelperEventRedactor, HelperRedaction};
+use crate::attachments::AttachmentResolver;
+use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
 use crate::muse::launch::{
     MuseHost, MuseLaunch, SESSION_INITIALIZE_TIMEOUT, ServeMode, spawn_and_initialize,
 };
 use crate::muse::wire::{CommandOptions, MspInbound, mint_command_id};
+use crate::translator::Translator;
 
 /// index.ts `start`: `session/start`, `session/resume` and `session/setApprovalMode` are bounded at 30 s.
 const START_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -215,13 +215,13 @@ pub(crate) async fn start_session(
         .map(|target| target.instance_id.clone())
         .unwrap_or_else(|| spec.engine.provider_instance_id.clone());
     let secrets = stage_secrets(&spec, environment_secrets(&launch));
-    let redaction = Arc::new(HelperRedaction::from_spec_with(&spec, &secrets));
+    let redaction = Arc::new(EngineRedaction::from_spec_with(&spec, &secrets));
     let stage = DeltaStage::new(&secrets);
     let translator = Translator::new(
         spec.thread_id.clone(),
         instance_id.clone(),
         id.clone(),
-        HelperEventRedactor::new(Arc::clone(&redaction)),
+        EngineEventRedactor::new(Arc::clone(&redaction)),
     );
     let (raw_tx, raw_rx) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::unbounded_channel();

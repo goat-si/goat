@@ -22,7 +22,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/desktop/src/snapShot/macContext.ts": { maxMatches: 1, rules: "OS-TCC", reason: "osascript/JXA context read for the person's SnapShot shortcut, after the Accessibility check" },
   "apps/desktop/src/window/ContextMenuImage.ts": { maxMatches: 1, rules: "OS-CLIPBOARD", reason: "Copy Image from the person's context-menu click" },
   "apps/desktop/src/window/guestContextMenu.ts": { maxMatches: 2, rules: "OS-CLIPBOARD", reason: "Copy Link / Copy from the person's context-menu click" },
-  "apps/engine-helper/src/engines/cursor/keychain.ts": { maxMatches: 2, rules: "OS-KEYCHAIN", reason: "OPEN (docs/backlog/P1.md 'Cursor provider probe reads Cursor's Keychain item'): /usr/bin/security reads another app's item during provider probes when server logins are allowed; v1 CursorKeychain.ts read it through keyring" },
   "apps/web/src/notifications/ThreadNotifications.tsx": { maxMatches: 1, rules: "OS-NOTIFY", reason: "the notification port; the coordinator shows banners only for alerts the person turned on, never for the thread in front of them, silent (GOAT plays its own sound setting)" },
   "apps/web/src/settings/settingsSearch.ts": { maxMatches: 1, rules: "OS-SLEEP", reason: "search keyword, not a call" },
   "apps/web/src/v1/components/DiskPressureNotificationCoordinator.tsx": { maxMatches: 1, rules: "OS-NOTIFY", reason: "disk-pressure banner under the person's notification mode, once per new warning level, silent" },

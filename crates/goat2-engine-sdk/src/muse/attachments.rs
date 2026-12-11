@@ -1,6 +1,6 @@
 //! Muse turn input construction, ported from `engines/muse/attachments.ts:167-270`.
 
-use crate::helper::AttachmentResolver;
+use crate::attachments::AttachmentResolver;
 use goat2_contracts::{ChatAttachmentType, ThreadId};
 use goat2_engine_api::EngineInput;
 use serde_json::{Value, json};

@@ -722,13 +722,13 @@ async fn the_steer_answer_precedes_its_settlement_and_the_terminal() {
 async fn the_server_password_is_redacted_across_reasoning_deltas_by_the_core_sink() {
     use crate::sink::EventSink;
     use goat2_engine_api::EngineEvent;
-    use goat2_engine_sdk::helper_redaction::HelperRedaction;
+    use goat2_engine_sdk::event_redaction::EngineRedaction;
 
     let password = "synthetic-server-password";
     let fake = Fake::start().await;
     let (sink, mut events) = EventSink::with_clock(
         ThreadId::new("admission-test"),
-        HelperRedaction::from_server_password(None, None),
+        EngineRedaction::from_server_password(None, None),
         || NOW.to_owned(),
     );
     let server: Arc<dyn Server> = Arc::new(TestServer {

@@ -124,11 +124,9 @@ async fn host_with(
                 .push(("GOAT2_HOST_TOKEN".into(), UI_TOKEN.into()));
             Some(Arc::new(factory))
         }
-        EngineDriver::Muse => goat2_engine_sdk::HelperFactory::new(
-            EngineDriver::Muse,
-            goat2_engine_sdk::HelperLaunch::new("node", "/opt/test/engine-helper.js"),
-        )
-        .map(|factory| Arc::new(factory) as Arc<dyn EngineFactory>),
+        EngineDriver::Muse => {
+            Some(Arc::new(goat2_engine_sdk::MuseFactory::new()) as Arc<dyn EngineFactory>)
+        }
         _ => None,
     });
     let factory: Arc<dyn EngineFactory> = Arc::new(TestFactory {

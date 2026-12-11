@@ -7,7 +7,7 @@ what is guaranteed, what is best-effort, and what is a known residual.
 
 Owner decision 2026-11-30. Electron's `EnableNodeCliInspectArguments` fuse turns the inspector off in the
 installed Dev app's main process, but it does not cover run-as-node mode (`ELECTRON_RUN_AS_NODE=1`),
-which is how the host starts the engine helper. So the host itself removes inspector options from
+which can be used by child processes. The host itself removes inspector options from
 every child it starts (`crates/goat2-engine-api/src/node_inspector.rs`), whoever started the host.
 Only a debugging build keeps them (`GOAT2_DEV_INSPECT=1` in the host's own environment, set by the
 Dev app for such a build alone; a child's or a provider instance's environment cannot switch it on).

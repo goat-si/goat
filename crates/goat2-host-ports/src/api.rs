@@ -660,7 +660,7 @@ pub trait WsHost: Send + Sync + 'static {
         self.files_internal_dir().is_some()
     }
     /// True when this host serves the `slack_channel` command (Slack settings plus the Socket Mode
-    /// bridge through the engine helper): sent as `host_status.slackChannel`.
+    /// native Slack bridge): sent as `host_status.slackChannel`.
     fn serves_slack_channel(&self) -> bool {
         false
     }

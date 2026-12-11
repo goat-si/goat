@@ -209,7 +209,6 @@ async fn without_host_identity_scrubs_host_runtime_env_vars() {
             .env("GOAT2_HOST_PORT", "3874")
             .env("GOAT2_HOST_OWNER", "app")
             .env("GOAT2_APP_OWNER_ID", "live-owner-id")
-            .env("GOAT2_ENGINE_HELPER_ENTRY", "/app/engine-helper.js")
             .env("GOAT2_FORGE_HELPER_ENTRY", "/app/forge-helper.js")
             .env("ELECTRON_RUN_AS_NODE", "1")
             .status()
@@ -219,7 +218,7 @@ async fn without_host_identity_scrubs_host_runtime_env_vars() {
     }
     let launch = Launch::new("/bin/sh")
         .arg("-c")
-        .arg("echo \"[$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_ENGINE_HELPER_ENTRY][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE]\"")
+        .arg("echo \"[$GOAT2_DATA_DIR][$GOAT2_HOST_PORT][$GOAT2_HOST_OWNER][$GOAT2_APP_OWNER_ID][$GOAT2_FORGE_HELPER_ENTRY][$ELECTRON_RUN_AS_NODE]\"")
         .without_host_identity();
     let mut child = ChildProcess::spawn(&launch).unwrap();
     let stdout = child.take_stdout().unwrap();
@@ -228,7 +227,7 @@ async fn without_host_identity_scrubs_host_runtime_env_vars() {
         .read_line(&mut line)
         .await
         .unwrap();
-    assert_eq!(line.trim_end(), "[][][][][][][]");
+    assert_eq!(line.trim_end(), "[][][][][][]");
     child.shutdown().await;
 }
 

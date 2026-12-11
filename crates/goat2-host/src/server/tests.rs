@@ -389,11 +389,10 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         owner: Default::default(),
         owner_id: None,
     };
-    use goat2_engine_sdk::HelperLaunch;
     let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
     // Codex, Claude and the ACP engines, plus the host's SDK selection (Node Exit EH-1: Muse and
     // OpenCode native, Cursor on an available helper; engine::sdk tests cover every switch).
-    let (_, sdk) = crate::engine::sdk::host_sdk_factories(dir.path(), HelperLaunch::from_env);
+    let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
     let mut expected = vec!["antigravity", "claudeAgent", "codex", "fx", "grok"];
     expected.extend(sdk.keys().map(String::as_str));
     expected.sort();
