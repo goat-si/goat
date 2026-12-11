@@ -251,7 +251,9 @@ export function DiscordSettingsPage({
                 </ChannelPrimaryButton>
               </div>
 
-              <ChannelCapabilityNote platform="discord" capability={{ inboundDirect: true, outboundDirect: false }} />
+              {connections.length === 0 ? (
+                <ChannelCapabilityNote platform="discord" capability={{ inboundDirect: true, outboundDirect: false }} />
+              ) : null}
 
               {pendingOAuth ? (
                 <ChannelOAuthPendingBanner

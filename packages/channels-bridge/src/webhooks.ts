@@ -4,6 +4,7 @@ import {
   hmacSha256,
   isRecord,
   jsonResponse,
+  randomBase64Url,
   readBodyWithLimit,
   readStringField,
   verifyEd25519RawHexSignature,
@@ -16,6 +17,7 @@ import {
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
+  type BridgeHostFrame,
   type ChannelBindingRow,
   type D1Database,
   type Env,
@@ -26,6 +28,8 @@ import {
 
 const WEBHOOK_TIMESTAMP_WINDOW_SECS = 300;
 const WEBHOOK_DEDUP_TTL_SECS = 24 * 3600;
+const PENDING_WEBHOOK_DELIVERY_TTL_SECS = 24 * 3600;
+const TELEGRAM_HANDOFF_TTL_SECS = 300;
 
 export interface WebhookRuntime {
   readonly nowSec: () => number;
@@ -61,23 +65,72 @@ async function lookupActiveBinding(
     .first<ChannelBindingRow>();
 }
 
-async function deliverToHostHub(
+async function enqueuePendingWebhookDelivery(
+  db: D1Database,
+  hostNodeId: string,
+  platform: Platform,
+  frame: BridgeHostFrame,
+  nowSec: number,
+): Promise<void> {
+  const deliveryId = randomBase64Url(18);
+  await db
+    .prepare(
+      "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(
+      deliveryId,
+      hostNodeId,
+      platform,
+      JSON.stringify(frame),
+      nowSec,
+      nowSec + PENDING_WEBHOOK_DELIVERY_TTL_SECS,
+    )
+    .run();
+}
+
+async function deliverFrameToHostHub(
   env: Env,
   hostNodeId: string,
-  event: NormalizedInboundEvent,
-): Promise<boolean> {
+  platform: Platform,
+  frame: BridgeHostFrame,
+  nowSec: number,
+): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
   try {
     const id = env.HOST_HUB.idFromName(hostNodeId);
     const stub = env.HOST_HUB.get(id);
     const resp = await stub.fetch("https://host-hub/deliver", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(event),
+      body: JSON.stringify(frame),
     });
-    return resp.ok;
+    if (resp.status === 200) {
+      return { delivered: true, queued: false };
+    }
+    if (resp.status === 202 || resp.status >= 500) {
+      await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
+      return { delivered: false, queued: true };
+    }
+    return { delivered: false, queued: false };
   } catch {
-    return false;
+    await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
+    return { delivered: false, queued: true };
   }
+}
+
+async function deliverToHostHub(
+  env: Env,
+  hostNodeId: string,
+  event: NormalizedInboundEvent,
+  nowSec: number,
+): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  return deliverFrameToHostHub(
+    env,
+    hostNodeId,
+    event.platform,
+    { type: "inbound_event", event },
+    nowSec,
+  );
 }
 
 async function verifySlackSignature(
@@ -191,15 +244,20 @@ export async function handleSlackEventsWebhook(
       .run();
 
     if (binding !== null) {
-      await deliverToHostHub(env, binding.host_node_id, {
-        platform: "slack",
-        kind: eventType === "app_uninstalled" ? "app_uninstalled" : "tokens_revoked",
-        externalScopeId: teamId,
-        connectionId: binding.connection_id,
-        dedupKey,
-        attachments: [],
-        receivedAt: nowSec,
-      });
+      await deliverToHostHub(
+        env,
+        binding.host_node_id,
+        {
+          platform: "slack",
+          kind: eventType === "app_uninstalled" ? "app_uninstalled" : "tokens_revoked",
+          externalScopeId: teamId,
+          connectionId: binding.connection_id,
+          dedupKey,
+          attachments: [],
+          receivedAt: nowSec,
+        },
+        nowSec,
+      );
     }
     return jsonResponse({ ok: true, unbound: true });
   }
@@ -226,8 +284,8 @@ export async function handleSlackEventsWebhook(
     receivedAt: nowSec,
   };
 
-  const delivered = await deliverToHostHub(env, binding.host_node_id, normalized);
-  return jsonResponse({ ok: true, delivered });
+  const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
 }
 
 export async function handleSlackInteractionsWebhook(
@@ -293,8 +351,8 @@ export async function handleSlackInteractionsWebhook(
     attachments: [],
     receivedAt: nowSec,
   };
-  const delivered = await deliverToHostHub(env, binding.host_node_id, normalized);
-  return jsonResponse({ ok: true, delivered });
+  const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
 }
 
 function extractDiscordAttachments(interaction: Record<string, unknown>): NormalizedAttachmentRef[] {
@@ -426,7 +484,7 @@ export async function handleDiscordInteractionsWebhook(
         attachments: extractDiscordAttachments(payload),
         receivedAt: nowSec,
       };
-      await deliverToHostHub(env, binding.host_node_id, normalized);
+      await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
     }
   }
 
@@ -486,6 +544,37 @@ interface PendingDeepLinkRow {
   readonly connection_id: string;
   readonly bot_id: string;
   readonly expires_at: number;
+}
+
+function extractTelegramChatTitle(
+  chatObj: Record<string, unknown> | null,
+  fromObj: Record<string, unknown> | null,
+): string {
+  const title = chatObj !== null ? readStringField(chatObj, "title")?.trim() : undefined;
+  if (title !== undefined && title.length > 0) {
+    return title;
+  }
+  const firstName =
+    (chatObj !== null ? readStringField(chatObj, "first_name")?.trim() : undefined) ??
+    (fromObj !== null ? readStringField(fromObj, "first_name")?.trim() : undefined);
+  const lastName =
+    (chatObj !== null ? readStringField(chatObj, "last_name")?.trim() : undefined) ??
+    (fromObj !== null ? readStringField(fromObj, "last_name")?.trim() : undefined);
+  const fullName = [firstName, lastName]
+    .filter((part): part is string => part !== undefined && part.length > 0)
+    .join(" ");
+  if (fullName.length > 0) {
+    return fullName;
+  }
+  const chatUsername = chatObj !== null ? readStringField(chatObj, "username")?.trim() : undefined;
+  if (chatUsername !== undefined && chatUsername.length > 0) {
+    return `@${chatUsername}`;
+  }
+  const fromUsername = fromObj !== null ? readStringField(fromObj, "username")?.trim() : undefined;
+  if (fromUsername !== undefined && fromUsername.length > 0) {
+    return `@${fromUsername}`;
+  }
+  return "";
 }
 
 export async function handleTelegramWebhook(
@@ -584,20 +673,72 @@ export async function handleTelegramWebhook(
         nowSec,
       );
 
-      await deliverToHostHub(env, pending.host_node_id, {
+      const fromObj = isRecord(messageObj["from"]) ? messageObj["from"] : null;
+      const telegramUserId =
+        fromObj !== null &&
+        (typeof fromObj["id"] === "number" || typeof fromObj["id"] === "string")
+          ? String(fromObj["id"])
+          : "";
+      const chatTitle = extractTelegramChatTitle(chatObj, fromObj);
+      const botUsername = env.TELEGRAM_BOT_USERNAME?.trim() ?? "";
+      const handoffCode = randomBase64Url(24);
+      const handoffExpiresAt = nowSec + TELEGRAM_HANDOFF_TTL_SECS;
+
+      await env.DB.prepare(
+        "INSERT INTO telegram_bound_handoffs " +
+          "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+        .bind(
+          handoffCode,
+          nonce,
+          pending.account_id,
+          pending.host_node_id,
+          pending.connection_id,
+          pending.bot_id,
+          chatId,
+          telegramUserId,
+          chatTitle,
+          botUsername,
+          binding.version,
+          nowSec,
+          handoffExpiresAt,
+        )
+        .run();
+
+      const boundFrame: BridgeHostFrame = {
+        type: "telegram_deeplink_bound",
         platform: "telegram",
-        kind: "telegram_bound",
-        externalScopeId: chatId,
         connectionId: pending.connection_id,
         dedupKey,
-        channelId: chatId,
+        nonce,
+        handoffCode,
+        chatId,
+        telegramUserId,
+        chatTitle,
         botId: pending.bot_id,
+        botUsername,
         bindingVersion: binding.version,
-        attachments: [],
-        receivedAt: nowSec,
-      });
+        boundAt: nowSec,
+      };
+      const delivery = await deliverFrameToHostHub(
+        env,
+        pending.host_node_id,
+        "telegram",
+        boundFrame,
+        nowSec,
+      );
 
-      return jsonResponse({ ok: true, redeemed: true, chatId });
+      return jsonResponse({
+        ok: true,
+        redeemed: true,
+        chatId,
+        handoffCode,
+        telegramUserId,
+        chatTitle,
+        delivered: delivery.delivered,
+        queued: delivery.queued,
+      });
     }
 
     const binding = await lookupActiveBinding(env.DB, "telegram", chatId);
@@ -633,8 +774,8 @@ export async function handleTelegramWebhook(
       attachments: extractTelegramAttachments(messageObj),
       receivedAt: nowSec,
     };
-    const delivered = await deliverToHostHub(env, binding.host_node_id, normalized);
-    return jsonResponse({ ok: true, delivered });
+    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
   }
 
   if (callbackQuery !== null) {
@@ -669,8 +810,8 @@ export async function handleTelegramWebhook(
       attachments: [],
       receivedAt: nowSec,
     };
-    const delivered = await deliverToHostHub(env, binding.host_node_id, normalized);
-    return jsonResponse({ ok: true, delivered });
+    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
   }
 
   return jsonResponse({ ok: true, ignored: true });

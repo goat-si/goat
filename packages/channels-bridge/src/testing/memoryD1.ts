@@ -44,6 +44,22 @@ interface PendingDeepLinkRecord {
   created_at: number;
 }
 
+interface TelegramBoundHandoffRecord {
+  handoff_code: string;
+  nonce: string;
+  account_id: string;
+  host_node_id: string;
+  connection_id: string;
+  bot_id: string;
+  chat_id: string;
+  telegram_user_id: string;
+  chat_title: string;
+  bot_username: string;
+  binding_version: number;
+  bound_at: number;
+  expires_at: number;
+}
+
 interface RevocationRecord {
   revocation_id: string;
   event_id: number;
@@ -65,6 +81,7 @@ interface SyncMetaRecord {
 }
 
 interface ActiveSessionRecord {
+  session_id: string;
   node_id: string;
   account_id: string;
   jti: string;
@@ -92,17 +109,30 @@ interface WebhookDedupRecord {
   expires_at: number;
 }
 
+interface PendingWebhookDeliveryRecord {
+  delivery_id: string;
+  node_id: string;
+  platform: string;
+  payload_json: string;
+  created_at: number;
+  expires_at: number;
+  seq: number;
+}
+
 export class MemoryD1Database implements D1Database {
   readonly channelBindings = new Map<string, ChannelBindingRecord>();
   readonly spentNonces = new Map<string, SpentNonceRecord>();
   readonly pendingOAuth = new Map<string, PendingOAuthRecord>();
   readonly pendingDeepLinks = new Map<string, PendingDeepLinkRecord>();
+  readonly telegramBoundHandoffs = new Map<string, TelegramBoundHandoffRecord>();
   readonly revocations = new Map<string, RevocationRecord>();
   syncMeta: SyncMetaRecord | null = null;
   readonly activeSessions = new Map<string, ActiveSessionRecord>();
   readonly pendingTerminations = new Map<string, PendingTerminationRecord>();
   readonly discordChannelGuilds = new Map<string, DiscordChannelGuildRecord>();
   readonly webhookDedup = new Map<string, WebhookDedupRecord>();
+  readonly pendingWebhookDeliveries = new Map<string, PendingWebhookDeliveryRecord>();
+  private deliverySeq = 0;
 
   failNextQuery = false;
   onAfterSessionUpsert: (() => Promise<void>) | undefined = undefined;
@@ -142,24 +172,6 @@ export class MemoryD1Database implements D1Database {
         rows: this.syncMeta !== null ? [{ ...this.syncMeta }] : [],
         changes: 0,
       };
-    }
-    if (sql.startsWith("INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) VALUES (1, ?, ?, NULL, ?)")) {
-      const epoch = String(params[0] ?? "");
-      const eventId = Number(params[1] ?? 0);
-      const updatedAt = Number(params[2] ?? 0);
-      if (this.syncMeta === null) {
-        this.syncMeta = { id: 1, epoch, last_event_id: eventId, last_synced_at: null, updated_at: updatedAt };
-      } else {
-        const epochChanged = epoch.length > 0 && this.syncMeta.epoch.length > 0 && epoch !== this.syncMeta.epoch;
-        this.syncMeta = {
-          id: 1,
-          epoch: epoch.length > 0 ? epoch : this.syncMeta.epoch,
-          last_event_id: epochChanged ? eventId : Math.max(this.syncMeta.last_event_id, eventId),
-          last_synced_at: this.syncMeta.last_synced_at,
-          updated_at: updatedAt,
-        };
-      }
-      return { rows: [], changes: 1 };
     }
     if (sql.startsWith("INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) VALUES (1, ?, ?, ?, ?)")) {
       const epoch = String(params[0] ?? "");
@@ -217,13 +229,14 @@ export class MemoryD1Database implements D1Database {
 
     if (sql.startsWith("INSERT INTO active_host_sessions ")) {
       const rec: ActiveSessionRecord = {
-        node_id: String(params[0]),
-        account_id: String(params[1]),
-        jti: String(params[2]),
-        connected_at: Number(params[3]),
-        expires_at: Number(params[4]),
+        session_id: String(params[0]),
+        node_id: String(params[1]),
+        account_id: String(params[2]),
+        jti: String(params[3]),
+        connected_at: Number(params[4]),
+        expires_at: Number(params[5]),
       };
-      this.activeSessions.set(rec.node_id, rec);
+      this.activeSessions.set(rec.session_id, rec);
       if (this.onAfterSessionUpsert !== undefined) {
         const hook = this.onAfterSessionUpsert;
         this.onAfterSessionUpsert = undefined;
@@ -231,34 +244,35 @@ export class MemoryD1Database implements D1Database {
       }
       return { rows: [], changes: 1 };
     }
-    if (sql.startsWith("SELECT DISTINCT node_id FROM active_host_sessions")) {
+    if (sql.startsWith("SELECT session_id, node_id FROM active_host_sessions")) {
       const nodeId = String(params[0] ?? "");
       const sub = String(params[2] ?? "");
       const jti = String(params[4] ?? "");
-      const seen = new Set<string>();
+      const rows: Record<string, unknown>[] = [];
       for (const sess of this.activeSessions.values()) {
         if (
           (nodeId.length > 0 && sess.node_id === nodeId) ||
           (sub.length > 0 && sess.account_id === sub) ||
           (jti.length > 0 && sess.jti === jti)
         ) {
-          seen.add(sess.node_id);
+          rows.push({ session_id: sess.session_id, node_id: sess.node_id });
         }
       }
-      return { rows: [...seen].map((id) => ({ node_id: id })), changes: 0 };
+      return { rows, changes: 0 };
     }
-    if (sql.startsWith("DELETE FROM active_host_sessions WHERE node_id = ? AND jti = ?")) {
-      const nodeId = String(params[0]);
-      const jti = String(params[1]);
-      const existing = this.activeSessions.get(nodeId);
-      if (existing !== undefined && existing.jti === jti) {
-        this.activeSessions.delete(nodeId);
-        return { rows: [], changes: 1 };
-      }
-      return { rows: [], changes: 0 };
+    if (sql.startsWith("DELETE FROM active_host_sessions WHERE session_id = ?")) {
+      return { rows: [], changes: this.activeSessions.delete(String(params[0])) ? 1 : 0 };
     }
     if (sql.startsWith("DELETE FROM active_host_sessions WHERE node_id = ?")) {
-      return { rows: [], changes: this.activeSessions.delete(String(params[0])) ? 1 : 0 };
+      const nodeId = String(params[0]);
+      let changes = 0;
+      for (const [sid, sess] of this.activeSessions.entries()) {
+        if (sess.node_id === nodeId) {
+          this.activeSessions.delete(sid);
+          changes += 1;
+        }
+      }
+      return { rows: [], changes };
     }
     if (sql.startsWith("DELETE FROM active_host_sessions WHERE expires_at <= ?")) {
       return { rows: [], changes: this.pruneByExpiry(this.activeSessions, Number(params[0])) };
@@ -460,7 +474,7 @@ export class MemoryD1Database implements D1Database {
       const rec = this.pendingOAuth.get(String(params[0]));
       return { rows: rec !== undefined && rec.kind === "pkce" && rec.expires_at > Number(params[1]) ? [{ payload_json: rec.payload_json }] : [], changes: 0 };
     }
-    if (sql.startsWith("SELECT handoff_code, account_id, host_node_id, host_state_hash, payload_json, expires_at FROM pending_oauth")) {
+    if (sql.startsWith("SELECT handoff_code, platform, account_id, host_node_id, host_state_hash, payload_json, expires_at FROM pending_oauth")) {
       const rec = this.pendingOAuth.get(String(params[0]));
       return { rows: rec !== undefined && rec.kind === "handoff" ? [{ ...rec }] : [], changes: 0 };
     }
@@ -504,6 +518,44 @@ export class MemoryD1Database implements D1Database {
       return { rows: [], changes: this.pruneByExpiry(this.pendingDeepLinks, Number(params[0])) };
     }
 
+    if (sql.startsWith("INSERT INTO telegram_bound_handoffs ")) {
+      const rec: TelegramBoundHandoffRecord = {
+        handoff_code: String(params[0]),
+        nonce: String(params[1]),
+        account_id: String(params[2]),
+        host_node_id: String(params[3]),
+        connection_id: String(params[4]),
+        bot_id: String(params[5]),
+        chat_id: String(params[6]),
+        telegram_user_id: String(params[7]),
+        chat_title: String(params[8]),
+        bot_username: String(params[9]),
+        binding_version: Number(params[10]),
+        bound_at: Number(params[11]),
+        expires_at: Number(params[12]),
+      };
+      this.telegramBoundHandoffs.set(rec.handoff_code, rec);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at FROM telegram_bound_handoffs")) {
+      const rec = this.telegramBoundHandoffs.get(String(params[0]));
+      return { rows: rec !== undefined ? [{ ...rec }] : [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ? AND account_id = ? AND host_node_id = ?")) {
+      const rec = this.telegramBoundHandoffs.get(String(params[0]));
+      if (rec !== undefined && rec.account_id === String(params[1]) && rec.host_node_id === String(params[2])) {
+        this.telegramBoundHandoffs.delete(rec.handoff_code);
+        return { rows: [], changes: 1 };
+      }
+      return { rows: [], changes: 0 };
+    }
+    if (sql.startsWith("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")) {
+      return { rows: [], changes: this.telegramBoundHandoffs.delete(String(params[0])) ? 1 : 0 };
+    }
+    if (sql.startsWith("DELETE FROM telegram_bound_handoffs WHERE expires_at <= ?")) {
+      return { rows: [], changes: this.pruneByExpiry(this.telegramBoundHandoffs, Number(params[0])) };
+    }
+
     if (sql.startsWith("INSERT INTO discord_channel_guilds ")) {
       this.discordChannelGuilds.set(String(params[0]), {
         channel_id: String(params[0]),
@@ -526,6 +578,47 @@ export class MemoryD1Database implements D1Database {
     }
     if (sql.startsWith("DELETE FROM webhook_dedup WHERE expires_at <= ?")) {
       return { rows: [], changes: this.pruneByExpiry(this.webhookDedup, Number(params[0])) };
+    }
+
+    if (sql.startsWith("INSERT INTO pending_webhook_deliveries ")) {
+      this.deliverySeq += 1;
+      const rec: PendingWebhookDeliveryRecord = {
+        delivery_id: String(params[0]),
+        node_id: String(params[1]),
+        platform: String(params[2]),
+        payload_json: String(params[3]),
+        created_at: Number(params[4]),
+        expires_at: Number(params[5]),
+        seq: this.deliverySeq,
+      };
+      this.pendingWebhookDeliveries.set(rec.delivery_id, rec);
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("SELECT delivery_id, payload_json FROM pending_webhook_deliveries")) {
+      const nodeId = String(params[0]);
+      const nowSec = Number(params[1]);
+      const matching = [...this.pendingWebhookDeliveries.values()]
+        .filter((rec) => rec.node_id === nodeId && rec.expires_at > nowSec)
+        .sort((a, b) => (a.created_at !== b.created_at ? a.created_at - b.created_at : a.seq - b.seq));
+      return {
+        rows: matching.map((rec) => ({
+          delivery_id: rec.delivery_id,
+          payload_json: rec.payload_json,
+        })),
+        changes: 0,
+      };
+    }
+    if (sql.startsWith("DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?")) {
+      return {
+        rows: [],
+        changes: this.pendingWebhookDeliveries.delete(String(params[0])) ? 1 : 0,
+      };
+    }
+    if (sql.startsWith("DELETE FROM pending_webhook_deliveries WHERE expires_at <= ?")) {
+      return {
+        rows: [],
+        changes: this.pruneByExpiry(this.pendingWebhookDeliveries, Number(params[0])),
+      };
     }
 
     throw new Error(`MemoryD1Database: unsupported SQL: ${sql}`);

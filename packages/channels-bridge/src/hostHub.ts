@@ -6,7 +6,14 @@ import {
   verifyEntitlementJws,
   type AuthRuntime,
 } from "./auth.ts";
-import { errorResponse, isRecord, jsonResponse, parseJsonBody, readStringField } from "./crypto.ts";
+import {
+  errorResponse,
+  isRecord,
+  jsonResponse,
+  parseJsonBody,
+  randomBase64Url,
+  readStringField,
+} from "./crypto.ts";
 import {
   BridgeError,
   WS_CLOSE_REVOKED,
@@ -24,6 +31,7 @@ const HEARTBEAT_ALARM_INTERVAL_MS = 30_000;
 const MAX_INTERNAL_DO_BODY_BYTES = 1024 * 1024;
 
 interface ActiveSocketSession {
+  readonly sessionId: string;
   readonly ws: BridgeWebSocket;
   readonly accountId: string;
   readonly nodeId: string;
@@ -64,6 +72,7 @@ interface TerminatePayload {
   readonly nodeId?: string;
   readonly revokedAt?: number;
   readonly reason?: string;
+  readonly sessionIds?: readonly string[];
 }
 
 export class HostHub {
@@ -73,6 +82,7 @@ export class HostHub {
   private readonly createPair: () => BridgeWebSocketPair;
   private readonly createUpgradeResp: (client: BridgeWebSocket) => Response;
   private readonly sessions = new Map<BridgeWebSocket, ActiveSocketSession>();
+  private drainingPendingDeliveries = false;
 
   constructor(state: DurableObjectState, env: Env, options?: HostHubOptions) {
     this.state = state;
@@ -112,14 +122,9 @@ export class HostHub {
     }
   }
 
-  private async cleanupNodeSessionRowIfEmpty(nodeId: string): Promise<void> {
-    for (const sess of this.sessions.values()) {
-      if (sess.nodeId === nodeId) {
-        return;
-      }
-    }
-    await this.env.DB.prepare("DELETE FROM active_host_sessions WHERE node_id = ?")
-      .bind(nodeId)
+  private async cleanupSessionRow(sessionId: string): Promise<void> {
+    await this.env.DB.prepare("DELETE FROM active_host_sessions WHERE session_id = ?")
+      .bind(sessionId)
       .run()
       .catch(() => undefined);
   }
@@ -137,7 +142,50 @@ export class HostHub {
       // Ignore already-closed socket errors.
     }
     if (sess !== undefined) {
-      await this.cleanupNodeSessionRowIfEmpty(sess.nodeId);
+      await this.cleanupSessionRow(sess.sessionId);
+    }
+  }
+
+  private async drainPendingWebhookDeliveries(
+    ws: BridgeWebSocket,
+    nodeId: string,
+    nowSec: number,
+  ): Promise<void> {
+    if (this.drainingPendingDeliveries) {
+      return;
+    }
+    this.drainingPendingDeliveries = true;
+    try {
+      let rows: { readonly results: readonly { readonly delivery_id: string; readonly payload_json: string }[] };
+      try {
+        rows = await this.env.DB.prepare(
+          "SELECT delivery_id, payload_json FROM pending_webhook_deliveries " +
+            "WHERE node_id = ? AND expires_at > ? ORDER BY created_at ASC, rowid ASC",
+        )
+          .bind(nodeId, nowSec)
+          .all<{ readonly delivery_id: string; readonly payload_json: string }>();
+      } catch {
+        return;
+      }
+
+      for (const row of rows.results) {
+        if (!this.sessions.has(ws) || ws.readyState !== 1) {
+          break;
+        }
+        try {
+          ws.send(row.payload_json);
+        } catch {
+          break;
+        }
+        await this.env.DB.prepare(
+          "DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?",
+        )
+          .bind(row.delivery_id)
+          .run()
+          .catch(() => undefined);
+      }
+    } finally {
+      this.drainingPendingDeliveries = false;
     }
   }
 
@@ -160,9 +208,10 @@ export class HostHub {
   private async handleConnect(request: Request): Promise<Response> {
     const identity = await authenticateHostRequest(request, this.env, this.runtime);
     const nowSec = this.runtime.nowSec();
+    const sessionId = randomBase64Url(18);
 
     // Write-then-recheck fence inside the DO before admitting WebSocket traffic.
-    const fence = await registerHostSessionWithFence(this.env.DB, identity, nowSec);
+    const fence = await registerHostSessionWithFence(this.env.DB, sessionId, identity, nowSec);
     if (!fence.admitted) {
       throw new BridgeError(
         401,
@@ -177,6 +226,7 @@ export class HostHub {
     }
 
     const session: ActiveSocketSession = {
+      sessionId,
       ws: pair.server,
       accountId: identity.accountId,
       nodeId: identity.nodeId,
@@ -193,7 +243,7 @@ export class HostHub {
       });
       pair.server.addEventListener("close", () => {
         this.sessions.delete(pair.server);
-        void this.cleanupNodeSessionRowIfEmpty(session.nodeId);
+        void this.cleanupSessionRow(session.sessionId);
       });
     }
 
@@ -203,6 +253,7 @@ export class HostHub {
       accountId: identity.accountId,
       expiresAt: identity.exp,
     });
+    await this.drainPendingWebhookDeliveries(pair.server, identity.nodeId, nowSec);
     await this.scheduleNextAlarm();
 
     return this.createUpgradeResp(pair.client);
@@ -275,7 +326,12 @@ export class HostHub {
         await this.closeSocket(ws, WS_CLOSE_REVOKED, "identity_mismatch");
         return;
       }
-      const fence = await registerHostSessionWithFence(this.env.DB, refreshed, nowSec);
+      const fence = await registerHostSessionWithFence(
+        this.env.DB,
+        sess.sessionId,
+        refreshed,
+        nowSec,
+      );
       if (!fence.admitted) {
         await this.closeSocket(ws, WS_CLOSE_REVOKED, fence.reason ?? "entitlement_revoked");
         return;
@@ -326,6 +382,17 @@ export class HostHub {
     for (const ws of toClose) {
       await this.closeSocket(ws, WS_CLOSE_REVOKED, reason);
     }
+    const liveSessionIds = new Set<string>();
+    for (const sess of this.sessions.values()) {
+      liveSessionIds.add(sess.sessionId);
+    }
+    if (Array.isArray(body.sessionIds)) {
+      for (const sid of body.sessionIds) {
+        if (typeof sid === "string" && sid.length > 0 && !liveSessionIds.has(sid)) {
+          await this.cleanupSessionRow(sid);
+        }
+      }
+    }
     if (body.nodeId && body.nodeId.length > 0 && this.sessions.size === 0) {
       await this.env.DB.prepare("DELETE FROM active_host_sessions WHERE node_id = ?")
         .bind(body.nodeId)
@@ -336,10 +403,14 @@ export class HostHub {
   }
 
   private async handleDeliver(request: Request): Promise<Response> {
-    const event = await parseJsonBody<NormalizedInboundEvent>(
-      request,
-      MAX_INTERNAL_DO_BODY_BYTES,
-    );
+    const raw = await parseJsonBody<unknown>(request, MAX_INTERNAL_DO_BODY_BYTES);
+    if (!isRecord(raw)) {
+      throw new BridgeError(400, "invalid_deliver_payload", "Expected JSON object body");
+    }
+    const frame: BridgeHostFrame =
+      raw["type"] === "inbound_event" || raw["type"] === "telegram_deeplink_bound"
+        ? (raw as unknown as BridgeHostFrame)
+        : { type: "inbound_event", event: raw as unknown as NormalizedInboundEvent };
     const nowSec = this.runtime.nowSec();
     const expired: BridgeWebSocket[] = [];
     const live: BridgeWebSocket[] = [];
@@ -357,7 +428,7 @@ export class HostHub {
       return jsonResponse({ ok: true, delivered: false, reason: "host_offline" }, 202);
     }
     for (const ws of live) {
-      this.sendFrame(ws, { type: "inbound_event", event });
+      this.sendFrame(ws, frame);
     }
     return jsonResponse({ ok: true, delivered: true, recipients: live.length });
   }

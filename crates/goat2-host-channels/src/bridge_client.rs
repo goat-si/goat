@@ -105,6 +105,7 @@ pub struct PendingChannelOAuth {
     pub callback_target: String,
     pub code_verifier: Option<String>,
     pub code_challenge: Option<String>,
+    pub bridge_nonce: Option<String>,
     pub expires_at_ms: u64,
 }
 impl std::fmt::Debug for PendingChannelOAuth {
@@ -161,6 +162,7 @@ impl PendingChannelOAuthStore {
             callback_target: callback_target.into(),
             code_verifier,
             code_challenge,
+            bridge_nonce: None,
             expires_at_ms: now.saturating_add(self.ttl_ms),
         };
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -171,12 +173,35 @@ impl PendingChannelOAuthStore {
         g.push_back(e.clone());
         Ok(e)
     }
+    pub fn attach_bridge_nonce(&self, state: &str, bridge_nonce: &str) {
+        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = g.iter_mut().find(|e| e.state == state) {
+            entry.bridge_nonce = Some(bridge_nonce.to_owned());
+        }
+    }
     pub fn take(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
+        self.take_matching(|e| e.state == s, exp)
+    }
+    pub fn take_by_state_or_nonce(
+        &self,
+        key: &str,
+        exp: ChannelPlatform,
+    ) -> Result<PendingChannelOAuth, BridgeError> {
+        self.take_matching(
+            |e| e.state == key || e.bridge_nonce.as_deref() == Some(key),
+            exp,
+        )
+    }
+    fn take_matching(
+        &self,
+        pred: impl Fn(&PendingChannelOAuth) -> bool,
+        exp: ChannelPlatform,
+    ) -> Result<PendingChannelOAuth, BridgeError> {
         let now = now_ms();
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let i = g
             .iter()
-            .position(|e| e.state == s)
+            .position(pred)
             .ok_or(BridgeError::OAuthStateNotFound)?;
         if g[i].expires_at_ms <= now {
             g.remove(i);
@@ -257,6 +282,15 @@ pub enum RedeemedOAuthGrant {
         bot_user_id: Option<String>,
         binding_version: Option<u64>,
     },
+    Telegram {
+        connection_id: String,
+        chat_id: String,
+        telegram_user_id: Option<String>,
+        chat_title: Option<String>,
+        bot_id: Option<String>,
+        bot_username: Option<String>,
+        binding_version: Option<u64>,
+    },
 }
 impl std::fmt::Debug for RedeemedOAuthGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -271,6 +305,11 @@ impl std::fmt::Debug for RedeemedOAuthGrant {
                 guild_id,
                 ..
             } => write!(f, "Discord({connection_id}, {guild_id})"),
+            Self::Telegram {
+                connection_id,
+                chat_id,
+                ..
+            } => write!(f, "Telegram({connection_id}, {chat_id})"),
         }
     }
 }
@@ -289,6 +328,9 @@ impl BridgeHttpClient {
             .build()
             .map_err(|e| BridgeError::Transport(e.to_string()))?;
         Ok(Self { config, http })
+    }
+    pub fn config(&self) -> &BridgeClientConfig {
+        &self.config
     }
     async fn post(
         &self,
@@ -372,9 +414,6 @@ impl BridgeHttpClient {
         state: &str,
         verifier: Option<&str>,
     ) -> Result<RedeemedOAuthGrant, BridgeError> {
-        if matches!(plat, ChannelPlatform::Telegram) {
-            return Err(BridgeError::InvalidRequest("no Telegram OAuth".into()));
-        }
         let mut body = json!({ "handoffCode": code, "hostState": state });
         if let Some(v) = verifier {
             body["codeVerifier"] = json!(v);
@@ -425,7 +464,26 @@ impl BridgeHttpClient {
                 bot_user_id: jstr(h, "botUserId"),
                 binding_version: bv,
             }),
-            ChannelPlatform::Telegram => unreachable!(),
+            ChannelPlatform::Telegram => {
+                let id_str = |k: &str| {
+                    jstr(h, k).or_else(|| h.get(k).and_then(Value::as_i64).map(|n| n.to_string()))
+                };
+                let chat_id = id_str("chatId")
+                    .or_else(|| id_str("externalScopeId"))
+                    .ok_or_else(|| BridgeError::InvalidResponse("missing chatId".into()))?;
+                let telegram_user_id = id_str("telegramUserId")
+                    .or_else(|| id_str("externalUserId"))
+                    .or_else(|| id_str("userId"));
+                Ok(RedeemedOAuthGrant::Telegram {
+                    connection_id: conn,
+                    chat_id,
+                    telegram_user_id,
+                    chat_title: jstr(h, "chatTitle"),
+                    bot_id: id_str("botId"),
+                    bot_username: jstr(h, "botUsername"),
+                    binding_version: bv,
+                })
+            }
         }
     }
     pub async fn start_telegram_deeplink(

@@ -243,6 +243,21 @@ export type BridgeHostFrame =
       readonly event: NormalizedInboundEvent;
     }
   | {
+      readonly type: "telegram_deeplink_bound";
+      readonly platform: "telegram";
+      readonly connectionId: string;
+      readonly dedupKey: string;
+      readonly nonce: string;
+      readonly handoffCode: string;
+      readonly chatId: string;
+      readonly telegramUserId: string;
+      readonly chatTitle: string;
+      readonly botId: string;
+      readonly botUsername: string;
+      readonly bindingVersion: number;
+      readonly boundAt: number;
+    }
+  | {
       readonly type: "error";
       readonly code: string;
       readonly message: string;

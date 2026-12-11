@@ -189,7 +189,7 @@ function SlackChannelPage({
 
   return (
     <div data-channel-detail="slack" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-      <div style={{ padding: "16px 36px 0" }}>
+      <div style={{ width: "100%", maxWidth: 720, margin: "0 auto", padding: "16px 36px 0", boxSizing: "border-box" }}>
         <BackBar onBack={onBack} />
       </div>
       <SlackSettingsPage
@@ -282,7 +282,7 @@ function PlatformChannelPage({
 
   return (
     <div data-channel-detail={platform} style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-      <div style={{ padding: "16px 36px 0" }}>
+      <div style={{ width: "100%", maxWidth: 720, margin: "0 auto", padding: "16px 36px 0", boxSizing: "border-box" }}>
         <BackBar onBack={onBack} />
       </div>
       {platform === "discord" ? (

@@ -25,7 +25,7 @@ import {
   verifyOuterState,
   verifyTelegramDeepLinkNonce,
 } from "./oauthState.ts";
-import { BridgeError, type Env } from "./types.ts";
+import { BridgeError, type Env, type VerifiedHostIdentity } from "./types.ts";
 
 export {
   claimChannelBinding,
@@ -417,11 +417,131 @@ export async function handleDiscordOAuthCallback(
 
 interface PendingHandoffRow {
   readonly handoff_code: string;
+  readonly platform: string;
   readonly account_id: string;
   readonly host_node_id: string;
   readonly host_state_hash: string;
   readonly payload_json: string;
   readonly expires_at: number;
+}
+
+interface TelegramBoundHandoffRow {
+  readonly handoff_code: string;
+  readonly nonce: string;
+  readonly account_id: string;
+  readonly host_node_id: string;
+  readonly connection_id: string;
+  readonly bot_id: string;
+  readonly chat_id: string;
+  readonly telegram_user_id: string;
+  readonly chat_title: string;
+  readonly bot_username: string;
+  readonly binding_version: number;
+  readonly bound_at: number;
+  readonly expires_at: number;
+}
+
+async function redeemTelegramBoundHandoff(
+  rawBody: Record<string, unknown>,
+  identity: VerifiedHostIdentity,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  rejectClientSuppliedScope(rawBody);
+  const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
+  if (handoffCode.length < 8) {
+    throw new BridgeError(400, "invalid_redeem_request", "Missing or invalid handoffCode");
+  }
+  const suppliedNonce = readStringField(rawBody, "nonce")?.trim() ?? "";
+  const suppliedHostState = readStringField(rawBody, "hostState")?.trim() ?? "";
+
+  const nowSec = runtime.nowSec();
+  const row = await env.DB.prepare(
+    "SELECT handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at " +
+      "FROM telegram_bound_handoffs WHERE handoff_code = ?",
+  )
+    .bind(handoffCode)
+    .first<TelegramBoundHandoffRow>();
+
+  if (row === null) {
+    const spent = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
+      .bind(`tg-handoff:${handoffCode}`)
+      .first<{ readonly nonce: string }>();
+    if (spent !== null) {
+      throw new BridgeError(
+        409,
+        "handoff_replayed",
+        "Telegram deep-link handoff code has already been redeemed",
+      );
+    }
+    throw new BridgeError(
+      404,
+      "handoff_not_found",
+      "Telegram deep-link handoff code not found or expired",
+    );
+  }
+
+  if (row.expires_at <= nowSec) {
+    await env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")
+      .bind(handoffCode)
+      .run();
+    throw new BridgeError(410, "handoff_expired", "Telegram deep-link handoff code has expired");
+  }
+
+  if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
+    throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
+  }
+
+  if (suppliedNonce.length > 0 && !constantTimeEqualText(suppliedNonce, row.nonce)) {
+    throw new BridgeError(
+      403,
+      "state_mismatch",
+      "nonce does not match Telegram deep-link handoff",
+    );
+  }
+  if (suppliedHostState.length > 0 && !constantTimeEqualText(suppliedHostState, row.nonce)) {
+    throw new BridgeError(
+      403,
+      "state_mismatch",
+      "hostState does not match Telegram deep-link handoff",
+    );
+  }
+
+  const freshHandoff = await consumeNonceAtomically(
+    env.DB,
+    `tg-handoff:${handoffCode}`,
+    "telegram_handoff",
+    row.expires_at + 3600,
+    nowSec,
+  );
+  const deleted = await env.DB.prepare(
+    "DELETE FROM telegram_bound_handoffs WHERE handoff_code = ? AND account_id = ? AND host_node_id = ?",
+  )
+    .bind(handoffCode, identity.accountId, identity.nodeId)
+    .run();
+
+  if (!freshHandoff || (deleted.meta.changes ?? 0) !== 1) {
+    throw new BridgeError(
+      409,
+      "handoff_replayed",
+      "Telegram deep-link handoff code has already been redeemed",
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    handoff: {
+      platform: "telegram",
+      connectionId: row.connection_id,
+      botId: row.bot_id,
+      chatId: row.chat_id,
+      telegramUserId: row.telegram_user_id,
+      chatTitle: row.chat_title,
+      botUsername: row.bot_username,
+      bindingVersion: row.binding_version,
+      boundAt: row.bound_at,
+    },
+  });
 }
 
 export async function handleOAuthRedeem(
@@ -434,6 +554,18 @@ export async function handleOAuthRedeem(
   if (!isRecord(rawBody)) {
     throw new BridgeError(400, "invalid_request", "Expected JSON object body");
   }
+  const requestedPlatform = readStringField(rawBody, "platform")?.trim().toLowerCase() ?? "";
+  if (requestedPlatform === "telegram") {
+    return redeemTelegramBoundHandoff(rawBody, identity, env, runtime);
+  }
+  if (
+    requestedPlatform.length > 0 &&
+    requestedPlatform !== "slack" &&
+    requestedPlatform !== "discord"
+  ) {
+    throw new BridgeError(400, "invalid_platform", "Unsupported OAuth platform");
+  }
+
   const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
   const hostState = readStringField(rawBody, "hostState")?.trim() ?? "";
   if (handoffCode.length < 8 || hostState.length < 16) {
@@ -442,7 +574,7 @@ export async function handleOAuthRedeem(
 
   const nowSec = runtime.nowSec();
   const row = await env.DB.prepare(
-    "SELECT handoff_code, account_id, host_node_id, host_state_hash, payload_json, expires_at " +
+    "SELECT handoff_code, platform, account_id, host_node_id, host_state_hash, payload_json, expires_at " +
       "FROM pending_oauth WHERE handoff_code = ? AND kind = 'handoff'",
   )
     .bind(handoffCode)
@@ -465,6 +597,10 @@ export async function handleOAuthRedeem(
       .bind(handoffCode)
       .run();
     throw new BridgeError(410, "handoff_expired", "OAuth handoff code has expired");
+  }
+
+  if (requestedPlatform.length > 0 && row.platform !== requestedPlatform) {
+    throw new BridgeError(403, "platform_mismatch", "Handoff platform does not match request");
   }
 
   if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {

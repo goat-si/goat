@@ -59,6 +59,25 @@ CREATE TABLE IF NOT EXISTS pending_deeplinks (
 CREATE INDEX IF NOT EXISTS idx_pending_deeplinks_expires
   ON pending_deeplinks (expires_at);
 
+CREATE TABLE IF NOT EXISTS telegram_bound_handoffs (
+  handoff_code TEXT PRIMARY KEY,
+  nonce TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  host_node_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  telegram_user_id TEXT NOT NULL,
+  chat_title TEXT NOT NULL,
+  bot_username TEXT NOT NULL,
+  binding_version INTEGER NOT NULL DEFAULT 1,
+  bound_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_telegram_bound_handoffs_expires
+  ON telegram_bound_handoffs (expires_at);
+
 CREATE TABLE IF NOT EXISTS revocations (
   revocation_id TEXT PRIMARY KEY,
   event_id INTEGER NOT NULL DEFAULT 0,
@@ -92,12 +111,16 @@ CREATE TABLE IF NOT EXISTS revocation_sync_meta (
 );
 
 CREATE TABLE IF NOT EXISTS active_host_sessions (
-  node_id TEXT PRIMARY KEY,
+  session_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
   account_id TEXT NOT NULL,
   jti TEXT NOT NULL,
   connected_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_active_host_sessions_node
+  ON active_host_sessions (node_id);
 
 CREATE INDEX IF NOT EXISTS idx_active_host_sessions_account
   ON active_host_sessions (account_id);
@@ -134,3 +157,18 @@ CREATE TABLE IF NOT EXISTS webhook_dedup (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_dedup_expires
   ON webhook_dedup (expires_at);
+
+CREATE TABLE IF NOT EXISTS pending_webhook_deliveries (
+  delivery_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_webhook_deliveries_node_created
+  ON pending_webhook_deliveries (node_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_pending_webhook_deliveries_expires
+  ON pending_webhook_deliveries (expires_at);

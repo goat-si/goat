@@ -159,12 +159,12 @@ export function ChannelDisclosure({ title, hint, open, onToggle, dataAttr, child
 }) {
   return (
     <section data-channel-disclosure={dataAttr ?? "advanced"} style={{ ...CARD_STYLE, gap: open ? 14 : 6 }}>
-      <div style={rowBetween}>
+      <div style={colGap(4)}>
         <button type="button" aria-expanded={open} data-channel-disclosure-toggle={dataAttr ?? "advanced"} onClick={onToggle} style={disclosureBtnStyle}>
           <Chevron open={open} />
           <span>{title}</span>
         </button>
-        {!open && hint ? <span style={text(12, MUTED)}>{hint}</span> : null}
+        {!open && hint ? <span style={{ ...text(12, MUTED), paddingLeft: 20 }}>{hint}</span> : null}
       </div>
       {open ? <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, ...colGap(12) }}>{children}</div> : null}
     </section>

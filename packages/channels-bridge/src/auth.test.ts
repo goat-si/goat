@@ -4,9 +4,16 @@ import { WS_CLOSE_REVOKED, WS_CLOSE_STALE_REVOCATION } from "./types.ts";
 import { createBridgeTestContext, signEntitlementJws } from "./testing/harness.ts";
 
 async function waitForCondition(predicate: () => boolean, maxTicks = 200): Promise<void> {
+  const globalTimers = globalThis as { readonly setImmediate?: (cb: () => void) => unknown };
   for (let i = 0; i < maxTicks; i += 1) {
     if (predicate()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      if (typeof globalTimers.setImmediate === "function") {
+        globalTimers.setImmediate(resolve);
+      } else {
+        queueMicrotask(resolve);
+      }
+    });
   }
 }
 
@@ -279,11 +286,36 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
     expect(ctx.db.pendingTerminations.size).toBe(1);
 
     // Recover node_a2 DO and run scheduled retry -> clears pending_terminations and closes node_a2 with 4401
+    // Also advance pull-sync cursor to eventId 1 from the ordered feed (push alone never advances the pull cursor).
     ctx.hubs.failingTerminateNodes.delete("node_a2");
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      if (u.pathname === "/v1/revocations/feed") {
+        return new Response(
+          JSON.stringify({
+            epoch: "ep-1",
+            latestEventId: 1,
+            events: [
+              {
+                epoch: "ep-1",
+                eventId: 1,
+                sub: "acct_a",
+                revokedAt: ctx.nowSec,
+                expiresAt: ctx.nowSec + 3600,
+                reason: "account_suspended",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("", { status: 418 });
+    });
     await handleScheduled(ctx.env, ctx.runtime);
     expect(wsA2?.closeCode).toBe(WS_CLOSE_REVOKED);
     expect(ctx.db.pendingTerminations.size).toBe(0);
     expect(wsB1?.closeCode).toBeNull();
+    expect(ctx.db.syncMeta?.last_event_id).toBe(1);
 
     // Fresh token minted AFTER revokedAt for acct_a is permitted again (Pen RevokedBefore semantics)
     const freshA1 = await ctx.mintHostToken({
@@ -383,7 +415,9 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
       ctx.runtime,
     );
     expect(racedConnect.status).toBe(401);
-    expect(ctx.db.activeSessions.has("node_race")).toBe(false);
+    expect(
+      [...ctx.db.activeSessions.values()].some((s) => s.node_id === "node_race"),
+    ).toBe(false);
 
     // Clean connect, then in-band auth_refresh extends exp, then expiry closes socket 4401
     const tok2 = await ctx.mintHostToken({ nodeId: "node_live", jti: "jti_live_1", exp: ctx.nowSec + 60 });
@@ -476,5 +510,217 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
     wsPingStale?.send(JSON.stringify({ type: "ping" }));
     await waitForCondition(() => wsPingStale?.closeCode === WS_CLOSE_STALE_REVOCATION);
     expect(wsPingStale?.closeCode).toBe(WS_CLOSE_STALE_REVOCATION);
+  });
+
+  it("keeps push ingestion separate from contiguous pull cursor so dropped push event N is caught up by syncRevocationFeed", async () => {
+    const ctx = await createBridgeTestContext();
+    // Seed contiguous pull-sync cursor at N-1 = 5.
+    ctx.db.syncMeta = {
+      id: 1,
+      epoch: "ep-1",
+      last_event_id: 5,
+      last_synced_at: ctx.nowSec,
+      updated_at: ctx.nowSec,
+    };
+
+    const tokMissed = await ctx.mintHostToken({
+      accountId: "acct_missed",
+      sub: "acct_missed",
+      nodeId: "node_missed",
+      jti: "jti_missed",
+    });
+    const tokLater = await ctx.mintHostToken({
+      accountId: "acct_later",
+      sub: "acct_later",
+      nodeId: "node_later",
+      jti: "jti_later",
+    });
+
+    for (const tok of [tokMissed, tokLater]) {
+      const r = await handleFetch(
+        new Request("https://channels.trygoat.ai/v1/host/connect", {
+          method: "GET",
+          headers: { authorization: `Bearer ${tok}` },
+        }),
+        ctx.env,
+        ctx.runtime,
+      );
+      expect(r.status).toBe(200);
+    }
+    const wsMissed = ctx.hubs.clientSockets.get("node_missed")?.[0];
+    const wsLater = ctx.hubs.clientSockets.get("node_later")?.[0];
+
+    // Push event N=6 is dropped; push event N+1=7 arrives out of order.
+    const pushNPlus1 = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/internal/revocations/push", {
+        method: "POST",
+        headers: {
+          "x-goat-revocation-authorization": `Bearer ${ctx.env.REVOCATION_PUSH_SECRET}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          epoch: "ep-1",
+          eventId: 7,
+          jti: "jti_later",
+          revokedAt: ctx.nowSec,
+          expiresAt: ctx.nowSec + 3600,
+          reason: "jti_later_revoked",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(pushNPlus1.status).toBe(200);
+    // Event N+1 takes effect immediately on wsLater, while pull cursor stays at N-1 = 5!
+    expect(wsLater?.closeCode).toBe(WS_CLOSE_REVOKED);
+    expect(wsMissed?.closeCode).toBeNull();
+    expect(ctx.db.syncMeta?.last_event_id).toBe(5);
+
+    // Next pull sync starts from afterEventId = 5 (N-1), receives missed event N=6 and N+1=7,
+    // ingests event 6, closes wsMissed with 4401, and advances pull cursor to 7.
+    const queriedAfterIds: string[] = [];
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      if (u.pathname === "/v1/revocations/feed") {
+        queriedAfterIds.push(u.searchParams.get("afterEventId") ?? "");
+        return new Response(
+          JSON.stringify({
+            epoch: "ep-1",
+            latestEventId: 7,
+            events: [
+              {
+                epoch: "ep-1",
+                eventId: 6,
+                jti: "jti_missed",
+                revokedAt: ctx.nowSec,
+                expiresAt: ctx.nowSec + 3600,
+                reason: "dropped_push_event",
+              },
+              {
+                epoch: "ep-1",
+                eventId: 7,
+                jti: "jti_later",
+                revokedAt: ctx.nowSec,
+                expiresAt: ctx.nowSec + 3600,
+                reason: "jti_later_revoked",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("", { status: 418 });
+    });
+
+    const syncRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/internal/revocations/sync", {
+        method: "POST",
+        headers: {
+          "x-goat-revocation-authorization": `Bearer ${ctx.env.REVOCATION_PUSH_SECRET}`,
+        },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(syncRes.status).toBe(200);
+    expect(queriedAfterIds).toEqual(["5"]);
+    expect(wsMissed?.closeCode).toBe(WS_CLOSE_REVOKED);
+    expect(ctx.db.syncMeta?.last_event_id).toBe(7);
+  });
+
+  it("tracks multiple overlapping sockets per node by session_id so JTI-only revocation closes jti_old (4401) while keeping jti_new alive", async () => {
+    const ctx = await createBridgeTestContext();
+    const tokOld = await ctx.mintHostToken({
+      accountId: "acct_multi",
+      sub: "acct_multi",
+      nodeId: "node_overlap",
+      jti: "jti_old",
+    });
+    const tokNew = await ctx.mintHostToken({
+      accountId: "acct_multi",
+      sub: "acct_multi",
+      nodeId: "node_overlap",
+      jti: "jti_new",
+    });
+
+    const conn1 = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/host/connect", {
+        method: "GET",
+        headers: { authorization: `Bearer ${tokOld}` },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(conn1.status).toBe(200);
+
+    const conn2 = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/host/connect", {
+        method: "GET",
+        headers: { authorization: `Bearer ${tokNew}` },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(conn2.status).toBe(200);
+
+    // Both overlapping sessions exist simultaneously in active_host_sessions!
+    const sessionsForNode = [...ctx.db.activeSessions.values()].filter(
+      (s) => s.node_id === "node_overlap",
+    );
+    expect(sessionsForNode.length).toBe(2);
+    expect(sessionsForNode.map((s) => s.jti).sort()).toEqual(["jti_new", "jti_old"]);
+
+    const wsOld = ctx.hubs.clientSockets.get("node_overlap")?.[0];
+    const wsNew = ctx.hubs.clientSockets.get("node_overlap")?.[1];
+    expect(wsOld).toBeDefined();
+    expect(wsNew).toBeDefined();
+
+    // Push a JTI-only revocation for jti_old (no nodeId, no sub).
+    const pushRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/internal/revocations/push", {
+        method: "POST",
+        headers: {
+          "x-goat-revocation-authorization": `Bearer ${ctx.env.REVOCATION_PUSH_SECRET}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          epoch: "ep-1",
+          eventId: 10,
+          jti: "jti_old",
+          revokedAt: ctx.nowSec,
+          expiresAt: ctx.nowSec + 3600,
+          reason: "rotated_session_revoked",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(pushRes.status).toBe(200);
+    const pushJson = (await pushRes.json()) as { matchedNodes: number; ackedNodes: number };
+    expect(pushJson.matchedNodes).toBe(1);
+    expect(pushJson.ackedNodes).toBe(1);
+
+    // jti_old is closed with 4401; jti_new stays alive and still responds to ping!
+    expect(wsOld?.closeCode).toBe(WS_CLOSE_REVOKED);
+    expect(wsNew?.closeCode).toBeNull();
+    wsNew?.send(JSON.stringify({ type: "ping" }));
+    await waitForCondition(() => Boolean(wsNew?.receivedFrames.some((f) => f.type === "pong")));
+    expect(wsNew?.receivedFrames.some((f) => f.type === "pong")).toBe(true);
+
+    // Only jti_new's session row remains in active_host_sessions.
+    const remaining = [...ctx.db.activeSessions.values()].filter(
+      (s) => s.node_id === "node_overlap",
+    );
+    expect(remaining.length).toBe(1);
+    expect(remaining[0]?.jti).toBe("jti_new");
+
+    // Closing wsNew cleans up its own session_id row cleanly.
+    wsNew?.close(1000, "normal");
+    await waitForCondition(
+      () => ![...ctx.db.activeSessions.values()].some((s) => s.node_id === "node_overlap"),
+    );
+    expect([...ctx.db.activeSessions.values()].some((s) => s.node_id === "node_overlap")).toBe(
+      false,
+    );
   });
 });

@@ -214,20 +214,6 @@ export async function ingestRevocationEvent(
     .bind(revocationId, eventId, epoch, jti, sub, nodeId, revokedAt, expiresAt, reason)
     .run();
 
-  if (eventId > 0) {
-    await db
-      .prepare(
-        "INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) " +
-          "VALUES (1, ?, ?, NULL, ?) " +
-          "ON CONFLICT(id) DO UPDATE SET " +
-          "epoch = CASE WHEN excluded.epoch != '' THEN excluded.epoch ELSE revocation_sync_meta.epoch END, " +
-          "last_event_id = CASE WHEN excluded.epoch != '' AND revocation_sync_meta.epoch != '' AND excluded.epoch != revocation_sync_meta.epoch THEN excluded.event_id ELSE MAX(revocation_sync_meta.last_event_id, excluded.last_event_id) END, " +
-          "updated_at = excluded.updated_at",
-      )
-      .bind(epoch, eventId, nowSec)
-      .run();
-  }
-
   return {
     revocationId,
     eventId,
@@ -245,6 +231,7 @@ async function dispatchTerminateToNode(
   env: Env,
   nodeId: string,
   rev: StoredRevocation,
+  sessionIds: readonly string[] = [],
 ): Promise<boolean> {
   try {
     const id = env.HOST_HUB.idFromName(nodeId);
@@ -259,6 +246,7 @@ async function dispatchTerminateToNode(
         nodeId: rev.nodeId,
         revokedAt: rev.revokedAt,
         reason: rev.reason,
+        ...(sessionIds.length > 0 ? { sessionIds } : {}),
       }),
     });
     return resp.ok;
@@ -273,22 +261,24 @@ export async function fanOutRevocation(
   nowSec: number,
 ): Promise<{ readonly matchedNodes: number; readonly ackedNodes: number }> {
   const matched = await env.DB.prepare(
-    "SELECT DISTINCT node_id FROM active_host_sessions " +
+    "SELECT session_id, node_id FROM active_host_sessions " +
       "WHERE (? != '' AND node_id = ?) OR (? != '' AND account_id = ?) OR (? != '' AND jti = ?)",
   )
     .bind(rev.nodeId, rev.nodeId, rev.sub, rev.sub, rev.jti, rev.jti)
-    .all<{ readonly node_id: string }>();
+    .all<{ readonly session_id: string; readonly node_id: string }>();
 
-  const nodeIds = new Set<string>();
+  const sessionsByNode = new Map<string, string[]>();
   for (const row of matched.results) {
-    nodeIds.add(row.node_id);
+    const list = sessionsByNode.get(row.node_id) ?? [];
+    list.push(row.session_id);
+    sessionsByNode.set(row.node_id, list);
   }
-  if (rev.nodeId.length > 0) {
-    nodeIds.add(rev.nodeId);
+  if (rev.nodeId.length > 0 && !sessionsByNode.has(rev.nodeId)) {
+    sessionsByNode.set(rev.nodeId, []);
   }
 
   let ackedNodes = 0;
-  for (const targetNodeId of nodeIds) {
+  for (const [targetNodeId, sessionIds] of sessionsByNode.entries()) {
     await env.DB.prepare(
       "INSERT INTO pending_terminations (node_id, revocation_id, attempts, created_at) " +
         "VALUES (?, ?, 0, ?) ON CONFLICT(node_id, revocation_id) DO NOTHING",
@@ -296,7 +286,7 @@ export async function fanOutRevocation(
       .bind(targetNodeId, rev.revocationId, nowSec)
       .run();
 
-    const acked = await dispatchTerminateToNode(env, targetNodeId, rev);
+    const acked = await dispatchTerminateToNode(env, targetNodeId, rev, sessionIds);
     if (acked) {
       ackedNodes += 1;
       await env.DB.prepare(
@@ -313,7 +303,7 @@ export async function fanOutRevocation(
     }
   }
 
-  return { matchedNodes: nodeIds.size, ackedNodes };
+  return { matchedNodes: sessionsByNode.size, ackedNodes };
 }
 
 export async function retryPendingTerminations(
@@ -477,38 +467,56 @@ export async function syncRevocationFeed(
 
   let batch = await fetchBatch(cursor);
   if (
-    (storedEpoch.length > 0 && batch.epoch.length > 0 && batch.epoch !== storedEpoch) ||
-    (cursor > 0 && batch.latestEventId < cursor)
+    cursor > 0 &&
+    ((storedEpoch.length > 0 && batch.epoch.length > 0 && batch.epoch !== storedEpoch) ||
+      batch.latestEventId < cursor)
   ) {
     cursor = 0;
     batch = await fetchBatch(0);
   }
 
+  const orderedEvents = [...batch.events].sort(
+    (a, b) =>
+      (typeof a.eventId === "number" ? a.eventId : 0) -
+      (typeof b.eventId === "number" ? b.eventId : 0),
+  );
+
   let ingested = 0;
-  let maxEventId = Math.max(cursor, batch.latestEventId);
-  for (const ev of batch.events) {
+  let maxProcessedEventId = 0;
+  for (const ev of orderedEvents) {
+    const evId =
+      typeof ev.eventId === "number" && Number.isInteger(ev.eventId) && ev.eventId > 0
+        ? ev.eventId
+        : 0;
     const expiresAt = parseTimestampSec(ev.expiresAt);
     if (expiresAt === null || expiresAt <= nowSec) {
+      if (evId > maxProcessedEventId) {
+        maxProcessedEventId = evId;
+      }
       continue;
     }
     const stored = await ingestRevocationEvent(env.DB, ev, nowSec);
     ingested += 1;
-    if (stored.eventId > maxEventId) {
-      maxEventId = stored.eventId;
+    if (stored.eventId > maxProcessedEventId) {
+      maxProcessedEventId = stored.eventId;
     }
     await fanOutRevocation(env, stored, nowSec);
   }
 
+  const nextCursor =
+    maxProcessedEventId > 0
+      ? Math.max(cursor, maxProcessedEventId)
+      : Math.max(cursor, batch.latestEventId);
   const nextEpoch = batch.epoch.length > 0 ? batch.epoch : storedEpoch;
   await env.DB.prepare(
     "INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) " +
       "VALUES (1, ?, ?, ?, ?) " +
       "ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, last_event_id = excluded.last_event_id, last_synced_at = excluded.last_synced_at, updated_at = excluded.updated_at",
   )
-    .bind(nextEpoch, maxEventId, nowSec, nowSec)
+    .bind(nextEpoch, nextCursor, nowSec, nowSec)
     .run();
 
-  return { ingested, cursor: maxEventId, epoch: nextEpoch };
+  return { ingested, cursor: nextCursor, epoch: nextEpoch };
 }
 
 export async function handleRevocationSyncRequest(
@@ -525,6 +533,7 @@ export async function handleRevocationSyncRequest(
 
 export async function registerHostSessionWithFence(
   db: D1Database,
+  sessionId: string,
   identity: VerifiedHostIdentity,
   nowSec: number,
 ): Promise<{ readonly admitted: boolean; readonly reason?: string }> {
@@ -534,11 +543,11 @@ export async function registerHostSessionWithFence(
 
   await db
     .prepare(
-      "INSERT INTO active_host_sessions (node_id, account_id, jti, connected_at, expires_at) " +
-        "VALUES (?, ?, ?, ?, ?) " +
-        "ON CONFLICT(node_id) DO UPDATE SET account_id = excluded.account_id, jti = excluded.jti, connected_at = excluded.connected_at, expires_at = excluded.expires_at",
+      "INSERT INTO active_host_sessions (session_id, node_id, account_id, jti, connected_at, expires_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?) " +
+        "ON CONFLICT(session_id) DO UPDATE SET node_id = excluded.node_id, account_id = excluded.account_id, jti = excluded.jti, connected_at = excluded.connected_at, expires_at = excluded.expires_at",
     )
-    .bind(identity.nodeId, identity.accountId, identity.jti, nowSec, identity.exp)
+    .bind(sessionId, identity.nodeId, identity.accountId, identity.jti, nowSec, identity.exp)
     .run();
 
   const revokedAfterWrite = await isIdentityRevoked(db, identity, nowSec);
@@ -556,8 +565,8 @@ export async function registerHostSessionWithFence(
 
   if (revokedAfterWrite || hasMatchingPending) {
     await db
-      .prepare("DELETE FROM active_host_sessions WHERE node_id = ? AND jti = ?")
-      .bind(identity.nodeId, identity.jti)
+      .prepare("DELETE FROM active_host_sessions WHERE session_id = ?")
+      .bind(sessionId)
       .run();
     return { admitted: false, reason: "entitlement_revoked" };
   }

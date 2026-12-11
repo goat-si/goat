@@ -510,4 +510,129 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
     expect((await hijackRes.json() as { error: string }).error).toBe("scope_already_bound");
     expect(ctx.db.channelBindings.get("telegram\u0000987654321")?.account_id).toBe("acct_t");
   });
+
+  it("queues inbound webhooks in pending_webhook_deliveries while host is offline and drains them in order upon reconnect", async () => {
+    const ctx = await createBridgeTestContext();
+    const slackSecret = ctx.env.SLACK_SIGNING_SECRET ?? "";
+    const tgSecret = ctx.env.TELEGRAM_WEBHOOK_SECRET ?? "";
+    const tok = await ctx.mintHostToken({
+      accountId: "acct_offline",
+      sub: "acct_offline",
+      nodeId: "node_offline",
+    });
+
+    await claimChannelBinding(ctx.db, "slack", "T_OFF", "acct_offline", "node_offline", "conn_s", ctx.nowSec);
+    await claimChannelBinding(ctx.db, "telegram", "445566", "acct_offline", "node_offline", "conn_t", ctx.nowSec);
+
+    // Host is offline: send two Slack events + one Telegram message while no WS is connected.
+    const slackBody1 = JSON.stringify({
+      type: "event_callback",
+      team_id: "T_OFF",
+      event_id: "Ev_OFF_1",
+      event: {
+        type: "message",
+        channel: "C_OFF",
+        user: "U_1",
+        text: "first offline msg",
+        ts: "1700000001.000100",
+        files: [
+          {
+            id: "F_OFF_1",
+            name: "offline.txt",
+            mimetype: "text/plain",
+            size: 128,
+            url_private_download: "https://files.slack.com/files-pri/T_OFF-F_OFF_1/download/offline.txt",
+          },
+        ],
+      },
+    });
+    const sig1 = await signSlackRequest(slackSecret, ctx.nowSec, slackBody1);
+    const res1 = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/slack/events", {
+        method: "POST",
+        headers: {
+          "x-slack-request-timestamp": sig1.timestamp,
+          "x-slack-signature": sig1.signature,
+        },
+        body: slackBody1,
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({ ok: true, delivered: false, queued: true });
+
+    ctx.nowSec += 2;
+    const tgRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": tgSecret },
+        body: JSON.stringify({
+          update_id: 9001,
+          message: {
+            message_id: 11,
+            chat: { id: 445566, type: "private" },
+            from: { id: 445566, username: "bob" },
+            text: "second offline msg",
+          },
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(tgRes.status).toBe(200);
+    expect(await tgRes.json()).toEqual({ ok: true, delivered: false, queued: true });
+
+    // Seed an already-expired delivery for the same node to verify expired rows are skipped.
+    ctx.db.pendingWebhookDeliveries.set("expired-delivery", {
+      delivery_id: "expired-delivery",
+      node_id: "node_offline",
+      platform: "slack",
+      payload_json: JSON.stringify({
+        type: "inbound_event",
+        event: {
+          platform: "slack",
+          kind: "message",
+          externalScopeId: "T_OFF",
+          connectionId: "conn_s",
+          dedupKey: "slack:event:Ev_EXPIRED",
+          text: "should never be delivered",
+          attachments: [],
+          receivedAt: ctx.nowSec - 100_000,
+        },
+      }),
+      created_at: ctx.nowSec - 100_000,
+      expires_at: ctx.nowSec - 1,
+      seq: 0,
+    });
+
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(3);
+
+    // Host reconnects and passes auth + revocation fence -> drains unexpired deliveries in order and deletes them.
+    const connectRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/host/connect", {
+        method: "GET",
+        headers: { authorization: `Bearer ${tok}` },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(connectRes.status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_offline")?.[0];
+    expect(ws).toBeDefined();
+    expect(ws?.receivedFrames[0]?.type).toBe("connected");
+
+    const drained = (ws?.receivedFrames ?? []).filter((f) => f.type === "inbound_event");
+    expect(drained.length).toBe(2);
+    if (drained[0]?.type === "inbound_event" && drained[1]?.type === "inbound_event") {
+      expect(drained[0].event.text).toBe("first offline msg");
+      expect(drained[0].event.attachments[0]?.fileName).toBe("offline.txt");
+      expect(drained[1].event.text).toBe("second offline msg");
+      expect(drained[1].event.platform).toBe("telegram");
+    }
+
+    // Both delivered rows were deleted from D1 (only the expired row remains until GC).
+    expect(ctx.db.pendingWebhookDeliveries.size).toBe(1);
+    expect(ctx.db.pendingWebhookDeliveries.has("expired-delivery")).toBe(true);
+  });
 });

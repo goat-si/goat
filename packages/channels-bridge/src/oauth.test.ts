@@ -330,4 +330,175 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect(/^[A-Za-z0-9_-]+$/.test(json.nonce)).toBe(true);
     expect(json.deepLinkUrl).toBe(`https://t.me/Goat2Bot?start=${json.nonce}`);
   });
+
+  it("delivers telegram_deeplink_bound and redeems verified Telegram deep-link once for owning host, rejecting wrong host (403) and forged/replayed handoffs (404/409)", async () => {
+    const ctx = await createBridgeTestContext();
+    const ownerTok = await ctx.mintHostToken({
+      accountId: "acct_tg_owner",
+      sub: "acct_tg_owner",
+      nodeId: "node_tg_owner",
+    });
+    const wrongNodeTok = await ctx.mintHostToken({
+      accountId: "acct_tg_owner",
+      sub: "acct_tg_owner",
+      nodeId: "node_tg_other",
+    });
+    const wrongAcctTok = await ctx.mintHostToken({
+      accountId: "acct_tg_other",
+      sub: "acct_tg_other",
+      nodeId: "node_tg_owner",
+    });
+    const secretToken = ctx.env.TELEGRAM_WEBHOOK_SECRET ?? "";
+
+    // Connect owning host WS so it receives telegram_deeplink_bound immediately.
+    const connectRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/host/connect", {
+        method: "GET",
+        headers: { authorization: `Bearer ${ownerTok}` },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(connectRes.status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_tg_owner")?.[0];
+
+    // 1. Start deep-link
+    const startRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/deeplink/start", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: "tg-verified", botId: "main" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(startRes.status).toBe(200);
+    const { nonce } = (await startRes.json()) as { nonce: string };
+
+    // 2. Verified Telegram webhook delivers /start <nonce>
+    const webhookRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": secretToken },
+        body: JSON.stringify({
+          update_id: 5001,
+          message: {
+            message_id: 42,
+            chat: { id: 123456789, type: "private", first_name: "Jun", last_name: "Kim" },
+            from: { id: 999888777, username: "junkim" },
+            text: `/start ${nonce}`,
+          },
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(webhookRes.status).toBe(200);
+
+    // Host DO received telegram_deeplink_bound with verified metadata and handoffCode.
+    const boundFrame = ws?.receivedFrames.find((f) => f.type === "telegram_deeplink_bound");
+    expect(boundFrame).toBeDefined();
+    let handoffCode = "";
+    if (boundFrame?.type === "telegram_deeplink_bound") {
+      expect(boundFrame.nonce).toBe(nonce);
+      expect(boundFrame.chatId).toBe("123456789");
+      expect(boundFrame.telegramUserId).toBe("999888777");
+      expect(boundFrame.chatTitle).toBe("Jun Kim");
+      expect(boundFrame.botUsername).toBe("Goat2Bot");
+      expect(boundFrame.handoffCode.length).toBeGreaterThan(16);
+      handoffCode = boundFrame.handoffCode;
+    }
+
+    // 3. Forged handoffCode -> 404 handoff_not_found
+    const forgedRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode: "forged-handoff-code-12345" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(forgedRes.status).toBe(404);
+    expect((await forgedRes.json() as { error: string }).error).toBe("handoff_not_found");
+
+    // 4. Attempting to smuggle client-supplied chatId / externalUserId -> 400 client_scope_forbidden
+    const smuggleRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          platform: "telegram",
+          handoffCode,
+          chatId: "999999",
+          externalUserId: "evil_user",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(smuggleRes.status).toBe(400);
+    expect((await smuggleRes.json() as { error: string }).error).toBe("client_scope_forbidden");
+
+    // 5. Wrong host nodeId or wrong accountId -> 403 handoff_owner_mismatch (does NOT consume handoff)
+    for (const badTok of [wrongNodeTok, wrongAcctTok]) {
+      const wrongRes = await handleFetch(
+        new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+          method: "POST",
+          headers: { authorization: `Bearer ${badTok}`, "content-type": "application/json" },
+          body: JSON.stringify({ platform: "telegram", handoffCode }),
+        }),
+        ctx.env,
+        ctx.runtime,
+      );
+      expect(wrongRes.status).toBe(403);
+      expect((await wrongRes.json() as { error: string }).error).toBe("handoff_owner_mismatch");
+    }
+
+    // 6. Owning host redeems once -> 200 with provider-verified fields only (ZERO bot token)
+    const okRedeem = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(okRedeem.status).toBe(200);
+    const redeemText = await okRedeem.text();
+    expect(redeemText).not.toContain(ctx.env.TELEGRAM_BOT_TOKEN ?? "");
+    const redeemed = JSON.parse(redeemText) as {
+      ok: boolean;
+      handoff: {
+        platform: string;
+        connectionId: string;
+        chatId: string;
+        telegramUserId: string;
+        chatTitle: string;
+        botUsername: string;
+      };
+    };
+    expect(redeemed.ok).toBe(true);
+    expect(redeemed.handoff.platform).toBe("telegram");
+    expect(redeemed.handoff.connectionId).toBe("tg-verified");
+    expect(redeemed.handoff.chatId).toBe("123456789");
+    expect(redeemed.handoff.telegramUserId).toBe("999888777");
+    expect(redeemed.handoff.chatTitle).toBe("Jun Kim");
+    expect(redeemed.handoff.botUsername).toBe("Goat2Bot");
+    expect(ctx.db.telegramBoundHandoffs.size).toBe(0);
+
+    // 7. Replaying consumed handoff -> 409 handoff_replayed
+    const replayRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(replayRes.status).toBe(409);
+    expect((await replayRes.json() as { error: string }).error).toBe("handoff_replayed");
+  });
 });

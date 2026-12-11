@@ -164,7 +164,9 @@ export async function handleScheduled(
     env.DB.prepare("DELETE FROM spent_nonces WHERE expires_at <= ?").bind(nowSec).run(),
     env.DB.prepare("DELETE FROM pending_oauth WHERE expires_at <= ?").bind(nowSec).run(),
     env.DB.prepare("DELETE FROM pending_deeplinks WHERE expires_at <= ?").bind(nowSec).run(),
+    env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE expires_at <= ?").bind(nowSec).run(),
     env.DB.prepare("DELETE FROM webhook_dedup WHERE expires_at <= ?").bind(nowSec).run(),
+    env.DB.prepare("DELETE FROM pending_webhook_deliveries WHERE expires_at <= ?").bind(nowSec).run(),
     env.DB.prepare("DELETE FROM revocations WHERE expires_at <= ?").bind(nowSec).run(),
     env.DB.prepare("DELETE FROM active_host_sessions WHERE expires_at <= ?").bind(nowSec).run(),
   ]).catch(() => undefined);

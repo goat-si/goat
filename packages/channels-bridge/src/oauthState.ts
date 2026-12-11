@@ -32,6 +32,10 @@ const HOSTED_WEB_ALLOWLIST = new Set([
 const FORBIDDEN_CLIENT_SCOPE_KEYS = [
   "externalScopeId",
   "external_scope_id",
+  "externalUserId",
+  "external_user_id",
+  "telegramUserId",
+  "telegram_user_id",
   "teamId",
   "team_id",
   "guildId",
