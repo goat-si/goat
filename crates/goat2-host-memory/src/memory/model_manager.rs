@@ -19,7 +19,7 @@ use std::time::Duration;
 use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
 use goat2_memory::MemoryError;
 use goat2_memory::semantic::{BekkoInferenceBackend, BekkoOnnxConfig, BekkoOnnxEmbedder, Embedder};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use self::download::{check_manifest_installed_sync, manifest_onnx_sha256};
@@ -127,6 +127,9 @@ pub struct BekkoModelManager {
     metered_override: Mutex<Option<bool>>,
     loaded: AtomicBool,
     last_used_at: Mutex<Instant>,
+    reaper_wake: Arc<Notify>,
+    #[cfg(test)]
+    reaper_ticks: AtomicUsize,
     idle_unload_after: Duration,
     download_lock: tokio::sync::Mutex<()>,
     cancel_tx: Mutex<watch::Sender<bool>>,
@@ -225,6 +228,9 @@ impl BekkoModelManager {
             metered_override: Mutex::new(None),
             loaded: AtomicBool::new(false),
             last_used_at: Mutex::new(Instant::now()),
+            reaper_wake: Arc::new(Notify::new()),
+            #[cfg(test)]
+            reaper_ticks: AtomicUsize::new(0),
             idle_unload_after,
             download_lock: tokio::sync::Mutex::new(()),
             cancel_tx: Mutex::new(cancel_tx),
@@ -522,6 +528,7 @@ impl BekkoModelManager {
     /// Updates the last-used monotonic timestamp to now.
     pub fn touch_used(&self) {
         *self.last_used_at.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+        self.reaper_wake.notify_one();
     }
 
     /// Returns `true` when semantic search is enabled and the model is loaded warm in memory.
@@ -762,25 +769,68 @@ impl BekkoModelManager {
         true
     }
 
-    /// Spawns a weak-referenced periodic task that calls [`Self::maybe_unload_if_idle_nonblocking`].
-    /// Stops automatically when the owning [`Arc<BekkoModelManager>`] is dropped.
+    /// Reaps a loaded model at its idle deadline and retries a failed backend while needed.
+    /// Stops when the owning manager is dropped.
     pub fn start_idle_reaper(
         self: &Arc<Self>,
         check_interval: Duration,
     ) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(self);
+        let wake = Arc::clone(&self.reaper_wake);
+        let mut status = self.watch_status();
         let interval = check_interval.max(Duration::from_millis(5));
-        let first_tick = Instant::now() + interval;
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval_at(first_tick, interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut retry_at = None;
             loop {
-                ticker.tick().await;
-                let Some(mgr) = weak.upgrade() else {
-                    break;
+                let Some(mgr) = weak.upgrade() else { break };
+                let loaded = mgr.loaded.load(Ordering::SeqCst);
+                let deadline = if loaded {
+                    retry_at = None;
+                    let last = *mgr.last_used_at.lock().unwrap_or_else(|p| p.into_inner());
+                    Some((last + mgr.idle_unload_after).max(Instant::now()))
+                } else if mgr.is_enabled()
+                    && matches!(
+                        mgr.status().state,
+                        MemorySemanticState::Error | MemorySemanticState::FallbackFtsOnly
+                    )
+                {
+                    // The backend exposes only a boolean retry predicate, not its next deadline.
+                    Some(*retry_at.get_or_insert_with(|| Instant::now() + interval))
+                } else {
+                    retry_at = None;
+                    None
                 };
-                mgr.maybe_unload_if_idle_nonblocking();
-                mgr.maybe_rearm_after_backend_failure();
+                drop(mgr);
+                tokio::select! {
+                    changed = status.changed() => {
+                        if changed.is_err() { break; }
+                        status.borrow_and_update();
+                    }
+                    _ = wake.notified() => {}
+                    _ = async {
+                        match deadline {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        retry_at = None;
+                        let Some(mgr) = weak.upgrade() else { break };
+                        #[cfg(test)]
+                        mgr.reaper_ticks.fetch_add(1, Ordering::SeqCst);
+                        let unloaded = mgr.maybe_unload_if_idle_nonblocking();
+                        mgr.maybe_rearm_after_backend_failure();
+                        // A busy embedder can outlive the deadline; wait before trying again.
+                        let still_due = mgr.last_used_at.lock().unwrap_or_else(|p| p.into_inner()).elapsed() >= mgr.idle_unload_after;
+                        if loaded && !unloaded && mgr.loaded.load(Ordering::SeqCst) && still_due {
+                            drop(mgr);
+                            tokio::select! {
+                                _ = tokio::time::sleep(interval) => {},
+                                _ = wake.notified() => {},
+                                changed = status.changed() => if changed.is_err() { break; },
+                            }
+                        }
+                    }
+                }
             }
         })
     }
