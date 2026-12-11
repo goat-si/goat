@@ -7,7 +7,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { mobileOneHopDemand } from "../../connection/one-hop-demand-instance";
 import { useSafeGT } from "../../i18n/safeGT";
-import { QUIET_RESUME_MS } from "../home/workspace-connection-status";
+import {
+  QUIET_RESUME_MS,
+  standbyHubRecovery,
+  standbyHubRecoveryDetail,
+} from "../home/workspace-connection-status";
 
 export interface OfflineHubBannerEnvironment {
   readonly environmentId: EnvironmentId;
@@ -83,6 +87,7 @@ export function OfflineHubRecoveryBanner(props: OfflineHubRecoveryBannerProps) {
   const standbyId = standby ? (standby.environmentId as EnvironmentId) : null;
   const offlineHubId = recovery.offlineHubId ? (recovery.offlineHubId as EnvironmentId) : null;
   const offlineLabel = recovery.offlineHubLabel ?? gt("Hub");
+  const onStandby = recovery.kind === "failed_over_to_standby" && standby !== null;
 
   const confirmPromote = () => {
     if (standby === null || standbyId === null || busy) return;
@@ -110,16 +115,21 @@ export function OfflineHubRecoveryBanner(props: OfflineHubRecoveryBannerProps) {
     );
   };
 
-  const title =
-    recovery.kind === "failed_over_to_standby" && standby !== null
-      ? gt("Hub ({offline}) is offline · Connected via {standby}", {
-          offline: offlineLabel,
-          standby: standby.label,
-        })
-      : gt("Hub ({offline}) is offline", { offline: offlineLabel });
+  const title = onStandby
+    ? gt("Connected through standby Hub {standby}", { standby: standby.label })
+    : gt("Hub ({offline}) is offline", { offline: offlineLabel });
 
-  const detail =
-    standby !== null
+  const preferredHub = props.environments.find((env) => env.environmentId === offlineHubId);
+  const detail = onStandby
+    ? standbyHubRecoveryDetail(
+        gt,
+        offlineLabel,
+        standbyHubRecovery(
+          preferredHub?.connectionState ?? null,
+          offlineHubId !== null && hubFailover.failbackProbeId === offlineHubId,
+        ),
+      )
+    : standby !== null
       ? gt("Switch to {standby} now or promote it as your primary Hub.", {
           standby: standby.label,
         })
@@ -128,11 +138,14 @@ export function OfflineHubRecoveryBanner(props: OfflineHubRecoveryBannerProps) {
   return (
     <View
       testID="offline-hub-recovery-banner"
-      accessibilityRole="alert"
+      accessibilityRole={onStandby ? undefined : "alert"}
+      accessibilityLiveRegion="polite"
       className="mx-4 my-2 gap-2.5 rounded-2xl border border-border bg-grouped-card p-3.5"
     >
       <View className="flex-row items-start gap-2.5">
-        <View className="mt-1.5 size-2 rounded-full bg-attention" />
+        <View
+          className={`mt-1.5 size-2 rounded-full ${onStandby ? "bg-foreground-muted" : "bg-attention"}`}
+        />
         <View className="min-w-0 flex-1 gap-0.5">
           <Text className="font-goat-semibold text-sm text-foreground">{title}</Text>
           <Text className="text-xs leading-snug text-foreground-muted">{detail}</Text>
