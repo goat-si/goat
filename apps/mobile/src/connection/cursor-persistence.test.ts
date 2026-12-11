@@ -200,3 +200,16 @@ describe("createCoalescedCursorKvStore", () => {
     expect(cursors.getStringSync("k1")).toBe("v2");
   });
 });
+
+it("flushes writes made by background hooks synchronously", async () => {
+  const { defaultCoalescedCursorKvStore, registerAppBackgroundFlushHook, flushGoat2CursorPersistenceSync } = await import('./cursor-persistence');
+  const { defaultHotShellKvStore } = await import('../persistence/hot-shell-store');
+  const key = 'test:background-hook-flush';
+  const unregister = registerAppBackgroundFlushHook(() => defaultCoalescedCursorKvStore.setStringSync(key, 'saved'));
+  try {
+    flushGoat2CursorPersistenceSync();
+    expect(defaultHotShellKvStore.getStringSync(key)).toBe('saved');
+  } finally {
+    unregister(); defaultCoalescedCursorKvStore.deleteKeySync(key); flushGoat2CursorPersistenceSync();
+  }
+});

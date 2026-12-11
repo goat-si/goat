@@ -64,3 +64,5 @@ export * from "./hubProxyDiscovery.ts";
 export * as PenDiscovery from "./penDiscovery.ts";
 export type { PenMemberState, PenMemberStatus } from "./penDiscovery.ts";
 export * as PenMembership from "./penMembership.ts";
+
+export { flushGoat2PendingPersistence } from "../goat2/shellLive.ts";
