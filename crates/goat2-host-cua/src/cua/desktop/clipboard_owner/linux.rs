@@ -591,18 +591,26 @@ mod platform {
                         return None;
                     }
                     Some(Self {
-                        open_display: std::mem::transmute(open_display),
-                        close_display: std::mem::transmute(close_display),
-                        default_root: std::mem::transmute(default_root),
-                        set_io_exit: std::mem::transmute(set_io_exit),
-                        intern_atom: std::mem::transmute(intern_atom),
-                        connection_number: std::mem::transmute(connection_number),
-                        pending: std::mem::transmute(pending),
-                        next_event: std::mem::transmute(next_event),
-                        flush: std::mem::transmute(flush),
-                        sync: std::mem::transmute(sync),
-                        fixes_query: std::mem::transmute(fixes_query),
-                        fixes_select: std::mem::transmute(fixes_select),
+                        open_display: std::mem::transmute::<*mut c_void, OpenDisplay>(open_display),
+                        close_display: std::mem::transmute::<*mut c_void, CloseDisplay>(
+                            close_display,
+                        ),
+                        default_root: std::mem::transmute::<*mut c_void, DefaultRoot>(default_root),
+                        set_io_exit: std::mem::transmute::<*mut c_void, SetIoExit>(set_io_exit),
+                        intern_atom: std::mem::transmute::<*mut c_void, InternAtom>(intern_atom),
+                        connection_number: std::mem::transmute::<*mut c_void, ConnectionNumber>(
+                            connection_number,
+                        ),
+                        pending: std::mem::transmute::<*mut c_void, Pending>(pending),
+                        next_event: std::mem::transmute::<*mut c_void, NextEvent>(next_event),
+                        flush: std::mem::transmute::<*mut c_void, Flush>(flush),
+                        sync: std::mem::transmute::<*mut c_void, Sync>(sync),
+                        fixes_query: std::mem::transmute::<*mut c_void, XFixesQueryExtension>(
+                            fixes_query,
+                        ),
+                        fixes_select: std::mem::transmute::<*mut c_void, XFixesSelectSelectionInput>(
+                            fixes_select,
+                        ),
                     })
                 }
             }
