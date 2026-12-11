@@ -24,6 +24,7 @@ const AT = "2026-12-12T00:00:00.000Z";
 const AT_UTC = DateTime.makeUnsafe(AT);
 const snapshot = { state: emptyState(), connection: "open", everConnected: true, disconnectCount: 0, fromCache: false, outbox: [], demo: null };
 const client = { command: vi.fn(), getSnapshot: () => snapshot, subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
+const Host = HostProvider as React.ComponentType<Omit<React.ComponentProps<typeof HostProvider>, "children"> & { children?: React.ReactNode }>;
 
 it("caps an expanded read tool's fetched output and still copies all of it", async () => {
   const output = "ERROR at the very start\n" + "x".repeat(2 * 1024 * 1024) + "END";
@@ -50,7 +51,7 @@ it("caps an expanded read tool's fetched output and still copies all of it", asy
   await act(async () =>
     root.render(
       createElement(
-        HostProvider,
+        Host,
         { value: { client, now: () => new Date(AT), desktop: false, build: null } },
         createElement(TimelineRowCtx.Provider, { value: ctx }, createElement(SimpleWorkEntryRow, { workEntry: workEntry as never, workspaceRoot: "/repo" })),
       ),
