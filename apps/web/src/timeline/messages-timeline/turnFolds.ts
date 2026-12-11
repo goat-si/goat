@@ -41,21 +41,32 @@ export interface TurnFold {
 export interface HostFoldedTurn {
   /** The run's time as the host measured it (FoldedTurnDigest.durationMs); the folded work is missing here. */
   readonly durationMs?: number | undefined;
+  /** When the run started (its run.started line), to place the row of a run that has neither a prompt nor an answer. */
+  readonly startedAt?: string | undefined;
   readonly loading: boolean;
   readonly error: string | null;
 }
 
-/** The host-folded turns by run, from a thread view's digests and the pages loading them; undefined when none. */
+/** The host-folded turns by run, from a thread view's digests, the pages loading them and its lines; undefined when none. */
 export function hostFoldedTurnsByRunId(
   digests: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined,
   pages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
+  lines?: ReadonlyArray<{ readonly type: string; readonly at: string }>,
 ): ReadonlyMap<RunId, HostFoldedTurn> | undefined {
   if (digests === undefined || digests.length === 0) return undefined;
+  const startedAt = new Map<string, string>();
+  const folded = new Set(digests.map((digest) => digest.runId));
+  for (const line of lines ?? []) {
+    const runId = line.type === "run.started" ? (line as { readonly runId?: string }).runId : undefined;
+    if (runId !== undefined && folded.has(runId)) startedAt.set(runId, line.at);
+  }
   const byRunId = new Map<RunId, HostFoldedTurn>();
   for (const digest of digests) {
     const page = pages?.[digest.runId];
+    const started = startedAt.get(digest.runId);
     byRunId.set(RunId.make(digest.runId), {
       ...(digest.durationMs === undefined ? {} : { durationMs: digest.durationMs }),
+      ...(started === undefined ? {} : { startedAt: started }),
       loading: page?.reqId != null,
       error: page?.reqId == null ? (page?.error ?? null) : null,
     });
@@ -513,17 +524,22 @@ export function deriveTurnFolds(input: {
     }
   }
   // A host-folded turn that settled without an answer has nothing left to draw, so no group: its row sits right after
-  // the prompt that started it (on the next entry, which exists because the host never folds the latest turn).
+  // the prompt that started it, or for a run started without one, before the first entry drawn after its start. Either
+  // way on an entry of a later turn, which exists because the host never folds the latest turn.
   for (const [runId, hostFold] of input.hostFoldedTurns ?? []) {
     if (groupsByRunId.has(runId)) continue;
     const promptIndex = promptIndexByRunId.get(runId);
-    const prompt = promptIndex === undefined ? undefined : input.timelineEntries[promptIndex];
-    const anchor = promptIndex === undefined ? undefined : input.timelineEntries[promptIndex + 1];
-    if (prompt === undefined || anchor === undefined || foldsByAnchorEntryId.has(anchor.id)) continue;
+    const startedAt = hostFold.startedAt === undefined ? Number.NaN : Date.parse(hostFold.startedAt);
+    const anchorIndex =
+      promptIndex !== undefined
+        ? promptIndex + 1
+        : input.timelineEntries.findIndex((entry) => Date.parse(entry.createdAt) >= startedAt);
+    const anchor = anchorIndex < 0 ? undefined : input.timelineEntries[anchorIndex];
+    if (anchor === undefined || foldsByAnchorEntryId.has(anchor.id)) continue;
     foldsByAnchorEntryId.set(anchor.id, {
       runId,
       anchorEntryId: anchor.id,
-      createdAt: prompt.createdAt,
+      createdAt: (promptIndex === undefined ? undefined : input.timelineEntries[promptIndex]?.createdAt) ?? hostFold.startedAt ?? anchor.createdAt,
       hiddenEntryIds: new Set(),
       entryIds: new Set(),
       status: input.latestRun?.runId === runId && input.latestRun.status === "interrupted" ? "stopped" : "worked",
@@ -536,7 +552,8 @@ export function deriveTurnFolds(input: {
 
 /**
  * What thread find reads as "more to load" (Perf-R6a): the folded turns' work first, newest turn first, because it lies
- * inside the loaded range; then the older pages of `history`. Without folded turns it is `history` as it is.
+ * inside the loaded range; then the older pages of `history`. A failed turn is retried before another starts. Without
+ * folded turns it is `history` as it is.
  */
 export function threadFindHistory(
   history: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined,
@@ -548,16 +565,15 @@ export function threadFindHistory(
   const pages = folded.map((turn) => foldPages?.[turn.runId]);
   const failed = pages.find((page) => page?.reqId == null && page?.error !== undefined)?.error ?? null;
   const next = folded.findLast((_, index) => pages[index] === undefined);
+  const retry = folded.findLast((_, index) => pages[index]?.reqId == null && pages[index]?.error !== undefined);
   return {
     hasOlder: folded.length > 0 || (history?.hasOlder ?? false),
     loading: pages.some((page) => page?.reqId != null) || (folded.length === 0 && (history?.loading ?? false)),
     pageError: folded.length > 0 ? failed : (history?.error ?? null),
     onLoadOlder: () => {
-      if (next !== undefined) onExpandFoldedTurn?.(next.runId);
-      else if (failed !== null) {
-        const retry = folded.findLast((_, index) => pages[index]?.error !== undefined);
-        if (retry !== undefined) onExpandFoldedTurn?.(retry.runId);
-      } else if (folded.length === 0) history?.onLoadOlder();
+      const turn = retry ?? next;
+      if (turn !== undefined) onExpandFoldedTurn?.(turn.runId);
+      else if (folded.length === 0) history?.onLoadOlder();
     },
   };
 }

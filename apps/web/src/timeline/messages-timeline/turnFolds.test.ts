@@ -78,6 +78,20 @@ describe("host-folded turns without an answer (Perf-R6a review)", () => {
     expect(fold).toBeGreaterThan(kinds.indexOf("user:first"));
     expect(fold).toBeLessThan(kinds.indexOf("user:second"));
   });
+
+  it("draws the row of a run that started without a prompt at the run's start", () => {
+    // r1 started on its own (no input) and settled without an answer: nothing of it is drawn, and no prompt marks it.
+    const promptless = [accepted(1, "i0", "zero"), started(2, "r0", ["i0"]), answer(3, "r0", "a0", "Done with zero."), finished(4, "r0"),
+      started(5, "r1", []), finished(7, "r1"),
+      accepted(8, "i2", "second"), started(9, "r2", ["i2"]), answer(10, "r2", "a2", "Done with the second."), finished(11, "r2")];
+    const folds = hostFoldedTurnsByRunId([{ runId: "r1", durationMs: 2_000 }], undefined, promptless);
+    expect(folds?.get(r1)?.startedAt).toBe(at(5));
+    const list = rows(promptless, { hostFoldedTurns: folds! });
+    const kinds = list.map((row) => (row.kind === "turn-fold" ? `fold:${row.runId}` : row.kind === "message" ? `${row.message.role}:${row.message.text}` : row.kind));
+    const fold = kinds.indexOf("fold:r1");
+    expect(fold).toBeGreaterThan(kinds.indexOf("assistant:Done with zero."));
+    expect(fold).toBeLessThan(kinds.indexOf("user:second"));
+  });
 });
 
 describe("thread find over folded turns (Perf-R6a review)", () => {
@@ -98,5 +112,13 @@ describe("thread find over folded turns (Perf-R6a review)", () => {
     plain.onLoadOlder();
     expect(loadOlder).toHaveBeenCalledOnce();
     expect(threadFindHistory(undefined, [digest("r1")], undefined, undefined)).toMatchObject({ hasOlder: false });
+  });
+
+  it("retries a failed folded turn before starting another", () => {
+    const expanded: string[] = [];
+    const find = threadFindHistory(history, [digest("r1"), digest("r2"), digest("r3")], { r3: { reqId: null, error: "boom" } }, (runId) => expanded.push(runId));
+    expect(find.pageError).toBe("boom");
+    find.onLoadOlder();
+    expect(expanded).toEqual(["r3"]);
   });
 });

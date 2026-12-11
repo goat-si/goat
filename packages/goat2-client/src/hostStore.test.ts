@@ -93,18 +93,19 @@ describe("folded settled turns (Perf-R6a)", () => {
   });
 
   it("expands a folded turn page by page without touching scroll-back, then forgets its digest", () => {
-    const start = expandFoldedTurn(folded(), "t", "r1");
-    expect(start?.frame).toEqual({ type: "read_page", reqId: "fold:t:r1:705", threadId: "t", before: 705, limit: 500 });
+    const start = expandFoldedTurn(folded(), "t", "r1", "q1");
+    expect(start?.frame).toEqual({ type: "read_page", reqId: "q1", threadId: "t", before: 705, limit: 500 });
     let s = start!.state;
-    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: "fold:t:r1:705", before: 705 } });
+    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: "q1", base: "q1", before: 705 } });
     // A second click while the page is out sends nothing.
-    expect(expandFoldedTurn(s, "t", "r1")).toBeNull();
-    const first = apply(s, page("fold:t:r1:705", [205, 704], true));
-    expect(first.outgoing).toEqual([{ type: "read_page", reqId: "fold:t:r1:205", threadId: "t", before: 205, limit: 202 }]);
+    expect(expandFoldedTurn(s, "t", "r1", "q9")).toBeNull();
+    const first = apply(s, page("q1", [205, 704], true));
+    // The next page's id grows by its seq only: it stays short whatever the thread key or run id (reqId max 256).
+    expect(first.outgoing).toEqual([{ type: "read_page", reqId: "q1:205", threadId: "t", before: 205, limit: 202 }]);
     s = first.state;
     expect(s.threads.t?.lines.map((l) => l.seq)).toEqual([1, 205, 704, 705]);
     expect(s.threads.t).toMatchObject({ hasOlder: false, pageReqId: null, loadedOlder: true, foldedTurns: [digest] });
-    const last = apply(s, page("fold:t:r1:205", [3, 4], true));
+    const last = apply(s, page("q1:205", [3, 4], true));
     expect(last.outgoing).toEqual([]);
     expect(last.state.threads.t?.lines.map((l) => l.seq)).toEqual([1, 3, 4, 205, 704, 705]);
     expect(last.state.threads.t?.foldedTurns).toBeUndefined();
@@ -113,13 +114,13 @@ describe("folded settled turns (Perf-R6a)", () => {
   });
 
   it("keeps a failed expansion's place so a retry reads from there", () => {
-    const s = run(expandFoldedTurn(folded(), "t", "r1")!.state, { type: "error", reqId: "fold:t:r1:705", code: "internal", message: "boom" } as unknown as HostFrame);
-    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: null, before: 705, error: "boom" } });
+    const s = run(expandFoldedTurn(folded(), "t", "r1", "q1")!.state, { type: "error", reqId: "q1", code: "internal", message: "boom" } as unknown as HostFrame);
+    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: null, base: "q1", before: 705, error: "boom" } });
     expect(s.threads.t?.pageError ?? null).toBeNull();
-    expect(expandFoldedTurn(s, "t", "r1")?.frame).toMatchObject({ reqId: "fold:t:r1:705", before: 705 });
+    expect(expandFoldedTurn(s, "t", "r1", "q2")?.frame).toMatchObject({ reqId: "q2", before: 705 });
   });
 
   it("ignores a turn the replay did not fold", () => {
-    expect(expandFoldedTurn(folded(), "t", "r9")).toBeNull();
+    expect(expandFoldedTurn(folded(), "t", "r9", "q1")).toBeNull();
   });
 });

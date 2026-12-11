@@ -108,7 +108,7 @@ export abstract class HostClientThreads extends HostClientCommands {
    */
   expandFoldedTurn(threadId: string, runId: string): void {
     if (this.snapshot.connection !== "open") return;
-    const plan = expandFoldedTurn(this.snapshot.state, threadId, runId);
+    const plan = expandFoldedTurn(this.snapshot.state, threadId, runId, newId());
     if (!plan) return;
     this.setState(plan.state);
     this.send(plan.frame);

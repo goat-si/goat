@@ -38,9 +38,14 @@ Web (`apps/web`):
   (`useDeferredWorkLoading`'s host branch). The row shows the work skeleton while pages arrive and "Couldn't load work.
   Click to retry." on failure.
 - A turn the host folded that settled without any answer has nothing left to draw. Its row sits right after the prompt
-  that started it, on the next entry, which exists because the host never folds the latest turn.
+  that started it. A run started without a prompt has its row placed before the first entry drawn after its start
+  (`run.started` time from the view's lines). Either way the row lands on an entry of a later turn, which exists
+  because the host never folds the latest turn.
 - Thread find treats folded turns as more to load (`threadFindHistory`). With the bar open on a query, it loads the
-  folded turns' work newest first, then older pages. Their lines then land in the find index like any other.
+  folded turns' work newest first (a failed one is retried first), then older pages. Their lines then land in the find
+  index like any other.
+- Fold pages are named by a short client id (`newId()`, then `id:before`), so a long remote thread key or run id
+  can never push a reqId past the contract's 256 characters.
 - Plumbing: `ThreadColumn` and the agents panel pass the view's digests, pages and loader through `V1ThreadTimeline`
   (a stable trampoline callback) to `MessagesTimeline`. Bot chat filters fold rows out and needs nothing. The lifted
   `MessagesTimeline.tsx` adaptation is recorded in `rowsFilter.test.ts`.
@@ -60,5 +65,10 @@ NOT RUN: a live app pass against a real host with a long thread (the fake host d
 ## Review
 
 Round 1 (Codex `gpt-6.1-terra`, high): REQUEST_CHANGES with two P1s, both fixed red-first. First, a turn folded
-without an answer had no row to open it. Second, thread find never searched folded work. The one P2 is fixed too: fold
-page reqIds now name the thread (machine included), so the same run copied into another thread cannot take its answer.
+without an answer had no row to open it. Second, thread find never searched folded work. Its P2 (reqId collisions) was
+fixed by naming the thread in the reqId.
+
+Round 2 (same reviewer): REQUEST_CHANGES with one P1. A folded answerless run with no prompt still had no row.
+Two P2s: the thread-named reqId could pass 256 characters for long remote keys, and find retried a new fold before a
+failed one. All three are fixed red-first in the final commit. The review rules allow two rounds, so these fixes were
+checked by the new tests and the gates below rather than a third review.

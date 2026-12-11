@@ -271,13 +271,13 @@ describe("folded turn pages (Perf-R6a)", () => {
 
   it("reads a folded range newest first, at most FOLDED_TURN_PAGE_LINES lines a page, and names a remote machine", () => {
     expect(FOLDED_TURN_PAGE_LINES).toBe(500);
-    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: digest.toSeq + 1 })).toEqual({
-      type: "read_page", reqId: "fold:t:r1:710", threadId: "t", before: 710, limit: 500,
+    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: digest.toSeq + 1, reqId: "q1" })).toEqual({
+      type: "read_page", reqId: "q1", threadId: "t", before: 710, limit: 500,
     });
-    expect(foldedTurnReadPage({ threadKey: threadKey("t", studio), machine: studio, digest, before: 210 })).toMatchObject({
-      reqId: `fold:${threadKey("t", studio)}:r1:210`, threadId: "t", before: 210, limit: 200, machine: studio,
+    expect(foldedTurnReadPage({ threadKey: threadKey("t", studio), machine: studio, digest, before: 210, reqId: "q2" })).toMatchObject({
+      reqId: "q2", threadId: "t", before: 210, limit: 200, machine: studio,
     });
-    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: 10 })).toBeNull();
+    expect(foldedTurnReadPage({ threadKey: "t", machine: undefined, digest, before: 10, reqId: "q3" })).toBeNull();
   });
 
   it("continues below the lowest line a page returned until the range is loaded", () => {

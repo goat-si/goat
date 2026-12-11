@@ -331,30 +331,34 @@ export function threadCursorEquals(a: ThreadCursor | null, b: ThreadCursor | nul
 /** Lines one read_page asks for while a folded turn expands (FoldedTurnDigest: "paged by 500"). */
 export const FOLDED_TURN_PAGE_LINES = 500;
 
-/** A folded turn being expanded: the read_page in flight (null once it failed) and the seq it reads below. */
+/**
+ * A folded turn being expanded: the read_page in flight (null once it failed), the seq it reads below, and the short
+ * client id its pages are named after (`base`, then `base:before`).
+ */
 export interface FoldPage {
   readonly reqId: string | null;
+  readonly base: string;
   readonly before: number;
   readonly error?: string;
 }
 
 /**
  * The read_page that loads the part of a folded turn's omitted range below `before` (newest first, at most
- * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. The reqId names the thread (its machine
- * too), the run and the seq, so its answer is told apart from scroll-back pages, detached history pages and the same
- * run copied into another thread.
+ * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. `reqId` is a short client id (the host
+ * refuses ids over 256 characters), unique so the answer is told apart from every other page.
  */
 export function foldedTurnReadPage(input: {
   readonly threadKey: string;
   readonly machine: MachineRef | undefined;
   readonly digest: Pick<FoldedTurnDigest, "runId" | "fromSeq">;
   readonly before: number;
+  readonly reqId: string;
 }): Extract<ClientFrame, { type: "read_page" }> | null {
-  const { threadKey, machine, digest, before } = input;
+  const { threadKey, machine, digest, before, reqId } = input;
   if (before <= digest.fromSeq) return null;
   const parts = threadKeyParts(threadKey);
   return {
-    type: "read_page", reqId: `fold:${threadKey}:${digest.runId}:${before}`, threadId: parts?.threadId ?? threadKey, before,
+    type: "read_page", reqId, threadId: parts?.threadId ?? threadKey, before,
     limit: Math.min(before - digest.fromSeq, FOLDED_TURN_PAGE_LINES),
     ...(parts && machine ? { machine } : {}),
   };

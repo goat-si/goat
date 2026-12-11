@@ -258,9 +258,10 @@ function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): Thre
 /**
  * Starts (or retries) loading one folded turn's omitted lines (Perf-R6a): the read_page for its newest part and the view
  * that waits for it, or null when the turn is not folded, a page for it is already out, or a remote thread's machine is
- * not known yet. The answers merge by seq (page frame) without touching scroll-back.
+ * not known yet. `reqId` is a fresh client id; later pages are named `reqId:before`. The answers merge by seq (page
+ * frame) without touching scroll-back.
  */
-export function expandFoldedTurn(state: HostState, threadKey: string, runId: string): { readonly state: HostState; readonly frame: Extract<ClientFrame, { type: "read_page" }> } | null {
+export function expandFoldedTurn(state: HostState, threadKey: string, runId: string, reqId: string): { readonly state: HostState; readonly frame: Extract<ClientFrame, { type: "read_page" }> } | null {
   const view = state.threads[threadKey];
   const digest = view?.foldedTurns?.find((turn) => turn.runId === runId);
   if (!view || !digest) return null;
@@ -268,9 +269,9 @@ export function expandFoldedTurn(state: HostState, threadKey: string, runId: str
   if (held?.reqId != null) return null;
   const machine = state.cards[threadKey]?.machine;
   if (threadKeyParts(threadKey) && !machine) return null;
-  const frame = foldedTurnReadPage({ threadKey, machine, digest, before: held?.before ?? digest.toSeq + 1 });
+  const frame = foldedTurnReadPage({ threadKey, machine, digest, before: held?.before ?? digest.toSeq + 1, reqId });
   if (!frame) return null;
-  const next = withThread(state, threadKey, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: frame.reqId, before: frame.before } } }));
+  const next = withThread(state, threadKey, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId, base: reqId, before: frame.before } } }));
   return { state: next, frame };
 }
 
@@ -284,9 +285,10 @@ function foldedTurnPage(state: HostState, frame: Extract<HostFrame, { type: "pag
   const merged = withThread(state, frame.threadId, (v) => ({ ...withoutFoldPage(v, runId, before === null), lines: mergeLines(v.lines, frame.lines), loadedOlder: true }));
   if (before === null) return { state: merged, outgoing: [] };
   const machine = state.cards[frame.threadId]?.machine;
-  const next = foldedTurnReadPage({ threadKey: frame.threadId, machine, digest, before });
+  const base = view.foldPages?.[runId]?.base ?? frame.reqId;
+  const next = foldedTurnReadPage({ threadKey: frame.threadId, machine, digest, before, reqId: `${base}:${before}` });
   if (!next) return { state: withThread(merged, frame.threadId, (v) => withoutFoldPage(v, runId, true)), outgoing: [] };
-  return { state: withThread(merged, frame.threadId, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: next.reqId, before } } })), outgoing: [next] };
+  return { state: withThread(merged, frame.threadId, (v) => ({ ...v, foldPages: { ...v.foldPages, [runId]: { reqId: next.reqId, base, before } } })), outgoing: [next] };
 }
 
 /** The newest run.started's runId in these lines, or the given runId when none started (its own start never arrived). */
@@ -644,7 +646,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           const foldRun = thread ? foldPageRun(thread, frame.reqId) : null;
           if (thread && foldRun !== null) {
             const before = thread.foldPages?.[foldRun]?.before ?? 0;
-            return none(withThread(state, id, (v) => ({ ...v, foldPages: { ...v.foldPages, [foldRun]: { reqId: null, before, error: frame.message || frame.code } } })));
+            const base = thread.foldPages?.[foldRun]?.base ?? frame.reqId;
+            return none(withThread(state, id, (v) => ({ ...v, foldPages: { ...v.foldPages, [foldRun]: { reqId: null, base, before, error: frame.message || frame.code } } })));
           }
           if (thread && thread.pageReqId === frame.reqId) {
             return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
