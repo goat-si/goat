@@ -301,51 +301,29 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
     return Effect.sync(() => { requests.delete(reqId); });
   }));
-  const queryUsage = (options?: { readonly refresh?: boolean }) =>
+  // query_usage: the connected host's own ledger, or (machine / fleet, only while host_status.remoteUsageLedger is
+  // true) another machine's or the fleet's merged ledger with its scope report. Answers with the command value.
+  const queryUsageValue = (body: { readonly refresh?: boolean; readonly machine?: MachineRef; readonly fleet?: true }) =>
     Effect.flatMap(hello, () =>
-      Effect.callback<UsageLedgerSnapshot | null, Failure | Goat2CommandError>((resume) => {
+      Effect.callback<unknown, Failure | Goat2CommandError>((resume) => {
         const reqId = newId();
         requests.set(reqId, {
           receive: (frame) => {
             if (frame.type !== "command_result" && frame.type !== "error") return;
             requests.delete(reqId);
             if (frame.type === "error") {
-              resume(
-                Effect.fail(
-                  new Goat2CommandError({
-                    code: frame.code,
-                    reason: frame.code,
-                    message: frame.message,
-                  }),
-                ),
-              );
-              return;
-            }
-            if (frame.ok) {
-              // No ledger reads as a host without query_usage (the caller falls back to cards); a ledger the Usage
-              // page could not read fails the read (@goat2/client usageLedger.ts), so its rows are never summed.
-              const raw: unknown = frame.value?.usageLedger;
-              const ledger = raw == null ? null : parseUsageLedgerSnapshot(raw);
-              if (raw != null && ledger === null) {
-                resume(Effect.fail(new Goat2WireError({ message: "The host sent a malformed usage ledger." })));
-              } else {
-                resume(Effect.succeed(ledger));
-              }
+              resume(Effect.fail(new Goat2CommandError({ code: frame.code, reason: frame.code, message: frame.message })));
+            } else if (frame.ok) {
+              resume(Effect.succeed(frame.value));
             } else if (frame.error) {
               resume(Effect.fail(new Goat2CommandError(frame.error)));
             } else {
-              resume(
-                Effect.fail(new Goat2WireError({ message: "Usage query failure has no error" })),
-              );
+              resume(Effect.fail(new Goat2WireError({ message: "Usage query failure has no error" })));
             }
           },
           close: (e) => resume(Effect.fail(e)),
         });
-        const error = sendNow({
-          type: "query_usage",
-          reqId,
-          ...(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
-        });
+        const error = sendNow({ type: "query_usage", reqId, ...body });
         if (error) {
           requests.delete(reqId);
           resume(Effect.fail(error));
@@ -355,6 +333,28 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
         });
       }),
     );
+  const queryUsage = (options?: { readonly refresh?: boolean }) =>
+    Effect.flatMap(
+      queryUsageValue(options?.refresh !== undefined ? { refresh: options.refresh } : {}),
+      (value) => {
+        // No ledger reads as a host without query_usage (the caller falls back to cards); a ledger the Usage
+        // page could not read fails the read (@goat2/client usageLedger.ts), so its rows are never summed.
+        const raw: unknown = (value as { readonly usageLedger?: unknown } | null | undefined)?.usageLedger;
+        const ledger = raw == null ? null : parseUsageLedgerSnapshot(raw);
+        return raw != null && ledger === null
+          ? Effect.fail(new Goat2WireError({ message: "The host sent a malformed usage ledger." }))
+          : Effect.succeed<UsageLedgerSnapshot | null>(ledger);
+      },
+    );
+  /** query_usage with machine or fleet: the raw command value (the caller checks remoteUsageLedger and parses it). */
+  const queryScopedUsage = (
+    target: { readonly machine: MachineRef } | { readonly fleet: true },
+    options?: { readonly refresh?: boolean },
+  ) =>
+    queryUsageValue({
+      ...(options?.refresh === true ? { refresh: true } : {}),
+      ...("machine" in target ? { machine: { nodeId: target.machine.nodeId, name: target.machine.name } } : { fleet: true as const }),
+    });
   const liveViewInput = (body: {
     readonly threadId: string;
     readonly machine?: MachineRef;
@@ -578,7 +578,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     earlyNotificationDismissalsOverflowed = false;
     return overflowed;
   };
-  const wireObject = { hello, closed, command, read, queryUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, appearanceUpdates, onAppearanceUpdate, appearanceReady, appearanceReview: () => appearanceReview, liveViewControlChanges, notificationDismissals, phoneAlerts, consumeNotificationDismissalsOverflow, get notificationDismissalsOverflowed() { return earlyNotificationDismissalsOverflowed; }, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, lanConnections: () => lanConnections, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
+  const wireObject = { hello, closed, command, read, queryUsage, queryScopedUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, appearanceUpdates, onAppearanceUpdate, appearanceReady, appearanceReview: () => appearanceReview, liveViewControlChanges, notificationDismissals, phoneAlerts, consumeNotificationDismissalsOverflow, get notificationDismissalsOverflowed() { return earlyNotificationDismissalsOverflowed; }, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, lanConnections: () => lanConnections, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };
