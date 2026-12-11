@@ -100,40 +100,30 @@ fn rand_b64(rng: &SystemRandom) -> Result<String, BridgeError> {
     Ok(URL_SAFE_NO_PAD.encode(b))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingOAuthAck { pub connection_id: String, pub handoff_code: String, pub ack_state: String }
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingChannelOAuth {
-    pub state: String,
-    pub platform: ChannelPlatform,
-    pub connection_id: String,
-    pub target_bot_id: Option<BotId>,
-    pub callback_target: String,
-    pub code_verifier: Option<String>,
-    pub code_challenge: Option<String>,
-    pub bridge_nonce: Option<String>,
+    pub state: String, pub platform: ChannelPlatform, pub connection_id: String,
+    pub target_bot_id: Option<BotId>, pub callback_target: String,
+    pub code_verifier: Option<String>, pub code_challenge: Option<String>,
+    pub bridge_nonce: Option<String>, #[serde(default)] pub committed_ack: Option<PendingOAuthAck>,
     pub expires_at_ms: u64,
 }
 impl std::fmt::Debug for PendingChannelOAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "PendingChannelOAuth({:?}, {})",
-            self.platform, self.connection_id
-        )
+        write!(f, "PendingChannelOAuth({:?}, {})", self.platform, self.connection_id)
     }
 }
 
 /// Bounded pending OAuth/deep-link state store (max 16 entries, 10-min TTL, optional atomic disk persistence).
 pub struct PendingChannelOAuthStore {
-    entries: Mutex<VecDeque<PendingChannelOAuth>>,
-    persist_path: Option<PathBuf>,
-    rng: SystemRandom,
-    max_entries: usize,
-    ttl_ms: u64,
+    entries: Mutex<VecDeque<PendingChannelOAuth>>, persist_path: Option<PathBuf>,
+    rng: SystemRandom, max_entries: usize, ttl_ms: u64,
 }
 impl Default for PendingChannelOAuthStore {
-    fn default() -> Self {
-        Self::new(MAX_PENDING_CHANNEL_OAUTH, PENDING_CHANNEL_OAUTH_TTL_MS)
-    }
+    fn default() -> Self { Self::new(MAX_PENDING_CHANNEL_OAUTH, PENDING_CHANNEL_OAUTH_TTL_MS) }
 }
 impl PendingChannelOAuthStore {
     pub fn new(max_entries: usize, ttl_ms: u64) -> Self {
@@ -231,6 +221,7 @@ impl PendingChannelOAuthStore {
             code_verifier,
             code_challenge,
             bridge_nonce: None,
+            committed_ack: None,
             expires_at_ms: now.saturating_add(self.ttl_ms),
         };
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
@@ -255,6 +246,21 @@ impl PendingChannelOAuthStore {
         self.persist_locked(&next)?;
         *g = next;
         Ok(())
+    }
+    pub fn mark_committed_ack(&self, state: &str, ack: PendingOAuthAck) -> Result<(), BridgeError> {
+        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = g.clone();
+        let entry = next.iter_mut().find(|e| e.state == state).ok_or(BridgeError::OAuthStateNotFound)?;
+        entry.committed_ack = Some(ack);
+        self.persist_locked(&next)?;
+        *g = next;
+        Ok(())
+    }
+    pub fn pending_acks(&self) -> Vec<(String, ChannelPlatform, PendingOAuthAck)> {
+        let g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        g.iter()
+            .filter_map(|e| e.committed_ack.clone().map(|a| (e.state.clone(), e.platform, a)))
+            .collect()
     }
     pub fn peek(&self, s: &str, exp: ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError> {
         self.peek_matching(|e| e.state == s, exp)

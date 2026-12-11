@@ -545,8 +545,9 @@ async function ackTelegramBoundHandoff(
   const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
   const suppliedHostState = readStringField(rawBody, "hostState")?.trim() ?? "";
   const suppliedNonce = readStringField(rawBody, "nonce")?.trim() ?? "";
-  if (handoffCode.length < 8) {
-    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode");
+  const proofState = suppliedNonce.length > 0 ? suppliedNonce : suppliedHostState;
+  if (handoffCode.length < 8 || proofState.length < 8) {
+    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode or nonce/hostState");
   }
   const nowSec = runtime.nowSec();
   const row = await env.DB.prepare(
@@ -561,11 +562,8 @@ async function ackTelegramBoundHandoff(
   if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
     throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
   }
-  if (suppliedNonce.length > 0 && !constantTimeEqualText(suppliedNonce, row.nonce)) {
-    throw new BridgeError(403, "state_mismatch", "nonce does not match Telegram deep-link handoff");
-  }
-  if (suppliedHostState.length > 0 && !constantTimeEqualText(suppliedHostState, row.nonce)) {
-    throw new BridgeError(403, "state_mismatch", "hostState does not match Telegram deep-link handoff");
+  if (!constantTimeEqualText(proofState, row.nonce)) {
+    throw new BridgeError(403, "state_mismatch", "nonce/hostState does not match Telegram deep-link handoff");
   }
   await env.DB.batch([
     env.DB.prepare(
@@ -674,8 +672,8 @@ export async function handleOAuthAck(
   }
   const handoffCode = readStringField(rawBody, "handoffCode")?.trim() ?? "";
   const hostState = readStringField(rawBody, "hostState")?.trim() ?? "";
-  if (handoffCode.length < 8) {
-    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode");
+  if (handoffCode.length < 8 || hostState.length < 16) {
+    throw new BridgeError(400, "invalid_ack_request", "Missing handoffCode or hostState");
   }
   const nowSec = runtime.nowSec();
   const row = await env.DB.prepare(
@@ -693,11 +691,9 @@ export async function handleOAuthAck(
   if (row.account_id !== identity.accountId || row.host_node_id !== identity.nodeId) {
     throw new BridgeError(403, "handoff_owner_mismatch", "Handoff does not belong to this host");
   }
-  if (hostState.length > 0) {
-    const presentedHash = await sha256Base64Url(hostState);
-    if (!constantTimeEqualText(presentedHash, row.host_state_hash)) {
-      throw new BridgeError(403, "state_mismatch", "hostState does not match OAuth transaction");
-    }
+  const presentedHash = await sha256Base64Url(hostState);
+  if (!constantTimeEqualText(presentedHash, row.host_state_hash)) {
+    throw new BridgeError(403, "state_mismatch", "hostState does not match OAuth transaction");
   }
   // Atomically mark spent and purge the handoff row so 0 workspace tokens remain at rest in D1.
   await env.DB.batch([

@@ -148,6 +148,7 @@ async fn make_standard_mgr(
                     (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"","guildId":"G_42","guildName":"Acme Guild","botUserId":"D_BOT"}})))
                 }
                 "/v1/channels/oauth/redeem" => (StatusCode::NOT_FOUND, Json(json!({"error":"handoff_not_found","message":"unverified handoff"}))),
+                "/v1/channels/oauth/ack" => (StatusCode::OK, Json(json!({"ok":true,"acked":true}))),
                 "/v1/channels/bindings/unbind" if fail.load(Ordering::SeqCst) => (StatusCode::BAD_GATEWAY, Json(json!({"error":"bridge_down","message":"offline"}))),
                 "/v1/channels/bindings/unbind" => (StatusCode::OK, Json(json!({"ok":true}))),
                 _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
@@ -403,6 +404,7 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatManagedBot?start=bridge-nonce-1","nonce":"bridge-nonce-1","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"] == "slack-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1MGD001","teamId":"T1MGD001","teamName":"ManagedSlack","botUserId":"U1BOT999","botToken":"xoxb-MGD-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "discord" && b["handoffCode"] == "disc-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-managed","guildId":"G_MANAGED","guildName":"ManagedGuild","botUserId":"D_BOT_9"}}))),
+                "/v1/channels/oauth/ack" => (StatusCode::OK, Json(json!({"ok":true,"acked":true}))),
                 _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
             }
         }))).await;
@@ -491,6 +493,7 @@ fn managed_outbound_oauth_response(path: &str, b: &Value) -> Option<(StatusCode,
         "/v1/channels/oauth/redeem" if b["platform"] == "slack" => Some((StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1OUT001","teamId":"T1OUT001","teamName":"Out","botUserId":"U1BOT","botToken":"xoxb-OUT-CANARY","expiresIn":3600,"scope":"chat:write"}})))),
         "/v1/channels/oauth/redeem" if b["platform"] == "discord" => Some((StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-out","guildId":"G_OUT","guildName":"OutGuild","botUserId":"D1"}})))),
         "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["hostState"] == "nonce-out" => Some((StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-out","chatId":"777888","telegramUserId":"55001","chatTitle":"Ops","botId":"777","botUsername":"GoatBot"}})))),
+        "/v1/channels/oauth/ack" => Some((StatusCode::OK, Json(json!({"ok":true,"acked":true})))),
         _ => None,
     }
 }
@@ -784,6 +787,7 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
                 "/v1/channels/oauth/redeem" if b["platform"] == "slack" => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1ATT001","teamId":"T1ATT001","teamName":"Att","botUserId":"U1BOT","botToken":"xoxb-ATT-CANARY","expiresIn":3600,"scope":"files:read"}}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "discord" => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-mgd-att","guildId":"G_ATT","guildName":"AttG","botUserId":"D1"}}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "telegram" && b["hostState"] == "nonce-att" => (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-mgd-att","chatId":"888999","telegramUserId":"55001","chatTitle":"Ops","botId":"777","botUsername":"GoatBot"}}))),
+                "/v1/channels/oauth/ack" => (StatusCode::OK, Json(json!({"ok":true,"acked":true}))),
                 _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
             }
         }))).await;
@@ -957,18 +961,27 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
     assert_eq!(PendingChannelOAuthStore::open(persist_path).unwrap().len(), 0);
     mgr2.shutdown().await;
 
-    // 3) Two-phase idempotent bridge redeem + /ack (Slack & Telegram):
-    //    interruption AFTER bridge redeem and BEFORE local durable commit leaves ZERO plaintext Slack tokens in pending_oauth.json,
-    //    preserves correlation across host restart, succeeds on retry, and sends /ack so subsequent redeem returns 409!
+    // 3) Two-phase idempotent bridge redeem + durable /ack checkpoint (Slack & Telegram):
+    //    (a) Interruption AFTER bridge redeem and BEFORE local durable commit leaves ZERO plaintext Slack tokens in pending_oauth.json,
+    //    (b) /ack 503 preserves credential-free committed_ack on disk; retry skips /redeem and completes /ack,
+    //    (c) Post-ack lost response / failed local remove_by_state reconciles via idempotent /ack without hitting /redeem (which returns 409)!
     let mdir = tempfile::tempdir().unwrap();
     let fail_first_redeem = Arc::new(AtomicBool::new(true));
+    let fail_first_slack_ack = Arc::new(AtomicBool::new(true));
     let tg_acked = Arc::new(AtomicBool::new(false));
     let slack_acked = Arc::new(AtomicBool::new(false));
-    let redeem_calls = Arc::new(AtomicUsize::new(0));
+    let tg_redeem_calls = Arc::new(AtomicUsize::new(0));
+    let slack_redeem_calls = Arc::new(AtomicUsize::new(0));
     let bridge_app = Router::new().fallback(post({
-        let (fail_first, tg_acked, slack_acked, calls) = (fail_first_redeem.clone(), tg_acked.clone(), slack_acked.clone(), redeem_calls.clone());
+        let (fail_first, fail_sl_ack, tg_acked, slack_acked, tg_calls, sl_calls) = (
+            fail_first_redeem.clone(), fail_first_slack_ack.clone(), tg_acked.clone(),
+            slack_acked.clone(), tg_redeem_calls.clone(), slack_redeem_calls.clone(),
+        );
         move |uri: Uri, Json(body): Json<Value>| {
-            let (fail_first, tg_acked, slack_acked, calls) = (fail_first.clone(), tg_acked.clone(), slack_acked.clone(), calls.clone());
+            let (fail_first, fail_sl_ack, tg_acked, slack_acked, tg_calls, sl_calls) = (
+                fail_first.clone(), fail_sl_ack.clone(), tg_acked.clone(),
+                slack_acked.clone(), tg_calls.clone(), sl_calls.clone(),
+            );
             async move {
                 match uri.path() {
                     "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","expiresAt":1_900_000_000u64}))),
@@ -982,18 +995,26 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
                             if tg_acked.load(Ordering::SeqCst) {
                                 return (StatusCode::CONFLICT, Json(json!({"error":"handoff_replayed"})));
                             }
-                            calls.fetch_add(1, Ordering::SeqCst);
+                            tg_calls.fetch_add(1, Ordering::SeqCst);
                             return (StatusCode::OK, Json(json!({"handoff":{"platform":"telegram","connectionId":"tg-manual","chatId":"889900","telegramUserId":"889900","chatTitle":"Manual Chat","botId":"bot1","botUsername":"trygoat_ai_bot"}})));
                         }
                         if slack_acked.load(Ordering::SeqCst) {
                             return (StatusCode::CONFLICT, Json(json!({"error":"handoff_replayed"})));
                         }
+                        sl_calls.fetch_add(1, Ordering::SeqCst);
                         (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-seal","teamId":"T_SEAL_1","teamName":"Sealed","botUserId":"U_SEAL","botToken":"xoxb-NEVER-PLAINTEXT-IN-PENDING","refreshToken":"xoxe-NEVER-PLAINTEXT-IN-PENDING","expiresIn":3600,"scope":"chat:write"}})))
                     }
                     "/v1/channels/oauth/ack" => {
                         match body["platform"].as_str().unwrap_or("") {
-                            "telegram" => tg_acked.store(true, Ordering::SeqCst),
-                            "slack" => slack_acked.store(true, Ordering::SeqCst),
+                            "telegram" if !tg_acked.swap(true, Ordering::SeqCst) => {
+                                return (StatusCode::BAD_GATEWAY, Json(json!({"error":"response_lost_after_ack"})));
+                            }
+                            "slack" => {
+                                if fail_sl_ack.swap(false, Ordering::SeqCst) {
+                                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"ack_503"})));
+                                }
+                                slack_acked.store(true, Ordering::SeqCst);
+                            }
                             _ => {}
                         }
                         (StatusCode::OK, Json(json!({"ok":true,"acked":true})))
@@ -1011,7 +1032,7 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
 
     // Attempt 1 (Telegram): bridge returns 500 -> fails, pending correlation stays intact on disk.
     assert!(m1.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: tg_state.clone(), handoff_code: SecretPlaintext::new("hc-tg-1") }, ctx.clone()).await.is_err());
-    assert_eq!(redeem_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(tg_redeem_calls.load(Ordering::SeqCst), 0);
 
     // Attempt 2 (Telegram & Slack): bridge /redeem SUCCEEDS, then local SQLite write FAILS before durable commit!
     let mtg_db = mdir.path().join("channels/telegram/state.sqlite");
@@ -1033,17 +1054,30 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
         rusqlite::Connection::open(&msl_db).unwrap().execute_batch("DROP TRIGGER fail_sl_write;").unwrap();
     }
 
-    // Attempt 3 (after simulated host restart reopening from disk): idempotent re-redeem succeeds, commits locally, sends /ack, clears disk!
+    // Attempt 3 (after restart): local commits SUCCEED and persist credential-free committed_ack,
+    // THEN Telegram /ack commits on bridge but drops response (502 -> /redeem would now 409!) and Slack /ack returns 503!
     let m2 = open_mgr_at(mdir.path(), &b_url);
-    let tg_res = m2.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: tg_state, handoff_code: SecretPlaintext::new("hc-tg-1") }, ctx.clone()).await.unwrap();
+    assert!(m2.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: tg_state.clone(), handoff_code: SecretPlaintext::new("hc-tg-1") }, ctx.clone()).await.is_err());
+    assert!(m2.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Slack, state: sl_state.clone(), handoff_code: SecretPlaintext::new("hc-sl-1") }, ctx.clone()).await.is_err());
+    assert!(tg_acked.load(Ordering::SeqCst), "telegram ack committed on bridge before response loss");
+    assert!(!slack_acked.load(Ordering::SeqCst), "slack ack returned 503 before commit");
+    let pending_after_ack_err = std::fs::read_to_string(mdir.path().join("channels/pending_oauth.json")).unwrap();
+    assert!(!pending_after_ack_err.contains("xoxb-NEVER-PLAINTEXT-IN-PENDING") && !pending_after_ack_err.contains("xoxe-NEVER-PLAINTEXT-IN-PENDING"));
+
+    let (tg_redeems_before, sl_redeems_before) = (tg_redeem_calls.load(Ordering::SeqCst), slack_redeem_calls.load(Ordering::SeqCst));
+
+    // Attempt 4 (after ANOTHER restart): both skip /redeem completely (avoiding 409 on Telegram!),
+    // complete idempotent /ack -> 200, clear pending_oauth.json, and return the committed connections!
+    let m3 = open_mgr_at(mdir.path(), &b_url);
+    let tg_res = m3.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Telegram, state: tg_state, handoff_code: SecretPlaintext::new("hc-tg-1") }, ctx.clone()).await.unwrap();
     let BotChannelResult::Connection { connection, linked_users } = tg_res else { panic!("expected telegram connection") };
     assert_eq!((connection.external_scope_id.as_deref(), linked_users.len()), (Some("889900"), 1));
-    assert!(tg_acked.load(Ordering::SeqCst));
-    assert_eq!(redeem_calls.load(Ordering::SeqCst), 2, "idempotent pre-ack retry succeeded cleanly");
+    assert_eq!(tg_redeem_calls.load(Ordering::SeqCst), tg_redeems_before, "post-commit ack retry must skip /redeem");
 
-    let sl_res = m2.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Slack, state: sl_state, handoff_code: SecretPlaintext::new("hc-sl-1") }, ctx).await.unwrap();
+    let sl_res = m3.handle_op(BotChannelOp::CompleteOAuth { platform: ChannelPlatform::Slack, state: sl_state, handoff_code: SecretPlaintext::new("hc-sl-1") }, ctx).await.unwrap();
     let BotChannelResult::Connection { connection: sl_conn, .. } = sl_res else { panic!("expected slack connection") };
     assert_eq!(sl_conn.external_scope_id.as_deref(), Some("T_SEAL_1"));
     assert!(slack_acked.load(Ordering::SeqCst));
+    assert_eq!(slack_redeem_calls.load(Ordering::SeqCst), sl_redeems_before, "post-commit slack ack retry must skip /redeem");
     assert_eq!(PendingChannelOAuthStore::open(mdir.path().join("channels/pending_oauth.json")).unwrap().len(), 0);
 }

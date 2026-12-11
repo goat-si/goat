@@ -16,7 +16,7 @@ use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::no
 
 use crate::bridge_client::{
     BridgeClientConfig, BridgeError, BridgeHttpClient, DEFAULT_CHANNELS_BRIDGE_URL,
-    PendingChannelOAuth, PendingChannelOAuthStore, RedeemedOAuthGrant,
+    PendingChannelOAuth, PendingChannelOAuthStore, PendingOAuthAck, RedeemedOAuthGrant,
 };
 use crate::discord::{
     DiscordBridgeUnbinder, DiscordChannelManager, DiscordCompleteOAuthRequest,
@@ -274,6 +274,19 @@ impl UnifiedBotChannelsManager {
         &self, p: PendingChannelOAuth, handoff: &str, ctx: &ChannelOpContext,
     ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
         let (jwt, nid) = self.require_bridge_auth(ctx)?;
+        // If local commit already succeeded earlier and only bridge /ack or local removal failed,
+        // skip /redeem (which may already be 409) and reconcile directly via idempotent /ack!
+        if let Some(ack) = p.committed_ack.clone() {
+            self.bridge_http
+                .ack_oauth(&jwt, &nid, p.platform, &ack.handoff_code, &ack.ack_state)
+                .await
+                .map_err(map_bridge_err)?;
+            self.pending_oauth.remove_by_state(&p.state).map_err(map_bridge_err)?;
+            let res = self.load_connection_with_links(p.platform, &ack.connection_id)?;
+            self.supervisor.sync_connection(p.platform, &res.0.connection_id);
+            return Ok(res);
+        }
+
         let ack_state = match p.platform {
             ChannelPlatform::Slack | ChannelPlatform::Discord => p.state.clone(),
             ChannelPlatform::Telegram => p
@@ -338,10 +351,36 @@ impl UnifiedBotChannelsManager {
             }
             _ => return Err(UnifiedChannelError::Upstream("unexpected grant type".into())),
         };
-        let _ = self.bridge_http.ack_oauth(&jwt, &nid, p.platform, handoff, &ack_state).await;
-        self.pending_oauth.remove_by_state(&p.state).map_err(map_bridge_err)?;
+        // Persist credential-free ack-pending checkpoint BEFORE calling /ack so a failed/dropped /ack
+        // or failed remove_by_state retries idempotently (both on caller retry and in background tick).
+        self.pending_oauth
+            .mark_committed_ack(
+                &p.state,
+                PendingOAuthAck {
+                    connection_id: res.0.connection_id.clone(),
+                    handoff_code: handoff.to_owned(),
+                    ack_state: ack_state.clone(),
+                },
+            )
+            .map_err(map_bridge_err)?;
         self.supervisor.sync_connection(p.platform, &res.0.connection_id);
+        self.bridge_http
+            .ack_oauth(&jwt, &nid, p.platform, handoff, &ack_state)
+            .await
+            .map_err(map_bridge_err)?;
+        self.pending_oauth.remove_by_state(&p.state).map_err(map_bridge_err)?;
         Ok(res)
+    }
+
+    fn load_connection_with_links(
+        &self, plat: ChannelPlatform, cid: &str,
+    ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
+        let nf = || UnifiedChannelError::NotFound(cid.to_owned());
+        match plat {
+            ChannelPlatform::Slack => self.slack_connection_with_links(cid),
+            ChannelPlatform::Discord => self.discord.get_connection(cid).map_err(map_discord_err)?.ok_or_else(nf),
+            ChannelPlatform::Telegram => self.telegram.get_connection(cid).map_err(map_telegram_err)?.ok_or_else(nf),
+        }
     }
 
     async fn configure_byob(&self, op: BotChannelOp, ctx: &ChannelOpContext) -> Result<BotChannelResult, UnifiedChannelError> {

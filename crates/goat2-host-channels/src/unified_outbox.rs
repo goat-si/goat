@@ -75,12 +75,28 @@ pub(super) async fn run_managed_outbox_loop(
         move || {
             let (d, s) = (d_flush.clone(), sink.clone());
             async move {
+                drain_pending_oauth_acks(&d, &s).await;
                 flush_all_managed_outboxes(&d, &s).await;
                 d.managed_flush_ticks.send_modify(|n| *n = n.saturating_add(1));
             }
         },
     )
     .await;
+}
+
+async fn drain_pending_oauth_acks(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
+    let acks = deps.pending_oauth.pending_acks();
+    if acks.is_empty() {
+        return;
+    }
+    let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) else {
+        return;
+    };
+    for (state, plat, ack) in acks {
+        if deps.bridge_http.ack_oauth(&jwt, &nid, plat, &ack.handoff_code, &ack.ack_state).await.is_ok() {
+            let _ = deps.pending_oauth.remove_by_state(&state);
+        }
+    }
 }
 
 async fn dispatch_outbound_for_thread(

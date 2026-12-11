@@ -178,6 +178,18 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     );
     expect(retryBeforeAck.status).toBe(200);
 
+    // ACK without hostState -> 400; ACK with wrong hostState -> 403
+    const badAckNoState = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(badAckNoState.status).toBe(400);
+
     // Explicit host ACK after local AES-256-GCM seal purges handoff from D1 and marks spent
     const ackRes = await handleFetch(
       new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
@@ -189,6 +201,18 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
       ctx.runtime,
     );
     expect(ackRes.status).toBe(200);
+
+    // Idempotent ACK retry (simulating dropped ACK HTTP response) -> 200
+    const ackRetry = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackRetry.status).toBe(200);
 
     // 0 workspace tokens remain at rest in bridge D1!
     expect(ctx.db.pendingOAuth.size).toBe(0);
