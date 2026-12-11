@@ -1,0 +1,44 @@
+# 2026-12-12: provider matrix for six canonical parity scenarios (Wave 5 PR-069)
+
+## Scope
+
+Part 2 parity. `crates/goat2-parity` replayed its canonical scenarios only against Codex (and three fx scenarios).
+This change replays six of them against five more local providers through a real goat2-host with each provider's own
+GOAT 2 driver: Claude, Cursor, Antigravity, Grok and Pi (30 cells). OpenCode follows in its own change: its driver
+talks HTTP and SSE to an `opencode serve` process (`crates/goat2-engine-opencode/src/runtime/server.rs`), which needs
+a replay server rather than a stdio replay.
+
+Scenarios: `simple_turn`, `followup_queued_in_order`, `interrupt_ack_then_terminal`, `restart_active_run_settles`,
+`queue_cancel_while_active`, `queue_edit_then_start`. The steer scenarios are left out on purpose: a provider that
+cannot steer takes a steer as a queued input, so the host-level trace differs by provider capability
+(`steer_missed_becomes_followup` on Antigravity records `input.accepted` mode `queue`, not `steer`).
+
+## Design
+
+- `providers.json` per scenario maps provider -> stream; `LoadedScenario::load_for_provider` swaps the scenario's
+  only stream for it (threads rebound, v1 target unsupported) and runs the same validation as `load`. Runner flag
+  `--provider`.
+- ACP: `AcpFlavor` gains Antigravity, Grok and Cursor; `goat2-parity-fake-acp` accepts each flavor's launch
+  arguments (`GOAT2_PARITY_ACP_FLAVOR`) and answers Cursor's `--version`/`status`/`--list-models` probes.
+- Claude: `src/fake_claude.rs` replays stream-json lines (`$request:<subtype>` answers GOAT's control requests,
+  `result` held for the runner's release) and `goat2-parity-fake-claude` answers `--version`, `auth status` and
+  the control probe.
+- Pi: the same replay in its Pi dialect (`pi.rpc`: command types, `agent_settled` ends a turn, `abort` stops one);
+  `goat2-parity-fake-pi` answers `--version` and the discovery process; the runner writes the `pi` provider
+  instance with the replay CLI as its `binaryPath`.
+- `process_may_stop` recording record: the drivers that stop the agent right after a cancel or interrupt
+  (Antigravity and Grok `restart_after_interrupt`; Claude closes the CLI after the interrupt answer,
+  `engine/session.rs:426`) make it timing whether the agent reads the frames after that point. Before this record
+  the Antigravity interrupt cell failed 3 to 4 runs in 10 with the cancel never read; after it, 10 of 10 pass.
+  `compare` accepts the expected frames after the point as optional (`LoadedScenario::outbound_may_skip`).
+- Recordings are written by `scripts/provider_transcripts.py` from each driver's observed frames (the fake's
+  `frames-<claim>.jsonl`) and the driver code cited in each transcript's `authored.follows`;
+  `scripts/providers_json.py` rewrites `providers.json` with their hashes.
+
+## Proofs
+
+- RED (`f4930c072b2`, matrix test with the runner and loader support, no recordings): `cargo test -p goat2-parity
+  --test provider_matrix`: 0 passed, 2 failed; `36 of 36 cells failed` (the matrix then had OpenCode and the steer
+  scenario), every `providers.json` missing.
+- GREEN: `cargo test -p goat2-parity --test provider_matrix`: both tests pass, 30 of 30 cells. Every provider subset
+  was run again and stays green.

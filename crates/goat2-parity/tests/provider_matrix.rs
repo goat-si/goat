@@ -23,8 +23,11 @@ const SCENARIOS: &[&str] = &[
     "queue_edit_then_start",
 ];
 
-/// The local providers besides Codex (which the scenarios' own recordings cover).
-const PROVIDERS: &[&str] = &["claude", "cursor", "opencode", "antigravity", "grok", "pi"];
+/// The local providers besides Codex (which the scenarios' own recordings cover). OpenCode is not
+/// here yet: its driver talks HTTP and SSE to an `opencode serve` process
+/// (goat2-engine-opencode runtime/server.rs), which needs a replay server of its own rather than a
+/// stdio replay like the others; it follows in its own change.
+const PROVIDERS: &[&str] = &["claude", "cursor", "antigravity", "grok", "pi"];
 
 fn scenarios() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios")

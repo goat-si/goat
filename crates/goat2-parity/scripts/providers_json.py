@@ -8,7 +8,7 @@ providers.json entry with its sha256, so a hand edit of a transcript only needs 
 """
 import hashlib, json, pathlib, sys
 
-PROVIDERS = ["claude", "cursor", "opencode", "antigravity", "grok", "pi"]
+PROVIDERS = ["claude", "cursor", "antigravity", "grok", "pi"]
 root = pathlib.Path(__file__).resolve().parent.parent / "scenarios"
 for scenario in sorted(p for p in root.iterdir() if (p / "scenario.json").is_file()):
     entries = {}
