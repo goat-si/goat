@@ -575,45 +575,190 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
 
 const __REGEX_ALLOWED_METHODS = new Set(['getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'filter', 'waitFor', 'verify']);
 const __regExpSourceGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get;
-const __regExpFlagsGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags').get;
+const __regExpFlagGetters = [
+  ['g', Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')?.get],
+  ['i', Object.getOwnPropertyDescriptor(RegExp.prototype, 'ignoreCase')?.get],
+  ['m', Object.getOwnPropertyDescriptor(RegExp.prototype, 'multiline')?.get],
+  ['s', Object.getOwnPropertyDescriptor(RegExp.prototype, 'dotAll')?.get],
+  ['u', Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicode')?.get],
+  ['y', Object.getOwnPropertyDescriptor(RegExp.prototype, 'sticky')?.get],
+  ['d', Object.getOwnPropertyDescriptor(RegExp.prototype, 'hasIndices')?.get],
+  ['v', Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicodeSets')?.get],
+];
+const __readRegExpFlags = (re) => {
+  let flags = '';
+  for (let idx = 0; idx < __regExpFlagGetters.length; idx += 1) {
+    const entry = __regExpFlagGetters[idx];
+    if (entry[1] && entry[1].call(re) === true) flags += entry[0];
+  }
+  return flags;
+};
+const __isSafeRegexSource = (source) => {
+  if (typeof source !== 'string' || source.length === 0 || source.length > 256) return false;
+  let inClass = false;
+  let lastQuantified = false;
+  let lastGroupHadComplexity = false;
+  let prevWasAtom = false;
+  const groupStack = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '\\') {
+      if (i + 1 >= source.length) return false;
+      const next = source[i + 1];
+      if (!inClass && ((next >= '1' && next <= '9') || next === 'k')) return false;
+      i += 1;
+      prevWasAtom = true;
+      lastQuantified = false;
+      lastGroupHadComplexity = false;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') {
+        inClass = false;
+        prevWasAtom = true;
+        lastQuantified = false;
+        lastGroupHadComplexity = false;
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      prevWasAtom = false;
+      continue;
+    }
+    if (ch === '(') {
+      if (source[i + 1] === '?') {
+        const n2 = source[i + 2];
+        if (n2 === '=' || n2 === '!') return false;
+        if (n2 === '<' && (source[i + 3] === '=' || source[i + 3] === '!')) return false;
+      }
+      groupStack.push({ hasQuantifier: false, hasAlternation: false });
+      prevWasAtom = false;
+      lastQuantified = false;
+      lastGroupHadComplexity = false;
+      continue;
+    }
+    if (ch === ')') {
+      if (groupStack.length === 0) return false;
+      const top = groupStack.pop();
+      const complex = top.hasQuantifier || top.hasAlternation;
+      if (groupStack.length > 0 && top.hasQuantifier) {
+        groupStack[groupStack.length - 1].hasQuantifier = true;
+      }
+      prevWasAtom = true;
+      lastQuantified = false;
+      lastGroupHadComplexity = complex;
+      continue;
+    }
+    if (ch === '|') {
+      if (groupStack.length > 0) groupStack[groupStack.length - 1].hasAlternation = true;
+      prevWasAtom = false;
+      lastQuantified = false;
+      lastGroupHadComplexity = false;
+      continue;
+    }
+    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
+      let consumedQuantifier = false;
+      if (ch === '{') {
+        const close = source.indexOf('}', i + 1);
+        if (close > i + 1) {
+          const body = source.slice(i + 1, close);
+          const m = /^(\d+)(?:,(\d*))?$/.exec(body);
+          if (m) {
+            const min = Number(m[1]);
+            const max = m[2] === undefined ? min : m[2] === '' ? Infinity : Number(m[2]);
+            if (min > 64 || (Number.isFinite(max) && max > 64) || max < min) return false;
+            i = close;
+            consumedQuantifier = true;
+          }
+        }
+        if (!consumedQuantifier) {
+          prevWasAtom = true;
+          lastQuantified = false;
+          lastGroupHadComplexity = false;
+          continue;
+        }
+      } else {
+        consumedQuantifier = true;
+      }
+      if (consumedQuantifier) {
+        if (ch === '?' && lastQuantified) {
+          lastQuantified = false;
+          continue;
+        }
+        if (!prevWasAtom || lastQuantified || lastGroupHadComplexity) return false;
+        if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuantifier = true;
+        lastQuantified = true;
+        lastGroupHadComplexity = false;
+        continue;
+      }
+    }
+    prevWasAtom = true;
+    lastQuantified = false;
+    lastGroupHadComplexity = false;
+  }
+  return !inClass && groupStack.length === 0;
+};
 const __isRegExpObject = (value) => {
   if (value === null || typeof value !== 'object') return false;
+  if (value === RegExp.prototype || value === __guestRegExpPrototype) return false;
   const proto = Object.getPrototypeOf(value);
   if (proto !== RegExp.prototype && proto !== __guestRegExpPrototype) return false;
   const keys = Reflect.ownKeys(value);
   if (keys.some((k) => k !== 'lastIndex')) return false;
   try {
-    return typeof __regExpSourceGet.call(value) === 'string' && typeof __regExpFlagsGet.call(value) === 'string';
+    return typeof __regExpSourceGet.call(value) === 'string' && typeof __readRegExpFlags(value) === 'string';
   } catch {
     return false;
   }
 };
 const __serializeRegExp = (re) => {
   const source = __regExpSourceGet.call(re);
-  const rawFlags = __regExpFlagsGet.call(re);
-  if (typeof source !== 'string' || source.length > 256)
-    throw new ScreenError('invalid_argument', 'RegExp pattern must be at most 256 characters; nothing was sent.', true);
+  const rawFlags = __readRegExpFlags(re);
+  if (typeof source !== 'string' || source.length === 0 || source.length > 256)
+    throw new ScreenError('invalid_argument', 'RegExp pattern must be 1 to 256 characters; nothing was sent.', true);
   if (!/^[gimsu]*$/.test(rawFlags))
     throw new ScreenError('invalid_argument', 'RegExp flags may only use i, m, s, u (and g); nothing was sent.', true);
+  if (!__isSafeRegexSource(source))
+    throw new ScreenError('invalid_argument', 'RegExp pattern is too complex (nested quantifiers, lookarounds, and backreferences are not allowed); nothing was sent.', true);
   const flags = Array.from(new Set(rawFlags.replace(/g/g, '').split(''))).sort().join('');
-  return { __goatRegex: true, source, flags };
+  const out = Object.create(null);
+  Object.defineProperty(out, '__goatRegex', { value: true, enumerable: true, writable: true, configurable: true });
+  Object.defineProperty(out, 'source', { value: source, enumerable: true, writable: true, configurable: true });
+  Object.defineProperty(out, 'flags', { value: flags, enumerable: true, writable: true, configurable: true });
+  return out;
 };
 const __normalizeRegexValue = (value, depth = 0) => {
   if (depth > 8) throw new ScreenError('invalid_argument', 'Arguments are nested too deeply; nothing was sent.', true);
   if (value === null || typeof value !== 'object') return value;
   if (__handles.has(value)) return value;
   if (__isRegExpObject(value)) return __serializeRegExp(value);
-  if (Array.isArray(value)) return value.map((item) => __normalizeRegexValue(item, depth + 1));
+  if (Array.isArray(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Array.prototype && proto !== __guestArrayPrototype && proto !== null) return value;
+    const lenDesc = Object.getOwnPropertyDescriptor(value, 'length');
+    const len = lenDesc && 'value' in lenDesc ? lenDesc.value : -1;
+    if (!Number.isInteger(len) || len < 0 || len > 1024) return value;
+    const keys = Reflect.ownKeys(value);
+    if (keys.length !== len + 1) return value;
+    const out = [];
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(value, String(i));
+      if (!desc || !('value' in desc) || !desc.enumerable) return value;
+      Object.defineProperty(out, i, { value: __normalizeRegexValue(desc.value, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== __guestObjectPrototype && proto !== null) return value;
-  const out = {};
+  const out = Object.create(null);
   for (const k of Reflect.ownKeys(value)) {
     if (typeof k === 'symbol') return value;
     if (k === '__goatRegex')
       throw new ScreenError('invalid_argument', 'Pass a RegExp literal or string, not an internal marker; nothing was sent.', true);
     const desc = Object.getOwnPropertyDescriptor(value, k);
     if (!desc || !('value' in desc) || !desc.enumerable) return value;
-    out[k] = __normalizeRegexValue(desc.value, depth + 1);
+    Object.defineProperty(out, k, { value: __normalizeRegexValue(desc.value, depth + 1), enumerable: true, writable: true, configurable: true });
   }
   return out;
 };
@@ -622,7 +767,7 @@ const __normNfc = (s) => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').t
 const __matchesTextOrRegex = (candidate, wanted, exact) => {
   const got = __normNfc(candidate);
   if (__isRegexSpec(wanted)) {
-    try { return new RegExp(wanted.source, wanted.flags).test(got); } catch { return false; }
+    try { return new RegExp(wanted.source, wanted.flags).test(got.slice(0, 1024)); } catch { return false; }
   }
   const needle = __normNfc(wanted);
   if (exact) return got === needle;
@@ -646,7 +791,7 @@ const __buildLocatorEvalExpr = (steps, mode) => {
     const matchVal = (candidate, wanted, exact) => {
       const got = norm(candidate);
       if (isRegex(wanted)) {
-        try { return new RegExp(wanted.source, wanted.flags || '').test(got); } catch (_) { return false; }
+        try { return new RegExp(wanted.source, wanted.flags || '').test(got.slice(0, 1024)); } catch (_) { return false; }
       }
       const needle = norm(wanted);
       if (exact) return got === needle;
@@ -1323,6 +1468,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (oldest !== undefined) observationHistory.delete(oldest);
     }
   };
+  const lookupCachedElements = (obsId) => {
+    if (typeof obsId !== 'string' || obsId.length === 0) return undefined;
+    const fromHistory = observationHistory.get(obsId);
+    if (Array.isArray(fromHistory)) return fromHistory;
+    if (seen.observation && seen.observation.observationId === obsId && Array.isArray(seen.observation.elements)) {
+      return seen.observation.elements;
+    }
+    const shared = __sharedObservations.get(observationKey);
+    if (shared && shared.observationId === obsId && Array.isArray(shared.elements)) {
+      return shared.elements;
+    }
+    return undefined;
+  };
   const remember = (observation) => {
     if (observation && observation.targetRef && observation.targetRef.id === ref.id &&
         ['kind', 'environmentId', 'runId', 'turnId'].every((field) => observation.targetRef[field] === ref[field]) &&
@@ -1344,28 +1502,58 @@ const __target = (binding, note, owner, extraProps = {}) => {
     let resolved = observation;
     if (observation && Array.isArray(observation.elements)) {
       if (observation.mode === 'diff' && observation.deltaOnly === true && typeof observation.baseObservationId === 'string') {
-        const baseElements =
-          observationHistory.get(observation.baseObservationId) ??
-          (seen.observation && seen.observation.observationId === observation.baseObservationId ? seen.observation.elements : undefined) ??
-          [];
+        const baseElements = lookupCachedElements(observation.baseObservationId);
+        if (!baseElements) {
+          seen.observation = undefined;
+          __sharedObservations.delete(observationKey);
+          return observation;
+        }
         const removed = new Set(Array.isArray(observation.removedIndices) ? observation.removedIndices : []);
         const deltaByIndex = new Map();
         for (const item of observation.elements) deltaByIndex.set(item.index, item);
-        const merged = [];
+        const mergedByIndex = new Map();
+        const fallbackOrder = [];
         for (const item of baseElements) {
           if (removed.has(item.index)) continue;
           const updated = deltaByIndex.get(item.index);
           if (updated) {
-            merged.push(updated);
+            mergedByIndex.set(item.index, updated);
             deltaByIndex.delete(item.index);
           } else {
-            merged.push({
+            mergedByIndex.set(item.index, {
               ...item,
               ref: item.ref ? { ...item.ref, observationId: observation.observationId } : item.ref,
             });
           }
+          fallbackOrder.push(item.index);
         }
-        for (const added of deltaByIndex.values()) merged.push(added);
+        for (const added of deltaByIndex.values()) {
+          mergedByIndex.set(added.index, added);
+          fallbackOrder.push(added.index);
+        }
+        const merged = [];
+        if (Array.isArray(observation.elementOrder) && observation.elementOrder.length > 0) {
+          const emitted = new Set();
+          for (const idx of observation.elementOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry && !emitted.has(idx)) {
+              emitted.add(idx);
+              merged.push(entry);
+            }
+          }
+          for (const idx of fallbackOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry && !emitted.has(idx)) {
+              emitted.add(idx);
+              merged.push(entry);
+            }
+          }
+        } else {
+          for (const idx of fallbackOrder) {
+            const entry = mergedByIndex.get(idx);
+            if (entry) merged.push(entry);
+          }
+        }
         resolved = { ...observation, elements: merged };
       }
       seen.observation = resolved;
@@ -1420,8 +1608,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const hasBase = tabQuery === undefined && (explicitBase !== undefined || seen.observation !== undefined);
     const diff = arg.diff !== false && hasBase;
     const page = !tab && (arg.after !== undefined || arg.within !== undefined);
+    const baseId = diff ? (explicitBase ?? seen.observation.observationId) : undefined;
+    const canMergeDelta = tab && baseId !== undefined && lookupCachedElements(baseId) !== undefined;
     const base = diff
-      ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId, ...(tab && arg.diff === true ? { diff: true } : {}) }
+      ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
     const options = tab
       ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
@@ -1461,7 +1651,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       catch (raw) { seen.observation = undefined; throw __error(raw); }
     }
-    const { indexedText, elements: _elements, deltaOnly: _deltaOnly, removedIndices: _removedIndices, ...rest } = observation;
+    const { indexedText, elements: _elements, deltaOnly: _deltaOnly, removedIndices: _removedIndices, elementOrder: _elementOrder, ...rest } = observation;
     if (Array.isArray(rest.omitted) && previous && previous.targetRef?.id === observation.targetRef?.id && previous.targetGeneration === observation.targetGeneration && Array.isArray(previous.omitted))
       rest.omitted = rest.omitted.map((item) => item.kind === 'frames' && item.detail && previous.omitted.some((old) => old.kind === 'frames' && old.detail === item.detail) ? { kind: 'frames' } : item);
     const shown = { text: indexedText, ...rest, ...(seen.image && arg.screenshot ? { image: seen.image } : {}) };

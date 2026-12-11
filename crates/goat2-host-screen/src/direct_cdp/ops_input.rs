@@ -74,7 +74,9 @@ fn norm_role_text(s: &str) -> String {
     nfc.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn parse_role_selector_spec(selector: &str) -> Option<(String, Option<RoleNameMatcher>)> {
+pub(crate) fn parse_role_selector_spec(
+    selector: &str,
+) -> Option<(String, Option<RoleNameMatcher>)> {
     let rest = selector.trim().strip_prefix("role=")?;
     let (role, tail) = match rest.find('[') {
         Some(i) => (&rest[..i], Some(&rest[i..])),
@@ -139,7 +141,7 @@ pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<Stri
     Some((role, name))
 }
 
-fn compile_role_regex(source: &str, flags: &str) -> Option<regex::Regex> {
+pub(crate) fn compile_role_regex(source: &str, flags: &str) -> Option<regex::Regex> {
     regex::RegexBuilder::new(source)
         .case_insensitive(flags.contains('i'))
         .multi_line(flags.contains('m'))
@@ -149,7 +151,7 @@ fn compile_role_regex(source: &str, flags: &str) -> Option<regex::Regex> {
         .ok()
 }
 
-fn matches_role_name(
+pub(crate) fn matches_role_name(
     matcher: &RoleNameMatcher,
     compiled: Option<&regex::Regex>,
     candidate: &str,
@@ -254,6 +256,11 @@ async fn resolve_point(
         return Err(effect.fail("expired"));
     }
     if let Some(raw_bid) = id.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
+        let admitted = raw_bid > 0
+            && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
+        if !admitted {
+            return Err(refused("field_mismatch"));
+        }
         effect.started = true;
         return match super::pierce::closed_shadow_node_center(handle, raw_bid).await {
             Ok(pt) => Ok(pt),

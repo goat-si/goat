@@ -103,6 +103,7 @@ struct StoredTabObservationRow {
     index: usize,
     key: (Option<String>, u64),
     rendered_body: String,
+    metadata_sig: String,
 }
 
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
@@ -776,6 +777,7 @@ async fn call_impl(
                 scope: None,
                 want_diff: false,
                 base_observation_id: None,
+                delta_capable: false,
             });
             let observation::BuiltObservation {
                 shown: mut obs,
@@ -855,6 +857,7 @@ async fn call_impl(
                     obj.remove("baseObservationId");
                     obj.remove("deltaOnly");
                     obj.remove("removedIndices");
+                    obj.remove("elementOrder");
                 }
                 obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");

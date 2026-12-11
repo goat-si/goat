@@ -78,47 +78,186 @@ fn only_the_no_layout_answer_lets_a_node_go_unmasked() {
 }
 
 #[test]
-fn closed_shadow_origin_sensitivity_and_subtree_masking() {
-    assert!(is_sensitive_origin("https://pay.example/checkout"));
-    assert!(is_sensitive_origin("https://accounts.google.com/signin"));
-    assert!(is_sensitive_origin("https://js.stripe.com/v3/"));
-    assert!(is_sensitive_origin("about:blank"));
-    assert!(!is_sensitive_origin("https://app.example/dashboard"));
-    assert!(!is_sensitive_origin("http://127.0.0.1:8080/widget"));
+fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
+    assert!(is_sensitive_origin("https://pay.example/checkout", &[]));
+    assert!(is_sensitive_origin(
+        "https://accounts.google.com/signin",
+        &[]
+    ));
+    // Trailing DNS dot FQDN bypasses must be fenced.
+    assert!(is_sensitive_origin(
+        "https://accounts.google.com./signin",
+        &[]
+    ));
+    assert!(is_sensitive_origin("https://stripe.com./v3/", &[]));
+    assert!(is_sensitive_origin("https://js.stripe.com/v3/", &[]));
+    assert!(is_sensitive_origin("https://vault.nordpass.com/", &[]));
+    assert!(is_sensitive_origin("https://client.arkoselabs.com/", &[]));
+    assert!(is_sensitive_origin("about:blank", &[]));
+    assert!(is_sensitive_origin(
+        "https://custom-blocked.example/app",
+        &["custom-blocked.example".to_owned()]
+    ));
+    assert!(!is_sensitive_origin("https://app.example/dashboard", &[]));
+    assert!(!is_sensitive_origin("http://127.0.0.1:8080/widget", &[]));
 
-    let shadow = json!({
-        "nodeType": 11,
-        "shadowRootType": "closed",
-        "children": [
+    // Build a DOMSnapshot with:
+    // - doc0 (main frame): closed shadow root containing:
+    //   1) visible button ("Apply Filter", collapsed)
+    //   2) password input with LIVE inputValue ("LiveS3cr3t!", empty HTML value attr)
+    //   3) CSS-masked (-webkit-text-security: disc) input with live value ("CssMask999")
+    //   4) hidden password input (hidden attr) with live value ("HiddenPw777") -> must feed secrets, NOT emit
+    //   5) display:none button -> must NOT emit
+    //   6) <label for="ko-field">카드번호</label> + <input id="ko-field"> with live value ("KoreanCard12")
+    // - doc1 (same-process iframe): closed shadow root -> MUST NEVER be pierced!
+    let strings = vec![
+        "",                                  // 0
+        "https://app.example/",              // 1
+        "#document",                         // 2
+        "DIV",                               // 3
+        "#document-fragment",                // 4
+        "closed",                            // 5
+        "BUTTON",                            // 6
+        "aria-label",                        // 7
+        "Apply Filter",                      // 8
+        "aria-expanded",                     // 9
+        "false",                             // 10
+        "INPUT",                             // 11
+        "type",                              // 12
+        "password",                          // 13
+        "LiveS3cr3t!",                       // 14
+        "visible",                           // 15
+        "block",                             // 16
+        "none",                              // 17
+        "disc",                              // 18
+        "CssMask999",                        // 19
+        "hidden",                            // 20
+        "HiddenPw777",                       // 21
+        "LABEL",                             // 22
+        "for",                               // 23
+        "ko-field",                          // 24
+        "카드번호",                          // 25
+        "id",                                // 26
+        "KoreanCard12",                      // 27
+        "HiddenBtn",                         // 28
+        "https://accounts.google.com/embed", // 29
+        "IframeSecretBtn",                   // 30
+    ];
+    let snapshot = json!({
+        "strings": strings,
+        "documents": [
             {
-                "nodeType": 1,
-                "nodeName": "BUTTON",
-                "backendNodeId": 41,
-                "attributes": ["aria-label", "Apply Filter", "aria-expanded", "false"],
-                "children": [{"nodeType": 3, "backendNodeId": 42, "nodeValue": "Apply Filter"}]
+                "documentURL": 1,
+                "nodes": {
+                    "parentIndex":    [-1,  0,  1,  2,  2,  2,  2,  2,  2,  8,  2],
+                    "nodeType":       [ 9,  1, 11,  1,  1,  1,  1,  1,  1,  3,  1],
+                    "nodeName":       [ 2,  3,  4,  6, 11, 11, 11,  6, 22,  0, 11],
+                    "nodeValue":      [ 0,  0,  0,  0,  0,  0,  0,  0,  0, 25,  0],
+                    "backendNodeId":  [ 1, 10, 11, 41, 43, 44, 45, 46, 47, 48, 49],
+                    "attributes": [
+                        [],
+                        [],
+                        [],
+                        [7, 8, 9, 10],
+                        [12, 13],
+                        [],
+                        [12, 13, 20, 0],
+                        [7, 28],
+                        [23, 24],
+                        [],
+                        [26, 24],
+                    ],
+                    "shadowRootType": { "index": [2], "value": [5] },
+                    "inputValue": { "index": [4, 5, 6, 10], "value": [14, 19, 21, 27] },
+                },
+                "layout": {
+                    "nodeIndex": [3, 4, 5, 6, 7, 10],
+                    "bounds": [
+                        [10, 20, 100, 30],
+                        [10, 60, 120, 24],
+                        [10, 90, 120, 24],
+                        [0, 0, 0, 0],
+                        [0, 0, 0, 0],
+                        [10, 120, 120, 24],
+                    ],
+                    "styles": [
+                        [15, 16, 17, 0],
+                        [15, 16, 17, 0],
+                        [15, 16, 18, 0],
+                        [15, 16, 17, 0],
+                        [15, 17, 17, 0],
+                        [15, 16, 17, 0],
+                    ],
+                    "text": [0, 0, 0, 0, 0, 0],
+                }
             },
             {
-                "nodeType": 1,
-                "nodeName": "INPUT",
-                "backendNodeId": 43,
-                "attributes": ["type", "password", "name", "secret_pw", "value", "S3cr3tP4ss"]
+                "documentURL": 29,
+                "nodes": {
+                    "parentIndex":   [-1,  0,  1,  2],
+                    "nodeType":      [ 9,  1, 11,  1],
+                    "nodeName":      [ 2,  3,  4,  6],
+                    "nodeValue":     [ 0,  0,  0,  0],
+                    "backendNodeId": [90, 91, 92, 93],
+                    "attributes":    [[], [], [], [7, 30]],
+                    "shadowRootType": { "index": [2], "value": [5] },
+                },
+                "layout": { "nodeIndex": [], "bounds": [], "styles": [], "text": [] }
             }
         ]
     });
-    let mut elements = Vec::new();
-    let mut secrets = Vec::new();
-    collect_closed_subtree_elements(&shadow, Some(10), false, &mut elements, &mut secrets);
-    assert!(elements.iter().any(|e| {
+
+    let res = parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], None).unwrap();
+    // Visible button emitted with offset + bounds + collapsed state.
+    assert!(res.elements.iter().any(|e| {
         e["role"] == "button"
             && e["name"] == "Apply Filter"
+            && e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 41
+            && e["bounds"]["width"] == 100.0
             && e["states"]
                 .as_array()
                 .is_some_and(|s| s.iter().any(|v| v == "collapsed"))
     }));
-    assert!(
-        elements
-            .iter()
-            .any(|e| e["sensitive"] == true && e["field"]["kind"] == "password")
+    // Password, CSS-masked, and Korean-labelled fields are marked sensitive and feed secrets.
+    for secret in ["LiveS3cr3t!", "CssMask999", "HiddenPw777", "KoreanCard12"] {
+        assert!(
+            res.secrets.iter().any(|s| s == secret),
+            "missing secret {secret:?} in {:?}",
+            res.secrets
+        );
+    }
+    // Hidden password (45) and display:none button (46) are NOT emitted.
+    assert!(!res.elements.iter().any(|e| {
+        e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 45
+            || e["backendNodeId"] == CLOSED_SHADOW_ID_OFFSET + 46
+    }));
+    // Same-process iframe document[1] (93) is NEVER pierced!
+    assert!(!res.elements.iter().any(|e| e["name"] == "IframeSecretBtn"));
+    assert!(!res.admitted_backend_ids.contains(&93));
+    assert!(res.admitted_backend_ids.contains(&41));
+
+    // Query filter narrows emitted elements while still capturing all secrets.
+    let filtered = parse_closed_shadow_snapshot(
+        &snapshot,
+        "https://app.example/",
+        &[],
+        Some(&json!({"role": "button", "name": "apply"})),
+    )
+    .unwrap();
+    assert_eq!(filtered.elements.len(), 1);
+    assert_eq!(filtered.elements[0]["name"], "Apply Filter");
+    assert!(filtered.secrets.iter().any(|s| s == "LiveS3cr3t!"));
+
+    // Sensitive origin emits only offset omitted: closed_shadow, zero secrets, zero admitted ids.
+    let fenced =
+        parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], None)
+            .unwrap();
+    assert_eq!(fenced.elements.len(), 1);
+    assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
+    assert_eq!(
+        fenced.elements[0]["backendNodeId"],
+        CLOSED_SHADOW_ID_OFFSET + 11
     );
-    assert_eq!(secrets, vec!["S3cr3tP4ss".to_owned()]);
+    assert!(fenced.secrets.is_empty());
+    assert!(fenced.admitted_backend_ids.is_empty());
 }

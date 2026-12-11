@@ -79,6 +79,25 @@ fn targets_parse_like_the_helper() {
     let (_, m_ko) =
         parse_role_selector_spec(&format!("role=button[name={}]", json!(nfd_korean))).unwrap();
     assert!(matches_role_name(m_ko.as_ref().unwrap(), None, "한글 저장"));
+
+    // ops_wait::evaluate_condition supports RegExp role selectors too.
+    let cond = crate::direct_cdp::ops_wait::Condition {
+        target: Some(Target::Selector(
+            r#"role=button[name=/order #\d+$/i]"#.into(),
+        )),
+        ..Default::default()
+    };
+    let obs = json!({
+        "title": "Shop",
+        "elements": [{"backendNodeId": 5, "role": "button", "name": "Submit Order #42"}]
+    });
+    let checked = crate::direct_cdp::ops_wait::evaluate_condition(
+        ("https://a.example/", "Shop", "loaded"),
+        &cond,
+        Some(&obs),
+        None,
+    );
+    assert!(checked.met);
 }
 
 #[test]

@@ -734,7 +734,7 @@ export function isSensitiveOopifOrigin(
   }
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
   if (parsed.username !== "" || parsed.password !== "") return true;
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (!host) return true;
   if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
   for (const suffix of SENSITIVE_OOPIF_HOST_SUFFIXES) {

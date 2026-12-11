@@ -697,6 +697,7 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
             scope: None,
             want_diff: false,
             base_observation_id: None,
+            delta_capable: false,
         },
         None,
     );
@@ -717,6 +718,7 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
             scope: None,
             want_diff: true,
             base_observation_id: Some(built1.snapshot.observation_id.clone()),
+            delta_capable: true,
         },
         Some(&built1.snapshot),
     );
@@ -763,6 +765,80 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
     assert_eq!(v["hasRemovedFlag"], false);
     assert_eq!(v["removedErr"], "stale_reference");
     assert_eq!(*clicked_nodes.lock().unwrap(), vec![1, 2, 999]);
+
+    // When delta_capable is false (e.g. caller has no local cache), host returns FULL elements.
+    let built_no_delta = crate::screen::tabs::observation::build_observation(
+        &obs2_raw,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(built1.snapshot.observation_id.clone()),
+            delta_capable: false,
+        },
+        Some(&built1.snapshot),
+    );
+    assert_eq!(built_no_delta.shown["mode"], "diff");
+    assert!(built_no_delta.shown.get("deltaOnly").is_none());
+    assert_eq!(
+        built_no_delta.shown["elements"].as_array().unwrap().len(),
+        200
+    );
+
+    // Metadata-only change (field.filled flips without changing rendered body) emits in delta,
+    // and inserting a new element at index 0 emits `elementOrder` so DOM order is preserved.
+    let meta1 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
+        {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": false}},
+        {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
+    ], "truncated": false, "omitted": {"byReason": {}}});
+    let b_meta1 = crate::screen::tabs::observation::build_observation(
+        &meta1,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: false,
+            base_observation_id: None,
+            delta_capable: false,
+        },
+        None,
+    );
+    let meta2 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
+        {"frameId": "F0", "backendNodeId": 99, "role": "button", "name": "Banner"},
+        {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": true}},
+        {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
+    ], "truncated": false, "omitted": {"byReason": {}}});
+    let b_meta2 = crate::screen::tabs::observation::build_observation(
+        &meta2,
+        &target_ref,
+        1,
+        false,
+        &crate::screen::tabs::observation::ObserveMeta {
+            interactive_only: false,
+            full_page: false,
+            scope: None,
+            want_diff: true,
+            base_observation_id: Some(b_meta1.snapshot.observation_id.clone()),
+            delta_capable: true,
+        },
+        Some(&b_meta1.snapshot),
+    );
+    assert_eq!(b_meta2.shown["deltaOnly"], true);
+    assert_eq!(b_meta2.shown["elementOrder"], json!([3, 1, 2]));
+    let delta_els = b_meta2.shown["elements"].as_array().unwrap();
+    assert_eq!(delta_els.len(), 2);
+    assert!(
+        delta_els
+            .iter()
+            .any(|e| e["index"] == 1 && e["field"]["filled"] == true)
+    );
 }
 
 #[tokio::test]
@@ -818,10 +894,36 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
                 () => t.getByRole('button', { name: new RegExp('a'.repeat(300)) }),
                 () => t.getByRole('button', { name: { __goatRegex: true, source: 'a', flags: 'i' } }),
                 () => t.getByRole('heading', { level: 9 }),
+                // ReDoS catastrophic backtracking patterns must be refused before execution.
+                () => t.getByRole('button', { name: /(a+)+$/ }),
+                () => t.getByRole('button', { name: /(a|a)+$/ }),
+                () => t.getByRole('button', { name: /(?=a)a/ }),
             ]) {
                 try { fn(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
-            return { h2Text, hiddenCount, bad };
+            // Guest prototype tampering must NOT run guest getters or forge __goatRegex.
+            let getterRan = false;
+            const origMap = Array.prototype.map;
+            Array.prototype.map = () => ({ __goatRegex: true, source: 'a'.repeat(50000), flags: 'g' });
+            let arrayTamperErr = null;
+            try {
+                t.getByRole('button', { name: [] });
+            } catch (e) {
+                arrayTamperErr = [e.code, e.nothingSent];
+            } finally {
+                Array.prototype.map = origMap;
+            }
+            const origIgnoreCase = Object.getOwnPropertyDescriptor(RegExp.prototype, 'ignoreCase');
+            Object.defineProperty(RegExp.prototype, 'ignoreCase', {
+                configurable: true,
+                get() { getterRan = true; return true; },
+            });
+            try {
+                await t.getByRole('button', { name: /Submit Order/ }).count();
+            } finally {
+                if (origIgnoreCase) Object.defineProperty(RegExp.prototype, 'ignoreCase', origIgnoreCase);
+            }
+            return { h2Text, hiddenCount, bad, arrayTamperErr, getterRan };
         "#,
     )
     .await;
@@ -830,7 +932,9 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
     assert_eq!(v["h2Text"], "Summary");
     assert_eq!(v["hiddenCount"], 1);
     let inv = json!(["invalid_argument", true]);
-    assert_eq!(v["bad"], json!([inv, inv, inv]));
+    assert_eq!(v["bad"], json!([inv, inv, inv, inv, inv, inv]));
+    assert_eq!(v["arrayTamperErr"], inv);
+    assert_eq!(v["getterRan"], false);
     assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);
 
     let seen = seen.lock().unwrap().clone();

@@ -33,6 +33,7 @@ export interface OopifFrameRoute {
   readonly targetId: string;
   readonly parentFrameId: string | null;
   readonly parentSessionId?: string;
+  readonly isInProcessAlias?: boolean;
   readonly origin: string;
   readonly ownerBackendNodeId?: number;
   readonly depth?: number;
@@ -297,15 +298,26 @@ function isSessionDetachedError(err: unknown): boolean {
 
 /** Per-tab registry of safe in-process frames + OOPIF routes + cached flattened CDP sessionIds. */
 export function createOopifRouter() {
+  interface LiveAttachedTarget {
+    readonly sessionId: string;
+    readonly targetId: string;
+    readonly type: string;
+    readonly url: string;
+    readonly parentFrameId: string | null;
+    readonly parentSessionId: string | undefined;
+  }
   const inProcessFramesByTab = new Map<string, Set<string>>();
   const routesByTab = new Map<string, Map<string, OopifFrameRoute>>();
   const sessionsByTab = new Map<string, Map<string, string>>();
+  const liveAttachedByTab = new Map<string, Map<string, LiveAttachedTarget>>();
+  const autoAttachedSessionsByTab = new Map<string, Set<string>>();
   const debuggerByTab = new Map<string, FlattenedDebugger>();
   const attachedListeners = new WeakMap<object, Set<string>>();
 
   const detachSession = (tabId: string, sessionId: string, debuggerOf?: FlattenedDebugger) => {
     const dbg = debuggerOf ?? debuggerByTab.get(tabId);
     if (!dbg) return;
+    autoAttachedSessionsByTab.get(tabId)?.delete(sessionId);
     void dbg.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
   };
 
@@ -319,14 +331,27 @@ export function createOopifRouter() {
   const detachAllTabSessions = (tabId: string, debuggerOf?: FlattenedDebugger) => {
     const perTab = sessionsByTab.get(tabId);
     if (!perTab) return;
-    const sids = [...perTab.values()];
+    const sids = new Set<string>(perTab.values());
     perTab.clear();
     sessionsByTab.delete(tabId);
     for (const sid of sids) detachSession(tabId, sid, debuggerOf);
   };
 
   const clearTab = (tabId: string) => {
-    detachAllTabSessions(tabId);
+    const dbg = debuggerByTab.get(tabId);
+    detachAllTabSessions(tabId, dbg);
+    const live = liveAttachedByTab.get(tabId);
+    if (live) {
+      for (const entry of live.values()) detachSession(tabId, entry.sessionId, dbg);
+      live.clear();
+      liveAttachedByTab.delete(tabId);
+    }
+    if (dbg && autoAttachedSessionsByTab.get(tabId)?.has("")) {
+      void dbg
+        .sendCommand("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true })
+        .catch(() => undefined);
+    }
+    autoAttachedSessionsByTab.delete(tabId);
     routesByTab.delete(tabId);
     inProcessFramesByTab.delete(tabId);
     debuggerByTab.delete(tabId);
@@ -376,7 +401,28 @@ export function createOopifRouter() {
     if (!tracked) {
       tracked = new Set<string>();
       attachedListeners.set(debuggerOf, tracked);
-      debuggerOf.on("message", (_event, method, params) => {
+      debuggerOf.on("message", (_event, method, params, msgSessionId) => {
+        if (method === "Target.attachedToTarget") {
+          const p = (params ?? {}) as {
+            sessionId?: unknown;
+            targetInfo?: { targetId?: unknown; type?: unknown; url?: unknown; parentFrameId?: unknown };
+          };
+          if (typeof p.sessionId !== "string" || typeof p.targetInfo?.targetId !== "string") return;
+          const entry: LiveAttachedTarget = {
+            sessionId: p.sessionId,
+            targetId: p.targetInfo.targetId,
+            type: typeof p.targetInfo.type === "string" ? p.targetInfo.type : "",
+            url: typeof p.targetInfo.url === "string" ? p.targetInfo.url : "",
+            parentFrameId: typeof p.targetInfo.parentFrameId === "string" ? p.targetInfo.parentFrameId : null,
+            parentSessionId: typeof msgSessionId === "string" && msgSessionId.length > 0 ? msgSessionId : undefined,
+          };
+          for (const trackedTabId of tracked ?? []) {
+            let map = liveAttachedByTab.get(trackedTabId);
+            if (!map) liveAttachedByTab.set(trackedTabId, (map = new Map()));
+            map.set(entry.targetId, entry);
+          }
+          return;
+        }
         if (method !== "Target.detachedFromTarget") return;
         const detachedId = (params as { sessionId?: unknown })?.sessionId;
         if (typeof detachedId !== "string") return;
@@ -384,6 +430,12 @@ export function createOopifRouter() {
           for (const [fid, sid] of map) {
             if (sid === detachedId) map.delete(fid);
           }
+        }
+        for (const [trackedTabId, live] of liveAttachedByTab) {
+          for (const [tid, entry] of live) {
+            if (entry.sessionId === detachedId) live.delete(tid);
+          }
+          autoAttachedSessionsByTab.get(trackedTabId)?.delete(detachedId);
         }
       });
     }
@@ -396,6 +448,12 @@ export function createOopifRouter() {
     route: OopifFrameRoute,
   ): Promise<string> => {
     ensureDetachTracking(tabId, debuggerOf);
+    if (route.isInProcessAlias && route.parentFrameId) {
+      const hostRoute = routesByTab.get(tabId)?.get(route.parentFrameId);
+      if (hostRoute && !hostRoute.isInProcessAlias) {
+        return ensureSessionId(tabId, debuggerOf, hostRoute);
+      }
+    }
     let perTab = sessionsByTab.get(tabId);
     if (!perTab) {
       perTab = new Map();
@@ -428,7 +486,7 @@ export function createOopifRouter() {
     return attached.sessionId;
   };
 
-  /** Walks the OOPIF ancestor chain from root-child down to `route` (cycle-guarded). */
+  /** Walks the OOPIF ancestor chain from root-child down to `route` (skipping in-process aliases, cycle-guarded). */
   const routeChain = (tabId: string, route: OopifFrameRoute): OopifFrameRoute[] => {
     const routes = routesByTab.get(tabId);
     const chain: OopifFrameRoute[] = [];
@@ -436,9 +494,10 @@ export function createOopifRouter() {
     let cur: OopifFrameRoute | undefined = route;
     while (cur && !visited.has(cur.frameId) && chain.length <= OOPIF_MAX_DEPTH + 1) {
       visited.add(cur.frameId);
-      chain.push(cur);
+      if (!cur.isInProcessAlias) chain.push(cur);
       const nextParent: OopifFrameRoute | undefined = cur.parentFrameId ? routes?.get(cur.parentFrameId) : undefined;
-      if (!nextParent || nextParent.targetId === cur.targetId) break;
+      if (!nextParent) break;
+      if (!cur.isInProcessAlias && nextParent.targetId === cur.targetId) break;
       cur = nextParent;
     }
     chain.reverse();
@@ -578,14 +637,14 @@ export function createOopifRouter() {
     const ancestorCache = new Map<string, string | null>();
     return async (baseDraft) => {
       debuggerByTab.set(tabId, debuggerOf);
-      const captured: Array<{
-        readonly sessionId: string;
-        readonly targetId: string;
-        readonly type: string;
-        readonly url: string;
-        readonly parentFrameId: string | null;
-        readonly parentSessionId: string | undefined;
-      }> = [];
+      ensureDetachTracking(tabId, debuggerOf);
+      let autoSet = autoAttachedSessionsByTab.get(tabId);
+      if (!autoSet) autoAttachedSessionsByTab.set(tabId, (autoSet = new Set()));
+      const captured: LiveAttachedTarget[] = [];
+      const existingLive = liveAttachedByTab.get(tabId);
+      if (existingLive) {
+        for (const item of existingLive.values()) captured.push(item);
+      }
       const onMessage = (_event: unknown, method: string, params: unknown, msgSessionId?: string) => {
         if (method !== "Target.attachedToTarget") return;
         const p = (params ?? {}) as {
@@ -634,9 +693,18 @@ export function createOopifRouter() {
           flatten: true,
           filter: [{ type: "iframe", exclude: false }, { exclude: true }],
         };
+        const detachExcluded = (entry: LiveAttachedTarget) => {
+          liveAttachedByTab.get(tabId)?.delete(entry.targetId);
+          detachSession(tabId, entry.sessionId, debuggerOf);
+        };
         const send = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
           if (method === "Target.setAutoAttach" && params?.["autoAttach"] === true) {
-            const res = await debuggerOf.sendCommand("Target.setAutoAttach", autoAttachParams);
+            const res = !autoSet.has("")
+              ? await debuggerOf.sendCommand("Target.setAutoAttach", autoAttachParams).then((r) => {
+                  autoSet.add("");
+                  return r;
+                })
+              : {};
             const seenTargets = new Set<string>();
             const parentMetaBySession = new Map<
               string,
@@ -647,7 +715,7 @@ export function createOopifRouter() {
               { readonly sessionId: string; readonly depth: number; readonly origin: string; readonly offsetX: number; readonly offsetY: number }
             >();
             let cursor = 0;
-            while (cursor < captured.length && attachedTargets.length < OOPIF_MAX_IFRAMES) {
+            while (cursor < captured.length) {
               const entry = captured[cursor++];
               if (!entry || entry.type !== "iframe") continue;
               const frameId = entry.targetId;
@@ -656,25 +724,33 @@ export function createOopifRouter() {
 
               const treeInfo = treeMap.get(frameId);
               const parentFromSession = entry.parentSessionId ? parentMetaBySession.get(entry.parentSessionId) : undefined;
-              const parentFrameId = parentFromSession?.frameId ?? treeInfo?.parentFrameId ?? entry.parentFrameId;
+              // Never allow parentFromSession to overwrite a more specific intermediate frameId from frameTree/targetInfo.
+              const parentFrameId = treeInfo?.parentFrameId ?? entry.parentFrameId ?? parentFromSession?.frameId ?? null;
               const parentFromFrame = parentFrameId !== null ? parentMetaByFrame.get(parentFrameId) : undefined;
-              const resolvedParentSessionId = entry.parentSessionId ?? parentFromFrame?.sessionId;
-              const parentOrigin =
-                parentFromSession?.origin ??
-                parentFromFrame?.origin ??
-                (parentFrameId !== null
-                  ? resolveSafeTreeFrameOrigin(parentFrameId, rootId, topOrigin, treeMap, emptySnapUrls, ancestorCache, new Set())
-                  : topOrigin);
-              if (parentFrameId !== null && parentOrigin === null) continue;
+              const resolvedParentSessionId = parentFromFrame?.sessionId ?? entry.parentSessionId;
+              let parentOrigin: string | null;
+              if (parentFromFrame) {
+                parentOrigin = parentFromFrame.origin;
+              } else if (parentFromSession && parentFrameId === parentFromSession.frameId) {
+                parentOrigin = parentFromSession.origin;
+              } else if (parentFrameId !== null) {
+                parentOrigin = resolveSafeTreeFrameOrigin(parentFrameId, rootId, topOrigin, treeMap, emptySnapUrls, ancestorCache, new Set());
+              } else {
+                parentOrigin = topOrigin;
+              }
+              if (parentFrameId !== null && parentOrigin === null) {
+                detachExcluded(entry);
+                continue;
+              }
 
               const depth =
-                parentFromSession !== undefined
-                  ? parentFromSession.depth + 1
-                  : parentFromFrame !== undefined
-                    ? parentFromFrame.depth + 1
+                parentFromFrame !== undefined
+                  ? parentFromFrame.depth + 1
+                  : parentFromSession !== undefined
+                    ? parentFromSession.depth + 1
                     : (treeInfo?.depth ?? 1);
-              const parentOffsetX = parentFromSession?.offsetX ?? parentFromFrame?.offsetX ?? 0;
-              const parentOffsetY = parentFromSession?.offsetY ?? parentFromFrame?.offsetY ?? 0;
+              const parentOffsetX = parentFromFrame?.offsetX ?? parentFromSession?.offsetX ?? 0;
+              const parentOffsetY = parentFromFrame?.offsetY ?? parentFromSession?.offsetY ?? 0;
 
               let localBounds: Rect | undefined;
               let name: string | undefined;
@@ -709,28 +785,33 @@ export function createOopifRouter() {
               const rawUrl = entry.url || treeInfo?.url || "";
               const effectiveUrl = isBlankOrSrcdoc(rawUrl) && parentOrigin ? parentOrigin : rawUrl;
               const effectiveOrigin = originOfUrl(effectiveUrl);
-
-              attachedTargets.push({
-                sessionId: entry.sessionId,
-                targetId: entry.targetId,
-                frameId,
-                parentFrameId,
-                ...(resolvedParentSessionId !== undefined ? { parentSessionId: resolvedParentSessionId } : {}),
-                type: entry.type,
-                url: effectiveUrl,
-                depth,
-                ...(name !== undefined ? { name } : {}),
-                ...(id !== undefined ? { id } : {}),
-                ...(bounds !== undefined ? { bounds } : {}),
-              });
-
               const tooSmall = bounds !== undefined && (bounds.width < OOPIF_MIN_EDGE || bounds.height < OOPIF_MIN_EDGE);
-              const safeForRecursion =
-                depth < OOPIF_MAX_DEPTH &&
-                !tooSmall &&
-                effectiveOrigin !== null &&
-                !isSensitiveOopifOrigin(effectiveUrl);
-              if (safeForRecursion) {
+              const overCap = depth > OOPIF_MAX_DEPTH || attachedTargets.length >= OOPIF_MAX_IFRAMES;
+              const excluded = overCap || tooSmall || effectiveOrigin === null || isSensitiveOopifOrigin(effectiveUrl);
+
+              if (attachedTargets.length < OOPIF_MAX_IFRAMES) {
+                attachedTargets.push({
+                  sessionId: entry.sessionId,
+                  targetId: entry.targetId,
+                  frameId,
+                  parentFrameId,
+                  ...(resolvedParentSessionId !== undefined ? { parentSessionId: resolvedParentSessionId } : {}),
+                  type: entry.type,
+                  url: effectiveUrl,
+                  depth,
+                  ...(name !== undefined ? { name } : {}),
+                  ...(id !== undefined ? { id } : {}),
+                  ...(bounds !== undefined ? { bounds } : {}),
+                });
+              }
+
+              if (excluded) {
+                // Never leave a live debugger session attached to a sensitive, opaque, or excluded OOPIF.
+                detachExcluded(entry);
+                continue;
+              }
+
+              if (depth < OOPIF_MAX_DEPTH) {
                 const childOffsetX = bounds?.x ?? parentOffsetX;
                 const childOffsetY = bounds?.y ?? parentOffsetY;
                 parentMetaBySession.set(entry.sessionId, {
@@ -747,9 +828,12 @@ export function createOopifRouter() {
                   offsetX: childOffsetX,
                   offsetY: childOffsetY,
                 });
-                await debuggerOf
-                  .sendCommand("Target.setAutoAttach", autoAttachParams, entry.sessionId)
-                  .catch(() => undefined);
+                if (!autoSet.has(entry.sessionId)) {
+                  await debuggerOf
+                    .sendCommand("Target.setAutoAttach", autoAttachParams, entry.sessionId)
+                    .then(() => autoSet.add(entry.sessionId))
+                    .catch(() => undefined);
+                }
               }
             }
             return res;
@@ -836,6 +920,7 @@ export function createOopifRouter() {
                 targetId: target.targetId,
                 parentFrameId: target.frameId,
                 ...(target.parentSessionId !== undefined ? { parentSessionId: target.parentSessionId } : {}),
+                isInProcessAlias: true,
                 origin: subFrame.origin ?? target.origin,
                 ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
                 depth: target.depth,

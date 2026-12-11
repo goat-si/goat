@@ -151,9 +151,11 @@ export function computeOccludedNodes(input: {
   entries.sort((a, b) => b.paintOrder - a.paintOrder);
 
   const overlays: Array<{ readonly node: number; readonly paintOrder: number; readonly rect: Rect }> = [];
-  const occluded = new Set<number>();
+  const totalBoxesByNode = new Map<number, number>();
+  const occludedBoxesByNode = new Map<number, number>();
 
   for (const entry of entries) {
+    totalBoxesByNode.set(entry.node, (totalBoxesByNode.get(entry.node) ?? 0) + 1);
     if (overlays.length > 0) {
       let remaining: Rect[] = [entry.rect];
       let overflowed = false;
@@ -173,13 +175,19 @@ export function computeOccludedNodes(input: {
         if (overflowed) break;
         remaining = next;
         if (remaining.length === 0) {
-          occluded.add(entry.node);
+          occludedBoxesByNode.set(entry.node, (occludedBoxesByNode.get(entry.node) ?? 0) + 1);
           break;
         }
       }
     }
     if (entry.isOverlay && overlays.length < MAX_OCCLUSION_OVERLAYS) {
       overlays.push({ node: entry.node, paintOrder: entry.paintOrder, rect: entry.rect });
+    }
+  }
+  const occluded = new Set<number>();
+  for (const [node, total] of totalBoxesByNode) {
+    if (total > 0 && occludedBoxesByNode.get(node) === total) {
+      occluded.add(node);
     }
   }
   return occluded;

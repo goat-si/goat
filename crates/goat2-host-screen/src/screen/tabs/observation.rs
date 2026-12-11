@@ -8,6 +8,11 @@ pub(super) struct ObserveMeta {
     pub(super) scope: Option<String>,
     pub(super) want_diff: bool,
     pub(super) base_observation_id: Option<String>,
+    pub(super) delta_capable: bool,
+}
+
+fn row_metadata_sig(element: &Value) -> String {
+    serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 
 pub(super) struct BuiltObservation {
@@ -215,10 +220,13 @@ pub(super) fn build_observation(
         None
     };
 
+    let truncated = cut || value["truncated"] == true;
     let mut lines = Vec::new();
     let mut elements = Vec::new();
     let mut full_elements = Vec::new();
     let mut removed_indices: Vec<usize> = Vec::new();
+    let mut current_order: Vec<usize> = Vec::new();
+    let mut order_changed = false;
     let mut delta_only = false;
     let mut stored_rows = Vec::new();
     let mut next_index = 1usize;
@@ -229,9 +237,11 @@ pub(super) fn build_observation(
         let mut cur_keys = BTreeSet::new();
         next_index = prev.next_index;
         let mut diff_lines = Vec::new();
-        // Transmit only delta elements when the caller named the matching base observation
-        // (so the cell holds the base elements in memory and merges the delta locally).
-        delta_only = meta.base_observation_id.as_deref() == Some(prev.observation_id.as_str());
+        // Transmit only delta elements when the caller explicitly confirmed it holds the base
+        // observation in memory and this observation is not truncated.
+        delta_only = !truncated
+            && meta.delta_capable
+            && meta.base_observation_id.as_deref() == Some(prev.observation_id.as_str());
         for element in raw_elements.into_iter().flatten() {
             let frame_id = element
                 .get("frameId")
@@ -244,29 +254,43 @@ pub(super) fn build_observation(
             let key = (frame_id, backend_node_id);
             cur_keys.insert(key.clone());
             let body = render_element_body(element);
+            let metadata_sig = row_metadata_sig(element);
             let (index, changed_or_added) = if let Some(old) = prev_map.get(&key) {
-                let changed = old.rendered_body != body;
-                if changed {
+                let body_changed = old.rendered_body != body;
+                let meta_changed = old.metadata_sig != metadata_sig;
+                if body_changed {
                     diff_lines.push(format!("~ [{}] {body}", old.index));
                 }
-                (old.index, changed)
+                (old.index, body_changed || meta_changed)
             } else {
                 let assigned = next_index;
                 next_index += 1;
+                order_changed = true;
                 diff_lines.push(format!("+ [{assigned}] {body}"));
                 (assigned, true)
             };
+            current_order.push(index);
             lines.push(format!("[{index}] {body}"));
             stored_rows.push(StoredTabObservationRow {
                 index,
                 key,
                 rendered_body: body,
+                metadata_sig,
             });
             let entry = make_element_entry(index, element, &target_id, &observation_id);
             if !delta_only || changed_or_added {
                 elements.push(entry.clone());
             }
             full_elements.push(entry);
+        }
+        let prev_surviving_order: Vec<usize> = prev
+            .rows
+            .iter()
+            .filter(|old| cur_keys.contains(&old.key))
+            .map(|old| old.index)
+            .collect();
+        if current_order != prev_surviving_order {
+            order_changed = true;
         }
         for old in &prev.rows {
             if !cur_keys.contains(&old.key) {
@@ -288,6 +312,7 @@ pub(super) fn build_observation(
             let index = i + 1;
             next_index = index + 1;
             let body = render_element_body(element);
+            let metadata_sig = row_metadata_sig(element);
             lines.push(format!("[{index}] {body}"));
             if let Some(node_id) = element.get("backendNodeId").and_then(Value::as_u64) {
                 let frame_id = element
@@ -298,6 +323,7 @@ pub(super) fn build_observation(
                     index,
                     key: (frame_id, node_id),
                     rendered_body: body,
+                    metadata_sig,
                 });
             }
             let entry = make_element_entry(index, element, &target_id, &observation_id);
@@ -312,7 +338,6 @@ pub(super) fn build_observation(
         .flatten()
         .map(|(kind, count)| json!({"kind": kind, "count": count}))
         .collect();
-    let truncated = cut || value["truncated"] == true;
     let scope_label = value
         .get("scope")
         .and_then(Value::as_str)
@@ -349,6 +374,9 @@ pub(super) fn build_observation(
         shown["deltaOnly"] = json!(true);
         if !removed_indices.is_empty() {
             shown["removedIndices"] = json!(removed_indices);
+        }
+        if order_changed {
+            shown["elementOrder"] = json!(current_order);
         }
     }
     if let Some(reason) = reset_reason {

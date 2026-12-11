@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { isSensitiveField } from "@goat2/secret-redaction";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter, type FlattenedDebugger } from "./OopifRouting.ts";
-import type { Observation } from "./Observation.ts";
+import { isSensitiveOopifOrigin, type Observation } from "./Observation.ts";
 import { findByRoleSelector, parseRoleSelector } from "../../screen/ScreenTabVerify.ts";
 
 const REF = { threadId: "local:b5", tabId: "tab-b5", generation: 1 } as const;
@@ -22,6 +22,7 @@ type RichSpec = {
   value?: string;
   bounds?: [number, number, number, number];
   paintOrder?: number;
+  contentDoc?: number;
   styles?: {
     visibility?: string;
     security?: string;
@@ -57,10 +58,15 @@ function makeRichSnapshot(
       const text: number[] = [];
       const paintOrders: number[] = [];
       const inputValue = { index: [] as number[], value: [] as number[] };
+      const contentDocumentIndex = { index: [] as number[], value: [] as number[] };
       doc.nodes.forEach((n, i) => {
         if (n.value !== undefined) {
           inputValue.index.push(i);
           inputValue.value.push(s(n.value));
+        }
+        if (n.contentDoc !== undefined) {
+          contentDocumentIndex.index.push(i);
+          contentDocumentIndex.value.push(n.contentDoc);
         }
         if (n.type === 1 || n.type === 3) {
           nodeIndex.push(i);
@@ -91,6 +97,7 @@ function makeRichSnapshot(
           backendNodeId: doc.nodes.map(() => backend++),
           attributes: doc.nodes.map((n) => Object.entries(n.attrs ?? {}).flatMap(([k, v]) => [s(k), s(v)])),
           inputValue,
+          ...(contentDocumentIndex.index.length > 0 ? { contentDocumentIndex } : {}),
         },
         layout: { nodeIndex, styles, bounds, text, paintOrders },
       };
@@ -388,4 +395,163 @@ test("B5.3: unified parseRoleSelector and findByRoleSelector support substring d
   const nfdParsed = parseRoleSelector(`role=button[name=${JSON.stringify(nfdKorean)}]`);
   assert.ok(nfdParsed);
   assert.equal(findByRoleSelector(obs, nfdParsed)?.backendNodeId, 11);
+
+  // ReDoS catastrophic backtracking patterns are rejected safely
+  assert.equal(parseRoleSelector("role=button[name=/(a+)+$/]"), null);
+  assert.equal(parseRoleSelector("role=button[name=/(a|a)+$/]"), null);
+  assert.equal(parseRoleSelector("role=button[name=/a{1,100}/]"), null);
+  assert.equal(parseRoleSelector("role=button[name=/(?=a)a/]"), null);
+  assert.equal(parseRoleSelector("role=button[name=/(a)\\1/]"), null);
+});
+
+test("B5.4: FQDN trailing-dot fencing, persistent OOPIF re-observe + sensitive detach, sensitive in-process parent, and in-process alias inside depth-2 OOPIF", async () => {
+  // Trailing DNS dots must never bypass sensitive-origin fencing
+  assert.equal(isSensitiveOopifOrigin("https://accounts.google.com./signin"), true);
+  assert.equal(isSensitiveOopifOrigin("https://stripe.com./v3/"), true);
+  assert.equal(isSensitiveOopifOrigin("https://app.example./dashboard"), false);
+
+  const calls: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+  const listeners: Array<(_e: unknown, method: string, params: Record<string, unknown>, sessionId?: string) => void> = [];
+  const emit = (method: string, params: Record<string, unknown>, sessionId?: string) => {
+    for (const l of listeners) l({}, method, params, sessionId);
+  };
+  let attachRun = 0;
+
+  const dbg: FlattenedDebugger = {
+    on: (_ev, fn) => listeners.push(fn),
+    off: (_ev, fn) => {
+      const i = listeners.indexOf(fn);
+      if (i >= 0) listeners.splice(i, 1);
+    },
+    sendCommand: async (method, params, sessionId) => {
+      calls.push({
+        method,
+        ...(params !== undefined ? { params } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      });
+      if (method === "Target.setAutoAttach") {
+        // First observe attaches 3 OOPIFs:
+        // - S_OK (F_OK under F0, non-sensitive)
+        // - S_SENS (F_SENS under F0, sensitive accounts.google.com.) -> must be detached!
+        // - S_DEEP (F_DEEP under F_INPROC_SENS which is a sensitive in-process child of F0) -> must be fenced & detached!
+        if (!sessionId && attachRun === 0) {
+          attachRun += 1;
+          emit("Target.attachedToTarget", {
+            sessionId: "S_OK",
+            targetInfo: { targetId: "F_OK", type: "iframe", url: "https://embed.example/frame" },
+            waitingForDebugger: false,
+          });
+          emit("Target.attachedToTarget", {
+            sessionId: "S_SENS",
+            targetInfo: { targetId: "F_SENS", type: "iframe", url: "https://accounts.google.com./embed" },
+            waitingForDebugger: false,
+          });
+          emit("Target.attachedToTarget", {
+            sessionId: "S_DEEP",
+            targetInfo: { targetId: "F_DEEP", type: "iframe", url: "https://safe-child.example/inner" },
+            waitingForDebugger: false,
+          });
+        }
+        return {};
+      }
+      if (method === "Page.getFrameTree" && sessionId === "S_OK") {
+        return {
+          frameTree: {
+            frame: { id: "F_OK", url: "https://embed.example/frame" },
+            childFrames: [{ frame: { id: "F_INPROC_IN_OK", parentId: "F_OK", url: "https://embed.example/sub" } }],
+          },
+        };
+      }
+      if (method === "DOM.getFrameOwner" && !sessionId) {
+        if (params?.["frameId"] === "F_OK") return { backendNodeId: 50 };
+        return { backendNodeId: 0 };
+      }
+      if (method === "DOM.getBoxModel" && !sessionId && params?.["backendNodeId"] === 50) {
+        return { model: { content: [100, 200, 500, 200, 500, 600, 100, 600] } };
+      }
+      if (method === "DOMSnapshot.captureSnapshot" && sessionId === "S_OK") {
+        return makeRichSnapshot([
+          {
+            url: "https://embed.example/frame",
+            frameId: "F_OK",
+            nodes: [
+              { type: 9, parent: -1 },
+              { type: 1, name: "BODY", parent: 0 },
+              { type: 1, name: "BUTTON", parent: 1, bounds: [10, 10, 80, 30] },
+              { type: 1, name: "IFRAME", parent: 1, bounds: [0, 50, 300, 200], contentDoc: 1 },
+            ],
+          },
+          {
+            url: "https://embed.example/sub",
+            frameId: "F_INPROC_IN_OK",
+            nodes: [
+              { type: 9, parent: -1 },
+              { type: 1, name: "BODY", parent: 0 },
+              { type: 1, name: "BUTTON", parent: 1, bounds: [20, 30, 80, 30] },
+            ],
+          },
+        ]);
+      }
+      if (method === "Accessibility.getFullAXTree") {
+        if (sessionId === "S_OK") {
+          return {
+            nodes: [
+              { backendDOMNodeId: 3, frameId: "F_OK", role: { value: "button" }, name: { value: "Outer OK" } },
+              { backendDOMNodeId: 7, frameId: "F_INPROC_IN_OK", role: { value: "button" }, name: { value: "Subframe OK" } },
+            ],
+          };
+        }
+        return { nodes: [] };
+      }
+      if (method === "Network.getCookies") return { cookies: [] };
+      if (method === "DOM.getContentQuads" && sessionId === "S_OK") {
+        return { quads: [[20, 30, 100, 30, 100, 60, 20, 60]] };
+      }
+      return {};
+    },
+  };
+
+  const router = createOopifRouter();
+  const rootTree: FrameTreeNode = {
+    frame: { id: "F0", url: "https://app.example/" },
+    childFrames: [
+      { frame: { id: "F_OK", parentId: "F0", url: "https://embed.example/frame" } },
+      { frame: { id: "F_SENS", parentId: "F0", url: "https://accounts.google.com./embed" } },
+      {
+        frame: { id: "F_INPROC_SENS", parentId: "F0", url: "https://pay.example/wrap" },
+        childFrames: [{ frame: { id: "F_DEEP", parentId: "F_INPROC_SENS", url: "https://safe-child.example/inner" } }],
+      },
+    ],
+  };
+  const baseDraft = {
+    ref: REF,
+    surfaceGeneration: 1,
+    url: "https://app.example/",
+    title: "App",
+    frames: [{ frameId: "F0", parentFrameId: null, url: "https://app.example/" }],
+    elements: [],
+  };
+
+  // First observe: F_OK + F_INPROC_IN_OK captured, F_SENS & F_DEEP fenced and detached!
+  const first = await router.createOopifStitcher("tab-r1", dbg, rootTree)(baseDraft);
+  assert.ok(first.draft.elements.some((e) => e.frameId === "F_OK"));
+  assert.ok(first.draft.elements.some((e) => e.frameId === "F_INPROC_IN_OK"));
+  assert.ok(!first.draft.elements.some((e) => e.frameId === "F_SENS" || e.frameId === "F_DEEP"));
+  const detached = calls
+    .filter((c) => c.method === "Target.detachFromTarget")
+    .map((c) => c.params?.["sessionId"]);
+  assert.ok(detached.includes("S_SENS"), `S_SENS must be detached: ${JSON.stringify(detached)}`);
+  assert.ok(detached.includes("S_DEEP"), `S_DEEP under sensitive in-process parent must be detached: ${JSON.stringify(detached)}`);
+
+  // Second observe: persistent S_OK is still collected without Chromium re-firing Target.attachedToTarget!
+  const second = await router.createOopifStitcher("tab-r1", dbg, rootTree)(baseDraft);
+  assert.ok(second.draft.elements.some((e) => e.frameId === "F_OK"));
+  assert.ok(second.draft.elements.some((e) => e.frameId === "F_INPROC_IN_OK"));
+
+  // Action routing on in-process subframe F_INPROC_IN_OK (nested in OOPIF F_OK) still accumulates F_OK's (100, 200) offset!
+  const quads = (await router.sendForFrame("tab-r1", dbg, "DOM.getContentQuads", { backendNodeId: 6 }, "F_INPROC_IN_OK")) as {
+    quads: number[][];
+  };
+  assert.deepEqual(quads.quads[0], [120, 230, 200, 230, 200, 260, 120, 260]);
+  router.clearTab("tab-r1");
 });

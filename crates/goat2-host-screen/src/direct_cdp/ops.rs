@@ -101,21 +101,27 @@ pub(crate) async fn observe_value(
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
     // the dialog and URL are reported, and the cookies cover them.
     let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
         match field_secrets(handle).await {
             Some((values, true)) => secrets.extend(values),
             _ => return Err(OpError::Failed),
         }
         let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
-        let (closed_els, closed_secrets) =
-            super::pierce::closed_shadow_observe_elements(handle, &raw_url).await;
-        if !closed_secrets.is_empty() {
-            secrets.extend(closed_secrets);
+        let closed = super::pierce::closed_shadow_observe_elements(handle, &raw_url, query).await?;
+        if !closed.secrets.is_empty() {
+            handle.with_tab(|t| remember_secrets(t, &closed.secrets));
+            secrets.extend(closed.secrets);
         }
-        if !closed_els.is_empty()
+        if !closed.admitted_backend_ids.is_empty() {
+            handle.with_tab(|t| {
+                t.pierced_closed_nodes = closed.admitted_backend_ids.into_iter().collect();
+            });
+        }
+        if !closed.elements.is_empty()
             && let Some(arr) = raw["elements"].as_array_mut()
         {
-            arr.extend(closed_els);
+            arr.extend(closed.elements);
         }
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
