@@ -102,7 +102,9 @@ pub fn sessions(bytes: &[u8]) -> Result<Vec<Vec<Entry>>, String> {
                 if reason.trim().is_empty() {
                     return Err(format!("line {line}: process_may_stop names its reason"));
                 }
-                segments.last_mut().expect("one").push(Entry::MayStop);
+                if let Some(segment) = segments.last_mut() {
+                    segment.push(Entry::MayStop);
+                }
             }
         }
     }
