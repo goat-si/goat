@@ -3236,5 +3236,9 @@
   "96f69e6559b831e3": "Saisissez un titre de 1 à 200 caractères sans caractères de contrôle.",
   "63824e3e2fd3c214": "Supprimer {title} et ses {count} versions ?",
   "eeb04c08211db952": "Retirer des favoris",
-  "cc2a5055e1c12ddf": "Ajouter aux favoris"
+  "cc2a5055e1c12ddf": "Ajouter aux favoris",
+  "3944f2f72b73b444": "Impossible de partager l’artefact.",
+  "a4cf7ccbdfde1e39": "Partager le texte",
+  "288fec09f90f552f": "Impossible de copier le texte.",
+  "a5898433f9ec13ae": "Impossible d’enregistrer le fichier."
 }

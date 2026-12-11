@@ -1,6 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId } from "@goat/contracts";
-import { ScrollView, View } from "react-native";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useWorkspaceState } from "../../state/workspace";
@@ -12,6 +12,7 @@ export function ArtifactViewerScreen({ route }: StaticScreenProps<{
   environmentId: string;
   machineLabel: string;
   artifact: ArtifactRecord;
+  showActions?: boolean;
 }>) {
   const navigation = useNavigation();
   const workspace = useWorkspaceState();
@@ -19,13 +20,11 @@ export function ArtifactViewerScreen({ route }: StaticScreenProps<{
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const connected = workspace.environments.some((env) => env.environmentId === environmentId && env.connectionState === "connected");
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: insets.bottom }}>
+    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
         <ArtifactsBrowser environmentId={environmentId} machineLabel={route.params.machineLabel}
-          connected={connected} searchQuery="" initialArtifact={route.params.artifact}
+          connected={connected} searchQuery="" initialArtifact={route.params.artifact} initialActions={route.params.showActions}
           onBack={() => navigation.goBack()}
           onSelectThread={(thread) => navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))} />
-      </ScrollView>
     </View>
   );
 }

@@ -12,11 +12,14 @@ const mocks = vi.hoisted(() => ({
   read: vi.fn(),
   pin: vi.fn(),
   rename: vi.fn(), star: vi.fn(), delete: vi.fn(), restore: vi.fn(),
+  share: vi.fn(), copy: vi.fn(), shareFile: vi.fn(), fileWrite: vi.fn(),
   cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin"), rename: Symbol("rename"), star: Symbol("star"), delete: Symbol("delete"), restore: Symbol("restore") },
   kv: new Map<string, string>(),
 }));
 
 vi.mock("react-native", () => ({
+  Share: { share: mocks.share },
+  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   View: (props: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
     <div data-testid={props.testID} aria-label={props.accessibilityLabel}>
       {props.children}
@@ -40,6 +43,10 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: mocks.copy }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "share-id" }));
+vi.mock("expo-sharing", () => ({ shareAsync: mocks.shareFile, isAvailableAsync: () => Promise.resolve(true) }));
+vi.mock("expo-file-system", () => ({ Paths: { cache: "cache" }, File: class { uri = "file://artifact"; write = mocks.fileWrite; delete() {} } }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => <span /> }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
@@ -186,6 +193,27 @@ describe("ArtifactsBrowser", () => {
     unmount();
   });
 
+  it("switches between preview and source and shares or copies the text", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "# source" }));
+    mocks.share.mockResolvedValue({}); mocks.copy.mockResolvedValue(true); mocks.shareFile.mockResolvedValue(undefined);
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    expect(q(host, "artifact-markdown")).not.toBeNull();
+    await click(q(host, "artifact-source-toggle"));
+    expect(q(host, "artifact-source-text")?.textContent).toBe("# source");
+    await click(q(host, "artifact-share"));
+    await click(q(host, "artifact-share-text"));
+    expect(mocks.share).toHaveBeenCalledWith({ message: "# source" });
+    await click(q(host, "artifact-copy"));
+    expect(mocks.copy).toHaveBeenCalledWith("# source");
+    await click(q(host, "artifact-save-file"));
+    expect(mocks.fileWrite).toHaveBeenCalledWith("# source");
+    expect(mocks.shareFile).toHaveBeenCalled();
+    unmount();
+  });
+
   it("combines kind selection with the library search", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [A, B], complete: true }));
     const { host, unmount } = await render(true, "board");
@@ -209,6 +237,31 @@ describe("ArtifactsBrowser", () => {
     await click(q(host, "artifact-row-art_a"));
     expect(onOpenArtifact).toHaveBeenCalledWith(A);
     expect(q(host, "artifact-viewer")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("refreshes the list after returning from the viewer", async () => {
+    mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }))
+      .mockResolvedValueOnce(AsyncResult.success({ records: [], complete: true }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const renderAt = (refreshKey: number) => <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" refreshKey={refreshKey} onSelectThread={() => undefined} />;
+    await act(async () => root.render(renderAt(0)));
+    expect(q(host, "artifact-row-art_a")).not.toBeNull();
+    await act(async () => root.render(renderAt(1)));
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("shows starred rows and opens their actions", async () => {
+    const starred = { ...A, starred: true };
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [starred], complete: true }));
+    const onOpenActions = vi.fn();
+    const host = document.createElement("div"); const root = createRoot(host);
+    await act(async () => root.render(<ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} onOpenActions={onOpenActions} />));
+    expect(q(host, "artifact-starred-art_a")).not.toBeNull();
+    await click(q(host, "artifact-row-actions-art_a"));
+    expect(onOpenActions).toHaveBeenCalledWith(starred);
     act(() => root.unmount());
   });
 

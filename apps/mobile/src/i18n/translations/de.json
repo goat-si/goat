@@ -3236,5 +3236,9 @@
   "96f69e6559b831e3": "Gib einen Titel mit 1 bis 200 Zeichen ohne Steuerzeichen ein.",
   "63824e3e2fd3c214": "{title} und seine {count} Versionen löschen?",
   "eeb04c08211db952": "Markierung entfernen",
-  "cc2a5055e1c12ddf": "Markieren"
+  "cc2a5055e1c12ddf": "Markieren",
+  "3944f2f72b73b444": "Artefakt konnte nicht geteilt werden.",
+  "a4cf7ccbdfde1e39": "Text teilen",
+  "288fec09f90f552f": "Text konnte nicht kopiert werden.",
+  "a5898433f9ec13ae": "Datei konnte nicht gespeichert werden."
 }

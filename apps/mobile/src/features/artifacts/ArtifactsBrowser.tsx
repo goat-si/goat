@@ -3,7 +3,11 @@ import type { EnvironmentId } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, ScrollView, Share, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
+import * as Crypto from "expo-crypto";
+import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -58,8 +62,11 @@ export interface ArtifactsBrowserProps {
   readonly searchQuery: string;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
   readonly onOpenArtifact?: (record: ArtifactRecord) => void;
+  readonly onOpenActions?: (record: ArtifactRecord) => void;
   readonly initialArtifact?: ArtifactRecord;
+  readonly initialActions?: boolean;
   readonly onBack?: () => void;
+  readonly refreshKey?: number;
 }
 
 type ListState =
@@ -112,15 +119,16 @@ function SourceBadge(props: { readonly source: ArtifactSource; readonly gt: Safe
   );
 }
 
-function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: () => void; readonly gt: SafeGTFn }) {
+function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: () => void; readonly onActions?: () => void; readonly gt: SafeGTFn }) {
   const { record, gt } = props;
   return (
+    <View className="flex-row items-center rounded-2xl border border-border bg-card">
     <Pressable
       testID={"artifact-row-" + record.artifactId}
       accessibilityRole="button"
       accessibilityLabel={gt("Open {title}", { title: record.title })}
       onPress={props.onOpen}
-      className="min-h-[48px] flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5 active:opacity-80"
+      className="min-h-[48px] flex-1 flex-row items-center gap-3 px-3.5 py-2.5 active:opacity-80"
     >
       <SymbolView name={artifactSymbol(record.kind)} size={17} tintColorClassName="accent-icon" />
       <View className="min-w-0 flex-1">
@@ -134,8 +142,11 @@ function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: 
           })}
         </Text>
       </View>
+      {record.starred ? <View testID={"artifact-starred-" + record.artifactId}><SymbolView name="star.fill" size={14} tintColorClassName="accent-icon-muted" /></View> : null}
       <SymbolView name="chevron.right" size={13} tintColorClassName="accent-icon-muted" />
     </Pressable>
+    {props.onActions ? <Pressable testID={"artifact-row-actions-" + record.artifactId} accessibilityRole="button" accessibilityLabel={gt("More options")} onPress={props.onActions} className="min-h-[48px] justify-center px-3"><SymbolView name="ellipsis" size={17} tintColorClassName="accent-icon-muted" /></Pressable> : null}
+    </View>
   );
 }
 
@@ -161,7 +172,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const [list, setList] = useState<ListState>({ phase: "loading" });
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [kind, setKind] = useState("all");
-  const [sheet, setSheet] = useState<"more" | "versions" | null>(null);
+  const [sheet, setSheet] = useState<"more" | "versions" | "share" | null>(props.initialActions ? "more" : null);
+  const [showSource, setShowSource] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState(false);
@@ -219,7 +231,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     openSeq.current++;
     setViewer(null);
     if (props.initialArtifact === undefined) void loadList();
-  }, [loadList, props.initialArtifact]);
+  }, [loadList, props.initialArtifact, props.refreshKey]);
 
   const showVersion = useCallback(
     async (artifact: ArtifactRecord, detail: ArtifactDetail | null, wanted: number | null) => {
@@ -400,7 +412,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     const toggle = current === null ? null : pinToggle(versions, current.version, props.connected);
     const mode = viewerFor(viewer.artifact.kind);
     return (
-      <View testID="artifact-viewer" className="gap-3 rounded-[20px] border border-border bg-card p-4">
+      <View testID="artifact-viewer" className="flex-1 bg-screen">
+        <ScrollView className="flex-1" contentContainerStyle={{ padding: 16, gap: 12 }}>
         <View className="flex-row items-center justify-between gap-2 border-b border-border pb-2.5">
           <Pressable
             accessibilityRole="button"
@@ -507,6 +520,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
                 })}
             </Text>
           </View>
+        ) : showSource ? (
+          <Text testID="artifact-source-text" selectable className="font-mono text-xs leading-[18px] text-foreground">{viewer.text.text}</Text>
         ) : mode === "sandboxed_html" ? (
           <Suspense fallback={<AppActivityIndicator size="small" />}>
             <LazyLiveVisualWebView
@@ -533,14 +548,42 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
             {viewer.text.text}
           </Text>
         )}
-        <View className="flex-row flex-wrap gap-2 border-t border-border pt-3">
+        </ScrollView>
+        <View className="flex-row flex-wrap justify-around gap-2 border-t border-border p-3">
+          <Pressable testID="artifact-source-toggle" accessibilityRole="button" onPress={() => setShowSource((value) => !value)} className="rounded-full border border-border px-3 py-2">
+            <Text className="text-sm text-foreground">{showSource ? gt("Preview") : gt("Source")}</Text>
+          </Pressable>
           <Pressable testID="artifact-versions-button" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("versions"); }} className="rounded-full border border-border px-4 py-2">
             <Text className="text-sm text-foreground">{gt("Versions")}</Text>
+          </Pressable>
+          <Pressable testID="artifact-share" disabled={viewer.text.phase !== "ready"} accessibilityRole="button" onPress={() => { setActionError(null); setSheet("share"); }} className="rounded-full border border-border px-3 py-2">
+            <Text className="text-sm text-foreground">{gt("Share")}</Text>
           </Pressable>
           <Pressable testID="artifact-more" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("more"); }} className="rounded-full border border-border px-4 py-2">
             <Text className="text-sm text-foreground">{gt("More")}</Text>
           </Pressable>
         </View>
+        {sheet === "share" && viewer.text.phase === "ready" ? (
+          <Sheet title={gt("Share")} onClose={() => setSheet(null)}>
+            <View className="gap-4 p-4">
+              <Pressable testID="artifact-share-text" onPress={() => { if (viewer.text.phase === "ready") void Share.share({ message: viewer.text.text }).catch(() => setActionError(gt("Could not share artifact."))); }}><Text className="text-foreground">{gt("Share text")}</Text></Pressable>
+              <Pressable testID="artifact-copy" onPress={() => { if (viewer.text.phase === "ready") void Clipboard.setStringAsync(viewer.text.text).catch(() => setActionError(gt("Could not copy text."))); }}><Text className="text-foreground">{gt("Copy")}</Text></Pressable>
+              <Pressable testID="artifact-save-file" onPress={() => {
+                if (viewer.text.phase !== "ready") return;
+                const text = viewer.text.text;
+                void (async () => {
+                  if (!(await Sharing.isAvailableAsync())) throw new Error("Sharing unavailable");
+                  const extension = ({ html: "html", markdown: "md", svg: "svg", mermaid: "mmd", chart_json: "json", code: "txt" } as Record<string, string>)[viewer.artifact.kind] ?? "txt";
+                  const name = viewer.artifact.title.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 100) || "artifact";
+                  const file = new File(Paths.cache, Crypto.randomUUID() + "-" + name + "." + extension);
+                  if (file.exists) throw new Error("Temporary file already exists");
+                  try { file.write(text); await Sharing.shareAsync(file.uri); } finally { if (file.exists) file.delete(); }
+                })().catch(() => setActionError(gt("Could not save file.")));
+              }}><Text className="text-foreground">{gt("Save file")}</Text></Pressable>
+              {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
+            </View>
+          </Sheet>
+        ) : null}
         {sheet === "more" ? (
           <Sheet title={gt("More")} onClose={() => { setSheet(null); setRenameOpen(false); setConfirmDelete(false); }}>
             <View className="gap-3 p-4">
@@ -561,7 +604,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
                 <>
                   <Pressable testID="artifact-rename" disabled={!props.connected || actionBusy} onPress={() => { setRenameValue(viewer.artifact.title); setRenameError(false); setRenameOpen(true); }}><Text className="text-foreground">{gt("Rename")}</Text></Pressable>
                   <Pressable testID="artifact-star" disabled={!props.connected || actionBusy} onPress={() => void performStar(viewer)}><Text className="text-foreground">{viewer.artifact.starred ? gt("Unstar") : gt("Star")}</Text></Pressable>
-                  <Pressable testID="artifact-delete" disabled={!props.connected || actionBusy} onPress={() => setConfirmDelete(true)}><Text className="text-foreground">{gt("Delete")}</Text></Pressable>
+                  <Pressable testID="artifact-delete" disabled={!props.connected || actionBusy || viewer.detailSource.kind !== "live"} onPress={() => setConfirmDelete(true)}><Text className="text-foreground">{gt("Delete")}</Text></Pressable>
                 </>
               )}
               {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
@@ -574,10 +617,11 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               {versions.map((version) => (
                 <View key={version.versionId} className="flex-row flex-wrap items-center gap-3">
                   <Pressable onPress={() => void showVersion(viewer.artifact, viewer.detail, version.version)}><Text className="text-foreground">{"v" + version.version}</Text></Pressable>
-                  <Pressable disabled={!props.connected || actionBusy || viewer.pinBusy} onPress={() => void togglePin(viewer, version.version, !version.pinned)}><Text className="text-foreground">{version.pinned ? gt("Unpin") : gt("Pin")}</Text></Pressable>
+                  <Pressable disabled={pinToggle(versions, version.version, props.connected).disabled || actionBusy || viewer.pinBusy} onPress={() => void togglePin(viewer, version.version, !version.pinned)}><Text className="text-foreground">{version.pinned ? gt("Unpin") : gt("Pin")}</Text></Pressable>
                   <Pressable testID={"artifact-restore-" + version.version} disabled={!props.connected || actionBusy} onPress={() => void performRestore(viewer, version.version)}><Text className="text-foreground">{gt("Restore")}</Text></Pressable>
                 </View>
               ))}
+              {viewer.pinMessage ? <Text className="text-foreground">{viewer.pinMessage}</Text> : null}
               {actionError ? <Text testID="artifact-restore-error" className="text-foreground">{actionError}</Text> : null}
               {actionError && props.connected ? <Pressable onPress={() => { setActionError(null); void openArtifact(viewer.artifact); }}><Text className="text-foreground">{gt("Refresh")}</Text></Pressable> : null}
             </View>
@@ -656,7 +700,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-pinned" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Pinned")}</Text>
           {groups.pinned.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} />
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
           ))}
         </View>
       ) : null}
@@ -664,7 +708,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         <View testID="artifacts-recent" className="gap-2">
           <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Recent")}</Text>
           {groups.recent.map((record) => (
-            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} />
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => props.onOpenArtifact ? props.onOpenArtifact(record) : void openArtifact(record)} onActions={props.onOpenActions ? () => props.onOpenActions!(record) : undefined} />
           ))}
         </View>
       ) : null}

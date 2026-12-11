@@ -3236,5 +3236,9 @@
   "96f69e6559b831e3": "Enter a title of 1 to 200 characters without control characters.",
   "63824e3e2fd3c214": "Delete {title} and its {count} versions?",
   "eeb04c08211db952": "Unstar",
-  "cc2a5055e1c12ddf": "Star"
+  "cc2a5055e1c12ddf": "Star",
+  "3944f2f72b73b444": "Could not share artifact.",
+  "a4cf7ccbdfde1e39": "Share text",
+  "288fec09f90f552f": "Could not copy text.",
+  "a5898433f9ec13ae": "Could not save file."
 }

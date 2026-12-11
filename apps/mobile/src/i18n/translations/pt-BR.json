@@ -3236,5 +3236,9 @@
   "96f69e6559b831e3": "Digite um título de 1 a 200 caracteres sem caracteres de controle.",
   "63824e3e2fd3c214": "Excluir {title} e suas {count} versões?",
   "eeb04c08211db952": "Remover estrela",
-  "cc2a5055e1c12ddf": "Adicionar estrela"
+  "cc2a5055e1c12ddf": "Adicionar estrela",
+  "3944f2f72b73b444": "Não foi possível compartilhar o artefato.",
+  "a4cf7ccbdfde1e39": "Compartilhar texto",
+  "288fec09f90f552f": "Não foi possível copiar o texto.",
+  "a5898433f9ec13ae": "Não foi possível salvar o arquivo."
 }

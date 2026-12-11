@@ -3236,5 +3236,9 @@
   "96f69e6559b831e3": "Introduce un título de 1 a 200 caracteres sin caracteres de control.",
   "63824e3e2fd3c214": "¿Eliminar {title} y sus {count} versiones?",
   "eeb04c08211db952": "Quitar estrella",
-  "cc2a5055e1c12ddf": "Añadir estrella"
+  "cc2a5055e1c12ddf": "Añadir estrella",
+  "3944f2f72b73b444": "No se pudo compartir el artefacto.",
+  "a4cf7ccbdfde1e39": "Compartir texto",
+  "288fec09f90f552f": "No se pudo copiar el texto.",
+  "a5898433f9ec13ae": "No se pudo guardar el archivo."
 }
