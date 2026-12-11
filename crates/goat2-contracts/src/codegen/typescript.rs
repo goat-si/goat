@@ -282,6 +282,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CornerRadius>(&cfg)?;
         export::<SidebarStyle>(&cfg)?;
         export::<LayoutChatWidth>(&cfg)?;
+        export::<SidebarRowLayout>(&cfg)?;
+        export::<ComposerLayout>(&cfg)?;
+        export::<UiFont>(&cfg)?;
+        export::<MonoFont>(&cfg)?;
+        export::<FontScale>(&cfg)?;
+        export::<AppearanceTypography>(&cfg)?;
         export::<AppearanceLayoutSlots>(&cfg)?;
         export::<AppearanceThemeSnapshot>(&cfg)?;
         export::<AppearanceReviewApplied>(&cfg)?;

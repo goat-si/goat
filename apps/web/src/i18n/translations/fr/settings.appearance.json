@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "Ce thème utilise des polices installées sur cet appareil. GOAT ne télécharge jamais de polices.",
+  "settings.appearance.agentFonts.missing": "{names} est introuvable sur cet appareil. GOAT utilise la police par défaut jusqu'à ce que vous l'installiez et rechargiez.",
+  "settings.appearance.agentFonts.title": "Polices du thème de l'agent",
   "settings.appearance.agentThemes.ariaLabel": "Changements de thème par les agents",
   "settings.appearance.agentThemes.description": "Autorisez les agents ayant accès aux paramètres à publier des thèmes d’environnement épurés et des couleurs de machine sur cet hôte.",
   "settings.appearance.agentThemes.disabledStatus": "Désactivé par défaut. Les agents ne peuvent pas modifier les thèmes sur cet hôte.",

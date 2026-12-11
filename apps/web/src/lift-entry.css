@@ -236,6 +236,51 @@
   display: none;
 }
 
+/* layout.composerLayout: inline puts the input and the control row on one line (wrapping when narrow); compact-bar
+   keeps one control row with the controls gathered at the right as icons. Send and Stop are never hidden. */
+[data-v1]:is([data-composer-layout="inline"] *) [data-chat-composer-surface] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+[data-v1]:is([data-composer-layout="inline"] *) [data-chat-composer-surface] > * {
+  flex: 1 1 100%;
+}
+
+[data-v1]:is([data-composer-layout="inline"] *) [data-chat-composer-surface] > [data-chat-composer-body] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding-bottom: 0.625rem;
+}
+
+[data-v1]:is([data-composer-layout="inline"] *) [data-chat-composer-surface] > [data-chat-composer-footer] {
+  flex: 0 1 auto;
+  padding-top: 0.375rem;
+}
+
+[data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-controls="left"] {
+  justify-content: flex-end;
+}
+
+[data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-controls="left"] > [data-resting-controls-spacer] {
+  order: -10000;
+}
+
+[data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-footer] :is([data-composer-control-label], [data-model-chip-label], [data-model-effort-label]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-v1]:is([data-composer-layout="compact-bar"] *) [data-chat-composer-body] {
+  padding-top: 0.5rem;
+  padding-bottom: 0.25rem;
+}
+
 [data-v1]:is([data-diff-color-scheme="blue-orange"] *) {
   --diff-addition: var(--blue);
   --diff-deletion: light-dark(var(--color-orange-600), var(--color-orange-400));

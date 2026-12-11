@@ -99,6 +99,118 @@ pub enum LayoutChatWidth {
     Wide,
 }
 
+/// `layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and
+/// pinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row
+/// setting wins over it when that setting is not its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarRowLayout {
+    Slim,
+    Compact,
+    Card,
+}
+
+/// `layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the
+/// control row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the
+/// controls gathered at the right and shown as icons. Combines with `composerStyle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ComposerLayout {
+    Stacked,
+    Inline,
+    #[serde(rename = "compact-bar")]
+    CompactBar,
+}
+
+/// `layout.typography.uiFont`: an allowlisted interface font family installed on the device (no font files are
+/// downloaded). `system` is the default stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UiFont {
+    System,
+    Pretendard,
+    Inter,
+    Serif,
+    Mono,
+}
+
+/// `layout.typography.monoFont`: an allowlisted code font family installed on the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MonoFont {
+    System,
+    Jetbrains,
+    #[serde(rename = "sf-mono")]
+    SfMono,
+    #[serde(rename = "geist-mono")]
+    GeistMono,
+}
+
+/// Smallest and largest `layout.typography.fontScale`; the host clamps a finite value into this range.
+pub const MIN_FONT_SCALE: f64 = 0.9;
+pub const MAX_FONT_SCALE: f64 = 1.15;
+
+/// `layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to
+/// [MIN_FONT_SCALE]..=[MAX_FONT_SCALE].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "number")]
+pub struct FontScale(pub f64);
+
+impl FontScale {
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for FontScale {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for FontScale {}
+
+/// `layout.typography`: allowlisted font families and a bounded size scale. Never a font URL or a free name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppearanceTypography {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui_font: Option<UiFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mono_font: Option<MonoFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub font_scale: Option<FontScale>,
+    /// A font installed on the device, by family name (e.g. a Hangul or coding font). Wins over `uiFont`; rendered
+    /// as `"<name>", <default stack>`, never downloaded. Letters, digits, spaces, `-`, `_`, `.`; at most
+    /// [MAX_FONT_FAMILY_CHARS] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ui_font_family: Option<String>,
+    /// A code font installed on the device, by family name. Wins over `monoFont`; same rules as `uiFontFamily`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mono_font_family: Option<String>,
+}
+
+/// Longest local font family name `layout.typography` takes.
+pub const MAX_FONT_FAMILY_CHARS: usize = 64;
+
+/// A local font family name: 1..=[MAX_FONT_FAMILY_CHARS] characters (after trimming) of Unicode letters or digits,
+/// spaces, `-`, `_` and `.`. Nothing else, so the name can never close the quoted CSS string it is rendered in,
+/// start a comment, a URL or an at-rule. The host refuses other names; persisted settings drop them.
+pub fn is_safe_font_family(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_FONT_FAMILY_CHARS
+        && trimmed
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+}
+
 /// Composer accessories `layout.toolbarVisibility` may hide. Everything else in the composer and
 /// the app chrome is either protected ([PROTECTED_TOOLBAR_CONTROLS]) or not a slot.
 pub const HIDEABLE_TOOLBAR_ACCESSORIES: &[&str] = &["attach", "voice", "contextStrip"];
@@ -136,6 +248,15 @@ pub struct AppearanceLayoutSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub chat_width: Option<LayoutChatWidth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sidebar_row_layout: Option<SidebarRowLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub composer_layout: Option<ComposerLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub typography: Option<AppearanceTypography>,
     /// Accessory name -> shown. Only [HIDEABLE_TOOLBAR_ACCESSORIES] may be false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -166,6 +287,24 @@ impl AppearanceLayoutSlots {
             corner_radius: slot(object, "cornerRadius"),
             sidebar_style: slot(object, "sidebarStyle"),
             chat_width: slot(object, "chatWidth"),
+            sidebar_row_layout: slot(object, "sidebarRowLayout"),
+            composer_layout: slot(object, "composerLayout"),
+            typography: object
+                .get("typography")
+                .and_then(serde_json::Value::as_object)
+                .map(|t| AppearanceTypography {
+                    ui_font: slot(t, "uiFont"),
+                    mono_font: slot(t, "monoFont"),
+                    font_scale: t
+                        .get("fontScale")
+                        .and_then(serde_json::Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .map(FontScale),
+                    ui_font_family: slot::<String>(t, "uiFontFamily")
+                        .filter(|name| is_safe_font_family(name)),
+                    mono_font_family: slot::<String>(t, "monoFontFamily")
+                        .filter(|name| is_safe_font_family(name)),
+                }),
             toolbar_visibility: object
                 .get("toolbarVisibility")
                 .and_then(serde_json::Value::as_object)

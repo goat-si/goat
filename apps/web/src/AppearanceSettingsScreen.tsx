@@ -59,6 +59,7 @@ import { ThemeImportRow } from "./ThemeImportRow.tsx";
 import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
+import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
   if (mode === "system") {
@@ -716,6 +717,7 @@ export function AppearanceSettingsScreen() {
             </SettingsRow>
 
             <AppearanceHistoryRows labelFor={paletteLabelFor} />
+            <AppearanceAgentFontsRow />
 
             <SettingsRow
               id="high-contrast"

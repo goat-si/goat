@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "此主题使用本设备上已安装的字体。GOAT 从不下载字体。",
+  "settings.appearance.agentFonts.missing": "在本设备上找不到 {names}。在你安装并重新加载之前，GOAT 使用默认字体。",
+  "settings.appearance.agentFonts.title": "代理主题中的字体",
   "settings.appearance.agentThemes.ariaLabel": "允许智能体更改主题",
   "settings.appearance.agentThemes.description": "允许拥有设置访问权限的智能体在此主机上发布经过清理的环境主题和设备颜色。",
   "settings.appearance.agentThemes.disabledStatus": "默认关闭。智能体无法修改此主机上的主题。",

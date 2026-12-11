@@ -213,3 +213,68 @@ fn host_status_advertises_appearance_review() {
         true
     );
 }
+
+#[test]
+fn layout_takes_sidebar_rows_composer_layout_and_allowlisted_typography() {
+    use goat2_contracts::AppearanceThemeSetInput;
+    let ok = json!({"clientRequestId": "k", "layout": {
+        "sidebarRowLayout": "slim",
+        "composerLayout": "compact-bar",
+        "typography": {"uiFont": "pretendard", "monoFont": "jetbrains", "fontScale": 1.05}
+    }});
+    let parsed: AppearanceThemeSetInput = serde_json::from_value(ok.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), ok);
+    for layout in [
+        json!({"sidebarRowLayout": "three-line"}),
+        json!({"composerLayout": "compactBar"}),
+        json!({"typography": {"uiFont": "https://fonts.example/x.woff2"}}),
+        json!({"typography": {"monoFont": "Comic"}}),
+        json!({"typography": {"fontFace": "x"}}),
+        json!({"typography": {"fontScale": "big"}}),
+    ] {
+        let input = json!({"clientRequestId": "k", "layout": layout});
+        assert!(
+            serde_json::from_value::<AppearanceThemeSetInput>(input.clone()).is_err(),
+            "accepted {input}"
+        );
+    }
+}
+
+#[test]
+fn persisted_new_slots_decode_leniently() {
+    use goat2_contracts::{ClientAppearanceSettings, ComposerLayout, SidebarRowLayout, UiFont};
+    let settings: ClientAppearanceSettings = serde_json::from_value(json!({
+        "layout": {"sidebarRowLayout": "card", "composerLayout": "inline",
+            "typography": {"uiFont": "serif", "monoFont": "later-font", "fontScale": 1.1}}
+    }))
+    .unwrap();
+    let layout = settings.layout.unwrap();
+    assert_eq!(layout.sidebar_row_layout, Some(SidebarRowLayout::Card));
+    assert_eq!(layout.composer_layout, Some(ComposerLayout::Inline));
+    let typography = layout.typography.unwrap();
+    assert_eq!(typography.ui_font, Some(UiFont::Serif));
+    assert_eq!(typography.mono_font, None);
+    assert_eq!(typography.font_scale.map(|s| s.get()), Some(1.1));
+}
+
+#[test]
+fn local_font_family_names_round_trip_and_unsafe_stored_names_are_dropped() {
+    use goat2_contracts::{AppearanceThemeSetInput, ClientAppearanceSettings};
+    let ok = json!({"clientRequestId": "k", "layout": {
+        "typography": {"uiFontFamily": "나눔스퀘어", "monoFontFamily": "D2Coding"}
+    }});
+    let parsed: AppearanceThemeSetInput = serde_json::from_value(ok.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), ok);
+
+    let settings: ClientAppearanceSettings = serde_json::from_value(json!({
+        "layout": {"composerLayout": "inline", "typography": {
+            "uiFontFamily": "Evil\"; } body { display: none",
+            "monoFontFamily": "Maple Mono"
+        }}
+    }))
+    .unwrap();
+    let layout = settings.layout.unwrap();
+    let typography = layout.typography.unwrap();
+    assert_eq!(typography.ui_font_family, None);
+    assert_eq!(typography.mono_font_family.as_deref(), Some("Maple Mono"));
+}

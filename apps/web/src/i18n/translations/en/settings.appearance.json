@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "This theme asks for fonts installed on this device. GOAT never downloads fonts.",
+  "settings.appearance.agentFonts.missing": "{names} not found on this device. GOAT uses the default font until you install it and reload.",
+  "settings.appearance.agentFonts.title": "Fonts from the agent's theme",
   "settings.appearance.agentThemes.ariaLabel": "Agent theme changes",
   "settings.appearance.agentThemes.description": "Allow agents with settings access to publish sanitized environment themes and machine colors on this host.",
   "settings.appearance.agentThemes.disabledStatus": "Off by default. Agents cannot modify themes on this host.",

@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "Dieses Design nutzt Schriften, die auf diesem Gerät installiert sind. GOAT lädt nie Schriften herunter.",
+  "settings.appearance.agentFonts.missing": "{names} wurde auf diesem Gerät nicht gefunden. GOAT nutzt die Standardschrift, bis du sie installierst und neu lädst.",
+  "settings.appearance.agentFonts.title": "Schriften aus dem Agenten-Design",
   "settings.appearance.agentThemes.ariaLabel": "Designänderungen durch Agenten",
   "settings.appearance.agentThemes.description": "Agenten mit Zugriff auf die Einstellungen dürfen auf diesem Host bereinigte Umgebungsdesigns und Maschinenfarben veröffentlichen.",
   "settings.appearance.agentThemes.disabledStatus": "Standardmäßig aus. Agenten können Designs auf diesem Host nicht ändern.",

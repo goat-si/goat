@@ -423,6 +423,8 @@ type SidebarThreadRowProps = {
   ) => void;
   isStoppingOpenSubagent: boolean;
   variant: "card" | "slim";
+  // GOAT 2 appearance layout.sidebarRowLayout "card": a card row gets a third line (branch and model).
+  detailLine?: boolean | undefined;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -1289,7 +1291,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       className={cn(
-        "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_58px]",
+        "list-none py-0.5 [content-visibility:auto]",
+        props.detailLine ? "[contain-intrinsic-size:auto_78px]" : "[contain-intrinsic-size:auto_58px]",
         sortable?.isDragging && "relative z-20",
       )}
     >
@@ -1308,7 +1311,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
-                "[content-visibility:auto] [contain-intrinsic-size:auto_54px]",
+                "[content-visibility:auto]",
+                props.detailLine ? "[contain-intrinsic-size:auto_74px]" : "[contain-intrinsic-size:auto_54px]",
               )}
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
@@ -1317,7 +1321,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             />
           }
         >
-          <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
+          <div
+            className={cn(
+              "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
+              props.detailLine ? "h-[4.625rem]" : "h-[3.375rem]",
+            )}
+          >
             <div className="flex h-5 min-w-0 items-center gap-1.5">
               {/* GOAT 2 PERF-P0-04: the leading cluster in one box (same flex layout: it grows like the title did),
                 so a receding row dims it as one part without the status slot's spinner. */}
@@ -1588,6 +1597,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 </span>
               </span>
             </div>
+            {props.detailLine ? (
+              <div
+                data-sidebar-row-detail=""
+                className={cn(
+                  "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-muted-foreground",
+                  recedePartClassName,
+                )}
+              >
+                {thread.branch ? (
+                  <>
+                    <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{thread.branch}</span>
+                    <span className="max-w-[45%] shrink-0 truncate">{modelLabel}</span>
+                  </>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate">{modelLabel}</span>
+                )}
+              </div>
+            ) : null}
           </div>
           {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
         </TooltipTrigger>

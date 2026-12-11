@@ -20,7 +20,8 @@ import { buildAppearancePrompt, STARTER_MOODS } from "./appearancePrompt.ts";
 import { startAppearanceCustomization } from "./AppearanceCustomizeRows.tsx";
 import { installPalettePort } from "../palette/palettePort.ts";
 import { composerDraftKeyForThread, getComposerDraft } from "../composer/composerDraftStore.ts";
-import { resolveChatWidthAttribute, resolveLayout } from "../appearanceLayout.ts";
+import { resolveChatWidthAttribute, resolveLayout, resolveTypography, sanitizeLocalFontFamily } from "../appearanceLayout.ts";
+import { missingLocalFonts } from "./AppearanceAgentFontsRow.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -105,6 +106,54 @@ describe("agent theme with layout slots", () => {
     expect(resolveLayout({ toolbarVisibility: { send: false, stop: false, voice: false } }).hidden).toEqual(["voice"]);
     expect(resolveChatWidthAttribute("full", "narrow")).toBe("full");
     expect(resolveChatWidthAttribute("comfortable", "standard")).toBeNull();
+  });
+
+  it("applies composer layout and typography (local fonts quoted before the default stack), and reset clears them", async () => {
+    const { fake } = await connected();
+    const sizeBefore = parseFloat(root().style.fontSize);
+    let review!: ReturnType<FakeHost["agentAppearanceWrite"]>;
+    act(() => {
+      review = fake.agentAppearanceWrite({
+        theme: WARM,
+        layout: {
+          composerLayout: "compact-bar",
+          sidebarRowLayout: "slim",
+          typography: { uiFont: "serif", uiFontFamily: "Paperlogy", monoFontFamily: "D2Coding", fontScale: 1.1 },
+        },
+      });
+    });
+    await vi.waitFor(() => expect(root().getAttribute("data-composer-layout")).toBe("compact-bar"));
+    const sans = root().style.getPropertyValue("--font-sans");
+    expect(sans.startsWith('"Paperlogy", ui-serif')).toBe(true);
+    expect(sans).toContain("system-ui");
+    const mono = root().style.getPropertyValue("--font-mono");
+    expect(mono.startsWith('"D2Coding", ')).toBe(true);
+    expect(mono).toContain("monospace");
+    expect(parseFloat(root().style.fontSize)).toBeCloseTo(sizeBefore * 1.1, 0);
+    await act(async () => {
+      await sendAppearanceThemeAction({ kind: "keep", generation: review.generation });
+    });
+    await act(async () => {
+      expect(await resetAppearanceToDefault()).toBe("host");
+    });
+    await vi.waitFor(() => expect(root().hasAttribute("data-composer-layout")).toBe(false));
+    expect(root().style.getPropertyValue("--font-sans")).toBe("");
+    expect(root().style.getPropertyValue("--font-mono")).toBe("");
+    expect(parseFloat(root().style.fontSize)).toBe(sizeBefore);
+  });
+
+  it("never renders an unsafe local font name a host sends", () => {
+    for (const name of ['Evil"; } body { display: none', "x/*y", "url(https://example.invalid/f.woff2)", "@import x", "a\nb", "x;y", "a".repeat(65)]) {
+      expect(sanitizeLocalFontFamily(name)).toBeNull();
+      expect(resolveTypography({ uiFontFamily: name }).ui).toBeNull();
+    }
+    for (const name of ["D2Coding", "Maple Mono", "나눔스퀘어", "源ノ角ゴシック", "JetBrains Mono NL 2.304"]) {
+      expect(sanitizeLocalFontFamily(`  ${name} `)).toBe(name);
+    }
+    expect(resolveTypography({ fontScale: 3 }).scale).toBe(1.15);
+    expect(resolveTypography({ fontScale: Number.NaN }).scale).toBe(1);
+    expect(resolveTypography({ monoFont: "https://example.invalid" }).mono).toBeNull();
+    expect(missingLocalFonts(["Here", "Gone"], (name) => name === "Here")).toEqual(["Gone"]);
   });
 });
 

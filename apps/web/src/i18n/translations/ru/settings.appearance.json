@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "Эта тема использует шрифты, установленные на этом устройстве. GOAT никогда не скачивает шрифты.",
+  "settings.appearance.agentFonts.missing": "{names} не найден на этом устройстве. GOAT использует шрифт по умолчанию, пока вы не установите его и не перезагрузите.",
+  "settings.appearance.agentFonts.title": "Шрифты из темы агента",
   "settings.appearance.agentThemes.ariaLabel": "Изменение темы агентами",
   "settings.appearance.agentThemes.description": "Разрешить агентам с доступом к настройкам публиковать очищенные темы окружения и цвета машин на этом хосте.",
   "settings.appearance.agentThemes.disabledStatus": "По умолчанию выключено. Агенты не могут менять темы на этом хосте.",

@@ -43,6 +43,7 @@ pub fn plan_theme_set(
     if let Some(layout) = &args.layout {
         crate::appearance_layout::validate_layout(layout)?;
     }
+    let layout = args.layout.clone().map(normalized_layout);
     let touches_theme = args.theme_id.is_some()
         || args.label.is_some()
         || args.appearance.is_some()
@@ -54,7 +55,7 @@ pub fn plan_theme_set(
         return Ok(ThemeSetPlan {
             write: AgentAppearanceWrite {
                 theme: None,
-                layout: args.layout.clone(),
+                layout: layout.clone(),
             },
             sanitized_css: None,
         });
@@ -63,10 +64,31 @@ pub fn plan_theme_set(
     Ok(ThemeSetPlan {
         write: AgentAppearanceWrite {
             theme: Some(Some(theme)),
-            layout: args.layout.clone(),
+            layout: layout.clone(),
         },
         sanitized_css,
     })
+}
+
+/// The stored form of a checked layout: the font scale clamped into its range, font family names trimmed.
+fn normalized_layout(mut layout: AppearanceLayoutSlots) -> AppearanceLayoutSlots {
+    if let Some(typography) = &mut layout.typography {
+        if let Some(scale) = &mut typography.font_scale {
+            *scale = goat2_contracts::FontScale(scale.get().clamp(
+                goat2_contracts::MIN_FONT_SCALE,
+                goat2_contracts::MAX_FONT_SCALE,
+            ));
+        }
+        for name in [
+            &mut typography.ui_font_family,
+            &mut typography.mono_font_family,
+        ] {
+            if let Some(value) = name {
+                *value = value.trim().to_owned();
+            }
+        }
+    }
+    layout
 }
 
 fn checked_theme(
@@ -122,4 +144,42 @@ fn checked_theme(
         updated_at: updated_at.to_owned(),
     };
     Ok((theme, sanitized_css))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout_only(scale: f64) -> AppearanceThemeSetInput {
+        serde_json::from_value(serde_json::json!({
+            "clientRequestId": "k",
+            "layout": {"typography": {"uiFont": "inter", "fontScale": scale}}
+        }))
+        .unwrap()
+    }
+
+    fn planned_scale(scale: f64) -> f64 {
+        let plan = plan_theme_set(&layout_only(scale), "2026-12-11T00:00:00.000Z").unwrap();
+        plan.write
+            .layout
+            .unwrap()
+            .typography
+            .unwrap()
+            .font_scale
+            .unwrap()
+            .get()
+    }
+
+    #[test]
+    fn font_scale_is_clamped_into_its_range() {
+        assert_eq!(planned_scale(2.0), goat2_contracts::MAX_FONT_SCALE);
+        assert_eq!(planned_scale(0.5), goat2_contracts::MIN_FONT_SCALE);
+        assert_eq!(planned_scale(1.05), 1.05);
+    }
+
+    #[test]
+    fn typography_alone_is_a_layout_only_write() {
+        let plan = plan_theme_set(&layout_only(1.0), "2026-12-11T00:00:00.000Z").unwrap();
+        assert_eq!(plan.write.theme, None);
+    }
 }

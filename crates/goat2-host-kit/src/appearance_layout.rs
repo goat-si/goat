@@ -5,18 +5,55 @@
 //! ([PROTECTED_TOOLBAR_CONTROLS]: send, stop, approval, auth, settings, ...) set to false is
 //! `PROTECTED_UI_HIDDEN`, and any other key is `CSS_PARSE_ERROR`. No CSS is involved: GOAT's own
 //! stylesheet applies the slots, so the raw CSS rules (no `display`, `visibility`, `opacity`,
-//! `z-index`, ...) stay as strict as before.
+//! `z-index`, ...) stay as strict as before. `typography` takes allowlisted presets, local font family names of safe
+//! characters only (never a URL or `@font-face`) and a finite font scale.
 
 use goat2_contracts::{
-    AppearanceLayoutSlots, CssSanitizerErrorCode, CssSanitizerRejection,
-    HIDEABLE_TOOLBAR_ACCESSORIES, PROTECTED_TOOLBAR_CONTROLS,
+    AppearanceLayoutSlots, AppearanceTypography, CssSanitizerErrorCode, CssSanitizerRejection,
+    HIDEABLE_TOOLBAR_ACCESSORIES, MAX_FONT_FAMILY_CHARS, MAX_FONT_SCALE, MIN_FONT_SCALE,
+    PROTECTED_TOOLBAR_CONTROLS,
 };
 
 /// Most `toolbarVisibility` entries (every known key once).
 const MAX_VISIBILITY_KEYS: usize = 16;
 
-/// Checks one layout. Ok means every slot can be applied as is.
+use goat2_contracts::is_safe_font_family as valid_font_family;
+
+fn check_typography(typography: &AppearanceTypography) -> Result<(), CssSanitizerRejection> {
+    if let Some(scale) = typography.font_scale
+        && !scale.get().is_finite()
+    {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            "typography.fontScale must be a finite number.",
+            Some(format!("{MIN_FONT_SCALE}..={MAX_FONT_SCALE}")),
+        ));
+    }
+    for (field, name) in [
+        ("uiFontFamily", &typography.ui_font_family),
+        ("monoFontFamily", &typography.mono_font_family),
+    ] {
+        if let Some(name) = name
+            && !valid_font_family(name)
+        {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::CssParseError,
+                "Invalid local font family name.",
+                Some(format!(
+                    "typography.{field}: 1 to {MAX_FONT_FAMILY_CHARS} letters, digits, spaces, '-', '_' or '.'"
+                )),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks one layout. Ok means every slot can be applied as is (a font scale outside its range is clamped by the
+/// caller, [crate::appearance_theme_set::plan_theme_set]).
 pub fn validate_layout(layout: &AppearanceLayoutSlots) -> Result<(), CssSanitizerRejection> {
+    if let Some(typography) = &layout.typography {
+        check_typography(typography)?;
+    }
     let Some(visibility) = &layout.toolbar_visibility else {
         return Ok(());
     };
@@ -110,6 +147,76 @@ mod tests {
                 validate_layout(&with_visibility(&[(key, true)])).is_ok(),
                 "{key}"
             );
+        }
+    }
+
+    #[test]
+    fn a_non_finite_font_scale_is_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let layout = AppearanceLayoutSlots {
+                typography: Some(goat2_contracts::AppearanceTypography {
+                    font_scale: Some(goat2_contracts::FontScale(bad)),
+                    ..Default::default()
+                }),
+                ..AppearanceLayoutSlots::default()
+            };
+            assert_eq!(
+                validate_layout(&layout).unwrap_err().code,
+                CssSanitizerErrorCode::CssParseError
+            );
+        }
+    }
+
+    fn with_family(ui: &str) -> AppearanceLayoutSlots {
+        AppearanceLayoutSlots {
+            typography: Some(goat2_contracts::AppearanceTypography {
+                ui_font_family: Some(ui.to_owned()),
+                mono_font_family: Some(ui.to_owned()),
+                ..Default::default()
+            }),
+            ..AppearanceLayoutSlots::default()
+        }
+    }
+
+    #[test]
+    fn local_font_family_names_in_any_script_are_accepted() {
+        for name in [
+            "D2Coding",
+            "Maple Mono",
+            "Berkeley Mono",
+            "Paperlogy",
+            "나눔스퀘어",
+            "Noto Sans CJK KR",
+            "源ノ角ゴシック",
+            "JetBrains Mono NL 2.304",
+            "Iosevka_Term-Extended",
+        ] {
+            assert!(validate_layout(&with_family(name)).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn local_font_family_names_that_could_escape_css_are_refused() {
+        let long = "a".repeat(65);
+        for name in [
+            "",
+            "   ",
+            "Evil\"; } body { display: none",
+            "Evil'",
+            "x;y",
+            "x{y",
+            "x}y",
+            "x\\61",
+            "x\ny",
+            "x/*y",
+            "url(https://example.invalid/font.woff2)",
+            "@import x",
+            "x,y",
+            "x<y",
+            long.as_str(),
+        ] {
+            let err = validate_layout(&with_family(name)).unwrap_err();
+            assert_eq!(err.code, CssSanitizerErrorCode::CssParseError, "{name:?}");
         }
     }
 

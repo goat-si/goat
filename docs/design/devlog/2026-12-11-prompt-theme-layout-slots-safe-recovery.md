@@ -170,6 +170,36 @@ Appearance stays per host for local windows and paired phones, as today: there i
 panel on `origin/goat2`, and agents on another machine already reach that machine's `appearance.theme_set` through its
 own MCP. Adding a remote Appearance page is a separate change.
 
+### D10. Sidebar rows, composer layout and typography (owner addition 2026-12-12)
+
+Three more optional slots in `AppearanceLayoutSlots`, all inside the same `layout` field, so one `appearance.theme_set`
+changes colors, structure and fonts together and the 15 s review, theme history, Reset and safe mode cover them with
+no new state:
+
+- `sidebarRowLayout`: `slim` (one line per thread), `compact` (two lines for active and pinned threads, one for
+  settled: the existing `auto`), `card` (two-line cards plus a third line with branch and model, new in
+  `SidebarThreadRow`). Mapped onto the person's own row setting in `sidebarRowLayout.ts`; the person's setting wins
+  when it is not its default (same rule as `chatWidth`).
+- `composerLayout`: `stacked` (today), `inline` (input and control row on one row, wrapping when narrow),
+  `compact-bar` (controls gathered at the right, labels visually hidden but still named). Applied as
+  `data-composer-layout` with GOAT's own CSS; Send and Stop are never hidden. Combines with `composerStyle`.
+- `typography`: presets `uiFont` (system, pretendard, inter, serif, mono) and `monoFont` (system, jetbrains, sf-mono,
+  geist-mono) map to installed-font stacks; `uiFontFamily` / `monoFontFamily` name any font installed on the device;
+  `fontScale` multiplies the person's sizes, clamped by the host to 0.90..1.15 (non-finite is `CSS_PARSE_ERROR`).
+  Local names: trimmed, 1..64 characters of Unicode letters or digits, spaces, `-`, `_`, `.` (`is_safe_font_family`
+  in `goat2-contracts`, used by the host-kit check and by the lenient persisted decode, which drops an unsafe stored
+  name; `sanitizeLocalFontFamily` on the web repeats the rule). Anything else (quotes, `;`, braces, `\`, newlines,
+  `/*`, `url(`, `@import`, commas) is `CSS_PARSE_ERROR`. Rendered as `"<name>", <preset>, <default stack>` through
+  the existing `applyAppearanceFontVariables`; no `@font-face`, no URL, no CSP change, no network. The person's own
+  fonts in Settings > Appearance > Typography (which already take any installed font) win over the agent's.
+- Settings > Appearance shows "Fonts from the agent's theme" when a theme names local fonts, with a non-blocking hint
+  for a font this device lacks. The check uses `isFontFamilyAvailable` (canvas metrics) after `document.fonts.ready`:
+  `document.fonts.check()` reports uninstalled system fonts as available, so it cannot drive the hint.
+- Mobile ignores the three new fields (typed as optional; the mapper reads only the earlier slots). Phone text scale
+  and phone fonts are a follow-up with their own simulator evidence.
+- MCP: `appearance.json` lists the fields; the listed tool stays under the 4,000-byte ceiling by keeping detail in
+  the guide; a full-restyle example shows colors + slim rows + inline docked composer + a local code font.
+
 ## Plan (files)
 
 1. Contracts: `crates/goat2-contracts/src/appearance.rs` (slots, snapshot, review, action, lenient decode),
@@ -186,6 +216,7 @@ own MCP. Adding a remote Appearance page is a separate change.
 
 ## Review log
 
+- C-Gate delta (D10, owner addition): see the PR body for the verdict on the delta head.
 - C-Gate round 2 (on `3b457522b7`): APPROVE, 0 P0/P1; each round-1 P1 verified.
 - C-Gate round 1 (codex gpt-6.1-terra high, on `11df11063c`): BLOCK, 4 P1, fixed in `3b457522b7`: a window's first-sync
   upload no longer treats a host with an agent layout, review or history as fresh (it would have closed the review as
@@ -266,6 +297,28 @@ Observed on the branch (Linux lane machine):
 - Mobile: `tsc --noEmit` ok; appearance, catalogs, startup graph, providers, composer tests 62 passed.
 - `pnpm check:i18n` 0 problems (9 locales); `pnpm check:ratchets` exit 0; `python3 scripts/check-layers.py --manifests`
   0 violations; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+D10 (2026-12-12, sidebar rows, composer layout, typography):
+
+- RED: the new `appearance_frames` tests failed to compile before the contract types existed (unresolved imports and
+  fields); now `cargo test -p goat2-contracts` all suites ok (`appearance_frames` 11/11, incl. local family round trip
+  and an unsafe stored name dropped on decode).
+- `goat2-host-kit` appearance 30 passed (CJK/Hangul/Latin names accepted; quotes, `;`, braces, `\`, newline, `/*`,
+  `url(`, `@import`, `,`, `<`, 65 chars refused with `CSS_PARSE_ERROR`; non-finite scale refused; scale clamped;
+  typography alone is a layout-only write). `goat2-host-mcp-catalog` 14 passed (listed tool under 4,000 B).
+- `cargo test --no-fail-fast -p goat2-host -p goat2-host-mcp -p goat2-host-ws -p goat2-host-kit appearance` exit 0;
+  `goat2-host --test phone_ws` 22 passed. Its `phone_appearance_frames_are_local_ui_only` still asserted the
+  pre-D8 rule (phones refused `read_appearance`); renamed and updated to D8: the owner-scoped phone reads, and
+  `themeMode` / `themeId` writes from a phone stay `not_authorized` with nothing written.
+- Web: `appearanceReview.live.test.tsx` + `sidebarRowLayout.test.ts` 29 passed (composer attribute, quoted local
+  font before the stack, scale, Reset clears fonts and attributes, unsafe names never rendered, person-wins row
+  rule); written with the code, not RED-first. Playwright `appearance-prompt-design.spec.ts` 3 passed: light + dark
+  full restyle (serif UI, slim rows, inline docked composer, colors on every surface, review bar, D2Coding "not found"
+  hint) and `card` rows with the third line + `compact-bar`.
+- Inherited from the base head `2409684058` (reproduced with these edits stashed): `V1ThreadComposer.test.tsx` "voice
+  immediately before send" (4 runs), `ComposerPrimaryActionPolish.browser` pinned bot tile ring,
+  `sidebarProjectScope.performance.browser`. `projectSettingsMenu.test.tsx` failed once in the 111-file run and
+  passed alone twice (load).
 
 Not RED-first: the contract and kit tests were written with the types in the same step (the host-level tests and the
 mutation check above are the red/green proof).

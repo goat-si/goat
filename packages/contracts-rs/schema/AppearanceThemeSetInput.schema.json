@@ -14,6 +14,16 @@
             }
           ]
         },
+        "composerLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "composerStyle": {
           "anyOf": [
             {
@@ -28,6 +38,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CornerRadius"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sidebarRowLayout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowLayout"
             },
             {
               "type": "null"
@@ -63,9 +83,79 @@
             "object",
             "null"
           ]
+        },
+        "typography": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppearanceTypography"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "type": "object"
+    },
+    "AppearanceTypography": {
+      "additionalProperties": false,
+      "description": "`layout.typography`: allowlisted font families and a bounded size scale. Never a font URL or a free name.",
+      "properties": {
+        "fontScale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonoFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monoFontFamily": {
+          "description": "A code font installed on the device, by family name. Wins over `monoFont`; same rules as `uiFontFamily`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uiFont": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UiFont"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uiFontFamily": {
+          "description": "A font installed on the device, by family name (e.g. a Hangul or coding font). Wins over `uiFont`; rendered\nas `\"<name>\", <default stack>`, never downloaded. Letters, digits, spaces, `-`, `_`, `.`; at most\n[MAX_FONT_FAMILY_CHARS] characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ComposerLayout": {
+      "description": "`layout.composerLayout`: how the composer arranges its input and controls. `stacked` is today's input above the\ncontrol row; `inline` puts the input and the controls on one row; `compact-bar` keeps one control row with the\ncontrols gathered at the right and shown as icons. Combines with `composerStyle`.",
+      "enum": [
+        "stacked",
+        "inline",
+        "compact-bar"
+      ],
+      "type": "string"
     },
     "ComposerStyle": {
       "description": "`layout.composerStyle`: how the composer card sits under the timeline.",
@@ -109,12 +199,36 @@
       },
       "type": "object"
     },
+    "FontScale": {
+      "description": "`layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to\n[MIN_FONT_SCALE]..=[MAX_FONT_SCALE].",
+      "format": "double",
+      "type": "number"
+    },
     "LayoutChatWidth": {
       "description": "`layout.chatWidth`: the reading width of the timeline and composer. The person's own Chat width\nsetting wins over it when that setting is not its default.",
       "enum": [
         "narrow",
         "standard",
         "wide"
+      ],
+      "type": "string"
+    },
+    "MonoFont": {
+      "description": "`layout.typography.monoFont`: an allowlisted code font family installed on the device.",
+      "enum": [
+        "system",
+        "jetbrains",
+        "sf-mono",
+        "geist-mono"
+      ],
+      "type": "string"
+    },
+    "SidebarRowLayout": {
+      "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
+      "enum": [
+        "slim",
+        "compact",
+        "card"
       ],
       "type": "string"
     },
@@ -132,6 +246,17 @@
         "compact",
         "default",
         "comfortable"
+      ],
+      "type": "string"
+    },
+    "UiFont": {
+      "description": "`layout.typography.uiFont`: an allowlisted interface font family installed on the device (no font files are\ndownloaded). `system` is the default stack.",
+      "enum": [
+        "system",
+        "pretendard",
+        "inter",
+        "serif",
+        "mono"
       ],
       "type": "string"
     }

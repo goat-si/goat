@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "Este tema usa fontes instaladas neste dispositivo. O GOAT nunca baixa fontes.",
+  "settings.appearance.agentFonts.missing": "{names} não foi encontrada neste dispositivo. O GOAT usa a fonte padrão até você instalá-la e recarregar.",
+  "settings.appearance.agentFonts.title": "Fontes do tema do agente",
   "settings.appearance.agentThemes.ariaLabel": "Mudanças de tema por agentes",
   "settings.appearance.agentThemes.description": "Permita que agentes com acesso às configurações publiquem temas de ambiente e cores de máquina higienizados neste host.",
   "settings.appearance.agentThemes.disabledStatus": "Desativado por padrão. Os agentes não podem modificar temas neste host.",

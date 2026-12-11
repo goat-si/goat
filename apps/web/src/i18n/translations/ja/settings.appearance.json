@@ -1,4 +1,7 @@
 {
+  "settings.appearance.agentFonts.description": "このテーマはこのデバイスにインストールされたフォントを使います。GOAT がフォントをダウンロードすることはありません。",
+  "settings.appearance.agentFonts.missing": "このデバイスに {names} が見つかりません。インストールして再読み込みするまで既定のフォントを使います。",
+  "settings.appearance.agentFonts.title": "エージェントのテーマのフォント",
   "settings.appearance.agentThemes.ariaLabel": "エージェントによるテーマ変更",
   "settings.appearance.agentThemes.description": "設定へのアクセス権を持つエージェントが、このホストで無害化済みの環境テーマやマシンカラーを公開することを許可します。",
   "settings.appearance.agentThemes.disabledStatus": "デフォルトではオフです。エージェントはこのホストのテーマを変更できません。",
