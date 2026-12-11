@@ -85,6 +85,7 @@
   "chat.openSubagent": "Unteragent öffnen: {title}",
   "chat.openThread": "Thread öffnen: {title}",
   "chat.openWith": "Öffnen mit",
+  "chat.outputDisplayTruncated": "Ausgabe für die Anzeige gekürzt (insgesamt {size} Bytes).",
   "chat.outputLoadError": "Ausgabe konnte nicht geladen werden: {error}",
   "chat.outputNotKept": "Die Ausgabe dieses Laufs wurde nicht beibehalten.",
   "chat.parallelCall": "Parallelanruf",

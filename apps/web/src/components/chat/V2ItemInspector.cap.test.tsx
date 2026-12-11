@@ -21,6 +21,7 @@ it("bounds tool output in the card and copies the entire output", async () => {
   const output = container.querySelector(".scroll-edge-fade")!;
   expect(output.textContent).toContain("END");
   expect(output.textContent!.length).toBeLessThan(66_000);
+  expect(output.textContent).toContain("2097155 bytes total");
   await act(async () => (container.querySelector('[aria-label="Copy output"]') as HTMLElement).click());
   expect(state.copy).toHaveBeenCalledWith(text, undefined);
   await act(async () => root.unmount());

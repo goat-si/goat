@@ -47,6 +47,20 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
       expect(source.split(IMPORT).length - 1).toBe(1);
       expect(source.split(f.adapted).length - 1).toBe(1);
       source = source.replace(IMPORT, () => "").replace(f.adapted, () => f.original);
+      const undo = (changed: string, original: string) => {
+        expect(source.split(changed).length - 1).toBe(1);
+        source = source.replace(changed, () => original);
+      };
+      undo('import { useWebT } from "../../i18n/index";\nimport { capToolOutput } from "./toolOutputDisplayCap";\n', "");
+      if (f.file === "CommandOutputPanel.tsx") {
+        undo('  const t = useWebT();\n', "");
+        undo('  const display = capToolOutput(text);\n  const spans = terminalOutputSpans(display.text,', '  const spans = terminalOutputSpans(text,');
+        undo('        {display.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}\n', "");
+      } else {
+        undo('  const t = useWebT();\n  const display = props.output ? capToolOutput(props.output) : null;\n  const notice = display?.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;\n', "");
+        undo('          {notice}\n          {display?.text}\n', '          {props.output}\n');
+        undo('<div className="max-h-80 overflow-auto text-muted-foreground">{notice}{display?.text}</div>', '<div className="max-h-80 overflow-auto text-muted-foreground">{props.output}</div>');
+      }
       if (f.file === "V2ItemInspector.tsx") {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);
         expect(source.split(ROLLBACK_ADAPTED).length - 1).toBe(1);

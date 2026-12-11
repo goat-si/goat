@@ -85,6 +85,7 @@
   "chat.openSubagent": "Abrir subagente: {title}",
   "chat.openThread": "Abrir thread: {title}",
   "chat.openWith": "Abrir com",
+  "chat.outputDisplayTruncated": "Saída truncada para exibição ({size} bytes no total).",
   "chat.outputLoadError": "Não foi possível carregar a saída: {error}",
   "chat.outputNotKept": "A saída desta execução não foi mantida.",
   "chat.parallelCall": "Chamada paralela",

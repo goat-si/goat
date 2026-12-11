@@ -85,6 +85,7 @@
   "chat.openSubagent": "하위 에이전트 열기: {title}",
   "chat.openThread": "스레드 열기: {title}",
   "chat.openWith": "다음으로 열기",
+  "chat.outputDisplayTruncated": "표시할 출력을 잘랐습니다 (전체 {size}바이트).",
   "chat.outputLoadError": "출력을 불러오지 못했어요: {error}",
   "chat.outputNotKept": "이 실행의 출력이 보관되지 않았어요.",
   "chat.parallelCall": "병렬 호출",

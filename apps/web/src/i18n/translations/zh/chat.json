@@ -85,6 +85,7 @@
   "chat.openSubagent": "打开子代理：{title}",
   "chat.openThread": "打开线程：{title}",
   "chat.openWith": "打开方式",
+  "chat.outputDisplayTruncated": "显示内容已截断（共 {size} 字节）。",
   "chat.outputLoadError": "无法加载输出：{error}",
   "chat.outputNotKept": "此运行的输出未保留。",
   "chat.parallelCall": "并行呼叫",
