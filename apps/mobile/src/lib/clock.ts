@@ -1,4 +1,4 @@
-import { deadlineStore, minuteTick } from "@goat/client-runtime/clock";
+import { deadlineStore, minuteTick } from "@goat2/client/clock";
 import { useState, useSyncExternalStore } from "react";
 
 import { useAppActive } from "./appState";

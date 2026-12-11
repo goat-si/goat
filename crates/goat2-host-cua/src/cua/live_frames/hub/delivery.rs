@@ -117,10 +117,14 @@ impl LiveFramesHub {
         }
         if let Some(cmd) = pending_cmd {
             self.source.cancel_pending();
-            *self
-                .pending_source_cmd
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(cmd);
+            {
+                let mut pending = self
+                    .pending_source_cmd
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *pending = Some(cmd);
+                self.source_idle.send_replace(false);
+            }
             self.source_wake.notify_one();
         }
         if self.state_signal.generation() != gen_at_start {

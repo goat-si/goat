@@ -46,6 +46,7 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-highlights/android sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
   "goat-highlights/ios sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
   "goat-native-controls/android async-main setNavigationBarStyle": MAIN_UI,
+  "goat-native-controls/android async-main setSecureWindow": "one window flag update on the UI thread per first reveal or last conceal",
   "goat-native-controls/android sync is24HourFormat": "reads one system setting",
   "goat-native-controls/android sync hasWindowFocus": "reads the current activity's window-focus flag, constant time with no I/O, at app start and when a protected secret surface refreshes focus",
   "goat-native-controls/android async-shared-queue openFile": `${KNOWN_P2}: canonicalFile and isFile on the shared queue before startActivity, when the user opens a download`,
