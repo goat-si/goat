@@ -28,6 +28,55 @@ fn s(p: &Path) -> String {
 }
 
 #[test]
+fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let roots = hold(&[(&workspace, RootKind::Workspace)]);
+    for path in [
+        "",
+        "../escape",
+        "/absolute",
+        "a/../escape",
+        ".git/config",
+        ".GIT/config",
+    ] {
+        assert!(
+            roots.save_workspace_text(path, "x", false).is_err(),
+            "{path}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path(), workspace.join("link")).unwrap();
+        assert!(
+            roots
+                .save_workspace_text("link/escape", "x", false)
+                .is_err()
+        );
+    }
+    assert!(
+        !roots
+            .save_workspace_text("nested/file", "one", false)
+            .unwrap()
+    );
+    assert!(
+        roots
+            .save_workspace_text("nested/file", "two", false)
+            .is_err()
+    );
+    assert!(
+        roots
+            .save_workspace_text("nested/file", "two", true)
+            .unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("nested/file")).unwrap(),
+        "two"
+    );
+}
+
+#[test]
 fn strip_verbatim_drops_prefixes_only() {
     assert_eq!(strip_verbatim(r"\\?\C:\work\a.png"), r"C:\work\a.png");
     assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");
