@@ -63,7 +63,7 @@ pub(super) async fn host_status_connection(
         app.host.as_ref(),
         machine,
         app.access.reported_drain_state(),
-        None,
+        app.host.relay_telemetry(),
     );
     let Ok(payload_text) = serde_json::to_string(&payload) else {
         let _ = socket.close().await;

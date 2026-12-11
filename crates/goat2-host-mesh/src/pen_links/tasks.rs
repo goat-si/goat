@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "relay_sample_s3_tests.rs"]
+mod relay_sample_s3_tests;
+
 /// Pen reports traffic every two minutes; sample once per session, immediately and thereafter.
 pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
     let mut tick = tokio::time::interval(Duration::from_secs(120));
@@ -13,12 +17,10 @@ pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
             goat2_mesh::pen::relay_bytes_24h(&node),
         )
         .await;
-        // Retain the last valid 24h usage across a transient 5s timeout instead of wiping the
-        // Relay summary to "not reported" for two minutes; explicit Pen errors still clear it.
-        let Ok(res) = timed else {
+        // Retain the last valid sample on errors and timeouts; session stop clears it.
+        let Ok(Ok(report)) = timed else {
             continue;
         };
-        let report = res.ok();
         let Some(links) = links.upgrade() else { return };
         if links.stopped.load(Ordering::SeqCst) {
             return;
@@ -32,7 +34,7 @@ pub(super) async fn relay_sample_loop(links: Weak<PenLinks>, node: PenNode) {
             if links.stopped.load(Ordering::SeqCst) {
                 return;
             }
-            *cached = report;
+            *cached = Some(report);
         }
         if before != links.fleet_relay_usage() {
             links.notify_change();
