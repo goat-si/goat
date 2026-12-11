@@ -7250,6 +7250,9 @@ Lifted files: 1375. Bridges: 244. Externals: 57.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestIcons | LIFT | apps/web/src/components/pullRequest/pullRequestIcons.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../components/pullRequest/pullRequestListPreferences | BRIDGE | apps/web/src/components/pullRequest/pullRequestListPreferences.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../i18n/index.ts | GOAT2 | apps/web/src/i18n/index.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | react | EXTERNAL | react |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../artifacts/navigation.ts | GOAT2 | apps/web/src/artifacts/navigation.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../../../../artifacts/artifactPalette.ts | GOAT2 | apps/web/src/artifacts/artifactPalette.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../environment.ts | SEAM | apps/web/src/v1/seam/goat2/environment.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../historySearch/historySearch.ts | SEAM | apps/web/src/v1/seam/goat2/historySearch/historySearch.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ../../shortcutsHelpStore.ts | SEAM | apps/web/src/v1/seam/goat2/shortcutsHelpStore.ts |

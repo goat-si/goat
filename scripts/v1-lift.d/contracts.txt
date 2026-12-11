@@ -169,7 +169,7 @@ packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
 adapted:packages/contracts/src/index.ts 3fc6aeb7ae00f87fdf649fed447cc93d0ed976bb8760d3f0ff5a3b6429d13770  # GOAT 2 v1 contracts prune: barrel drops 20 dead modules
 adapted:packages/contracts/src/ipc.ts e01f21db79041ca8138b09cb96fd96c4ff06f5cbd55024e6f102e243f3601d5a  # GOAT 2 browser2150 + perf1800 + verdict92 + slice-u1 + G2-1: idle close IPC, responsiveness, downloading/slow-loading, agentActive rendering signal, and cross-OS update staging/restart states
-adapted:packages/contracts/src/keybindings.ts 16f8de4627afc6d8dbe70d400b2f3e4046f854c8c19fe6e7cb0a8c69edb5dd7a  # GOAT 2 shortcut commands and labels
+adapted:packages/contracts/src/keybindings.ts 1b322ed90433501cfc18034b5ecf5409a724702b36b78481371c8c083f3fb40b  # GOAT 2 shortcut commands and labels
 packages/contracts/src/legacyT3Names.ts
 packages/contracts/src/mcpApps.ts
 packages/contracts/src/mcpClampedInt.ts

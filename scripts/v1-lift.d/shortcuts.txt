@@ -5,4 +5,4 @@ apps/web/src/components/settings/KeybindingPill.tsx
 apps/web/src/components/settings/keybindingsSearchEscape.ts
 adapted:apps/web/src/components/settings/useKeybindingDisplayLabel.ts a1cd0ec7c13349e5fcd7c81daec455210ceaf84a674a102f5e98d59ac6b6a2a2  # bot.jump.N + GOAT 2 localized command labels
 # P6-K: default set without the rules GOAT 2 has no handler for (docs/lanes/goat2_p6_keyboard.md).
-adapted:packages/shared/src/keybindings.ts d1598b94e6834f1440feacf7b87448b0589829d2f7bcc612eae3b194305b2397
+adapted:packages/shared/src/keybindings.ts 84ce472aa0af152fc1226b39eadbef83182c0994e51b328c63e6379e88dd4444

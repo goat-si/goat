@@ -36,5 +36,5 @@ apps/web/src/lib/projectScriptKeybindings.ts
 apps/web/src/components/settings/KeybindingsSettings.logic.ts
 apps/web/src/components/ui/alert-dialog.tsx
 apps/web/src/components/ui/label.tsx
-adapted:apps/web/src/components/settings/keybindingCommandLabels.ts 4ee8cd3bd5f03d60cab9af492c1c86daaa509928427ecc8e93bf654a67726c53  # GOAT 2 shortcut commands and labels
+adapted:apps/web/src/components/settings/keybindingCommandLabels.ts abee87e2db42c1fdeb6d9d34fdd9e216b9ffd6d94db3766d310dfc2fcf440abc  # GOAT 2 shortcut commands and labels
 apps/web/src/components/usage/usageShortcuts.ts
