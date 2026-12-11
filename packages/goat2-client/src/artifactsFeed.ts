@@ -32,6 +32,8 @@ export interface ArtifactsScopeList {
   readonly status: ArtifactsScopeStatus;
   /** Newest first (createdAtMs, then id), as artifact_list orders them. */
   readonly artifacts: readonly ArtifactRecord[];
+  /** Identities deleted while this scope has been live, for open viewers. */
+  readonly deletedArtifactIds: readonly string[];
   /** Why the scope is unavailable (the host's or the machine's reason). */
   readonly message: string | null;
   readonly machine: MachineRef | null;
@@ -57,6 +59,10 @@ export function artifactsScopeKey(machine: MachineRef | null | undefined): strin
   return machine ? "m:" + machine.nodeId : "local";
 }
 
+export function hasPinnedVersions(artifact: ArtifactRecord): boolean {
+  return (artifact.pinnedCount ?? 0) > 0;
+}
+
 function newestFirst(a: ArtifactRecord, b: ArtifactRecord): number {
   return b.createdAtMs - a.createdAtMs || (a.artifactId < b.artifactId ? 1 : a.artifactId > b.artifactId ? -1 : 0);
 }
@@ -65,6 +71,7 @@ function newestFirst(a: ArtifactRecord, b: ArtifactRecord): number {
 function sameRecord(a: ArtifactRecord, b: ArtifactRecord | undefined): boolean {
   return b !== undefined && (a === b || (a.artifactId === b.artifactId && a.updatedAtMs === b.updatedAtMs &&
     a.latestVersion === b.latestVersion && a.title === b.title && a.kind === b.kind && a.status === b.status &&
+    a.starred === b.starred && a.versionCount === b.versionCount && a.pinnedCount === b.pinnedCount &&
     (a.projectId ?? null) === (b.projectId ?? null) && (a.threadId ?? null) === (b.threadId ?? null)));
 }
 
@@ -80,6 +87,7 @@ interface ScopeState {
   /** Changed (fresh) or deleted by the feed while a list was being read: the feed is newer than the list. */
   fresh: Set<string>;
   deleted: Set<string>;
+  tombstones: Set<string>;
   status: ArtifactsScopeStatus;
   message: string | null;
   /** Bumped by every change a view can see; the published list is reused while it stays (ART-UX: one machine's
@@ -128,7 +136,7 @@ export class ArtifactsFeedController {
     const key = artifactsScopeKey(machine);
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { key, machine: machine ?? null, users: 0, subId: null, epoch: 0, byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), status: "loading", message: null, revision: 0, published: null };
+      scope = { key, machine: machine ?? null, users: 0, subId: null, epoch: 0, byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), tombstones: new Set(), status: "loading", message: null, revision: 0, published: null };
       this.scopes.set(key, scope);
     }
     scope.users += 1;
@@ -170,8 +178,10 @@ export class ArtifactsFeedController {
       const id = frame.artifact.artifactId;
       if (frame.deleted) {
         scope.byId.delete(id);
+        scope.tombstones.add(id);
         if (scope.listing) { scope.deleted.add(id); scope.fresh.delete(id); }
       } else {
+        scope.tombstones.delete(id);
         const known = scope.byId.get(id);
         if (!known || known.updatedAtMs <= frame.artifact.updatedAtMs) scope.byId.set(id, frame.artifact);
         if (scope.listing) { scope.fresh.add(id); scope.deleted.delete(id); }
@@ -290,11 +300,12 @@ export class ArtifactsFeedController {
     const scopes: Record<string, ArtifactsScopeList> = {};
     for (const scope of this.scopes.values()) {
       if (scope.published === null || scope.published.revision !== scope.revision) {
-        const list = { status: scope.status, artifacts: [...scope.byId.values()].sort(newestFirst), message: scope.message, machine: scope.machine };
+        const list = { status: scope.status, artifacts: [...scope.byId.values()].sort(newestFirst), deletedArtifactIds: [...scope.tombstones], message: scope.message, machine: scope.machine };
         const previous = scope.published?.list;
         // Same status, message and records (a resubscribe that read the same list): keep the old object.
         const same = previous !== undefined && previous.status === list.status && previous.message === list.message &&
-          previous.artifacts.length === list.artifacts.length && previous.artifacts.every((a, i) => sameRecord(a, list.artifacts[i]));
+          previous.artifacts.length === list.artifacts.length && previous.artifacts.every((a, i) => sameRecord(a, list.artifacts[i])) &&
+          previous.deletedArtifactIds.length === list.deletedArtifactIds.length && previous.deletedArtifactIds.every((id, i) => id === list.deletedArtifactIds[i]);
         scope.published = { revision: scope.revision, list: same ? previous : list };
       }
       scopes[scope.key] = scope.published.list;
