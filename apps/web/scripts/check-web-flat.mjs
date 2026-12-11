@@ -171,24 +171,12 @@ export function readInstalledPortalParts(webRoot) {
     });
 }
 
-// Tailwind @source coverage. Classes GOAT 2 files outside the manifest use that Tailwind never generates, measured
-// 2026-12-11 (devlog 2026-12-11-web-flat-guards): each is a style that silently does not apply. Fix forward by adding the
-// file to the manifest's seam list once its UI is checked inside [data-v1], then delete its entry here: the check also
-// fails on an entry that is no longer needed, so this list only shrinks.
-export const KNOWN_UNSCANNED_TAILWIND = Object.freeze({
-  "src/agents/AgentDetail.tsx": ["w-11/12"],
-  "src/agents/AgentListRow.tsx": ["group-focus-within:opacity-0", "min-w-4"],
-  "src/agents/AgentTimelineSection.tsx": ["group-hover/agent:block"],
-  "src/agents/AgentTranscript.tsx": ["from-background"],
-  "src/agents/AgentsVirtualList.tsx": ["focus-within:border-foreground/30", "focus-within:ring-1", "focus-within:ring-ring", "max-w-28"],
-  "src/media-gen/MediaGenCard.tsx": [
-    "group-focus-within/media:opacity-100", "group-focus-within/media:pointer-events-auto", "group-hover/media:duration-0",
-    "group-hover/media:opacity-100", "group-hover/media:pointer-events-auto", "max-h-[24rem]", "max-w-[32rem]",
-  ],
-  "src/media-gen/RailMedia.tsx": ["size-[15px]"],
-  "src/threads/ContextUsageRing.tsx": ["duration-500", "transition-[stroke-dashoffset,stroke]"],
-  "src/threads/thread-mode/useMainComposerBridge.tsx": ["hover:bg-black/[0.04]"],
-});
+// Tailwind @source coverage. Classes GOAT 2 files outside the manifest use that Tailwind never generates: each is a style
+// that silently does not apply. The 20 drops measured 2026-12-11 (devlog 2026-12-11-web-flat-guards) were fixed by adding
+// their 9 files to the manifest's seam list (devlog 2026-12-11-tailwind-source-coverage-zero), so the list is empty. Fix
+// a new drop the same way, once the file's UI is checked inside [data-v1]; an entry here is only a stopgap the check
+// removes again (it also fails on an entry that is no longer needed).
+export const KNOWN_UNSCANNED_TAILWIND = Object.freeze({});
 const TEST_SOURCE = /(?:^|\/)(?:test|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /** Source files under apps/web/src that ship and are not in the manifest, as web-relative paths (src/...). */
