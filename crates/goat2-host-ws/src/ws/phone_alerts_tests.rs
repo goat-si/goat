@@ -89,7 +89,8 @@ async fn phone_socket(
     tokio::task::JoinHandle<()>,
     tempfile::TempDir,
 ) {
-    let (socket, capabilities, server, tmp, _) = phone_socket_as(options, Client::Verified).await;
+    let (socket, capabilities, server, tmp, _, _) =
+        phone_socket_as(options, Client::Verified).await;
     (socket, capabilities, server, tmp)
 }
 
@@ -102,6 +103,7 @@ async fn phone_socket_as(
     tokio::task::JoinHandle<()>,
     tempfile::TempDir,
     Arc<goat2_host_kit::notification_dismiss::DismissHub>,
+    Arc<Phones>,
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
@@ -141,8 +143,8 @@ async fn phone_socket_as(
             })
         }
     };
-    let router =
-        phone_router(host, phones, PhoneGate::new(), options).layer(axum::middleware::from_fn(
+    let router = phone_router(host, phones.clone(), PhoneGate::new(), options).layer(
+        axum::middleware::from_fn(
             move |mut req: axum::extract::Request, next: axum::middleware::Next| {
                 let client = client.clone();
                 async move {
@@ -150,7 +152,8 @@ async fn phone_socket_as(
                     next.run(req).await
                 }
             },
-        ));
+        ),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -168,7 +171,7 @@ async fn phone_socket_as(
         .iter()
         .map(|c| c.as_str().unwrap().to_owned())
         .collect();
-    (socket, capabilities, server, tmp, dismissals)
+    (socket, capabilities, server, tmp, dismissals, phones)
 }
 
 /// The next frame that is not a ping.
@@ -271,7 +274,7 @@ async fn send_presence(socket: &mut Socket) {
 #[tokio::test]
 async fn a_pairing_that_may_not_read_orchestration_never_gets_alerts() {
     let hub = PhoneAlertHub::default();
-    let (mut socket, _, server, _tmp, dismissals) = phone_socket_as(
+    let (mut socket, _, server, _tmp, dismissals, _) = phone_socket_as(
         WsOptions {
             phone_alerts: Some(hub.clone()),
             ..WsOptions::default()
@@ -306,7 +309,7 @@ async fn a_pairing_that_may_not_read_orchestration_never_gets_alerts() {
 #[tokio::test]
 async fn an_alert_always_reaches_the_phone_before_a_dismissal_sent_after_it() {
     let hub = PhoneAlertHub::default();
-    let (mut socket, _, server, _tmp, dismissals) = phone_socket_as(
+    let (mut socket, _, server, _tmp, dismissals, _) = phone_socket_as(
         WsOptions {
             phone_alerts: Some(hub.clone()),
             ..WsOptions::default()
@@ -353,5 +356,40 @@ async fn an_alert_always_reaches_the_phone_before_a_dismissal_sent_after_it() {
         );
     }
     assert_eq!((alerts, dismissed), (20, 20));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_pairing_granted_read_access_after_it_connected_starts_getting_alerts() {
+    let hub = PhoneAlertHub::default();
+    let (mut socket, _, server, _tmp, _dismissals, phones) = phone_socket_as(
+        WsOptions {
+            phone_alerts: Some(hub.clone()),
+            ..WsOptions::default()
+        },
+        Client::Paired(vec!["settings:read".into()]),
+    )
+    .await;
+    send_presence(&mut socket).await;
+    // The phone's alert reader is in place even before the grant allows it to read.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while hub.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    phones.add_phone_with_grant_for_test(
+        "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI",
+        goat2_contracts::PhoneTrustLevel::Owner,
+        vec!["orchestration:read".into()],
+    );
+    hub.publish(alert("evt_after_grant"));
+    let frame = tokio::time::timeout(Duration::from_secs(10), next_frame(&mut socket))
+        .await
+        .unwrap();
+    assert_eq!(frame["type"], "phone_alert", "{frame}");
+    assert_eq!(frame["eventId"], "evt_after_grant");
     server.abort();
 }

@@ -310,14 +310,15 @@ describe("whether a machine pushes to this phone", () => {
     expect(await next.pushesTo("env-1")).toBe(false);
   });
 
-  it("never counts a stored registration on a cold start until this run registers again", async () => {
+  it("counts a stored registration on an ordinary cold start with the same token, without sending anything", async () => {
     const h = harness();
     await h.make().setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
-    // Next launch, same token: nothing is sent, and the stored record does not prove the relay still has the phone.
+    // Next launch, same token: nothing is sent, and the phone leaves background alerts to the push. When the relay
+    // misses this phone, the computer sends the alert to the socket again (viaPush false).
     const next = h.make();
     await next.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
     expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
-    expect(await next.pushesTo("env-1")).toBe(false);
+    expect(await next.pushesTo("env-1")).toBe(true);
   });
 
   it("never counts the app's fallback push account for a machine that advertises no push of its own", async () => {

@@ -767,3 +767,90 @@ async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_
     assert!(rx.try_recv().is_err(), "one alert per event");
     task.abort();
 }
+
+struct NoCredentials;
+impl CredentialSource for NoCredentials {
+    fn load(&self) -> Result<PushCredentials, CredError> {
+        Err(CredError::Read)
+    }
+}
+fn with_relay(url: String, creds: Arc<dyn CredentialSource>, hub: &PhoneAlertHub) -> Doorbell {
+    Doorbell::spawn_routes(
+        Some(Relay {
+            cfg: PushRelayConfig {
+                base_url: url,
+                account_override: None,
+                suppress_window: Duration::from_secs(60),
+            },
+            creds,
+        }),
+        Arc::new(Gate::allow(true)),
+        Arc::new(FixedProbe(None)),
+        Timeouts {
+            connect: Duration::from_millis(500),
+            total: Duration::from_secs(30),
+            backoff_base: Duration::from_millis(1),
+        },
+        Some(hub.clone()),
+    )
+}
+const NONE_REACHED: &str =
+    r#"{"accepted":0,"coalesced":0,"duplicate":0,"rateLimited":0,"unavailable":0}"#;
+#[tokio::test]
+async fn a_push_that_did_not_reach_every_device_falls_back_to_the_phone_socket_once() {
+    for answers in [
+        vec![response("503 Service Unavailable", "")],
+        vec![accepted(RATE_LIMITED)],
+        vec![accepted(NONE_REACHED)],
+    ] {
+        let hub = PhoneAlertHub::default();
+        let mut rx = hub.subscribe();
+        let (url, _relay_rx, task) = relay(answers).await;
+        let d = with_relay(url, Arc::new(Credentials), &hub);
+        d.ring(event(PushKind::TurnFailed));
+        let first = next_alert(&mut rx).await;
+        assert!(first.via_push);
+        let fallback = next_alert(&mut rx).await;
+        assert!(!fallback.via_push, "the phone shows it itself");
+        assert_eq!(fallback.event_id, first.event_id, "one event, one banner");
+        wait_for(&d, |s| s.sent + s.failed == 1).await;
+        assert!(rx.try_recv().is_err());
+        task.abort();
+    }
+}
+#[tokio::test]
+async fn unreadable_push_credentials_fall_back_to_the_phone_socket() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = with_relay("http://127.0.0.1:9".into(), Arc::new(NoCredentials), &hub);
+    d.ring(event(PushKind::NeedsYou));
+    let first = next_alert(&mut rx).await;
+    let fallback = next_alert(&mut rx).await;
+    assert!(first.via_push && !fallback.via_push);
+    assert_eq!(fallback.event_id, first.event_id);
+}
+#[tokio::test]
+async fn an_ask_answered_while_its_push_is_in_flight_never_falls_back() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let (url, mut relay_rx, task) = relay(vec![
+        format!("wait:{}", response("503 Service Unavailable", "")),
+        response("503 Service Unavailable", ""),
+    ])
+    .await;
+    let d = with_relay(url, Arc::new(Credentials), &hub);
+    let mut ask = event(PushKind::NeedsYou);
+    ask.request_id = Some("req_1".into());
+    d.ring(ask);
+    assert!(next_alert(&mut rx).await.via_push);
+    let _ = receive(&mut relay_rx).await;
+    // Answered on the desktop while the relay still holds the push; then the relay fails.
+    d.cancel_request(&ThreadId::new("thr_opaque_1"), "req_1");
+    RELAY_RELEASE.notify_one();
+    wait_for(&d, |s| s.failed == 1).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "a settled ask never reaches the phone again"
+    );
+    task.abort();
+}
