@@ -156,34 +156,48 @@ const ADB_HEADER: &str = "List of devices attached";
 
 /// Every serial in an `adb devices` listing, read strictly so a truncated or unexpected listing can
 /// never pass for "no emulator is running". Before the `List of devices attached` header only adb's
-/// own `* daemon ...` start-up lines may appear; the header is required; after it every non-empty
-/// line must be a serial, a known state and nothing else (or long-listing `key:value` fields, or
-/// adb's `no permissions ...` note). Anything else fails the whole listing.
+/// own `* daemon ...` start-up lines may appear; the header is required; after it every line up to
+/// the blank line adb prints at the end of the list must be a serial, a known state and nothing else (or long-listing
+/// `key:value` fields, or adb's `no permissions ...` note). That terminating blank line is the only proof the
+/// listing is complete: output cut right after the header or after a device line would otherwise read as fewer
+/// running emulators. A listing without it, or with text after it, fails the whole listing.
 ///
 /// The shared `android_adb::parse_adb_devices_l` stays lenient for device listings; only the
 /// cleaner needs a listing that proves what is running.
 pub(super) fn parse_adb_serials_strict(stdout: &str) -> Result<Vec<String>, String> {
-    let mut header = false;
+    enum Part {
+        BeforeHeader,
+        List,
+        Ended,
+    }
+    let mut part = Part::BeforeHeader;
     let mut serials = Vec::new();
     for line in stdout.lines().map(str::trim) {
-        if line.is_empty() {
-            continue;
-        }
-        if header {
-            serials.push(parse_adb_line(line)?);
-        } else if line == ADB_HEADER {
-            header = true;
-        } else if !line.starts_with("* daemon ") {
-            return Err(format!(
-                "unexpected line before the device list: {}",
-                excerpt(line)
-            ));
+        match part {
+            Part::BeforeHeader if line.is_empty() || line.starts_with("* daemon ") => {}
+            Part::BeforeHeader if line == ADB_HEADER => part = Part::List,
+            Part::BeforeHeader => {
+                return Err(format!(
+                    "unexpected line before the device list: {}",
+                    excerpt(line)
+                ));
+            }
+            Part::List if line.is_empty() => part = Part::Ended,
+            Part::List => serials.push(parse_adb_line(line)?),
+            Part::Ended if line.is_empty() => {}
+            Part::Ended => {
+                return Err(format!(
+                    "unexpected line after the device list: {}",
+                    excerpt(line)
+                ));
+            }
         }
     }
-    if !header {
-        return Err("the device list header is missing".to_owned());
+    match part {
+        Part::BeforeHeader => Err("the device list header is missing".to_owned()),
+        Part::List => Err("the device list has no end; the output may be cut off".to_owned()),
+        Part::Ended => Ok(serials),
     }
-    Ok(serials)
 }
 
 fn parse_adb_line(line: &str) -> Result<String, String> {

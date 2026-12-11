@@ -75,3 +75,15 @@ NOT RUN: real `xcrun simctl`, `adb` or `avdmanager` (lane rule: fakes only), Win
 
 ## Open Gaps (after review fixes)
 User reachability (route, contract, Settings opt-in) is the next slice, with its own contract review. The residual race between the final check and `avdmanager delete` remains and is disclosed.
+
+## Review round 2 follow-up (2026-12-12, coordinator lane)
+
+Round 2 of the independent review (`0e2e44719cd`) found one more P1: the strict adb parser ignored blank lines and
+required only the header, so output cut right after the header (`List of devices attached` or with one newline)
+read as a complete empty list, i.e. "no emulator is running". adb ends a complete listing with a blank line; the
+cleaner's parser now requires it after the header and fails the Android platform closed without it, and rejects any
+text after it. If an adb version ever omitted that line, the cleaner would skip Android entirely (the safe direction).
+This was fixed after the final review round, by the coordinator lane, with tests: header without a newline, header line
+only, and a listing cut after a full device line now skip Android at the first listing and at the final re-check
+(`emulator_disk_cleaner_tests.rs` UNPROVEN_ADB_LISTINGS; fail before the fix, pass after). The valid-listing examples
+now end with adb's blank line.
