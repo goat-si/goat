@@ -139,12 +139,22 @@ export function parseAppearanceRead(value: unknown): ClientAppearanceSettings | 
   const customThemes = Array.isArray(raw["customThemes"]) ? (raw["customThemes"] as EnvironmentThemeRecord[]) : [];
   const environmentTheme = raw["environmentTheme"] && typeof raw["environmentTheme"] === "object" ? (raw["environmentTheme"] as EnvironmentThemeRecord) : undefined;
   const machineColor = raw["machineColor"] && typeof raw["machineColor"] === "object" ? (raw["machineColor"] as MachineColorRecord) : undefined;
+  // Layout slots, theme history and an open agent theme review (host_status.appearanceReview hosts); the appearance
+  // store checks their shapes before use.
+  const layout = isRecord(raw["layout"]) ? (raw["layout"] as ClientAppearanceSettings["layout"]) : undefined;
+  const themeHistory = Array.isArray(raw["themeHistory"]) ? (raw["themeHistory"] as ClientAppearanceSettings["themeHistory"]) : undefined;
+  const themeReview = isRecord(raw["themeReview"]) ? (raw["themeReview"] as ClientAppearanceSettings["themeReview"]) : undefined;
+  const generation = typeof raw["themeReviewGeneration"] === "number" ? raw["themeReviewGeneration"] : undefined;
   return {
     themeMode,
     ...(themeId !== undefined ? { themeId } : {}),
     customThemes,
     ...(environmentTheme !== undefined ? { environmentTheme } : {}),
     ...(machineColor !== undefined ? { machineColor } : {}),
+    ...(layout !== undefined ? { layout } : {}),
+    ...(themeHistory !== undefined ? { themeHistory } : {}),
+    ...(themeReview !== undefined ? { themeReview } : {}),
+    ...(generation !== undefined ? { themeReviewGeneration: generation } : {}),
   };
 }
 

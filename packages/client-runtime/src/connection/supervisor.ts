@@ -3,6 +3,7 @@ import {
   offlineState,
   connectingState,
   mergeRefusedRoutes,
+  supervisorStatesEqual,
   type SupervisorIntent,
 } from "./supervisorState.ts";
 import { exitUnlessInterrupted } from "./exitUnlessInterrupted.ts";
@@ -409,7 +410,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const setState = Effect.fn("EnvironmentSupervisor.setState")(function* (
     next: SupervisorConnectionState,
   ) {
-    yield* SubscriptionRef.set(state, { ...next, ...(yield* Ref.get(evidence)) });
+    const merged = { ...next, ...(yield* Ref.get(evidence)) };
+    if (supervisorStatesEqual(yield* SubscriptionRef.get(state), merged)) return;
+    yield* SubscriptionRef.set(state, merged);
   });
 
   const signal = Effect.fn("EnvironmentSupervisor.signal")(function* (next: SupervisorSignal) {

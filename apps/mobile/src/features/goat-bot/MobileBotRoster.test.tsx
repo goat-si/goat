@@ -319,7 +319,7 @@ it("changes a member's model from Edit only where its server takes the change", 
   await act(async () => root.unmount());
 });
 
-it("offers a member's colour on Edit only where the server stores one, and never the main bot's", async () => {
+it("offers a bot's colour on Edit only where the server stores one", async () => {
   state.alert.mockClear();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -339,12 +339,18 @@ it("offers a member's colour on Edit only where the server stores one, and never
     kind: "main",
     profile: { botId: "main", role: "main", name: "GOAT Bot", defaultModelSelection: null },
   });
-  expect(state.sheet?.colorEditable).toBe(false);
+  expect(state.sheet?.colorEditable).toBe(true);
   await act(async () => state.sheet?.onClose());
   state.colorEditable = false;
   await edit({
     kind: "member",
     profile: { ...member, role: "member", defaultModelSelection: null },
+  });
+  expect(state.sheet?.colorEditable).toBe(false);
+  await act(async () => state.sheet?.onClose());
+  await edit({
+    kind: "main",
+    profile: { botId: "main", role: "main", name: "GOAT Bot", defaultModelSelection: null },
   });
   expect(state.sheet?.colorEditable).toBe(false);
   state.colorEditable = true;

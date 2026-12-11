@@ -176,6 +176,7 @@
   "0c7b0796894fef30": "Nächste Anfrage",
   "0c94ae885a0dbf4a": "Angefragt",
   "0c961a7a766462ab": "Noch keine Nachrichten.",
+  "0c9977bf1b84eef1": "Frühere Aktivität laden",
   "0ca0023babf7aacb": "Wähle eine verbundene Umgebung aus.",
   "0ca2a7af586d6c05": "Speicher auf diesem Gerät",
   "0cbccf7cc7d18075": "Aktualisiere GOAT auf diesem Gerät, bevor du es als Hub festlegst.",
@@ -313,6 +314,7 @@
   "170b858fc6c23132": "Terminal-Threads durchsuchen",
   "171b4367af6d27dc": "Von {name} auf {machine} abmelden? Lokale Projekte und Threads bleiben auf diesem Rechner, während Cloud-Relay und Kontosynchronisierung getrennt werden.",
   "1735b984b13d87cd": "Vorhandene Spracheingabe verwenden",
+  "173dd4633f88ceeb": "Frühere Aktivität wird geladen…",
   "1749aa09f2d0e45b": "Melden Sie sich in der GOAT-Desktop-App an, um Cloud-Konto und Relay zu verbinden.",
   "175257f0e58a0e31": "Chats",
   "177000bd1643352a": "Aktionen",
@@ -2913,6 +2915,7 @@
   "dcfd739e710b280d": "Nachricht in Warteschlange. Wird nach Synchronisierung gesendet",
   "dd2666cd55192637": "{machine} ist getrennt",
   "dd3f019dd4a099fb": "Fragen",
+  "dd5296b860cb2716": "Laden früherer Aktivität erneut versuchen",
   "dd543f8308228919": "Versionen",
   "dda65df253f063d2": "Auf deinen Geräten synchronisieren",
   "ddb7143b7f1a8826": "ZIP wird geöffnet…",
@@ -3352,5 +3355,12 @@
   "ffc4eae02b2cdf59": "Auch nach Beenden der App",
   "ffd49822d34cbd30": "Änderungen durch Maintainer erlauben",
   "fffc443072c8d72e": "Keine Routinen in diesem Projekt auf {machine}.",
-  "fffe4b4a5ee40c3a": "Alle Status"
+  "fffe4b4a5ee40c3a": "Alle Status",
+  "bf3edc4e0b201311": "Die Layoutänderung",
+  "ee11ef69ceeea254": "Dieses Aussehen behalten?",
+  "8d6aae4e824007ef": "{name} wird in {seconds} s zurückgesetzt, wenn Sie es nicht behalten.",
+  "65ca6ca43f7d2d66": "Behalten",
+  "dd1a4f937fbfc58e": "Agent-Design",
+  "a2af8b308068156a": "Auf Standard zurücksetzen",
+  "f8f5c250ccb8d943": "Entfernt das Design und Layout, das ein Agent auf diesem Gerät gesetzt hat."
 }

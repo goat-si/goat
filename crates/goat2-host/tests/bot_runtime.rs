@@ -384,7 +384,7 @@ async fn the_bot_settings_model_picker_moves_the_profile_default() {
 }
 
 #[tokio::test]
-async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
+async fn the_goat_face_flag_is_ignored_and_the_main_face_is_editable() {
     let t = setup().await;
     let (main, _) = bot(&t);
     assert!(
@@ -421,19 +421,23 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
     .unwrap();
     assert!(!up.face.goat);
     assert_eq!(up.face.shape, "square");
-    // The main bot's face is not editable; sending it back unchanged is fine.
-    let refused = command(
+    // The main bot's face is editable; the legacy goat flag is still forced false.
+    let main_up = command(
         &t,
         serde_json::json!({
             "type": "update_bot", "reqId": "r", "clientRequestId": "ub-f2", "botId": main.bot_id,
-            "face": {"shape": "round", "color": "#FF0000", "goat": false},
+            "face": {"shape": "round", "color": "#FF0000", "goat": true},
         }),
     )
     .await
-    .unwrap_err();
-    assert_eq!(refused.reason, "not_allowed");
+    .unwrap()
+    .bot
+    .unwrap();
+    assert!(!main_up.face.goat);
+    assert_eq!(main_up.face.shape, "round");
+    assert_eq!(main_up.face.color, "#FF0000");
     let same = serde_json::to_value(&main.face).unwrap();
-    command(
+    let restored = command(
         &t,
         serde_json::json!({
             "type": "update_bot", "reqId": "r", "clientRequestId": "ub-f3", "botId": main.bot_id,
@@ -441,7 +445,10 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
         }),
     )
     .await
+    .unwrap()
+    .bot
     .unwrap();
+    assert_eq!(restored.face, main.face);
     // Old data with the flag set still loads, flag off.
     let mut old = saved.clone();
     old.face.goat = true;
@@ -6474,5 +6481,186 @@ fn bot_tools_are_off_unless_the_switch_is_set() {
     assert_eq!(
         o.bot_tools_enabled,
         std::env::var("GOAT2_BOT_TOOLS").as_deref() == Ok("1")
+    );
+}
+
+// ---- bot runs that end without a reply (Codex "no response", goat2_fix-bot-codex-no-response) ----
+
+type SentLine = (
+    NotifyKind,
+    String,
+    Option<goat2_contracts::NotificationSource>,
+);
+
+fn sent_lines(t: &T, id: &ThreadId) -> Vec<SentLine> {
+    notified(t, id)
+        .into_iter()
+        .map(|n| (n.kind, n.text, n.source))
+        .collect()
+}
+
+/// Codex closes a turn with a second, empty final answer after the real one: the person still
+/// gets the real one, never nothing.
+#[tokio::test]
+async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "te-1", "summarize my notes").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(assistant_item(
+                &id,
+                &ItemId::new("answer-1"),
+                &turn,
+                "Here is the summary.",
+            )),
+            locator: None,
+        },
+    );
+    // An item that streamed text and then completed blank keeps no answer either.
+    t.fake.emit(
+        &id,
+        EngineEvent::TextDelta {
+            turn_id: turn.clone(),
+            item_id: ItemId::new("late-1"),
+            text: "draft".into(),
+        },
+    );
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(assistant_item(&id, &ItemId::new("late-1"), &turn, "")),
+            locator: None,
+        },
+    );
+    t.fake.finish_turn(&id, "");
+    eventually("result", || !notified(&t, &id).is_empty()).await;
+    settled(&t, &id).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![(
+            NotifyKind::Result,
+            "Here is the summary.".to_owned(),
+            Some(goat2_contracts::NotificationSource::Session)
+        )]
+    );
+}
+
+/// A model told to end silently writes a placeholder instead ("NO_REPLY", "No response."): it is
+/// never the bot's reply. With no reply, no ack and no work handed off, the person is told
+/// honestly that the bot finished without one.
+#[tokio::test]
+async fn a_placeholder_final_answer_is_never_sent_as_the_reply() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    for (n, placeholder) in ["NO_REPLY", "No response.", "(no response)", "[SILENT]"]
+        .into_iter()
+        .enumerate()
+    {
+        say(&t, &id, &format!("ph-{n}"), "what's on my calendar?").await;
+        eventually("running", || running(&t, &id)).await;
+        t.fake.finish_turn(&id, placeholder);
+        eventually("line", || notified(&t, &id).len() == n + 1).await;
+        settled(&t, &id).await;
+    }
+    let sent = sent_lines(&t, &id);
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    for line in sent {
+        assert_eq!(
+            line,
+            (
+                NotifyKind::Result,
+                goat2_host::bot::guards::SESSION_NO_REPLY.to_owned(),
+                Some(goat2_contracts::NotificationSource::Fixed)
+            )
+        );
+    }
+}
+
+/// The brief's own case: an ack, a worker started, then the turn ends with no reply marker. The
+/// person already read the ack and the worker reports later: nothing more is sent now.
+#[tokio::test]
+async fn an_ack_and_a_worker_then_no_reply_sends_nothing_more() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "aw-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(
+        send_to_user(&t, &me, NotifyKind::Ack, "On it — I'll report back.")
+            .await
+            .is_ok()
+    );
+    let started = t
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartMcpInput {
+                capabilities: None,
+                interaction_mode: None,
+                task: "Fix the failing tests in /tmp/repo".into(),
+                ..goat2_host::api::thread_start_input("")
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    t.fake.finish_turn(&id, "NO_REPLY");
+    settled(&t, &id).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![(
+            NotifyKind::Ack,
+            "On it — I'll report back.".to_owned(),
+            Some(goat2_contracts::NotificationSource::Session)
+        )]
+    );
+}
+
+/// A run that completes with no reply and nothing handed off never leaves the person with
+/// silence, also after an ack that promised one.
+#[tokio::test]
+async fn a_completed_run_with_no_reply_and_no_work_says_so() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "nr-1", "check the build").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.fake.finish_turn(&id, "");
+    eventually("line", || notified(&t, &id).len() == 1).await;
+    settled(&t, &id).await;
+    say(&t, &id, "nr-2", "check it again").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    assert!(
+        send_to_user(&t, &me, NotifyKind::Ack, "Checking.")
+            .await
+            .is_ok()
+    );
+    t.fake.finish_turn(&id, "");
+    eventually("lines", || notified(&t, &id).len() == 3).await;
+    settled(&t, &id).await;
+    let fixed = Some(goat2_contracts::NotificationSource::Fixed);
+    let no_reply = goat2_host::bot::guards::SESSION_NO_REPLY.to_owned();
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![
+            (NotifyKind::Result, no_reply.clone(), fixed.clone()),
+            (
+                NotifyKind::Ack,
+                "Checking.".to_owned(),
+                Some(goat2_contracts::NotificationSource::Session)
+            ),
+            (NotifyKind::Result, no_reply, fixed),
+        ]
     );
 }

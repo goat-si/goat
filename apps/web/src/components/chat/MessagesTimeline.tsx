@@ -13,6 +13,7 @@ import { liveAnswerPreview, useTimelineDisplay } from "./MessagesTimeline.toolCa
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
 import { TimelineHistoryControl } from "./TimelineHistoryControl";
+import { useEarlierHistoryPrefetch } from "./useEarlierHistoryPrefetch";
 import { timelineHeadingPins } from "./timelineHeadingPins";
 import { useSelectedTimelineRowIndices } from "./timelineSelection";
 import { useSentCallReveal } from "./useSentCallReveal";
@@ -1213,10 +1214,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
         },
       }
     : undefined;
+  // GOAT 2: scrolling up toward the top loads the earlier turns and holds the row being read (useEarlierHistoryPrefetch).
+  const earlierHistory = useEarlierHistoryPrefetch({
+    history: guardedHistoryControls,
+    identity: listIdentityKey,
+    ready: findListReady && !restoringThreadPosition && !findActive && !citationPositioning,
+    isPostSendGuarded,
+    oldestEntryId: allTimelineEntries[0]?.id ?? null,
+    listRef,
+  });
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {guardedHistoryControls ? <TimelineHistoryControl {...guardedHistoryControls} /> : null}
+      {earlierHistory.history ? <TimelineHistoryControl {...earlierHistory.history} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );
@@ -1261,6 +1271,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
       : undefined;
     const detachViewport = viewport ? onViewportAttach?.(viewport) : undefined;
+    const detachEarlierHistory = viewport ? earlierHistory.attach(viewport) : undefined;
     const stopRememberingRelease = viewport?.onFollowReleased(rememberReleasedPosition);
     const stopDisclosureReveal = viewport?.subscribe(disclosureReveal.clear);
     let contentSizeFrame: number | null = null;
@@ -1301,6 +1312,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (contentSizeFrame !== null) cancelAnimationFrame(contentSizeFrame);
       disclosureReveal.dispose();
       detachViewport?.();
+      detachEarlierHistory?.();
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
       setTimelineViewport((current) => (current === viewport ? null : current));

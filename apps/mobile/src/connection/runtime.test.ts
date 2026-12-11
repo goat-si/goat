@@ -91,6 +91,7 @@ import {
 import { resolvePenSocketGovernor } from "./platform";
 import {
   MAX_PERSISTED_THREAD_BASELINES,
+  MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES,
   MAX_SHELL_BASELINE_BYTES,
   MAX_THREAD_BASELINE_BYTES,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
@@ -687,7 +688,7 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
   it("enforces shell/thread byte budgets (deleting stale cursor+baseline on overflow) and LRU cap on thread baselines", () => {
     expect(MAX_SHELL_BASELINE_BYTES).toBe(4 * 1024 * 1024);
     expect(MAX_THREAD_BASELINE_BYTES).toBe(256 * 1024);
-    expect(MAX_PERSISTED_THREAD_BASELINES).toBe(20);
+    expect(MAX_PERSISTED_THREAD_BASELINES).toBe(40);
 
     const kv = createMemoryKvBackend();
     const persistence = createMobileGoat2CursorPersistence(kv);
@@ -711,7 +712,7 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     expect(persistence.thread.loadBaseline?.(envId, "thr-huge")).toBeNull();
     expect(persistence.thread.loadCursor(envId, "thr-huge")).toBeNull();
 
-    // 3. Thread baseline LRU cap evicts oldest threads' baselines AND cursors once > 20 are saved.
+    // 3. Thread baseline LRU cap evicts oldest threads' baselines AND cursors once > 40 are saved.
     for (let i = 1; i <= MAX_PERSISTED_THREAD_BASELINES + 2; i++) {
       const tid = `thr-${i}`;
       const baseline = makeThreadBaseline(tid, i);
@@ -723,7 +724,7 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     expect(persistence.thread.loadCursor(envId, "thr-1")).toBeNull();
     expect(persistence.thread.loadBaseline?.(envId, "thr-2")).toBeNull();
     expect(persistence.thread.loadCursor(envId, "thr-2")).toBeNull();
-    // Newest 20 (thr-3..thr-22) remain intact.
+    // Newest 40 (thr-3..thr-42) remain intact.
     expect(persistence.thread.loadBaseline?.(envId, "thr-3")?.cursor).toEqual({ epoch: "ep-t", seq: 3 });
     expect(persistence.thread.loadBaseline?.(envId, "thr-22")?.cursor).toEqual({
       epoch: "ep-t",
@@ -761,4 +762,68 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     expect(persistence.thread.loadCursor(envId, "thr-huge-lines")).toBeNull();
     stringifySpy.mockRestore();
   });
+
+  describe("thread baseline retention (bot conversations pinned, ordinary threads LRU)", () => {
+    const save = (
+      persistence: ReturnType<typeof createMobileGoat2CursorPersistence>,
+      envId: string,
+      threadId: string,
+      padding = "",
+    ) => {
+      const baseline = makeThreadBaseline(threadId, 1, padding);
+      persistence.thread.saveCursor(envId, threadId, baseline.cursor);
+      persistence.thread.saveBaseline?.(envId, threadId, baseline as never);
+    };
+    const kept = (
+      persistence: ReturnType<typeof createMobileGoat2CursorPersistence>,
+      envId: string,
+      threadId: string,
+    ) => persistence.thread.loadBaseline?.(envId, threadId)?.state.threadId === threadId;
+
+    it("keeps the main and member bot conversations through 60 opens of other threads", () => {
+      const persistence = createMobileGoat2CursorPersistence(createMemoryKvBackend());
+      save(persistence, "env-a", "channel-bot:main");
+      save(persistence, "env-b", "channel-member-bot:writer");
+      save(persistence, "env-a", "goat-bot-session:chat-1");
+      for (let i = 1; i <= 60; i++) save(persistence, i % 2 === 0 ? "env-a" : "env-b", `thr-${i}`);
+      expect(kept(persistence, "env-a", "channel-bot:main")).toBe(true);
+      expect(kept(persistence, "env-b", "channel-member-bot:writer")).toBe(true);
+      expect(kept(persistence, "env-a", "goat-bot-session:chat-1")).toBe(true);
+      expect(persistence.thread.loadCursor("env-a", "channel-bot:main")).not.toBeNull();
+    });
+
+    it("keeps the 40 most recently opened ordinary threads, counting an open as use", () => {
+      expect(MAX_PERSISTED_THREAD_BASELINES).toBe(40);
+      const persistence = createMobileGoat2CursorPersistence(createMemoryKvBackend());
+      for (let i = 1; i <= 40; i++) save(persistence, "env-a", `thr-${i}`);
+      // Opening thr-1 again makes thr-2 the least recently used one.
+      expect(kept(persistence, "env-a", "thr-1")).toBe(true);
+      save(persistence, "env-a", "thr-41");
+      expect(kept(persistence, "env-a", "thr-2")).toBe(false);
+      expect(persistence.thread.loadCursor("env-a", "thr-2")).toBeNull();
+      for (const i of [1, 3, 20, 40, 41]) expect(kept(persistence, "env-a", `thr-${i}`)).toBe(true);
+    });
+
+    it("stays under the total byte budget by dropping ordinary threads before bot conversations", () => {
+      const kv = createMemoryKvBackend();
+      const persistence = createMobileGoat2CursorPersistence(kv);
+      // Each baseline is just under the per-thread cap.
+      const padding = "p".repeat(MAX_THREAD_BASELINE_BYTES - 4 * 1024);
+      // 100 baselines of about 254 KiB are more than the budget allows.
+      const bots = Array.from({ length: 60 }, (_, i) => `channel-member-bot:m${i}`);
+      const ordinary = Array.from({ length: 40 }, (_, i) => `thr-${i}`);
+      for (const threadId of bots) save(persistence, "env-a", threadId, padding);
+      for (const threadId of ordinary) save(persistence, "env-a", threadId, padding);
+      let total = 0;
+      for (const threadId of [...bots, ...ordinary]) {
+        total += kv.getStringSync(`goat2:thread-baseline:env-a:${threadId}`)?.length ?? 0;
+      }
+      expect(total).toBeLessThanOrEqual(MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES);
+      for (const threadId of bots) expect(kept(persistence, "env-a", threadId)).toBe(true);
+      // The newest ordinary thread stays; the oldest ones made room.
+      expect(kept(persistence, "env-a", "thr-39")).toBe(true);
+      expect(kept(persistence, "env-a", "thr-0")).toBe(false);
+    });
+  });
+
 });

@@ -78,6 +78,77 @@ import {
 
 const MAX_AUTO_LOAD_EARLIER_PAGES = 3;
 
+/** The result of an explicit catch-up request (pull to refresh) on a mounted thread. */
+export type ThreadCatchUpOutcome =
+  /** A resubscribe attempt that started after the request applied its completion marker. */
+  | "synchronized"
+  /** That attempt's host has no completion marker: nothing proves the catch-up. Not success. */
+  | "unconfirmed"
+  /** The attempt's stream failed, the thread was deleted, or its state was disposed. */
+  | "failed"
+  /** No mounted thread state for this environment and thread. */
+  | "unavailable"
+  /** The budget ended (or the caller aborted) first. Not success. */
+  | "timeout";
+
+export const DEFAULT_THREAD_CATCH_UP_TIMEOUT_MS = 10_000;
+
+interface ThreadCatchUpClaim {
+  readonly outcome: Promise<ThreadCatchUpOutcome>;
+  /** The caller gave up; the last one to give up drops the pending waiter. */
+  readonly release: () => void;
+}
+
+interface MountedThreadCatchUp {
+  readonly owner: object;
+  readonly request: () => ThreadCatchUpClaim;
+}
+
+// Mounted thread states by environment and thread; the newest mount wins.
+const mountedThreadCatchUps = new Map<string, MountedThreadCatchUp>();
+
+/**
+ * Resubscribes the mounted thread from its cursor and settles when an attempt that started
+ * after this request confirms it caught up. Concurrent requests share one pending attempt.
+ */
+export function requestThreadCatchUp(
+  environmentId: EnvironmentIdType,
+  threadId: ThreadIdType,
+  options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
+): Promise<ThreadCatchUpOutcome> {
+  const mounted = mountedThreadCatchUps.get(threadKey({ environmentId, threadId }));
+  if (mounted === undefined) return Promise.resolve("unavailable");
+  const signal = options.signal;
+  if (signal?.aborted === true) return Promise.resolve("timeout");
+  const claim = mounted.request();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (outcome: ThreadCatchUpOutcome, gaveUp: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (gaveUp) claim.release();
+      resolve(outcome);
+    };
+    const onAbort = () => finish("timeout", true);
+    const timer = setTimeout(
+      () => finish("timeout", true),
+      options.timeoutMs ?? DEFAULT_THREAD_CATCH_UP_TIMEOUT_MS,
+    );
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void claim.outcome.then((outcome) => finish(outcome, false));
+  });
+}
+
+interface ThreadCatchUpWaiter {
+  readonly requestedAfterAttempt: number;
+  boundAttempt: number | null;
+  claims: number;
+  readonly outcome: Promise<ThreadCatchUpOutcome>;
+  readonly resolve: (outcome: ThreadCatchUpOutcome) => void;
+}
+
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
@@ -159,6 +230,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
   let activeAttempt = 0;
+  let catchUpWaiter: ThreadCatchUpWaiter | null = null;
+  const catchUpRequests = yield* Queue.unbounded<void>();
+  // Settles the pending catch-up; with an attempt, only when the waiter is bound to it.
+  const settleCatchUp = (outcome: ThreadCatchUpOutcome, attempt?: number) => {
+    const waiter = catchUpWaiter;
+    if (waiter === null || (attempt !== undefined && waiter.boundAttempt !== attempt)) return;
+    catchUpWaiter = null;
+    waiter.resolve(outcome);
+  };
   let catchUp: OrchestrationV2ResolvedThreadStreamItem[] = [];
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
@@ -377,6 +457,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
     catchUp = [];
+    settleCatchUp("failed");
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
       data: Option.none(),
@@ -512,6 +593,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* setDeleted();
       return;
     }
+    // Only the attempt this batch belongs to (the active one) can confirm a catch-up.
+    if (prepared.sawSynchronized) settleCatchUp("synchronized", activeAttempt);
     if (
       result._tag === "applied" &&
       result.dataChanged &&
@@ -858,6 +941,49 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
     ) ?? Stream.never;
 
+  const requestCatchUp = (): ThreadCatchUpClaim => {
+    if (SubscriptionRef.getUnsafe(state).status === "deleted") {
+      return { outcome: Promise.resolve("failed"), release: () => {} };
+    }
+    let waiter = catchUpWaiter;
+    if (waiter === null) {
+      let resolve!: (outcome: ThreadCatchUpOutcome) => void;
+      const outcome = new Promise<ThreadCatchUpOutcome>((settle) => {
+        resolve = settle;
+      });
+      waiter = { requestedAfterAttempt: activeAttempt, boundAttempt: null, claims: 0, outcome, resolve };
+      catchUpWaiter = waiter;
+      // The same resubscribe path a long-background wakeup takes; the cursor resume is unchanged.
+      Queue.offerUnsafe(catchUpRequests, undefined);
+    }
+    waiter.claims += 1;
+    const claimed = waiter;
+    let released = false;
+    return {
+      outcome: claimed.outcome,
+      release: () => {
+        if (released) return;
+        released = true;
+        claimed.claims -= 1;
+        if (claimed.claims === 0 && catchUpWaiter === claimed) catchUpWaiter = null;
+      },
+    };
+  };
+  const catchUpKey = threadKey({ environmentId, threadId });
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const mounted: MountedThreadCatchUp = { owner: {}, request: requestCatchUp };
+      mountedThreadCatchUps.set(catchUpKey, mounted);
+      return mounted;
+    }),
+    (mounted) =>
+      Effect.sync(() => {
+        if (mountedThreadCatchUps.get(catchUpKey) === mounted) mountedThreadCatchUps.delete(catchUpKey);
+        settleCatchUp("failed");
+      }),
+  );
+  const failCatchUpAttempt = Effect.sync(() => settleCatchUp("failed", activeAttempt));
+
   // Only the first subscription after a warm live resume keeps the retained
   // status. A replacement session or foreground resubscribe on the same scope
   // may have missed events, so those show sync progress until confirmed.
@@ -881,6 +1007,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           Effect.sync(() => {
             activeAttempt = attempt;
             catchUp = [];
+            // Bind the pending catch-up to the newest attempt started after the request.
+            if (catchUpWaiter !== null && attempt > catchUpWaiter.requestedAfterAttempt) {
+              catchUpWaiter.boundAttempt = attempt;
+            }
           }),
         );
         let current = yield* SubscriptionRef.get(state);
@@ -896,6 +1026,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             if (activeAttempt !== attempt) return;
             catchUp = [];
             yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
+            if (!supportsCompletionMarker) settleCatchUp("unconfirmed", attempt);
           }),
         );
         yield* markSynchronizing;
@@ -1001,10 +1132,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         };
       }),
       {
-        onDefect: recovery.onDefect,
-        onExpectedFailure: recovery.onExpectedFailure,
+        onDefect: (cause) => Effect.andThen(failCatchUpAttempt, recovery.onDefect(cause)),
+        onExpectedFailure: (cause) =>
+          Effect.andThen(failCatchUpAttempt, recovery.onExpectedFailure(cause)),
         retryExpectedFailureAfter: recovery.retryExpectedFailureAfter,
-        resubscribe: Stream.merge(foregroundResubscriptions, recovery.resubscriptions),
+        resubscribe: Stream.merge(
+          Stream.merge(foregroundResubscriptions, recovery.resubscriptions),
+          Stream.fromQueue(catchUpRequests),
+        ),
       },
     ).pipe(Stream.runForEachArray(applyTaggedItems), recovery.restartAfterDefect),
   );

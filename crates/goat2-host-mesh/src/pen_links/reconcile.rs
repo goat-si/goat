@@ -379,5 +379,31 @@ impl PenLinks {
                 ),
             }
         }
+        // A new link gives the idle reaper something to age out: arm its timer (Perf-R7).
+        self.work_wake.notify_one();
+    }
+
+    /// Whether the idle reaper has anything to time (Perf-R7): a card link or status task to age out,
+    /// a pooled mux stream, or a working machine whose [WORK_GRACE] can run out. With none it waits
+    /// for a wake and takes no timer at all.
+    pub(super) fn reaper_has_work(&self) -> bool {
+        if !self
+            .mux_pool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .conns
+            .is_empty()
+        {
+            return true;
+        }
+        let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        held.iter().any(|(node_id, m)| {
+            m.status_task.is_some()
+                || m.working()
+                || self
+                    .bindings
+                    .device_of(node_id)
+                    .is_some_and(|device| self.links.has_link(&device))
+        })
     }
 }

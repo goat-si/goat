@@ -1,5 +1,6 @@
 import {
   EnvironmentRegistry,
+  setViewedEnvironment,
   type ConnectionCatalogEntry,
   type NetworkStatus,
   type SupervisorConnectionState,
@@ -105,6 +106,8 @@ export function syncMobileRegistryDemandEffect(
       }
     }
 
+    // The machine the person looks at: hydration and pull-to-refresh rank it first.
+    setViewedEnvironment(resolvedFocus ?? args.homeEnvironmentId ?? null);
     yield* registry.setActiveDemand({
       homeEnvironmentId: args.homeEnvironmentId,
       focusedEnvironmentId: resolvedFocus,

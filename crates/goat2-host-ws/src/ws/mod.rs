@@ -3,6 +3,8 @@
 mod conn_support;
 mod connection;
 use self::conn_support::*;
+mod fanout;
+use self::fanout::*;
 mod frames;
 use self::frames::*;
 mod outgoing;
@@ -551,6 +553,10 @@ pub use goat2_host_peer::overflow::OverflowTrigger;
 mod problem_report_http_tests;
 #[cfg(test)]
 mod tests;
+
+// Perf-R8: shared fanout frames (byte identity, bounds) and the fanout benchmark.
+#[cfg(test)]
+mod fanout_tests;
 
 // Lane WC review R1: the storage cleanup feed never loses a run's end when the next run starts before
 // it woke, and sends the report a run made before that run's end.

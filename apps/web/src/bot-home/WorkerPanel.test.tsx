@@ -145,9 +145,8 @@ describe("WorkerPanel", () => {
     });
     expect(meta?.textContent).toBe("Working · 1m 10s · gpt-6.1-sol");
 
-    // Transitions to idle -> stops ticking and cleans up the interval.
+    // Transitions to idle -> stops ticking and lets go of the shared second clock (no timer left behind).
     expect(vi.getTimerCount()).toBeGreaterThanOrEqual(1);
-    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
     const idleCard = makeWorkerCard("t-w1", { status: "idle", cardSeq: 2 });
     delete idleCard.activeRunStartedAt;
     act(() => {
@@ -159,8 +158,11 @@ describe("WorkerPanel", () => {
       vi.advanceTimersByTime(50);
     });
     expect(meta?.textContent).toBe("Done · gpt-6.1-sol");
-    expect(clearIntervalSpy).toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(meta?.textContent).toBe("Done · gpt-6.1-sol");
   });
 });
 

@@ -796,3 +796,31 @@ export function withArtifactCalls(w: FakeWorld): FakeWorld {
     ]), 13);
   return w;
 }
+
+/** Verification scene "bot-no-reply" (Codex "no response", goat2_fix-bot-codex-no-response): the Reviewer bot's runs end
+ * with a placeholder instead of an answer. The first is how an older host logged it ("No response." as the final message
+ * and as the result); the second is today's host, which answers the person honestly. The chat shows no placeholder
+ * bubble (e2e/bot-no-reply.spec.ts). */
+export function withBotNoReply(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const notified = (runId: string, text: string, source: "session" | "fixed"): Ev =>
+    ({ type: "user.notified", runId, kind: "result", text, source }) as Ev;
+  t.lines.push(
+    line(0, at(15, 8), userIn("in-nr1", "Did the nightly deploy finish?")),
+    line(0, at(15, 8), { type: "run.started", runId: "run-nr1", inputIds: ["in-nr1"], generation: 1, engineRef: null }),
+    line(0, at(15, 9), say("t-reviewer", "run-nr1", "nr1-a", at(15, 9), "The nightly deploy finished at 03:12 and all 14 checks passed.")),
+    line(0, at(15, 9), say("t-reviewer", "run-nr1", "nr1-b", at(15, 9), "No response.")),
+    line(0, at(15, 9), notified("run-nr1", "No response.", "session")),
+    line(0, at(15, 9), { type: "run.finished", runId: "run-nr1", outcome: "completed" }),
+    line(0, at(15, 10), userIn("in-nr2", "And the staging one?")),
+    line(0, at(15, 10), { type: "run.started", runId: "run-nr2", inputIds: ["in-nr2"], generation: 1, engineRef: null }),
+    line(0, at(15, 11), say("t-reviewer", "run-nr2", "nr2-a", at(15, 11), "NO_REPLY")),
+    line(0, at(15, 11), notified("run-nr2", "I finished without writing a reply. Please ask me again.", "fixed")),
+    line(0, at(15, 11), { type: "run.finished", runId: "run-nr2", outcome: "completed" }),
+  );
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, appliedSeq: t.lines.length };
+  return w;
+}
+

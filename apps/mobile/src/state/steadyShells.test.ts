@@ -333,20 +333,21 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
       ]);
       expect(registry.get(steady.snapshotAtom(makeEnvironmentId(0)))?.snapshotSequence).toBe(3);
 
-      // Resetting a live machine's snapshot to null clears its cached last-shown entry (no stale rows).
+      // A live machine whose snapshot resets to null (its shell restarted and read nothing yet)
+      // keeps the rows it showed: only a host tombstone removes a row.
       registry.set(liveSnapshotSourceAtoms.get(makeEnvironmentId(1))!, null);
       registry.set(shellStateAtoms.get(makeEnvironmentId(1))!, {
         ...EMPTY_SHELL_STATE,
         status: "live",
         generation: 2,
       });
-      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))).toBeNull();
+      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))?.threads).toHaveLength(1);
       registry.set(focusedAndPinned, [
         makeEnvironmentId(17),
         makeEnvironmentId(2),
         makeEnvironmentId(5),
       ]);
-      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))).toBeNull();
+      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))?.threads).toHaveLength(1);
     } finally {
       stopSleeping();
       stopPeer1();

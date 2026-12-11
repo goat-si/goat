@@ -470,6 +470,8 @@ export declare function preloadDeferredSurfaces(): void;
 export declare function loadDeferredSurfaces(): Promise<void>;
 /** Connects appearance palette and mode state to a live HostClient (with localStorage cache fallback). */
 export declare function connectAppearanceHost(client: import("./host/client.ts").HostClient): () => void;
+/** Mounts the protected appearance review and safe mode bar (closed shadow root under <html>). */
+export declare function mountAppearanceGuard(): () => void;
 /** P6-K: Settings > Shortcuts saves to the host's keybindings file while host_status.keybindings is on. */
 export declare function connectKeybindingsHost(client: import("./host/client.ts").HostClient): () => void;
 

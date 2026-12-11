@@ -1,5 +1,6 @@
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
 import { lazy } from "react";
+import { mountAppearanceGuard as mountAppearanceGuardFn } from "./appearance/AppearanceGuard.tsx";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
@@ -321,6 +322,7 @@ export const unmodifiedKeybindingCommands: typeof Api.unmodifiedKeybindingComman
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
+export const mountAppearanceGuard: typeof Api.mountAppearanceGuard = mountAppearanceGuardFn;
 export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const V1TooltipProvider: typeof Api.V1TooltipProvider = RawTooltipProvider;

@@ -4,7 +4,12 @@
 pub mod alias;
 // The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
 pub mod appearance_sanitizer;
+// Layout slot checks and the agent theme review state machine (pure; the host stores the result).
+pub mod appearance_layout;
+pub mod appearance_review;
+pub mod appearance_theme_set;
 pub mod auth;
+pub mod backoff;
 pub mod build_info;
 pub mod chromium;
 pub mod data_dir;

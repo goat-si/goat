@@ -1,4 +1,5 @@
 import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
+import { isSafeModeLaunch, withSafeAppearance } from "./window/appearanceSafeMode.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import { openExternalUrlSafe } from "./shell/openExternal.ts";
@@ -235,8 +236,10 @@ const webRoot = app.isPackaged
   ? join(app.getAppPath(), "web")
   : (process.env.GOAT2_WEB_DIST ?? join(REPO_ROOT, "apps", "web", "dist"));
 const scheme = CHANNEL.scheme;
-const applicationUrl =
+const baseApplicationUrl =
   !app.isPackaged && process.env.GOAT2_WEB_URL ? process.env.GOAT2_WEB_URL : getDesktopUrlForScheme(scheme);
+// `--safe-mode`: start with the default look (no custom theme or layout) before any custom style loads.
+const applicationUrl = isSafeModeLaunch(process.argv) ? withSafeAppearance(baseApplicationUrl) : baseApplicationUrl;
 const windowStateFile = join(app.getPath("userData"), "window-state.json");
 const logsDir = join(DATA_DIR, "logs");
 mkdirSync(logsDir, { recursive: true });
@@ -876,7 +879,7 @@ const boot = () => {
     });
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
-      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow,
+      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
     });
     refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();

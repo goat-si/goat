@@ -10,6 +10,7 @@ import { connectionRetryLabel } from "./thread-connection-retry";
 import { firstRouteParam } from "../terminal/terminalRouteHelpers.ts";
 import { useRememberThreadProject } from "./useRememberThreadProject";
 import { useThreadHistoryControls } from "./useThreadHistoryControls";
+import { useThreadPullRefresh } from "../../state/use-environment-pull-refresh";
 import * as Dialog from "../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -449,6 +450,11 @@ function ThreadRouteContent(
   const historyControls = useThreadHistoryControls(
     selectedThread,
     selectedThreadDetailMeta.history,
+  );
+  // A pull checks the thread's machine, then catches the conversation up.
+  const pullRefresh = useThreadPullRefresh(
+    selectedThread?.environmentId ?? null,
+    selectedThread?.id ?? null,
   );
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
@@ -1282,6 +1288,7 @@ function ThreadRouteContent(
           routeConnectionState !== "connected" || selectedThreadDetailMeta.status !== "live"
         }
         historyControls={historyControls}
+        pullRefresh={pullRefresh}
         activeThreadBusy={composer.activeThreadBusy}
         canStopThread={awaitingBootstrapTurn || composer.canStopTurn}
         queuedRunEdit={composer.queuedRunEdit}
