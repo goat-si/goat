@@ -41,7 +41,10 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
    chars, shared ruleset plus the session's own token and home scrubbed); else the record's last answer.
 4. Status `Completed` (as the turn-end fallback already writes); `Idle` maps to "unknown" on the web.
 5. No web logic change; a browser test pins that the native transcript draws live rows only while running.
-6. Not reopened: a child the parent wakes again keeps its completed card (documented in `docs/design/subagents-ux.md`).
+6. Reopened when woken (final review P1): a child the watch completed and the parent wakes in the same turn goes back to
+   running with its result cleared and is shown live again, as the Codex driver reopens a child turn
+   (`crates/goat2-engine-codex/src/subagents.rs` `turn_started`); the host accepts a later live `ItemStarted` and a
+   second `ItemCompleted` for the same item.
 7. Review round 1 (P1): the record is read off the lock, so each subagent counts its activity (every child step and every
    `send_message` naming it) and the watch applies a read only when the turn and that count are unchanged (`IdleRead`).
 8. Review round 2 (P1): restarting the quiet window on a wake was not enough, since agy may take longer than 3 s to start the
@@ -49,6 +52,10 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
    (`subagent_child_record_len`, a metadata read under the state lock) and drops the old report; the idle probe returns
    the byte offset of its `DONE` line, and only a line starting at or past the floor counts (the record only grows). An
    unreadable length sets an unbounded floor: that child waits for the turn's end.
+9. Final review (P1): the report was cut before redaction; it is now kept whole until the tracker redacts it (shared
+   ruleset, then the session's token and home) and cuts it to 8,000 UTF-16 units. P2 left as is: the wake floor's
+   metadata read runs under the session's state lock (one `stat` per `send_message` that names a known child); taking it
+   off the lock would let a fast child write past it first and wait for the turn's end.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip |
@@ -61,3 +68,6 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
   them: ok (5.8 s).
 - RED first (round 2): `a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the_wake` with the floor
   check disabled: FAILED ("the old DONE completed a woken child"); with it: ok.
+- RED first (final review): `an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens` with the
+  report cut before redaction: FAILED ("a token prefix survived the cut"); with the reopen disabled: FAILED (no running
+  update); with both fixes: ok.

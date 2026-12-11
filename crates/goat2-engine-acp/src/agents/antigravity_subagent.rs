@@ -422,7 +422,8 @@ fn subagent_output(tool: &ToolState) -> Option<String> {
 }
 
 /// A child's finished `send_message` to `caller` (the root session; agy's subagent instructions
-/// say "Always use the caller's id as the Recipient"): its message, the head kept. A message to
+/// say "Always use the caller's id as the Recipient"): its whole message (the tracker redacts it,
+/// then cuts it). A message to
 /// anyone else (a peer, a named swarm member) or an MCP tool with the same name is not a report.
 pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
     let caller = caller.trim();
@@ -435,12 +436,8 @@ pub fn subagent_report(tool: &ToolState, caller: &str) -> Option<String> {
         return None;
     }
     let input = tool.raw_input.as_ref()?;
-    let message = trimmed_nonempty(input.get("Message"))
-        .or_else(|| trimmed_nonempty(input.get("message")))?;
-    Some(super::antigravity_transcript::bounded(
-        &message,
-        TOOL_TEXT_LIMIT,
-    ))
+    // Whole: the tracker redacts it before it cuts it (a secret across a cut keeps its prefix).
+    trimmed_nonempty(input.get("Message")).or_else(|| trimmed_nonempty(input.get("message")))
 }
 
 /// The recipients a `send_message` call names, at any status (an MCP tool of the same name is
@@ -836,7 +833,7 @@ mod tests {
             subagent_report(&send("Run post_message", "completed", report), CALLER),
             None
         );
-        // A long report keeps its head, bounded.
+        // A long report is kept whole.
         let long = subagent_report(
             &send(
                 "Run send_message",
@@ -846,8 +843,9 @@ mod tests {
             CALLER,
         )
         .unwrap();
+        // Whole: the tracker redacts the report before it cuts it.
         assert!(long.starts_with("HEAD "));
-        assert!(long.encode_utf16().count() <= TOOL_TEXT_LIMIT);
+        assert_eq!(long.len(), 5 + 20_000);
     }
     #[test]
     fn send_message_names_its_recipients_at_any_status() {
