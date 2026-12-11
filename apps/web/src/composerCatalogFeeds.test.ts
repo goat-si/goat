@@ -7,6 +7,7 @@ import { LATCH_DECAY_PER_DAY } from "./composer/mentionRanking.ts";
 import {
   __resetMentionUsageStoreForTests,
   getAllMentionUsage,
+  flushMentionUsageWrites,
   getMentionUsage,
   recordMentionPick,
   subscribeMentionUsageStore,
@@ -811,7 +812,8 @@ describe("mentionUsageStore", () => {
       expect(after1?.lastUsedAt).toBe(t0);
       expect(after1?.latches?.cxc).toEqual({ u: 1, updatedAt: t0 });
 
-      // Verify localStorage persistence immediately after write.
+      // Writes are deferred; flush before checking persistence.
+      flushMentionUsageWrites();
       const persistedRaw = window.localStorage.getItem(STORAGE_KEY);
       expect(persistedRaw).not.toBeNull();
       const persisted = JSON.parse(persistedRaw ?? "{}") as Record<
@@ -872,6 +874,8 @@ describe("mentionUsageStore", () => {
     recordMentionPick("app:com.google.Chrome", "chr", now);
 
     expect(Object.keys(getAllMentionUsage())).toHaveLength(2);
+    // Writes are deferred; flush before checking persistence.
+    flushMentionUsageWrites();
     expect(window.localStorage.getItem(STORAGE_KEY)).not.toBeNull();
 
     const listener = vi.fn();
