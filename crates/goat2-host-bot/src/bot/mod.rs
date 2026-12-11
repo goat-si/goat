@@ -24,6 +24,7 @@ pub mod pool;
 pub mod pool_brain;
 pub mod pool_sync;
 pub mod pool_view;
+pub mod proactive;
 pub mod proposals;
 pub mod receipt_lang;
 pub mod runtime;
@@ -94,6 +95,8 @@ pub struct BotState {
     /// The work rows last sent per bot ([watchdog::publish_rows]).
     pub(crate) work_rows_sent:
         Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
+    /// Proactive Bot Activity Memory, briefings, nudges, and confirmed channel drafts.
+    pub(crate) proactive: proactive::ProactiveState,
 }
 
 /// This host's bot services state ([runtime::BotService]).
@@ -134,6 +137,7 @@ impl Default for BotState {
             pool_absorb_pending: Mutex::default(),
             work: Mutex::default(),
             work_rows_sent: Mutex::default(),
+            proactive: proactive::ProactiveState::default(),
         }
     }
 }

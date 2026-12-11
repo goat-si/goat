@@ -43,12 +43,13 @@ pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 29] = [
+pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
     "notifications",
+    "proactiveBot",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
@@ -75,7 +76,7 @@ pub const PERSON_ONLY_KEYS: [&str; 29] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 49] = [
+pub const ALL_KNOWN_KEYS: [&str; 50] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -125,6 +126,7 @@ pub const ALL_KNOWN_KEYS: [&str; 49] = [
     "providerOrder",
     "remoteLiveAccess",
     "notifications",
+    "proactiveBot",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -137,7 +139,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 49] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -432,6 +434,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 49] = [
         agent_writable: false,
         description: "Host-owned cross-surface notification policy (quiet hours, turn completion mode, phone-away and desktop-hold timing).",
     },
+    SettingDescriptor {
+        key: "proactiveBot",
+        value_type: "object",
+        agent_writable: false,
+        description: "Proactive bot activity harvesting, channel opt-ins, quiet hours folding, and morning briefing schedule.",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -458,6 +466,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "notifications" => "Cross-surface notification policy is person-only.",
+        "proactiveBot" => {
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only."
+        }
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
@@ -1108,6 +1119,7 @@ pub fn build_update_frame(
         provider_order: None,
         remote_live_access: None,
         notifications: None,
+        proactive_bot: None,
         machine: None,
     })
 }
@@ -1255,6 +1267,12 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
                 serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
             Ok(())
         }
+        "proactiveBot" => {
+            let parsed: goat2_contracts::ProactiveBotSettings =
+                serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+            parsed.validate().map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
             Ok(())
@@ -1385,6 +1403,7 @@ pub fn build_human_update_frame(
     let mut blocked_browser_hosts = None;
     let mut remote_live_access = None;
     let mut notifications = None;
+    let mut proactive_bot = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -1532,6 +1551,12 @@ pub fn build_human_update_frame(
                     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
                 notifications = Some(parsed.normalized());
             }
+            "proactiveBot" => {
+                let parsed: goat2_contracts::ProactiveBotSettings =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+                parsed.validate().map_err(|_| invalid_value_error(key))?;
+                proactive_bot = Some(Box::new(parsed.normalized()));
+            }
             "providerOrder" => {
                 provider_order = Some(parse_provider_order(key, value)?);
             }
@@ -1593,6 +1618,7 @@ pub fn build_human_update_frame(
         provider_order,
         remote_live_access,
         notifications,
+        proactive_bot,
         machine: None,
     })
 }
@@ -1790,7 +1816,9 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "snoozePresets"
             | "providerOrder"
             | "blockedBrowserHosts"
-            | "mcpServers" => {
+            | "mcpServers"
+            | "notifications"
+            | "proactiveBot" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }
             _ => unreachable!("is_known_key checked above"),

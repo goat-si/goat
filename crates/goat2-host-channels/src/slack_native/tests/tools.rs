@@ -350,3 +350,130 @@ async fn uploads_use_the_external_upload_flow() {
         matches!(refused, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+
+    // Slack returns conversations.history newest-first across pages:
+    // Page 1 (newest): messages 35..=21 (15 msgs), has_more: true, next_cursor: "cur-page-2"
+    // Page 2 (middle): messages 20..=6  (15 msgs), has_more: true, next_cursor: "cur-page-3"
+    // Page 3 (oldest): messages 5..=1   (5 msgs),  has_more: false, next_cursor: ""
+    let make_page = |high: usize, low: usize| -> Vec<Value> {
+        (low..=high)
+            .rev()
+            .map(|n| {
+                json!({
+                    "ts": format!("17000000{n:02}.000100"),
+                    "user": "U0ALICE",
+                    "text": format!("msg-{n:02}"),
+                })
+            })
+            .collect()
+    };
+
+    h.mock.answer(
+        "conversations.history",
+        Answer::json(json!({
+            "ok": true,
+            "has_more": true,
+            "messages": make_page(35, 21),
+            "response_metadata": { "next_cursor": "cur-page-2" }
+        })),
+    );
+    h.mock.answer(
+        "conversations.history",
+        Answer::json(json!({
+            "ok": true,
+            "has_more": true,
+            "messages": make_page(20, 6),
+            "response_metadata": { "next_cursor": "cur-page-3" }
+        })),
+    );
+    h.mock.answer(
+        "conversations.history",
+        Answer::json(json!({
+            "ok": true,
+            "has_more": false,
+            "messages": make_page(5, 1),
+            "response_metadata": { "next_cursor": "" }
+        })),
+    );
+
+    let mut pages_newest_to_oldest: Vec<Vec<Value>> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut req = json!({
+            "channelId": "C0OPEN",
+            "limit": 15,
+            "oldest": "1700000000.000000",
+        });
+        if let Some(c) = cursor.as_deref() {
+            req["cursor"] = json!(c);
+        }
+        let page = h.ok("slack/channel_history", leased(req)).await;
+        let msgs = page["messages"].as_array().unwrap().clone();
+        pages_newest_to_oldest.push(msgs);
+        let has_more = page["hasMore"].as_bool().unwrap();
+        let next = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if !has_more {
+            assert!(
+                page.get("nextCursor").is_none(),
+                "empty next_cursor must be omitted as nextCursor"
+            );
+            break;
+        }
+        assert!(
+            next.is_some(),
+            "nextCursor must be returned when response_metadata.next_cursor is non-empty"
+        );
+        cursor = next;
+    }
+
+    assert_eq!(pages_newest_to_oldest.len(), 3);
+    // Reconstruct oldest-first order by reversing page order (each page is already oldest-first).
+    let all_texts: Vec<String> = pages_newest_to_oldest
+        .into_iter()
+        .rev()
+        .flatten()
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(all_texts.len(), 35);
+    let expected: Vec<String> = (1..=35).map(|n| format!("msg-{n:02}")).collect();
+    assert_eq!(all_texts, expected);
+
+    let calls = h.mock.calls("conversations.history");
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].body.get("cursor").is_none());
+    assert_eq!(calls[1].body["cursor"], "cur-page-2");
+    assert_eq!(calls[2].body["cursor"], "cur-page-3");
+
+    // Null cursor is treated as omitted; blank or non-string cursor fails validation.
+    h.mock.answer(
+        "conversations.history",
+        Answer::json(json!({ "ok": true, "has_more": false, "messages": [] })),
+    );
+    let null_cursor = h
+        .ok(
+            "slack/channel_history",
+            leased(json!({ "channelId": "C0OPEN", "cursor": null })),
+        )
+        .await;
+    assert_eq!(null_cursor["hasMore"], false);
+    assert!(null_cursor.get("nextCursor").is_none());
+
+    let empty_cursor = h
+        .req(
+            "slack/channel_history",
+            leased(json!({ "channelId": "C0OPEN", "cursor": "   " })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(empty_cursor, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
+    );
+}

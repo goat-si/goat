@@ -376,5 +376,12 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MediaLibraryPage>(&mut files, "MediaLibraryPage");
     schema_file::<MediaLibraryUpdateArgs>(&mut files, "MediaLibraryUpdateArgs");
     schema_file::<MediaInputUploadResult>(&mut files, "MediaInputUploadResult");
+    schema_file::<ProactiveBotSettings>(&mut files, "ProactiveBotSettings");
+    schema_file::<ProactiveAction>(&mut files, "ProactiveAction");
+    schema_file::<ProactiveActionResult>(&mut files, "ProactiveActionResult");
+    schema_file::<ProactiveStatusSnapshot>(&mut files, "ProactiveStatusSnapshot");
+    schema_file::<ProactiveBriefing>(&mut files, "ProactiveBriefing");
+    schema_file::<ProactiveDraft>(&mut files, "ProactiveDraft");
+    schema_file::<ProactiveAuditEntry>(&mut files, "ProactiveAuditEntry");
     files
 }

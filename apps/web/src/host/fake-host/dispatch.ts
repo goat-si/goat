@@ -80,6 +80,13 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         // cursor from another epoch gets cards_reset first.
         if (frame.after && frame.after.epoch !== this.world.epoch) this.emit({ type: "cards_reset", subId: frame.subId, reason: "epoch_changed", epoch: this.world.epoch });
         for (const b of this.world.bots) this.emit({ type: "bot_changed", subId: frame.subId, bot: b });
+        if (this.proactiveStore.hasActivity(this.proactiveSettings())) {
+          this.emit({
+            type: "proactive_changed",
+            subId: frame.subId,
+            status: this.proactiveStore.statusSnapshot(this.proactiveSettings(), this.proactiveNowMs()),
+          });
+        }
         let max = 0;
         for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
         this.emit({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: this.world.epoch, cardSeq: max } });
@@ -455,6 +462,17 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         ok: true,
         value: value as unknown as CommandValue,
       });
+      return;
+    }
+    // Proactive actions: reads and write-only token updates never store raw args in the dedupe cache.
+    if (frame.type === "proactive_action" && (
+      frame.action.action === "get_status" ||
+      frame.action.action === "list_briefings" ||
+      frame.action.action === "list_audit" ||
+      frame.action.action === "prepare_draft_send" ||
+      frame.action.action === "update_discord_token"
+    )) {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never

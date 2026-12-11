@@ -58,6 +58,7 @@ import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
+import { ProactiveBriefingCard } from "../bot-home/ProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
@@ -600,10 +601,19 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     everConnected: Boolean(snap.everConnected),
     threadEntryCount: thread.entries.length,
   });
+  const proactiveUnreadBriefings = useHostSelector(
+    (s) => s.state.proactiveStatus?.unreadBriefings ?? 0,
+    Object.is,
+  );
+  const hasUnreadProactiveBriefing =
+    bot.role === "main" &&
+    !bot.card?.machine &&
+    proactiveUnreadBriefings > 0;
   const emptyStateNode = showEmptyState ? (
     <BotEmptyState
       bot={bot}
       disabled={Boolean(fenced || dock.inputDisabled)}
+      hideStarters={hasUnreadProactiveBriefing}
       onPickPrompt={(prompt) => {
         if (fenced || dock.inputDisabled) return;
         if (editing !== null) {
@@ -810,6 +820,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
         {bot.role === "main" ? <HostPoolFailoverBanner /> : null}
+        {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>

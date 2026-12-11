@@ -16,6 +16,20 @@ import type { FakeMachineLedger } from "./usageScope.ts";
 
 export abstract class FakeHostScenes extends FakeHostState {
 
+  /** Tests: enable the Proactive Bot demo scene with a seeded briefing, pending draft, and audit receipts. */
+  enableProactiveScene() {
+    const nowMs = this.proactiveNowMs();
+    const next = this.proactiveStore.seedDemoScene(
+      this.proactiveSettings(),
+      nowMs,
+      this.proactiveMainBotId(),
+      this.proactiveDemoThreadId(),
+    );
+    this.settings = { ...this.settings, proactiveBot: next };
+    for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+    this.emitProactiveChanged();
+  }
+
   /** The custom keybindings the fake host holds (tests). */
   getKeybindings(): ReadonlyArray<KeybindingEntry> {
     return this.keybindings;

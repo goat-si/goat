@@ -58,6 +58,9 @@ export const SETTINGS_ACCESS = {
   goatBotModelSelection: agent,
   goatBotSessionRouting: agent,
   goatBotAlerts: person("A person chooses which bot events appear in device notifications."),
+  proactiveBot: person(
+    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings.",
+  ),
   channelAutoPlacement: agent,
   responseStreamingMode: agent,
   enableProviderUpdateChecks: agent,

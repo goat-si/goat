@@ -1,5 +1,6 @@
 // FakeHost's module-level helpers: log line and card builders, frame redaction, demo defaults and shared counters.
 import type { ThreadWorkspace,WorkspaceStrategy } from "@goat2/contracts-rs";
+import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import type { ClientFrame,DiffList,HostSettings,LogLine,ThreadCard,TurnItem } from "../wire.ts";
 import { type Ev } from "./types.ts";
 
@@ -102,6 +103,9 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
     return { ...frame, server };
   }
   if (frame.type === "create_secret" || frame.type === "rotate_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "proactive_action" && frame.action.action === "update_discord_token" && frame.action.token !== undefined) {
+    return { ...frame, action: { action: "update_discord_token", token: "<redacted>" } };
+  }
   return frame;
 }
 
@@ -181,6 +185,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     cursorWindowBorder: true,
     memoryEnabled: true,
     memorySyncEnabled: false,
+    proactiveBot: DEFAULT_PROACTIVE_BOT_SETTINGS,
     ...overrides,
   };
 }

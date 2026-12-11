@@ -53,6 +53,8 @@ const LazyGoatBotMediaPreviewModal = lazy(() =>
   })),
 );
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
+import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
+import { matchesProactiveBotId, useMobileProactiveState } from "./proactiveClient";
 import { PoolFailoverBanner } from "./pool/PoolFailoverBanner";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
 import { MobileBotTagBar } from "./MobileBotTagBar";
@@ -256,6 +258,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const showChatSwitcher = Boolean(
     chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
+  const proactiveEnvId = member === null && !taskId ? session.historyEnvironmentId : null;
+  const proactiveState = useMobileProactiveState(proactiveEnvId);
+  const mainBotId = String(props.main?.botId ?? MAIN_BOT_ID);
+  const hasUnreadProactiveBriefing =
+    proactiveEnvId !== null &&
+    ((proactiveState.status?.latestBriefing?.status === "unread" &&
+      matchesProactiveBotId(proactiveState.status.latestBriefing.botId, mainBotId)) ||
+      proactiveState.briefings.some(
+        (b) => b.status === "unread" && matchesProactiveBotId(b.botId, mainBotId),
+      ));
   // On iOS 26 Liquid Glass, apply header clearance above the feed ONLY when pinned top chrome
   // exists; otherwise leave paddingTop at 0 so the feed scrolls under the glass nav bar.
   const hasIosTopChrome =
@@ -264,7 +276,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     hasBanner ||
     Boolean(homeError) ||
     showTopTagBar ||
-    showChatSwitcher;
+    showChatSwitcher ||
+    hasUnreadProactiveBriefing;
   const topChromeInset =
     Platform.OS === "android" ? insets.top : hasIosTopChrome ? topInset : 0;
   const feedTopOverlayOffset = Platform.OS === "ios" && !hasIosTopChrome ? topInset : 0;
@@ -866,6 +879,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           botId={member?.botId}
           taskId={taskId}
         />
+        {member === null && !taskId ? (
+          <MobileProactiveBriefingCard
+            environmentId={session.historyEnvironmentId}
+            botId={mainBotId}
+            onSelectThread={onSelectThread}
+          />
+        ) : null}
         <View
           testID="goat-bot-feed"
           style={{ flex: 1 }}

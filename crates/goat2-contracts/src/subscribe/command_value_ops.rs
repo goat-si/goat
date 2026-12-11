@@ -225,6 +225,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::SlackChannelResult")]
             pub slack_channel: Option<Box<crate::SlackChannelResult>>,
+            /// Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ProactiveActionResult")]
+            pub proactive: Option<Box<crate::ProactiveActionResult>>,
             /// Result of `ssh_host_prepare`.
             #[serde(
                 default,

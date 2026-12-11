@@ -120,6 +120,11 @@ macro_rules! host_frame_vcs_runtime {
                 bot_id: BotId,
                 rows: Vec<crate::bot::BotWorkRow>,
             },
+            /// Proactive Bot status or latest briefing changed (on the `subscribe_cards` stream).
+            ProactiveChanged {
+                sub_id: String,
+                status: Box<crate::ProactiveStatusSnapshot>,
+            },
             /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
             /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
             /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes

@@ -372,6 +372,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
         crate::api::Command::ClearSession { .. } => "ClearSession",
         crate::api::Command::ResetBotMemory { .. } => "ResetBotMemory",
+        crate::api::Command::ProactiveAction { .. } => "ProactiveAction",
     }
 }
 

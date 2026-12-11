@@ -47,7 +47,10 @@ fn text(params: &Params, key: &str, max: usize) -> Result<String, SlackError> {
 }
 
 fn opt_text(params: &Params, key: &str, max: usize) -> Result<Option<String>, SlackError> {
-    params.get(key).map(|_| text(params, key, max)).transpose()
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => text(params, key, max).map(Some),
+    }
 }
 
 /// `value ?? fallback`, a safe integer from 1 to `max`.
@@ -127,6 +130,8 @@ fn next_cursor(record: &Map<String, Value>) -> Option<String> {
         record.get("response_metadata").and_then(Value::as_object),
         "next_cursor",
     )
+    .map(str::trim)
+    .filter(|v| !v.is_empty())
     .map(str::to_owned)
 }
 
@@ -217,10 +222,14 @@ async fn read_messages(
     } else {
         opt_ts(params, "threadTs")?
     };
-    let (oldest, latest) = if history {
-        (opt_ts(params, "oldest")?, opt_ts(params, "latest")?)
+    let (oldest, latest, cursor) = if history {
+        (
+            opt_ts(params, "oldest")?,
+            opt_ts(params, "latest")?,
+            opt_text(params, "cursor", 512)?,
+        )
     } else {
-        (None, None)
+        (None, None, None)
     };
     let method = if thread_ts.is_some() {
         "conversations.replies"
@@ -232,7 +241,8 @@ async fn read_messages(
         .put("limit", count)
         .opt("ts", thread_ts)
         .opt("oldest", oldest)
-        .opt("latest", latest);
+        .opt("latest", latest)
+        .opt("cursor", cursor);
     let answer = ctx
         .call(method, body.into_map(), HttpMethod::Get, Some(&channel))
         .await?;
@@ -244,14 +254,19 @@ async fn read_messages(
     if method == "conversations.history" {
         messages.reverse();
     }
-    Ok(Body::new()
+    let out = Body::new()
         .put("channelId", channel)
         .put("messages", messages)
         .put(
             "hasMore",
             answer.get("has_more") == Some(&Value::Bool(true)),
-        )
-        .into_map())
+        );
+    let out = if method == "conversations.history" {
+        out.opt("nextCursor", next_cursor(&answer))
+    } else {
+        out
+    };
+    Ok(out.into_map())
 }
 
 async fn user_info(ctx: &ApiCtx, user: &str) -> Result<Option<Map<String, Value>>, SlackError> {

@@ -855,6 +855,15 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "crate::HostNotificationSettings")]
                 notifications: Option<crate::HostNotificationSettings>,
+                /// Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::ProactiveBotSettings")]
+                proactive_bot: Option<Box<crate::ProactiveBotSettings>>,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
                 #[serde(
                     default,

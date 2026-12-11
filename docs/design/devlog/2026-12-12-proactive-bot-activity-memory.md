@@ -34,13 +34,30 @@ Enable GOAT 2's personal Bot to incrementally harvest high-signal work activity 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/proactive-bot-activity-memory` | Main lane | Cycle 1 Docs-First PRD + Cycles 2..6 full implementation | `ed016bc5e47` (base, 2026-12-12) |
+| `feat/proactive-bot-activity-memory` | Main lane | Cycle 1 Docs-First PRD (`a13707d6088`) + Cycles 2..6 full implementation | `a13707d6088` + working tree (2026-12-12) |
 
 ## Verification Proofs
-- 2026-12-12: `./scripts/disk-preflight.sh` -> exit 0 (`515 GB free`, `kache 2.4.0 ok`) on `ed016bc5e47`.
-- `NOT RUN:` Rust tests, TypeScript typecheck, ratchets, parity, i18n, Playwright captures, Mobile simulator E2E (pending Cycles 2..6 implementation).
+- 2026-12-12 (Cycle 1, `ed016bc5e47`): `./scripts/disk-preflight.sh` -> exit 0 (`515 GB free`, `kache 2.4.0 ok`).
+- 2026-12-12 (Cycle 2):
+  - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated --lib` -> exit 0 (`126` unit + `6` generated tests passed).
+  - `pnpm --filter @goat2/contracts exec vp test run src/agentSurface/settingsAccess.test.ts` -> exit 0 (`8/8` passed; `proactiveBot` classified `person`).
+  - `pnpm --filter @goat2/client exec vitest run src/proactive.test.ts src/settings.test.ts` -> exit 0 (`12/12` passed, pure-TS FIPS 180-4 SHA-256).
+- 2026-12-12 (Cycle 3):
+  - `cargo fmt -p goat2-host-channels -- --check && cargo clippy -p goat2-host-channels --all-targets --no-deps -- -D warnings && cargo test -p goat2-host-channels` -> exit 0 (`161` unit + `1` integration passed; Discord REST v10 passive adapter + Slack `nextCursor` pagination).
+  - `cargo fmt -p goat2-host-forge -- --check && cargo clippy -p goat2-host-forge --no-deps --all-targets -- -D warnings && cargo test -p goat2-host-forge` -> exit 0 (`877` passed, `1` pre-existing ignored; `repo.activity_feed` conditional ETag + `allow_reserve: false` + watch fingerprints).
+- 2026-12-12 (Cycles 4 & 5):
+  - `cargo test -p goat2-host-bot proactive` -> exit 0 (`17/17` passed, covering RunNow/NothingToDo, Snooze, Mute, write-only Discord token, Draft Send negative invariants, adversarial prompt-injection memory/FTS5 isolation, pre-emit Pool claim).
+  - `pnpm -r typecheck` -> exit 0 across all packages & apps.
+  - `pnpm check:i18n` -> exit 0 (`9 languages, 9559 keys, 0 missing keys, 0 problems, 0 new hard-coded UI text`).
+  - `pnpm check:parity` -> exit 0 (`374 operations x 4 surfaces, 0 finding(s)`).
+  - `pnpm check:ratchets` -> exit 0 (`38/38` ratchets passed: `host-core-src-lines: 119677/119680`, `react-compiler-bailouts: 0/0`, `goat2-client-impure-imports: 0/0`, `file-lines-over-1000: 0/0`, `unwired-seams: 0 new`).
+  - `python3 scripts/check-layers.py --manifests` -> exit 0 (`54 crates, 0 without a layer, 0 layer violations`).
+  - `pnpm --filter @goat2/web exec vitest run src/bot-home/ProactiveBriefingCard.test.tsx src/bot-home/BotChatUxChips.test.tsx src/settings/bot/ProactiveBotCard.test.tsx` -> exit 0.
+  - `UX_SHOT_DIR=~/.cache/goat2/scratch/proactive-bot-evidence pnpm --filter @goat2/web exec playwright test e2e/proactive-bot.spec.ts` -> exit 0 (`2/2` Light & Dark captures verified visually).
+  - `pnpm --filter @goat/mobile exec vp test run --project unit --project react` targeted suite (`reactCompilerCoverage`, `colorClassCoverage`, `catalogs`, `localeCatalogs`, proactive client/UI/settings) -> exit 0 (`1,920/1,920` + `4/4` post-scope-fix).
+- `NOT RUN (in progress for Cycle 6):` Final post-fix `mcp_control_extended`, `phone_policy`, `cargo clippy`, `cargo check --workspace --all-targets --locked`, Mobile iOS Simulator Hermes paired E2E (`GOAT Dev iPhone`), Terra C-Gate review, and `check-discipline.ts`.
 
 ## Open Gaps
-1. **P0 (Cycle 1):** Pass independent Terra (`codex` / `gpt-6.1-terra`, `reasoningEffort: "high"`) A-Gate review on `docs/design/prd-proactive-bot-activity-memory.md`.
-2. **P0 (Cycles 2..5):** Implement Contracts/Parity, 3-Source Harvesters + Discord Passive Adapter + Fenced Memory Sync, Proactive Briefing/Nudge Engine + 0-Hz Scheduler, and Web/Desktop + Mobile UI + 9-locale i18n.
-3. **P0 (Cycle 6):** Run full verification suite, capture Light/Dark Web & Mobile Hermes simulator screenshots, pass Terra C-Gate review, and open Ready PR (DO NOT MERGE).
+1. **P0 (Cycle 6):** Re-verify `mcp_control_extended`, `phone_policy`, `cargo clippy`, and `cargo check --workspace --all-targets --locked` after `SETTINGS_SCHEMA` + scheduler polish.
+2. **P0 (Cycle 6):** Boot `GOAT Dev iPhone` with fresh Hermes build of PR HEAD via `scripts/mobile-paired-e2e.ts --platform ios --open-bot`, drive via GOAT Phone Use, and capture live populated screenshots.
+3. **P0 (Cycle 6):** Pass independent Terra (`codex` / `gpt-6.1-terra`, `reasoningEffort: "high"`) C-Gate review, push branch, open Ready PR targeting `goat2`, upload Web + Mobile evidence via `scripts/pr-evidence-upload.sh`, link via `pull_request.link`, and HOLD (DO NOT MERGE under `20261211.4` freeze).

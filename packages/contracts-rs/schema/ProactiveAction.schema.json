@@ -1,0 +1,259 @@
+{
+  "$defs": {
+    "ProactiveSourceKind": {
+      "description": "Supported incremental activity sources.",
+      "enum": [
+        "threads",
+        "github",
+        "slack",
+        "discord"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Unified client operation enum carried inside `ClientFrame::ProactiveAction`.",
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "get_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list_briefings",
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "run_now",
+          "type": "string"
+        },
+        "forceIncludeRecent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "dismiss_briefing",
+          "type": "string"
+        },
+        "briefingId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "briefingId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "mark_briefing_read",
+          "type": "string"
+        },
+        "briefingId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "briefingId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "snooze_item",
+          "type": "string"
+        },
+        "causeKey": {
+          "type": "string"
+        },
+        "untilMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "causeKey",
+        "untilMs"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "mute_source",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProactiveSourceKind"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "kind",
+        "sourceId",
+        "muted"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "prepare_draft_send",
+          "type": "string"
+        },
+        "draftId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "draftId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "send_draft",
+          "type": "string"
+        },
+        "approvalNonce": {
+          "type": "string"
+        },
+        "approvedTextSha256": {
+          "type": "string"
+        },
+        "draftId": {
+          "type": "string"
+        },
+        "expectedChannelId": {
+          "type": "string"
+        },
+        "expectedThreadTs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "draftId",
+        "approvalNonce",
+        "expectedChannelId",
+        "text",
+        "approvedTextSha256"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "discard_draft",
+          "type": "string"
+        },
+        "draftId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "draftId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Write-only Discord passive reader bot token (`None` clears the stored secret).",
+      "properties": {
+        "action": {
+          "const": "update_discord_token",
+          "type": "string"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list_audit",
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "ProactiveAction"
+}

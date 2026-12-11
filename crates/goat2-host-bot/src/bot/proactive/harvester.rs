@@ -1,0 +1,1301 @@
+//! Three-source incremental watermarked activity harvesters:
+//! 1. Recent Threads (`Store::cards_after` + epoch/reset recovery, zero transcript scans).
+//! 2. GitHub Connector (`ForgeHost::harvest_repo_activity` conditional REST ETag + `allow_reserve: false`,
+//!    plus `ForgeHost::pull_request_watch_fingerprints` for same-SHA CI check & review changes).
+//! 3. Opted-in Passive Slack & Discord Context Sweep (strictly read-only, oldest-first pagination,
+//!    `neutralize_channel_text`, zero writes to `<dataDir>/memory/`, zero auto-replies).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use goat2_contracts::{
+    CardCursor, LatestRunOutcome, ProactiveBotSettings, ProactiveBriefingItem, ProactiveDraft,
+    ProactiveDraftPlatform, ProactiveDraftStatus, ProactiveSourceKind, ProactiveUrgencyTier,
+    PullRequestRef, ThreadCard, ThreadKind, ThreadStatus,
+};
+use goat2_host_channels::discord_passive::{DiscordPassiveClient, compare_snowflakes};
+use goat2_host_core::channels::slack_runtime;
+use goat2_host_core::core::Host;
+use goat2_host_forge::host::RepoActivityHarvestInput;
+use goat2_host_forge::protocol::WatchFingerprintRead;
+use goat2_host_ports::untrusted::neutralize_channel_text;
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+use super::drafts::load_discord_passive_token;
+use super::memory_sync::{
+    StructuredCiState, StructuredPrState, StructuredProjectActivity, StructuredReviewState,
+    StructuredThreadState, sanitize_slug,
+};
+use super::store::{ProactiveStore, SourceWatermark, sha256_hex};
+
+const MAX_THREADS_PER_SWEEP: usize = 40;
+const MAX_THREADS_PER_PROJECT: usize = 20;
+const MAX_REPOS_PER_SWEEP: usize = 15;
+const MAX_PRS_PER_REPO: usize = 20;
+const MAX_ISSUES_PER_REPO: usize = 20;
+const MAX_OPEN_PRS_TO_WATCH: usize = 15;
+const MAX_MESSAGES_PER_CHANNEL: usize = 30;
+const MAX_SLACK_BACKLOG_PAGES: usize = 5;
+
+/// Aggregated output from one incremental harvest sweep across all enabled sources.
+#[derive(Debug, Default)]
+pub struct HarvestBatch {
+    pub items: Vec<ProactiveBriefingItem>,
+    pub drafts: Vec<ProactiveDraft>,
+    pub project_memory_updates: BTreeMap<String, Vec<StructuredProjectActivity>>,
+    pub sources_scanned: Vec<String>,
+    pub incomplete_sources: Vec<String>,
+    pub token_cost_est: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredOpenPrFingerprint {
+    status_fp: String,
+    remarks_fp: String,
+    head_sha: String,
+}
+
+/// Runs all enabled incremental harvesters respecting caps, watermarks, and muted lists.
+pub async fn harvest_all_sources(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    now_ms: i64,
+) -> HarvestBatch {
+    let mut batch = HarvestBatch::default();
+
+    if settings.sources.threads_enabled {
+        harvest_threads(host, store, settings, now_ms, &mut batch);
+    }
+    if settings.sources.github_enabled {
+        harvest_github(host, store, settings, now_ms, &mut batch).await;
+    }
+    if settings.sources.slack_enabled && !settings.sources.slack_channel_ids.is_empty() {
+        harvest_slack_passive(host, store, settings, now_ms, &mut batch).await;
+    }
+    if settings.sources.discord_enabled && !settings.sources.discord_channel_ids.is_empty() {
+        harvest_discord_passive(host, store, settings, now_ms, &mut batch).await;
+    }
+
+    batch
+}
+
+// ---------------------------------------------------------------------------
+// Source 1: Recent Threads (zero transcript scans, epoch + reset safe)
+// ---------------------------------------------------------------------------
+
+fn harvest_threads(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    now_ms: i64,
+    batch: &mut HarvestBatch,
+) {
+    batch.sources_scanned.push("threads".into());
+    let wm = store
+        .get_watermark("threads", "global")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| SourceWatermark {
+            source_kind: "threads".into(),
+            source_id: "global".into(),
+            ..Default::default()
+        });
+
+    let cursor = wm
+        .epoch
+        .as_deref()
+        .zip(wm.cursor.as_deref().and_then(|c| c.parse::<u64>().ok()))
+        .map(|(epoch, card_seq)| CardCursor {
+            epoch: epoch.to_owned().into(),
+            card_seq,
+            remotes: Default::default(),
+        });
+
+    let read = host.store().cards_after(cursor.as_ref());
+    let is_reset = read.reset.is_some();
+    let mut cards = read.cards;
+    let next_epoch = Some(read.cursor.epoch.as_str().to_owned());
+
+    if is_reset {
+        // Ascending `(updated_at, id)` order on reset so capped catch-up never skips items.
+        cards.sort_by(|a, b| {
+            a.updated_at
+                .cmp(&b.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    } else {
+        // Ascending `card_seq` order so watermark advances strictly to last processed card.
+        cards.sort_by_key(|c| c.card_seq);
+    }
+
+    let project_names: HashMap<String, String> = host
+        .forge_state()
+        .projects()
+        .as_ref()
+        .ok()
+        .map(|p| {
+            p.list(false)
+                .into_iter()
+                .map(|proj| (proj.id.as_str().to_owned(), proj.title.as_str().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut per_project_counts: HashMap<String, usize> = HashMap::new();
+    let mut processed = 0usize;
+    let mut last_processed_seq: Option<u64> = wm.cursor.as_deref().and_then(|c| c.parse().ok());
+    let mut truncated = false;
+
+    for card in &cards {
+        if processed >= MAX_THREADS_PER_SWEEP {
+            truncated = true;
+            break;
+        }
+        // Never self-ingest bot root conversations or archived threads.
+        if card.kind == ThreadKind::Bot || card.archived_at.is_some() {
+            last_processed_seq = Some(card.card_seq);
+            continue;
+        }
+        let project_id = card
+            .project_id
+            .as_ref()
+            .map(|p| p.as_str())
+            .unwrap_or("workspace");
+        if settings.muted_projects.iter().any(|m| m == project_id) {
+            last_processed_seq = Some(card.card_seq);
+            continue;
+        }
+        let proj_count = per_project_counts.entry(project_id.to_owned()).or_insert(0);
+        if *proj_count >= MAX_THREADS_PER_PROJECT {
+            truncated = true;
+            continue;
+        }
+
+        if let Some((item, mem_state)) = classify_thread_card(card, project_id, &project_names) {
+            *proj_count += 1;
+            processed += 1;
+            let slug = sanitize_slug(
+                project_names
+                    .get(project_id)
+                    .map(String::as_str)
+                    .unwrap_or(project_id),
+            );
+            let date = iso_date_prefix(&card.updated_at);
+            batch.project_memory_updates.entry(slug).or_default().push(
+                StructuredProjectActivity::Thread {
+                    short_id: short_id(card.id.as_str()),
+                    state: mem_state,
+                    updated_date: date,
+                },
+            );
+            batch.items.push(item);
+        }
+        last_processed_seq = Some(card.card_seq);
+    }
+
+    if truncated {
+        batch.incomplete_sources.push("threads".into());
+    }
+
+    let updated_wm = SourceWatermark {
+        source_kind: "threads".into(),
+        source_id: "global".into(),
+        epoch: next_epoch.or(wm.epoch),
+        cursor: last_processed_seq.map(|s| s.to_string()),
+        cursor_tie_ids: Vec::new(),
+        etag: None,
+        state_fingerprint: wm.state_fingerprint,
+        open_pr_fps_json: None,
+        consecutive_failures: 0,
+        backoff_until_ms: None,
+        updated_at_ms: now_ms,
+    };
+    let _ = store.upsert_watermark(&updated_wm);
+}
+
+fn classify_thread_card(
+    card: &ThreadCard,
+    project_id: &str,
+    project_names: &HashMap<String, String>,
+) -> Option<(ProactiveBriefingItem, StructuredThreadState)> {
+    let project_label = project_names
+        .get(project_id)
+        .map(String::as_str)
+        .unwrap_or(project_id);
+    let updated_ms = parse_rfc3339_ms(&card.updated_at).unwrap_or(0);
+    let title_clean = truncate_chars(card.title.trim(), 96);
+
+    if let Some(needs) = &card.needs_you {
+        let state_hash =
+            sha256_hex(format!("needs_you:{}:{}", card.updated_at, needs.summary).as_bytes());
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_needs_you:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Nudge,
+            title: if title_clean.is_empty() {
+                "Thread waiting for your input".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(needs.summary.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Thread is waiting for your decision or input".into(),
+        };
+        return Some((item, StructuredThreadState::NeedsYou));
+    }
+
+    if card.status == ThreadStatus::Failed
+        || matches!(card.latest_run_outcome, Some(LatestRunOutcome::Failed))
+    {
+        let ts = card
+            .latest_run_completed_at
+            .as_deref()
+            .unwrap_or(&card.updated_at);
+        let state_hash = sha256_hex(format!("failed:{ts}").as_bytes());
+        let excerpt = if card.latest_answer_excerpt.trim().is_empty() {
+            "Run ended with an error."
+        } else {
+            card.latest_answer_excerpt.as_str()
+        };
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_failed:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Nudge,
+            title: if title_clean.is_empty() {
+                "Thread run failed".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(excerpt.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Recent thread run failed".into(),
+        };
+        return Some((item, StructuredThreadState::Failed));
+    }
+
+    if matches!(card.latest_run_outcome, Some(LatestRunOutcome::Completed))
+        && card.latest_run_completed_at.is_some()
+    {
+        let ts = card
+            .latest_run_completed_at
+            .as_deref()
+            .unwrap_or(&card.updated_at);
+        let state_hash = sha256_hex(format!("completed:{ts}").as_bytes());
+        let excerpt = if card.latest_answer_excerpt.trim().is_empty() {
+            "Completed recent work."
+        } else {
+            card.latest_answer_excerpt.as_str()
+        };
+        let item = ProactiveBriefingItem {
+            cause_key: format!("thread_completed:{}:{}", card.id, &state_hash[..12]),
+            source_kind: ProactiveSourceKind::Threads,
+            urgency: ProactiveUrgencyTier::Digest,
+            title: if title_clean.is_empty() {
+                "Thread completed".into()
+            } else {
+                title_clean
+            },
+            summary: truncate_chars(excerpt.trim(), 180),
+            source_label: format!("{project_label} · Thread"),
+            mute_source_id: project_id.to_owned(),
+            updated_at_ms: updated_ms,
+            thread_id: Some(card.id.as_str().to_owned()),
+            external_url: None,
+            repo: None,
+            project_id: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            draft_id: None,
+            why_surfaced: "Thread finished work since last check".into(),
+        };
+        return Some((item, StructuredThreadState::Completed));
+    }
+
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Source 2: GitHub Connector (Conditional REST ETag + Same-SHA Fingerprints)
+// ---------------------------------------------------------------------------
+
+async fn harvest_github(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    now_ms: i64,
+    batch: &mut HarvestBatch,
+) {
+    let Ok(projects_svc) = host.forge_state().projects().as_ref() else {
+        return;
+    };
+    let mut seen_repos: HashSet<(String, String)> = HashSet::new();
+    let mut repo_targets = Vec::new();
+    for proj in projects_svc.list(false) {
+        if proj.deleted_at.is_some()
+            || settings
+                .muted_projects
+                .iter()
+                .any(|m| m == proj.id.as_str())
+        {
+            continue;
+        }
+        let Some(ref ident) = proj.repository_identity else {
+            continue;
+        };
+        let Some((host_name, repo)) = parse_github_remote_host_and_repo(
+            ident
+                .web_url
+                .as_ref()
+                .map(|u| u.as_str())
+                .unwrap_or(ident.locator.remote_url.as_str()),
+        ) else {
+            continue;
+        };
+        if settings
+            .muted_repos
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(&repo))
+        {
+            continue;
+        }
+        let key = (host_name.clone(), repo.clone());
+        if seen_repos.insert(key) {
+            repo_targets.push((
+                host_name,
+                repo,
+                PathBuf::from(proj.workspace_root.as_str()),
+                proj.title.as_str().to_owned(),
+                proj.id.as_str().to_owned(),
+            ));
+            if repo_targets.len() >= MAX_REPOS_PER_SWEEP {
+                break;
+            }
+        }
+    }
+    if repo_targets.is_empty() {
+        return;
+    }
+    batch.sources_scanned.push("github".into());
+    let forge = host.forge();
+
+    for (forge_host, repo, workspace_root, project_name, project_id) in repo_targets {
+        let source_id = format!("{forge_host}/{repo}");
+        let wm = store
+            .get_watermark("github_repo", &source_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| SourceWatermark {
+                source_kind: "github_repo".into(),
+                source_id: source_id.clone(),
+                ..Default::default()
+            });
+        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
+            continue;
+        }
+
+        let input = RepoActivityHarvestInput {
+            cwd: Some(workspace_root.clone()),
+            host: forge_host.clone(),
+            repository: repo.clone(),
+            watermark_iso: wm.cursor.clone(),
+            pr_watermark_iso: None,
+            issue_watermark_iso: None,
+            limit: Some(30),
+        };
+        let harvest = match forge.harvest_repo_activity(input).await {
+            Ok(h) => h,
+            Err(_) => {
+                let failures = wm.consecutive_failures.saturating_add(1);
+                let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
+                let failed_wm = SourceWatermark {
+                    consecutive_failures: failures,
+                    backoff_until_ms: Some(now_ms + backoff_ms),
+                    updated_at_ms: now_ms,
+                    ..wm
+                };
+                let _ = store.upsert_watermark(&failed_wm);
+                continue;
+            }
+        };
+
+        let viewer = harvest.viewer_login.as_deref();
+        let slug = sanitize_slug(&project_name);
+        let mut last_cursor_iso = wm.cursor.clone();
+        let mut tie_ids: Vec<String> = wm.cursor_tie_ids.clone();
+        let mut open_pr_targets: Vec<(u64, String, String, String)> = Vec::new();
+        let mut pr_count = 0usize;
+
+        for pr in &harvest.pull_requests {
+            let pr_tie = format!("pr:{}", pr.number);
+            if wm.cursor.as_deref() == Some(pr.updated_at.as_str())
+                && wm.cursor_tie_ids.iter().any(|t| t == &pr_tie)
+            {
+                continue;
+            }
+            if pr_count >= MAX_PRS_PER_REPO {
+                batch.incomplete_sources.push(format!("github:{repo}"));
+                break;
+            }
+            pr_count += 1;
+
+            let is_owner = viewer.is_some_and(|v| v.eq_ignore_ascii_case(&pr.author_login));
+            let review_requested = viewer.is_some_and(|v| {
+                pr.requested_reviewers
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(v))
+            });
+            let pr_state = match pr.state.as_str() {
+                "merged" => StructuredPrState::Merged,
+                "closed" => StructuredPrState::Closed,
+                _ => StructuredPrState::Open,
+            };
+            if pr_state == StructuredPrState::Open
+                && (is_owner || review_requested)
+                && open_pr_targets.len() < MAX_OPEN_PRS_TO_WATCH
+            {
+                open_pr_targets.push((
+                    pr.number,
+                    pr.head_sha.clone(),
+                    pr.title.clone(),
+                    pr.html_url.clone(),
+                ));
+            }
+
+            let (urgency, why) = if review_requested && pr_state == StructuredPrState::Open {
+                (
+                    ProactiveUrgencyTier::Nudge,
+                    "Your review was requested on this pull request",
+                )
+            } else if pr_state == StructuredPrState::Merged {
+                (
+                    ProactiveUrgencyTier::Digest,
+                    "Pull request merged since last check",
+                )
+            } else {
+                (
+                    ProactiveUrgencyTier::Digest,
+                    "Pull request updated since last check",
+                )
+            };
+
+            let state_hash =
+                sha256_hex(format!("{}:{}:{}", pr.state, pr.head_sha, pr.updated_at).as_bytes());
+            let updated_ms = parse_rfc3339_ms(&pr.updated_at).unwrap_or(now_ms);
+            batch.items.push(ProactiveBriefingItem {
+                cause_key: format!("gh_pr:{repo}#{}:{}", pr.number, &state_hash[..12]),
+                source_kind: ProactiveSourceKind::Github,
+                urgency,
+                title: format!("PR #{}: {}", pr.number, truncate_chars(&pr.title, 88)),
+                summary: format!(
+                    "State: {}{} · by @{}",
+                    pr.state,
+                    if pr.draft { " (draft)" } else { "" },
+                    pr.author_login
+                ),
+                source_label: format!("{repo} #{}", pr.number),
+                mute_source_id: repo.clone(),
+                updated_at_ms: updated_ms,
+                thread_id: None,
+                external_url: Some(pr.html_url.clone()),
+                repo: Some(repo.clone()),
+                project_id: Some(project_id.clone()),
+                draft_id: None,
+                why_surfaced: why.into(),
+            });
+
+            batch
+                .project_memory_updates
+                .entry(slug.clone())
+                .or_default()
+                .push(StructuredProjectActivity::GithubPr {
+                    repo: repo.clone(),
+                    number: pr.number,
+                    state: pr_state,
+                    ci: StructuredCiState::Unknown,
+                    review: StructuredReviewState::Pending,
+                    updated_date: iso_date_prefix(&pr.updated_at),
+                });
+
+            advance_iso_cursor(&mut last_cursor_iso, &mut tie_ids, &pr.updated_at, &pr_tie);
+        }
+
+        let mut issue_count = 0usize;
+        for issue in &harvest.issues {
+            let issue_tie = format!("issue:{}", issue.number);
+            if wm.cursor.as_deref() == Some(issue.updated_at.as_str())
+                && wm.cursor_tie_ids.iter().any(|t| t == &issue_tie)
+            {
+                continue;
+            }
+            if issue_count >= MAX_ISSUES_PER_REPO {
+                batch.incomplete_sources.push(format!("github:{repo}"));
+                break;
+            }
+            issue_count += 1;
+
+            let assigned_owner = viewer.is_some_and(|v| {
+                issue
+                    .assignee_logins
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(v))
+            });
+            let state_hash = sha256_hex(format!("{}:{}", issue.state, issue.updated_at).as_bytes());
+            let updated_ms = parse_rfc3339_ms(&issue.updated_at).unwrap_or(now_ms);
+            batch.items.push(ProactiveBriefingItem {
+                cause_key: format!("gh_issue:{repo}#{}:{}", issue.number, &state_hash[..12]),
+                source_kind: ProactiveSourceKind::Github,
+                urgency: if assigned_owner && issue.state == "open" {
+                    ProactiveUrgencyTier::Nudge
+                } else {
+                    ProactiveUrgencyTier::Digest
+                },
+                title: format!(
+                    "Issue #{}: {}",
+                    issue.number,
+                    truncate_chars(&issue.title, 84)
+                ),
+                summary: format!(
+                    "State: {}{} · by @{}",
+                    issue.state,
+                    if assigned_owner {
+                        " · assigned to you"
+                    } else {
+                        ""
+                    },
+                    issue.author_login
+                ),
+                source_label: format!("{repo} #{}", issue.number),
+                mute_source_id: repo.clone(),
+                updated_at_ms: updated_ms,
+                thread_id: None,
+                external_url: Some(issue.html_url.clone()),
+                repo: Some(repo.clone()),
+                project_id: Some(project_id.clone()),
+                draft_id: None,
+                why_surfaced: if assigned_owner {
+                    "Issue assigned to you updated".into()
+                } else {
+                    "Repository issue updated".into()
+                },
+            });
+
+            batch
+                .project_memory_updates
+                .entry(slug.clone())
+                .or_default()
+                .push(StructuredProjectActivity::GithubIssue {
+                    repo: repo.clone(),
+                    number: issue.number,
+                    open: issue.state == "open",
+                    assigned_owner,
+                    updated_date: iso_date_prefix(&issue.updated_at),
+                });
+
+            advance_iso_cursor(
+                &mut last_cursor_iso,
+                &mut tie_ids,
+                &issue.updated_at,
+                &issue_tie,
+            );
+        }
+
+        // Same-SHA CI check & review watch fingerprints (P1-4): catches late CI/review changes
+        // even when head_sha did not change!
+        let mut prev_fps: HashMap<u64, StoredOpenPrFingerprint> = wm
+            .open_pr_fps_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        if !open_pr_targets.is_empty() {
+            let watch_targets: Vec<(PathBuf, PullRequestRef)> = open_pr_targets
+                .iter()
+                .filter_map(|(num, _, _, _)| {
+                    let n = u32::try_from(*num).ok().and_then(NonZeroU32::new)?;
+                    Some((
+                        workspace_root.clone(),
+                        PullRequestRef {
+                            host: forge_host.clone(),
+                            repository: repo.clone(),
+                            number: n,
+                        },
+                    ))
+                })
+                .collect();
+            if let Ok(reads) = forge
+                .pull_request_watch_sweep_fingerprints(&watch_targets)
+                .await
+            {
+                for ((_, pr_ref), read) in watch_targets.iter().zip(reads) {
+                    let WatchFingerprintRead::Found(fp) = read else {
+                        continue;
+                    };
+                    let pr_num = u64::from(pr_ref.number.get());
+                    let prev = prev_fps.get(&pr_num);
+                    let status_changed = prev.is_some_and(|p| p.status_fp != fp.status);
+                    let remarks_changed = prev.is_some_and(|p| p.remarks_fp != fp.remarks);
+                    let meta = open_pr_targets.iter().find(|(n, _, _, _)| *n == pr_num);
+                    if (status_changed || remarks_changed)
+                        && let Some((_, head_sha, pr_title, pr_url)) = meta
+                    {
+                        let kind = if status_changed { "ci" } else { "review" };
+                        let hash = if status_changed {
+                            &fp.status
+                        } else {
+                            &fp.remarks
+                        };
+                        let short_hash = &hash[..hash.len().min(12)];
+                        batch.items.push(ProactiveBriefingItem {
+                            cause_key: format!("gh_pr_{kind}:{repo}#{pr_num}:{short_hash}"),
+                            source_kind: ProactiveSourceKind::Github,
+                            urgency: ProactiveUrgencyTier::Nudge,
+                            title: format!(
+                                "PR #{pr_num} {kind} update: {}",
+                                truncate_chars(pr_title, 72)
+                            ),
+                            summary: if status_changed {
+                                format!(
+                                    "CI / merge status changed on commit {}",
+                                    &head_sha[..head_sha.len().min(7)]
+                                )
+                            } else {
+                                "New review or comment activity on your open PR".into()
+                            },
+                            source_label: format!("{repo} #{pr_num}"),
+                            mute_source_id: repo.clone(),
+                            updated_at_ms: now_ms,
+                            thread_id: None,
+                            external_url: Some(pr_url.clone()),
+                            repo: Some(repo.clone()),
+                            project_id: Some(project_id.clone()),
+                            draft_id: None,
+                            why_surfaced: format!(
+                                "Detected same-SHA {kind} state change on open PR"
+                            ),
+                        });
+                    }
+                    let head_sha = meta.map(|(_, s, _, _)| s.clone()).unwrap_or_default();
+                    prev_fps.insert(
+                        pr_num,
+                        StoredOpenPrFingerprint {
+                            status_fp: fp.status,
+                            remarks_fp: fp.remarks,
+                            head_sha,
+                        },
+                    );
+                }
+            }
+        }
+
+        if harvest.prs_truncated || harvest.issues_truncated {
+            batch.incomplete_sources.push(format!("github:{repo}"));
+        }
+
+        let updated_wm = SourceWatermark {
+            source_kind: "github_repo".into(),
+            source_id,
+            epoch: None,
+            cursor: last_cursor_iso,
+            cursor_tie_ids: tie_ids,
+            etag: None,
+            state_fingerprint: wm.state_fingerprint,
+            open_pr_fps_json: serde_json::to_string(&prev_fps).ok(),
+            consecutive_failures: 0,
+            backoff_until_ms: None,
+            updated_at_ms: now_ms,
+        };
+        let _ = store.upsert_watermark(&updated_wm);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source 3A: Slack Passive Context Sweep (oldest-first pagination, read-only)
+// ---------------------------------------------------------------------------
+
+async fn harvest_slack_passive(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    now_ms: i64,
+    batch: &mut HarvestBatch,
+) {
+    let Some(rt) = slack_runtime::runtime(host) else {
+        return;
+    };
+    if !rt.serves() {
+        return;
+    }
+    batch.sources_scanned.push("slack".into());
+    let tools = rt.tools();
+    let Some(lease_seq) = tools.lease_seq else {
+        return;
+    };
+
+    for channel_id in &settings.sources.slack_channel_ids {
+        let mute_key = format!("slack:{channel_id}");
+        if settings.muted_channels.iter().any(|m| m == &mute_key) {
+            continue;
+        }
+        let wm = store
+            .get_watermark("slack_channel", channel_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| SourceWatermark {
+                source_kind: "slack_channel".into(),
+                source_id: channel_id.clone(),
+                ..Default::default()
+            });
+
+        // Walk Slack's newest-first pages via `nextCursor` (up to MAX_SLACK_BACKLOG_PAGES) so
+        // >30 message backlogs are sorted oldest-first and watermark never skips older messages.
+        let mut collected: Vec<serde_json::Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut reached_watermark_boundary = true;
+
+        for page_idx in 0..MAX_SLACK_BACKLOG_PAGES {
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "connectionId".into(),
+                serde_json::Value::String(tools.connection_id.to_owned()),
+            );
+            params.insert("leaseSeq".into(), serde_json::Value::from(lease_seq));
+            params.insert(
+                "channelId".into(),
+                serde_json::Value::String(channel_id.clone()),
+            );
+            params.insert("limit".into(), serde_json::Value::from(30));
+            if let Some(ref oldest) = wm.cursor {
+                params.insert("oldest".into(), serde_json::Value::String(oldest.clone()));
+            }
+            if let Some(ref cur) = cursor {
+                params.insert("cursor".into(), serde_json::Value::String(cur.clone()));
+            }
+            let Ok(resp) = tools
+                .slot
+                .request(
+                    "slack/channel_history",
+                    serde_json::Value::Object(params),
+                    std::time::Duration::from_secs(15),
+                )
+                .await
+            else {
+                reached_watermark_boundary = false;
+                break;
+            };
+            if let Some(msgs) = resp.get("messages").and_then(|v| v.as_array()) {
+                collected.extend(msgs.iter().cloned());
+            }
+            let has_more = resp
+                .get("hasMore")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let next_cursor = resp
+                .get("nextCursor")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned);
+            if !has_more || next_cursor.is_none() {
+                break;
+            }
+            if page_idx + 1 >= MAX_SLACK_BACKLOG_PAGES {
+                reached_watermark_boundary = false;
+                batch.incomplete_sources.push(mute_key.clone());
+                break;
+            }
+            cursor = next_cursor;
+        }
+
+        // Deduplicate by `ts` and sort strictly ascending by Slack ts.
+        let mut by_ts: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        for msg in collected {
+            if let Some(ts) = msg.get("ts").and_then(|v| v.as_str()) {
+                by_ts.insert(ts.to_owned(), msg);
+            }
+        }
+
+        let mut processed = 0usize;
+        let mut last_ts = wm.cursor.clone();
+        let mut tie_ids = wm.cursor_tie_ids.clone();
+
+        for (ts, msg) in by_ts {
+            if wm.cursor.as_deref() == Some(ts.as_str())
+                && wm.cursor_tie_ids.iter().any(|t| t == &ts)
+            {
+                continue;
+            }
+            if processed >= MAX_MESSAGES_PER_CHANNEL {
+                batch.incomplete_sources.push(mute_key.clone());
+                break;
+            }
+            // Skip bots/apps.
+            if msg.get("botId").is_some()
+                || msg.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                if reached_watermark_boundary {
+                    advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
+                }
+                continue;
+            }
+            let raw_text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let safe_text = neutralize_channel_text(raw_text);
+            if safe_text.trim().is_empty() {
+                if reached_watermark_boundary {
+                    advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
+                }
+                continue;
+            }
+            processed += 1;
+
+            let author = msg
+                .get("user")
+                .or_else(|| msg.get("author"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("teammate");
+            let thread_ts = msg
+                .get("threadTs")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned)
+                .or_else(|| Some(ts.clone()));
+
+            if let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) {
+                let state_hash = sha256_hex(format!("slack:{channel_id}:{ts}").as_bytes());
+                let cause_key = format!("slack_msg:{channel_id}:{ts}:{}", &state_hash[..8]);
+                let draft_id = if needs_draft {
+                    let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
+                    batch.drafts.push(ProactiveDraft {
+                        id: id.clone(),
+                        briefing_id: String::new(),
+                        platform: ProactiveDraftPlatform::Slack,
+                        connection_id: slack_runtime::DEFAULT_CONNECTION_ID.to_owned(),
+                        channel_id: channel_id.clone(),
+                        channel_name: format!("#{channel_id}"),
+                        thread_ts,
+                        reply_to_message_id: Some(ts.clone()),
+                        author_label: author.to_owned(),
+                        source_excerpt: truncate_chars(&safe_text, 220),
+                        draft_text: suggest_private_draft(&safe_text),
+                        status: ProactiveDraftStatus::Pending,
+                        external_message_id: None,
+                        error_message: None,
+                        created_at_ms: now_ms,
+                        spent_at_ms: None,
+                    });
+                    Some(id)
+                } else {
+                    None
+                };
+
+                batch.items.push(ProactiveBriefingItem {
+                    cause_key,
+                    source_kind: ProactiveSourceKind::Slack,
+                    urgency,
+                    title: format!("Slack #{channel_id}: message from {author}"),
+                    summary: truncate_chars(&safe_text, 200),
+                    source_label: format!("Slack #{channel_id}"),
+                    mute_source_id: mute_key.clone(),
+                    updated_at_ms: now_ms,
+                    thread_id: None,
+                    external_url: None,
+                    repo: None,
+                    project_id: None,
+                    draft_id,
+                    why_surfaced: why.into(),
+                });
+            }
+
+            if reached_watermark_boundary {
+                advance_iso_cursor(&mut last_ts, &mut tie_ids, &ts, &ts);
+            }
+        }
+
+        // Only advance watermark if we walked all the way to the prior watermark without skipping an older gap.
+        if reached_watermark_boundary {
+            let updated_wm = SourceWatermark {
+                source_kind: "slack_channel".into(),
+                source_id: channel_id.clone(),
+                epoch: None,
+                cursor: last_ts,
+                cursor_tie_ids: tie_ids,
+                etag: None,
+                state_fingerprint: None,
+                open_pr_fps_json: None,
+                consecutive_failures: 0,
+                backoff_until_ms: None,
+                updated_at_ms: now_ms,
+            };
+            let _ = store.upsert_watermark(&updated_wm);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source 3B: Discord Passive Context Sweep (REST v10, ascending snowflake)
+// ---------------------------------------------------------------------------
+
+async fn harvest_discord_passive(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    now_ms: i64,
+    batch: &mut HarvestBatch,
+) {
+    let Ok(Some(token)) = load_discord_passive_token(host) else {
+        return;
+    };
+    let Ok(client) = DiscordPassiveClient::new() else {
+        return;
+    };
+    batch.sources_scanned.push("discord".into());
+
+    for channel_id in &settings.sources.discord_channel_ids {
+        let mute_key = format!("discord:{channel_id}");
+        if settings.muted_channels.iter().any(|m| m == &mute_key) {
+            continue;
+        }
+        let wm = store
+            .get_watermark("discord_channel", channel_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| SourceWatermark {
+                source_kind: "discord_channel".into(),
+                source_id: channel_id.clone(),
+                ..Default::default()
+            });
+        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
+            continue;
+        }
+
+        let messages = match client
+            .fetch_messages_after(
+                token.expose(),
+                channel_id,
+                wm.cursor.as_deref(),
+                MAX_MESSAGES_PER_CHANNEL as u8,
+            )
+            .await
+        {
+            Ok(m) => m,
+            Err(_) => {
+                let failures = wm.consecutive_failures.saturating_add(1);
+                let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
+                let _ = store.upsert_watermark(&SourceWatermark {
+                    consecutive_failures: failures,
+                    backoff_until_ms: Some(now_ms + backoff_ms),
+                    updated_at_ms: now_ms,
+                    ..wm
+                });
+                continue;
+            }
+        };
+
+        let mut last_snowflake = wm.cursor.clone();
+        for msg in messages.iter().take(MAX_MESSAGES_PER_CHANNEL) {
+            if msg.author_is_bot {
+                if last_snowflake
+                    .as_deref()
+                    .is_none_or(|prev| compare_snowflakes(&msg.id, prev).is_gt())
+                {
+                    last_snowflake = Some(msg.id.clone());
+                }
+                continue;
+            }
+            let safe_text = neutralize_channel_text(&msg.content);
+            if safe_text.trim().is_empty() {
+                last_snowflake = Some(msg.id.clone());
+                continue;
+            }
+
+            if let Some((urgency, why, needs_draft)) = classify_passive_channel_text(&safe_text) {
+                let state_hash = sha256_hex(format!("discord:{channel_id}:{}", msg.id).as_bytes());
+                let cause_key = format!("discord_msg:{channel_id}:{}:{}", msg.id, &state_hash[..8]);
+                let draft_id = if needs_draft {
+                    let id = format!("drf_{}", uuid::Uuid::new_v4().simple());
+                    batch.drafts.push(ProactiveDraft {
+                        id: id.clone(),
+                        briefing_id: String::new(),
+                        platform: ProactiveDraftPlatform::Discord,
+                        connection_id: "discord-passive".into(),
+                        channel_id: channel_id.clone(),
+                        channel_name: format!("#{channel_id}"),
+                        thread_ts: None,
+                        reply_to_message_id: Some(msg.id.clone()),
+                        author_label: msg.author_username.clone(),
+                        source_excerpt: truncate_chars(&safe_text, 220),
+                        draft_text: suggest_private_draft(&safe_text),
+                        status: ProactiveDraftStatus::Pending,
+                        external_message_id: None,
+                        error_message: None,
+                        created_at_ms: now_ms,
+                        spent_at_ms: None,
+                    });
+                    Some(id)
+                } else {
+                    None
+                };
+
+                batch.items.push(ProactiveBriefingItem {
+                    cause_key,
+                    source_kind: ProactiveSourceKind::Discord,
+                    urgency,
+                    title: format!(
+                        "Discord #{channel_id}: message from {}",
+                        msg.author_username
+                    ),
+                    summary: truncate_chars(&safe_text, 200),
+                    source_label: format!("Discord #{channel_id}"),
+                    mute_source_id: mute_key.clone(),
+                    updated_at_ms: parse_rfc3339_ms(&msg.timestamp).unwrap_or(now_ms),
+                    thread_id: None,
+                    external_url: None,
+                    repo: None,
+                    project_id: None,
+                    draft_id,
+                    why_surfaced: why.into(),
+                });
+            }
+
+            last_snowflake = Some(msg.id.clone());
+        }
+
+        if messages.len() >= MAX_MESSAGES_PER_CHANNEL {
+            batch.incomplete_sources.push(mute_key);
+        }
+
+        let _ = store.upsert_watermark(&SourceWatermark {
+            source_kind: "discord_channel".into(),
+            source_id: channel_id.clone(),
+            epoch: None,
+            cursor: last_snowflake,
+            cursor_tie_ids: Vec::new(),
+            etag: None,
+            state_fingerprint: None,
+            open_pr_fps_json: None,
+            consecutive_failures: 0,
+            backoff_until_ms: None,
+            updated_at_ms: now_ms,
+        });
+    }
+}
+
+/// Deterministic zero-token passive channel signal classifier (EN + KO).
+/// Returns `Some((urgency, reason, needs_draft_reply))` or `None` for low-signal chatter.
+pub fn classify_passive_channel_text(
+    text: &str,
+) -> Option<(ProactiveUrgencyTier, &'static str, bool)> {
+    let lower = text.to_lowercase();
+    let urgent_keywords = [
+        "blocked",
+        "blocker",
+        "urgent",
+        "broken",
+        "outage",
+        "incident",
+        "hotfix",
+        "can you review",
+        "please review",
+        "need your",
+        "블로커",
+        "긴급",
+        "장애",
+        "확인 부탁",
+        "리뷰 부탁",
+    ];
+    if urgent_keywords.iter().any(|kw| lower.contains(kw)) {
+        return Some((
+            ProactiveUrgencyTier::Nudge,
+            "High-signal blocker or action request in opted-in channel",
+            true,
+        ));
+    }
+    let has_question = text.contains('?');
+    let action_keywords = [
+        "review", "deploy", "release", "merge", "pr #", "decision", "approved", "배포", "머지",
+        "결정", "리뷰", "질문",
+    ];
+    if has_question && action_keywords.iter().any(|kw| lower.contains(kw)) {
+        return Some((
+            ProactiveUrgencyTier::Nudge,
+            "Question needing attention in opted-in channel",
+            true,
+        ));
+    }
+    if action_keywords.iter().any(|kw| lower.contains(kw)) && text.chars().count() >= 18 {
+        return Some((
+            ProactiveUrgencyTier::Digest,
+            "Team decision or project highlight in opted-in channel",
+            false,
+        ));
+    }
+    None
+}
+
+fn suggest_private_draft(source_excerpt: &str) -> String {
+    let snippet = truncate_chars(source_excerpt.trim(), 72);
+    format!("Thanks for flagging this (\"{snippet}\") - checking now and will follow up shortly.")
+}
+
+fn advance_iso_cursor(
+    cursor: &mut Option<String>,
+    tie_ids: &mut Vec<String>,
+    item_ts: &str,
+    tie_id: &str,
+) {
+    match cursor.as_deref() {
+        Some(prev) if prev == item_ts => {
+            if !tie_ids.iter().any(|t| t == tie_id) {
+                tie_ids.push(tie_id.to_owned());
+            }
+        }
+        Some(prev) if prev > item_ts => {}
+        _ => {
+            *cursor = Some(item_ts.to_owned());
+            tie_ids.clear();
+            tie_ids.push(tie_id.to_owned());
+        }
+    }
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn iso_date_prefix(raw: &str) -> String {
+    if raw.len() >= 10 {
+        raw[..10].to_owned()
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+fn short_id(raw: &str) -> String {
+    raw.chars().take(12).collect()
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Optional fallback snapshot for manual `force_include_recent = true` runs when no new delta arrived.
+pub fn snapshot_recent_open_threads(
+    host: &Host,
+    settings: &ProactiveBotSettings,
+) -> Vec<ProactiveBriefingItem> {
+    let project_names: HashMap<String, String> = host
+        .forge_state()
+        .projects()
+        .as_ref()
+        .ok()
+        .map(|p| {
+            p.list(false)
+                .into_iter()
+                .map(|proj| (proj.id.as_str().to_owned(), proj.title.as_str().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cards = host.store().cards();
+    let mut items = Vec::new();
+    for card in cards
+        .into_iter()
+        .filter(|c| c.archived_at.is_none())
+        .take(12)
+    {
+        if card.kind == ThreadKind::Bot {
+            continue;
+        }
+        let pid = card
+            .project_id
+            .as_ref()
+            .map(|p| p.as_str())
+            .unwrap_or("workspace");
+        if settings.muted_projects.iter().any(|m| m == pid) {
+            continue;
+        }
+        if let Some((item, _)) = classify_thread_card(&card, pid, &project_names) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+fn parse_github_remote_host_and_repo(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().trim_end_matches('/').trim_end_matches(".git");
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str()?.to_owned();
+        let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 2 {
+            return Some((host, format!("{}/{}", segs[0], segs[1])));
+        }
+        return None;
+    }
+    if let Some((left, path)) = trimmed.split_once(':') {
+        let host = left.rsplit('@').next()?.trim();
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if !host.is_empty() && segs.len() >= 2 {
+            return Some((host.to_owned(), format!("{}/{}", segs[0], segs[1])));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passive_channel_classifier_detects_blockers_and_drops_noise() {
+        let urgent =
+            classify_passive_channel_text("We are blocked on PR #42 deploy — can you check?");
+        assert_eq!(
+            urgent.map(|(u, _, d)| (u, d)),
+            Some((ProactiveUrgencyTier::Nudge, true))
+        );
+        let ko = classify_passive_channel_text("긴급 배포 확인 부탁드립니다");
+        assert_eq!(
+            ko.map(|(u, _, d)| (u, d)),
+            Some((ProactiveUrgencyTier::Nudge, true))
+        );
+        let digest = classify_passive_channel_text(
+            "Decision: we will merge the release branch tomorrow morning.",
+        );
+        assert_eq!(
+            digest.map(|(u, _, d)| (u, d)),
+            Some((ProactiveUrgencyTier::Digest, false))
+        );
+        assert!(classify_passive_channel_text("lol nice!").is_none());
+    }
+
+    #[test]
+    fn iso_cursor_tracks_ties_without_dropping_same_timestamp_items() {
+        let mut cursor = None;
+        let mut ties = Vec::new();
+        advance_iso_cursor(&mut cursor, &mut ties, "2026-12-12T08:00:00Z", "pr:10");
+        advance_iso_cursor(&mut cursor, &mut ties, "2026-12-12T08:00:00Z", "pr:11");
+        assert_eq!(cursor.as_deref(), Some("2026-12-12T08:00:00Z"));
+        assert_eq!(ties, vec!["pr:10", "pr:11"]);
+        advance_iso_cursor(&mut cursor, &mut ties, "2026-12-12T08:01:00Z", "pr:12");
+        assert_eq!(cursor.as_deref(), Some("2026-12-12T08:01:00Z"));
+        assert_eq!(ties, vec!["pr:12"]);
+    }
+}

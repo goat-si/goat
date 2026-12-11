@@ -130,6 +130,16 @@ pub(super) async fn cards(
                         },
                     );
                 }
+                Some(Ok(CardUpdate::ProactiveChanged { status })) => {
+                    client.flush_held(&tx, &sub_id);
+                    send(
+                        &tx,
+                        HostFrame::ProactiveChanged {
+                            sub_id: sub_id.clone(),
+                            status: Box::new((*status).clone()),
+                        },
+                    );
+                }
                 Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
                     client.flush_held(&tx, &sub_id);
                     send(

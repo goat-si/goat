@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "ProactiveAuditOutcome": {
+      "description": "Quiet health audit outcome recorded for every harvest or scheduled tick.",
+      "enum": [
+        "surfaced",
+        "nothing_to_do",
+        "deferred_quiet_hours",
+        "paused",
+        "budget_paused",
+        "missed_beyond_grace",
+        "pool_not_primary",
+        "conflict_skipped",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ProactiveBriefingKind": {
+      "description": "Kind of surfaced proactive card.",
+      "enum": [
+        "morning_briefing",
+        "contextual_nudge"
+      ],
+      "type": "string"
+    },
+    "ProactiveTriggerKind": {
+      "description": "What triggered a proactive harvest or briefing.",
+      "enum": [
+        "schedule",
+        "event",
+        "manual"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One row in the quiet proactive health audit log.",
+  "properties": {
+    "botId": {
+      "type": "string"
+    },
+    "createdAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "outcome": {
+      "$ref": "#/$defs/ProactiveAuditOutcome"
+    },
+    "runKind": {
+      "$ref": "#/$defs/ProactiveBriefingKind"
+    },
+    "sources": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tokenCostEst": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "triggerKind": {
+      "$ref": "#/$defs/ProactiveTriggerKind"
+    }
+  },
+  "required": [
+    "id",
+    "botId",
+    "runKind",
+    "triggerKind",
+    "outcome",
+    "tokenCostEst",
+    "detail",
+    "createdAtMs"
+  ],
+  "title": "ProactiveAuditEntry",
+  "type": "object"
+}

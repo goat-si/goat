@@ -278,6 +278,8 @@ const reactTests = [
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
   "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
+  "src/features/goat-bot/MobileProactiveBriefingCard.test.tsx",
+  "src/features/settings/MobileProactiveBotSection.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

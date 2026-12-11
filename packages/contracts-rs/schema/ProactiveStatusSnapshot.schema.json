@@ -1,0 +1,363 @@
+{
+  "$defs": {
+    "ProactiveAuditOutcome": {
+      "description": "Quiet health audit outcome recorded for every harvest or scheduled tick.",
+      "enum": [
+        "surfaced",
+        "nothing_to_do",
+        "deferred_quiet_hours",
+        "paused",
+        "budget_paused",
+        "missed_beyond_grace",
+        "pool_not_primary",
+        "conflict_skipped",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ProactiveBriefing": {
+      "description": "A persisted Morning Briefing or Contextual Nudge delivered privately to the owner.",
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ProactiveBriefingItem"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProactiveBriefingKind"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ProactiveProvenance"
+        },
+        "status": {
+          "$ref": "#/$defs/ProactiveBriefingStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tokenCostEst": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggerKind": {
+          "$ref": "#/$defs/ProactiveTriggerKind"
+        }
+      },
+      "required": [
+        "id",
+        "botId",
+        "kind",
+        "triggerKind",
+        "firingId",
+        "createdAtMs",
+        "title",
+        "summary",
+        "items",
+        "provenance",
+        "status",
+        "tokenCostEst"
+      ],
+      "type": "object"
+    },
+    "ProactiveBriefingItem": {
+      "description": "One actionable item inside a Morning Briefing or Contextual Nudge.",
+      "properties": {
+        "causeKey": {
+          "description": "Stable deduplication key (`<kind>:<entity_id>:<state_hash>`).",
+          "type": "string"
+        },
+        "draftId": {
+          "description": "Optional private draft reply ID attached to this passive channel item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalUrl": {
+          "description": "Optional GitHub PR or issue URL to open in 1 click.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "muteSourceId": {
+          "description": "Source key used for 1-click mute (project ID, `owner/repo`, `slack:<id>`, `discord:<id>`).",
+          "type": "string"
+        },
+        "projectId": {
+          "description": "Optional local project ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "description": "Optional repository (`owner/repo`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "$ref": "#/$defs/ProactiveSourceKind"
+        },
+        "sourceLabel": {
+          "description": "Human-readable origin label (for example `owner/repo #42` or `#eng-releases`).",
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "threadId": {
+          "description": "Optional local thread to open in 1 click.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "urgency": {
+          "$ref": "#/$defs/ProactiveUrgencyTier"
+        },
+        "whySurfaced": {
+          "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "causeKey",
+        "sourceKind",
+        "urgency",
+        "title",
+        "summary",
+        "sourceLabel",
+        "muteSourceId",
+        "updatedAtMs",
+        "whySurfaced"
+      ],
+      "type": "object"
+    },
+    "ProactiveBriefingKind": {
+      "description": "Kind of surfaced proactive card.",
+      "enum": [
+        "morning_briefing",
+        "contextual_nudge"
+      ],
+      "type": "string"
+    },
+    "ProactiveBriefingStatus": {
+      "description": "Lifecycle status of a surfaced briefing.",
+      "enum": [
+        "unread",
+        "read",
+        "dismissed"
+      ],
+      "type": "string"
+    },
+    "ProactiveProvenance": {
+      "description": "Transparent receipt explaining why a briefing fired and what it covered.",
+      "properties": {
+        "evaluatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "incompleteSources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lateCatchUp": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sourcesScanned": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "tokenCostEst": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggerKind": {
+          "$ref": "#/$defs/ProactiveTriggerKind"
+        }
+      },
+      "required": [
+        "triggerKind",
+        "firingId",
+        "evaluatedAtMs",
+        "timezone",
+        "tokenCostEst"
+      ],
+      "type": "object"
+    },
+    "ProactiveSourceKind": {
+      "description": "Supported incremental activity sources.",
+      "enum": [
+        "threads",
+        "github",
+        "slack",
+        "discord"
+      ],
+      "type": "string"
+    },
+    "ProactiveTriggerKind": {
+      "description": "What triggered a proactive harvest or briefing.",
+      "enum": [
+        "schedule",
+        "event",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "ProactiveUrgencyTier": {
+      "description": "Urgency tier assigned to an activity delta.",
+      "enum": [
+        "silent",
+        "digest",
+        "nudge",
+        "interrupt"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Compact live status snapshot broadcast over `HostFrame::ProactiveChanged`.",
+  "properties": {
+    "dailyTokenBudget": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dailyTokensUsed": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "discordTokenConfigured": {
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "lastOutcome": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProactiveAuditOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lastRunAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "latestBriefing": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProactiveBriefing"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nextBriefingAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "paused": {
+      "type": "boolean"
+    },
+    "pausedUntilMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "pendingDrafts": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unreadBriefings": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "enabled",
+    "paused",
+    "unreadBriefings",
+    "pendingDrafts",
+    "dailyTokensUsed",
+    "dailyTokenBudget",
+    "discordTokenConfigured"
+  ],
+  "title": "ProactiveStatusSnapshot",
+  "type": "object"
+}

@@ -218,6 +218,7 @@ pub(super) async fn execute_9(
             provider_order,
             remote_live_access,
             notifications,
+            proactive_bot,
             ..
         } => {
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
@@ -263,6 +264,9 @@ pub(super) async fn execute_9(
             } else {
                 None
             };
+            if let Some(err) = proactive_bot.as_ref().and_then(|p| p.validate().err()) {
+                return Err(command_error(Reason::InvalidRequest, err).into());
+            }
             let mut next_memory_settings = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
@@ -469,6 +473,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();
+                    }
+                    if let Some(next_proactive) = proactive_bot {
+                        s.proactive_bot = (*next_proactive).normalized();
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,
