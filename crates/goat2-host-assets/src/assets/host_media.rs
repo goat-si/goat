@@ -242,7 +242,7 @@ fn read_header(file: &mut File, buf: &mut [u8]) -> Result<usize, HostMediaReject
 }
 
 #[cfg(unix)]
-fn open_canonical_no_follow(
+pub(super) fn open_canonical_no_follow(
     canonical_path: &Path,
     expected_identity: Option<(u64, u64)>,
 ) -> Result<(File, u64, u64, u64), HostMediaReject> {
@@ -625,7 +625,23 @@ impl AssetService {
             {
                 return Ok(url);
             }
-            return self.mint_host_media_file(cwd, relative_path, thread_id);
+            return match (
+                self.mint_host_media_file(cwd, relative_path, thread_id),
+                thread_id,
+            ) {
+                // Not media (or not allowed as media): a file the thread's own output names may
+                // still be offered as a download, under stricter rules (thread_referenced.rs).
+                (Err(FileFailure::WorkspacePathOutsideRoot), Some(tid)) => {
+                    match self.mint_thread_referenced_file(relative_path, tid) {
+                        Ok(url) => Ok(url),
+                        Err(FileFailure::SensitivePathBlocked) => {
+                            Err(FileFailure::SensitivePathBlocked)
+                        }
+                        Err(_) => Err(FileFailure::WorkspacePathOutsideRoot),
+                    }
+                }
+                (other, _) => other,
+            };
         }
         match file_io::resolve_asset_file(cwd, relative_path, self.internal_dir.as_deref()) {
             Ok(_) => self

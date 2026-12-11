@@ -36,6 +36,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
     case "bot-long-answer": return base;
+    // Owner bug 2026-12-11 (not a board): the Reviewer bot links a folder and files outside its workspace.
+    case "bot-file-links": return base;
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.
     case "1PBB-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "codex" } };
