@@ -18,6 +18,11 @@ import { MenuPopup } from "./MenuPopup";
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
 
+const sameHinge = (
+  a: { readonly x: number; readonly width: number } | null,
+  b: { readonly x: number; readonly width: number } | null,
+) => a === b || (a !== null && b !== null && a.x === b.x && a.width === b.width);
+
 // Freeze both snapshots at opening so keyboard and screen reflows cannot flip menu direction.
 type AnchorSnapshot = {
   readonly x: number;
@@ -108,18 +113,31 @@ function AnchoredMenuOverlay(props: {
   const [overlay, setOverlay] = useState<OverlayFrame | null>(null);
   const windowHinge = use(WindowHingeContext);
   const overlayRef = useRef<ViewInstance>(null);
+  // The anchor is frozen at opening; a fold, unfold or DeX window resize moves it, so the menu closes.
+  const [openedHinge] = useState(windowHinge);
+  const postureChanged = !sameHinge(openedHinge, windowHinge);
+  const openedSize = useRef<{ readonly width: number; readonly height: number } | null>(null);
 
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
   const closeOnHide = useEffectEvent(props.onClose);
-  // oxlint-disable-next-line goat/react-effect-budget -- The keyboard is external state; dismiss a menu anchored above it when it hides.
+  // oxlint-disable-next-line goat/react-effect-budget -- The keyboard and fold posture are external state; dismiss a menu anchored to the old layout.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- The system keyboard changed outside React.
-    if (props.anchor.keyboardWasVisible && !keyboardVisible) closeOnHide();
-  }, [props.anchor.keyboardWasVisible, keyboardVisible]);
+    if ((props.anchor.keyboardWasVisible && !keyboardVisible) || postureChanged) closeOnHide();
+  }, [props.anchor.keyboardWasVisible, keyboardVisible, postureChanged]);
 
   const measureOverlay = () => {
     overlayRef.current?.measureInWindow((x, y, width, height) => {
+      // An answer for an overlay that has since closed must not close the menu opened after it.
+      if (overlayRef.current === null) return;
+      // The overlay fills the window, so a new size is a new window: Z Fold cover/inner or DeX resize.
+      const opened = openedSize.current;
+      if (opened !== null && (opened.width !== width || opened.height !== height)) {
+        props.onClose();
+        return;
+      }
+      openedSize.current = { width, height };
       setOverlay({ x, y, width, height });
     });
   };
