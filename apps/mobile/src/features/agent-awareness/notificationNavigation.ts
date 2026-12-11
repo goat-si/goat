@@ -33,6 +33,10 @@ import { ensureGoatPushChannels } from "./pushChannels";
 // A cold-start tap may come before the paired machines load; past this the doorbell opens its fallback screen.
 const DOORBELL_CATALOG_WAIT_MS = 5_000;
 
+// Loaded on first use so the Live Activity and Watch modules stay out of the startup graph.
+const loadLocalAgentActivity = () =>
+  import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity);
+
 function screenTask(state: NavigationState): ReactNavigation.RootParamList["GoatBot"] | undefined {
   const route = state.routes[state.index];
   return route?.name === "GoatBot"
@@ -154,10 +158,7 @@ export function useAgentNotificationNavigation(
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one Live Activity and Watch feed for the app session.
   useEffect(
-    () =>
-      startLocalAgentActivityLazily(registry, () =>
-        import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity),
-      ),
+    () => startLocalAgentActivityLazily(registry, loadLocalAgentActivity),
     [registry],
   );
 
