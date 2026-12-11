@@ -154,10 +154,17 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 // Opening a thread link reads the shell list; this test only reads what the reply shows.
-vi.mock("../../state/threads", () => ({
-  environmentThreadShells: () => null,
-  threadEnvironment: { setRuntimeMode: { label: "setRuntimeMode" } },
-}));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { EMPTY_ENVIRONMENT_THREAD_STATE } = await import("@goat2/client-runtime/state/threads");
+  // A Bot chat reads its earlier-history pages (useGoatBotHistoryControls); none are loaded here.
+  const noHistory = Atom.make(EMPTY_ENVIRONMENT_THREAD_STATE.history);
+  return {
+    environmentThreadDetails: { historyAtom: () => noHistory },
+    environmentThreadShells: () => null,
+    threadEnvironment: { setRuntimeMode: { label: "setRuntimeMode" } },
+  };
+});
 vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
 vi.mock("../files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
