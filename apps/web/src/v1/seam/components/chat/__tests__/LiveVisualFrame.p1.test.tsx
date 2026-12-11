@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat/shared/vizChartRuntime";
+import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import { __resetWidgetViewportLruForTests } from "../../../goat2/timeline/widgetViewportLru.ts";
 import { V1I18n } from "../../../goat2/i18n.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";

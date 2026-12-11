@@ -149,9 +149,6 @@
       "@goat/client-runtime/pull-request-reviewers": [
         "./../../packages/v1/client-runtime/src/pullRequestReviewers.ts"
       ],
-      "@goat/client-runtime/remote-reports": [
-        "./../../packages/v1/client-runtime/src/remoteReports.ts"
-      ],
       "@goat/client-runtime/source-control-clients": [
         "./../../packages/v1/client-runtime/src/sourceControlClients.ts"
       ],
@@ -640,9 +637,6 @@
       ],
       "@goat/shared/video": [
         "./../../packages/v1/shared/src/video.ts"
-      ],
-      "@goat/shared/vizChartRuntime": [
-        "./../../packages/v1/shared/src/vizChartRuntime.ts"
       ],
       "@noble/hashes/sha2": [
         "./src/v1/seam/npm/noble-hashes-sha2.ts"

@@ -2,7 +2,7 @@
 // moved unchanged from the former web copy apps/web/src/v1/packages/client-runtime/src/device/phoneViewer.ts except its relative imports,
 // which now name packages/v1/client-runtime (the web uses that package in place) or a sibling seam module.
 // Web only: GPU snapshot upload through the web frame renderer (presentCanvasRgbaSnapshot), which packages/v1 has no counterpart for.
-// A bridge: line in scripts/v1-lift.d answers every import of the module with this file (workspace-bridges.json).
+// The web answers @goat/client-runtime/device/phone-viewer with this file (src/v1/aliases.json); packages/v1 keeps no copy.
 import {
   AmbientLight,
   Box3,

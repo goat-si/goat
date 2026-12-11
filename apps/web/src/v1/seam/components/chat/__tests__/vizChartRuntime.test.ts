@@ -1,11 +1,13 @@
 import * as NodeVM from "node:vm";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 import {
   GOAT_VIZ_CHART_RUNTIME_JS,
-  GOAT_VIZ_CHART_RUNTIME_MAX_BYTES,
   needsChartRuntime,
   rewriteExternalChartScripts,
-} from "./vizChartRuntime.ts";
+} from "@goat2/client/viz-chart-runtime";
+
+// The runtime's size budget (the header of packages/goat2-client/src/shared/vizChartRuntime.ts: <= 14 KB minified).
+const GOAT_VIZ_CHART_RUNTIME_MAX_BYTES = 14_000;
 
 describe("vizChartRuntime — signal gating, CDN script stripping & offline runtime invariants", () => {
   it("keeps GOAT_VIZ_CHART_RUNTIME_JS <= 14,000 UTF-8 bytes, valid JS, and free of banned constructs", () => {
