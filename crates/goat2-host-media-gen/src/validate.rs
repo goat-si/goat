@@ -246,7 +246,7 @@ fn resolve_image_candidate(
                 })?,
             };
             return Ok(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                chosen, ocx.port,
+                chosen, ocx.addr,
             )));
         }
         Some(
@@ -324,7 +324,7 @@ fn resolve_image_candidate(
                 .find(|id| id.eq_ignore_ascii_case(m))
         {
             ready_matches.push(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                found, ocx.port,
+                found, ocx.addr,
             )));
         }
         if m.eq_ignore_ascii_case(CODEX_CLI_MODEL_ID) {
@@ -403,7 +403,7 @@ fn resolve_image_candidate(
     {
         for id in &ocx.image_models {
             ready_candidates.push(ResolvedImageCandidate::from_cap(opencodex::to_capability(
-                id, ocx.port,
+                id, ocx.addr,
             )));
         }
     }

@@ -149,7 +149,7 @@ pub fn merge_capabilities(
     if let Some(ocx) = &live.opencodex {
         let enabled = prefs.is_enabled(OPENCODEX_PROVIDER);
         for model_id in &ocx.image_models {
-            let mut cap = opencodex::to_capability(model_id, ocx.port);
+            let mut cap = opencodex::to_capability(model_id, ocx.addr);
             cap.configured = enabled;
             models.push(cap);
         }
@@ -198,7 +198,7 @@ pub fn merge_capabilities(
             ready: ocx_enabled,
             secret_name: None,
             has_stored_key: false,
-            route_detail: Some(format!("127.0.0.1:{}", ocx.port)),
+            route_detail: Some(ocx.addr.to_string()),
         });
     }
     for (prov, display, secret) in [

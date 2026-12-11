@@ -207,7 +207,8 @@ impl MediaToolGate {
         obj.insert("availableModels".to_owned(), op.available_models_json());
     }
 
-    /// Narrow `inputSchema.properties.provider.enum` on a `tools/list` (`full`) `media.*` schema.
+    /// Narrow `inputSchema.properties.provider.enum` and `inputSchema.properties.model.enum` on a
+    /// `tools/list` (`full`) `media.*` schema so only configured routes & models are advertised.
     pub fn filter_listed_schema(&self, path: &str, schema: &mut serde_json::Map<String, Value>) {
         let Some(op) = self.op_for(path) else {
             return;
@@ -215,13 +216,20 @@ impl MediaToolGate {
         if op.is_empty() {
             return;
         }
-        if let Some(provider_prop) = schema
-            .get_mut("properties")
-            .and_then(Value::as_object_mut)
-            .and_then(|props| props.get_mut("provider"))
-            .and_then(Value::as_object_mut)
-        {
-            provider_prop.insert("enum".to_owned(), op.provider_enum());
+        if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            if let Some(provider_prop) = props.get_mut("provider").and_then(Value::as_object_mut) {
+                provider_prop.insert("enum".to_owned(), op.provider_enum());
+            }
+            if let Some(model_prop) = props.get_mut("model").and_then(Value::as_object_mut) {
+                let mut model_ids: Vec<Value> = Vec::with_capacity(op.models.len());
+                for m in &op.models {
+                    let v = json!(m.model_id);
+                    if !model_ids.contains(&v) {
+                        model_ids.push(v);
+                    }
+                }
+                model_prop.insert("enum".to_owned(), Value::Array(model_ids));
+            }
         }
     }
 }

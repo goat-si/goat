@@ -595,10 +595,34 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
         entry["inputSchema"]["properties"]["provider"]["enum"],
         json!(["auto", "codex_cli"])
     );
+    assert_eq!(
+        entry["inputSchema"]["properties"]["model"]["enum"],
+        json!(["codex-cli-image"])
+    );
     assert_eq!(entry["availableModels"].as_array().unwrap().len(), 1);
     assert_eq!(entry["availableModels"][0]["provider"], "codex_cli");
     assert_eq!(entry["availableModels"][0]["modelId"], "codex-cli-image");
     assert_eq!(entry["availableModels"][0]["routeKind"], "byos_cli");
+
+    // Verify `tools/list` schema narrowing (`filter_listed_schema`) restricts both provider and model enums.
+    let mut listed = json!({
+        "type": "object",
+        "properties": {
+            "provider": { "type": "string", "enum": ["auto", "openai", "google", "codex_cli"] },
+            "model": { "type": "string" }
+        }
+    });
+    image_only
+        .media
+        .filter_listed_schema("media.generate_image", listed.as_object_mut().unwrap());
+    assert_eq!(
+        listed["properties"]["provider"]["enum"],
+        json!(["auto", "codex_cli"])
+    );
+    assert_eq!(
+        listed["properties"]["model"]["enum"],
+        json!(["codex-cli-image"])
+    );
 
     // Video stays hidden when only image models are configured.
     let video_missing = serde_json::to_value(describe_with_proposals(

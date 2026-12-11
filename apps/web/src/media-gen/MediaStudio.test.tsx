@@ -232,6 +232,7 @@ describe("Media Studio page", () => {
         { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: codexEnabled, ready: codexEnabled, hasStoredKey: false, routeDetail: "codex CLI" },
         { provider: "opencodex", displayName: "OpenCodex", routeKind: "opencodex", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "127.0.0.1:10100" },
         { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: openaiHasKey, enabled: true, ready: openaiHasKey, secretName: "OPENAI_API_KEY", hasStoredKey: openaiHasKey, routeDetail: "OPENAI_API_KEY" },
+        { provider: "google", displayName: "Google Gemini", routeKind: "byok", detected: true, enabled: true, ready: true, secretName: "GEMINI_API_KEY", hasStoredKey: false, routeDetail: "GEMINI_API_KEY" },
       ],
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -271,16 +272,43 @@ describe("Media Studio page", () => {
     expect(view.container.querySelector('[data-media-route-group="opencodex"]')).not.toBeNull();
     expect(view.container.querySelector("[data-media-connect-key]")).toBeNull();
 
-    // Open right-side Providers panel and toggle Codex CLI OFF.
+    // Explicitly select Codex CLI and enter a prompt, then toggle Codex CLI OFF in Providers panel.
+    await act(async () => {
+      (view.container.querySelector('[data-media-model="codex-cli-image"]') as HTMLElement).click();
+    });
+    const promptInput = view.container.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(promptInput, "minimal clock");
+      promptInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
+
     await act(async () => {
       (view.container.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
     });
     expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull();
+    // Env-provided BYOK key (detected=true, hasStoredKey=false) shows "From environment" and no Remove button.
+    const googleRow = view.container.querySelector('[data-media-provider-row="google"]');
+    expect(googleRow?.textContent).toContain("From environment");
+    expect(googleRow?.textContent).not.toContain("Key saved");
+    expect(view.container.querySelector('[data-media-key-remove="google"]')).toBeNull();
+
     await act(async () => {
       (view.container.querySelector('[data-media-provider-toggle="codex_cli"]') as HTMLElement).click();
     });
     await settle();
     expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).toBeNull();
+    // Must NOT silently switch to another provider: demands explicit Choose model and disables Generate.
+    expect(view.container.querySelector("[data-media-choose-model]")).not.toBeNull();
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
+
+    // Explicitly selecting a remaining model restores Generate.
+    await act(async () => {
+      (view.container.querySelector('[data-media-model="cursor/gemini-3-pro-image-preview"]') as HTMLElement).click();
+    });
+    expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
+    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
 
     // Save OpenAI key inline -> input clears, model appears under API key group, Remove button appears.
     const keyInput = view.container.querySelector('[data-media-key-input="openai"]') as HTMLInputElement;

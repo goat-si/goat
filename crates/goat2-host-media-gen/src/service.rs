@@ -27,7 +27,7 @@ use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
-use crate::provider_prefs::{load_prefs, save_prefs};
+use crate::provider_prefs::{load_prefs, update_prefs};
 use crate::providers::opencodex::{self, OPENCODEX_PROVIDER};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
@@ -185,15 +185,13 @@ impl MediaGenService {
         self.live_probe_cache.invalidate().await;
     }
 
-    /// Toggle an allowlisted media provider ON or OFF and return updated live capabilities.
+    /// Toggle an allowlisted media provider ON or OFF (serialized read-modify-write) and return updated live capabilities.
     pub async fn set_provider_enabled(
         &self,
         provider: &str,
         enabled: bool,
     ) -> Result<MediaCapabilitiesResponse, MediaGenError> {
-        let mut prefs = load_prefs(&self.data_dir);
-        prefs.set_enabled(provider, enabled)?;
-        save_prefs(&self.data_dir, &prefs)?;
+        update_prefs(&self.data_dir, |prefs| prefs.set_enabled(provider, enabled))?;
         Ok(self.capabilities_live().await)
     }
 
@@ -238,9 +236,9 @@ impl MediaGenService {
                     MediaGenError::Storage("Could not save API key in host secrets vault.".into())
                 })?;
         }
-        let mut prefs = load_prefs(&self.data_dir);
-        prefs.set_enabled(canonical_provider, true)?;
-        save_prefs(&self.data_dir, &prefs)?;
+        update_prefs(&self.data_dir, |prefs| {
+            prefs.set_enabled(canonical_provider, true)
+        })?;
         Ok(self.capabilities_live().await)
     }
 

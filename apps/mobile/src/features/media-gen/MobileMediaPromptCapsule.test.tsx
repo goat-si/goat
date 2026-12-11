@@ -61,6 +61,29 @@ describe("media prompt capsule", () => {
     expect(container.textContent).toContain("Subscription CLI");
     expect(container.textContent).not.toContain("Hidden Off Model");
   });
+  it("demands explicit model choice instead of silently switching when selected provider is disabled", async () => {
+    (controller as unknown as { draft: typeof controller.draft }).draft = {
+      ...EMPTY_MEDIA_STUDIO_DRAFT,
+      prompt: "minimal desk",
+      provider: "codex_cli",
+      modelId: "codex-cli-image",
+    };
+    (controller as unknown as { capabilities: unknown }).capabilities = {
+      status: "ready",
+      data: {
+        models: [
+          { ...model, provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: false },
+          { ...model, provider: "openai", modelId: "gpt-image-2.6-sunburst", displayName: "GPT Image 2.6", routeKind: "byok", configured: true },
+        ],
+      },
+      error: null,
+    };
+    await render();
+    expect(container.textContent).toContain("Choose model");
+    expect(container.textContent).not.toContain("GPT Image 2.6");
+    const genBtn = [...container.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Generate");
+    expect(genBtn?.disabled).toBe(true);
+  });
   it("updates ratio and generates", async () => { await render(); click("1:1"); click("16:9"); expect(controller.draft.aspectRatio).toBe("16:9"); click("Generate"); expect(controller.generate).toHaveBeenCalledOnce(); });
   it("sizes ratio glyphs", () => { expect(mediaRatioGlyphSize("16:9", 16)).toEqual({ width: 16, height: 9 }); expect(mediaRatioGlyphSize("bad", 16)).toEqual({ width: 16, height: 16 }); });
 });

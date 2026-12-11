@@ -166,6 +166,11 @@ export function MediaPromptBar({
                 <KeyIcon className="size-3.5" />
                 {t("mediaGen.studio.connectKey")}
               </button>
+            ) : studio.needsModelSelection ? (
+              <button type="button" className="ms-chip ms-chip-key" aria-expanded={menu === "model"} onClick={() => toggle("model")} data-media-chip="model" data-media-choose-model="">
+                <span>{t("mediaGen.studio.chooseModel")}</span>
+                <ChevronDownIcon className="size-3" />
+              </button>
             ) : (
               <>
                 {model ? (
@@ -200,7 +205,7 @@ export function MediaPromptBar({
               </>
             )}
           </div>
-          <button type="button" className="ms-generate" disabled={studio.needsKey || draft.prompt.trim().length === 0} onClick={submit} data-media-generate="">
+          <button type="button" className="ms-generate" disabled={studio.needsKey || studio.needsModelSelection || !model || !model.configured || draft.prompt.trim().length === 0} onClick={submit} data-media-generate="">
             <SparkleIcon className="size-3.5" />
             {t("mediaGen.studio.generate")}
             <span className="ms-kbd">{modShortcutLabel("↵")}</span>

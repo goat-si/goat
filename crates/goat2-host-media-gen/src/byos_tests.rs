@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,7 +30,7 @@ use crate::byos::probe::ByosRuntime;
 use crate::byos::{ByosCliRunner, CliCommandOutput, CliCommandSpec};
 use crate::error::MediaGenError;
 use crate::providers::ProviderEndpoints;
-use crate::providers::opencodex::LoopbackPeerVerifier;
+use crate::providers::opencodex::{LoopbackPeerVerifier, SystemLoopbackPeerVerifier};
 use crate::service::{MediaExecutionContext, MediaGenService};
 
 fn sample_png(transparent: bool) -> Vec<u8> {
@@ -153,13 +154,38 @@ impl ByosCliRunner for MockCliRunner {
 }
 
 struct MockPeerVerifier {
-    expected: Option<(u32, u16)>,
+    expected: Mutex<Option<(u32, SocketAddr)>>,
+}
+
+impl MockPeerVerifier {
+    fn none() -> Arc<Self> {
+        Arc::new(Self {
+            expected: Mutex::new(None),
+        })
+    }
+
+    fn v4(pid: u32, port: u16) -> Arc<Self> {
+        Arc::new(Self {
+            expected: Mutex::new(Some((
+                pid,
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            ))),
+        })
+    }
 }
 
 #[async_trait]
 impl LoopbackPeerVerifier for MockPeerVerifier {
-    async fn verify_pid_owns_loopback_port(&self, pid: u32, port: u16) -> bool {
-        self.expected == Some((pid, port))
+    async fn verify_connected_peer(
+        &self,
+        pid: u32,
+        client_local: SocketAddr,
+        server_peer: SocketAddr,
+    ) -> bool {
+        if client_local.is_ipv4() != server_peer.is_ipv4() {
+            return false;
+        }
+        *self.expected.lock().await == Some((pid, server_peer))
     }
 }
 
@@ -233,6 +259,7 @@ fn write_runtime_port(home: &Path, json_val: &Value) {
 struct MockHttpState {
     gen_calls: Arc<AtomicUsize>,
     edit_calls: Arc<AtomicUsize>,
+    last_gen_body: Arc<Mutex<Option<Value>>>,
     last_edit_body: Arc<Mutex<Option<Value>>>,
 }
 
@@ -270,10 +297,11 @@ async fn spawn_mock_opencodex(
             "/v1/images/generations",
             post({
                 let png_b64 = png_b64.clone();
-                move |State(st): State<MockHttpState>, Json(_body): Json<Value>| {
+                move |State(st): State<MockHttpState>, Json(body): Json<Value>| {
                     let png_b64 = png_b64.clone();
                     async move {
                         st.gen_calls.fetch_add(1, Ordering::SeqCst);
+                        *st.last_gen_body.lock().await = Some(body);
                         (
                             StatusCode::OK,
                             Json(json!({"data": [{"b64_json": png_b64}]})),
@@ -334,7 +362,7 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
     });
     let runtime = ByosRuntime {
         cli_runner: runner.clone(),
-        peer_verifier: Arc::new(MockPeerVerifier { expected: None }),
+        peer_verifier: MockPeerVerifier::none(),
         opencodex_home: Some(data_dir.join("missing_ocx")),
         codex_home: Some(codex_home.clone()),
         agy_brain_dir: Some(data_dir.join("agy_brain")),
@@ -436,7 +464,7 @@ async fn antigravity_cli_strips_acp_env_uses_plan_sandbox_and_never_falls_back_t
     });
     let runtime = ByosRuntime {
         cli_runner: runner.clone(),
-        peer_verifier: Arc::new(MockPeerVerifier { expected: None }),
+        peer_verifier: MockPeerVerifier::none(),
         opencodex_home: Some(data_dir.join("missing_ocx")),
         codex_home: Some(data_dir.join("codex_home")),
         agy_brain_dir: Some(brain_dir),
@@ -588,9 +616,7 @@ async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces
         false,
         ByosRuntime {
             cli_runner: MockCliRunner::new(MockCliState::default()),
-            peer_verifier: Arc::new(MockPeerVerifier {
-                expected: Some((4242, port)),
-            }),
+            peer_verifier: MockPeerVerifier::v4(4242, port),
             opencodex_home: Some(ocx_home.clone()),
             codex_home: None,
             agy_brain_dir: None,
@@ -658,7 +684,7 @@ async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces
     assert_eq!(collision_err.code(), "param_conflict");
     assert_eq!(mock_http.gen_calls.load(Ordering::SeqCst), 0);
 
-    // Explicit provider=opencodex disambiguates cleanly and sends JSON images[] on edit.
+    // Explicit provider=opencodex disambiguates cleanly and sends JSON images[] + aspect_ratio on edit.
     let ref_path = data_dir.join("ws").join("ref.png");
     std::fs::write(&ref_path, sample_png(false)).unwrap();
     let edit_res = svc_non_loopback
@@ -670,7 +696,7 @@ async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces
                 model: Some("gpt-image-2.6-sunburst".into()),
                 reference_images: vec!["ref.png".into()],
                 mask_path: None,
-                aspect_ratio: None,
+                aspect_ratio: Some("16:9".into()),
                 resolution: None,
                 transparent_background: None,
                 output_format: None,
@@ -689,6 +715,32 @@ async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces
             .is_some_and(|u| u.starts_with("data:image/png;base64,")),
         "OpenCodex edit must send JSON images[{{image_url}}], got: {sent}"
     );
+    assert_eq!(sent["aspect_ratio"], json!("16:9"));
+    assert_eq!(sent["size"], json!("1536x1024"));
+
+    // Explicit provider=opencodex generation also forwards aspect_ratio and mapped size.
+    let gen_res = svc_non_loopback
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "minimal desk".into(),
+                provider: Some(MediaProviderChoice::OpenCodex),
+                model: Some("cursor/gemini-3-pro-image-preview".into()),
+                reference_images: Vec::new(),
+                aspect_ratio: Some("9:16".into()),
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("ocx-gen-ar-1".into()),
+            },
+        )
+        .await
+        .expect("explicit opencodex generate succeeds");
+    assert_eq!(gen_res.provider, "opencodex");
+    let gen_sent = mock_http.last_gen_body.lock().await.clone().unwrap();
+    assert_eq!(gen_sent["aspect_ratio"], json!("9:16"));
+    assert_eq!(gen_sent["size"], json!("1024x1536"));
     server.abort();
 
     // Case D: Spoofed HTML /healthz listener -> rejected even if PID matches.
@@ -705,9 +757,7 @@ async fn opencodex_peer_verification_blocks_spoof_stale_nonloopback_and_enforces
         false,
         ByosRuntime {
             cli_runner: MockCliRunner::new(MockCliState::default()),
-            peer_verifier: Arc::new(MockPeerVerifier {
-                expected: Some((5555, spoof_port)),
-            }),
+            peer_verifier: MockPeerVerifier::v4(5555, spoof_port),
             opencodex_home: Some(ocx_home),
             codex_home: None,
             agy_brain_dir: None,
@@ -737,7 +787,7 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
         false,
         ByosRuntime {
             cli_runner: runner.clone(),
-            peer_verifier: Arc::new(MockPeerVerifier { expected: None }),
+            peer_verifier: MockPeerVerifier::none(),
             opencodex_home: Some(data_dir.join("missing_ocx")),
             codex_home: Some(data_dir.join("codex_home")),
             agy_brain_dir: None,
@@ -862,4 +912,190 @@ async fn anchored_cli_output_reader_refuses_intermediate_symlink_escape() {
     let err =
         crate::byos::find_and_read_generated_image(&root, &["tid_link".into()], None).unwrap_err();
     assert_eq!(err.code(), "path_denied");
+}
+
+#[tokio::test]
+async fn opencodex_blocks_listener_swap_after_discovery_and_address_family_mismatch() {
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let ocx_home = data_dir.join("ocx_swap");
+    let (port, mock_http, server) =
+        spawn_mock_opencodex(vec!["cursor/gemini-3-pro-image-preview".into()], false).await;
+
+    let verifier = MockPeerVerifier::v4(7001, port);
+    write_runtime_port(
+        &ocx_home,
+        &json!({"hostname": "127.0.0.1", "port": port, "pid": 7001}),
+    );
+    let svc = MediaGenService::with_byos_runtime(
+        assets,
+        data_dir.clone(),
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime {
+            cli_runner: MockCliRunner::new(MockCliState::default()),
+            peer_verifier: verifier.clone(),
+            opencodex_home: Some(ocx_home.clone()),
+            codex_home: None,
+            agy_brain_dir: None,
+            enable_live_probes: true,
+        },
+    );
+    svc.invalidate_live_capabilities_cache().await;
+    let caps = svc.capabilities_live().await;
+    assert!(caps.models.iter().any(|m| m.provider == "opencodex"));
+
+    // Simulate listener replacement (different PID owns the port now) while cache is still warm.
+    *verifier.expected.lock().await =
+        Some((9999, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)));
+    let err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "sensitive prompt that must never leave".into(),
+                provider: Some(MediaProviderChoice::OpenCodex),
+                model: Some("cursor/gemini-3-pro-image-preview".into()),
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("ocx-swap-1".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "provider_error");
+    assert_eq!(
+        mock_http.gen_calls.load(Ordering::SeqCst),
+        0,
+        "replacement listener must receive 0 POST requests"
+    );
+
+    // Address family mismatch: expected is IPv6 [::1]:port while runtime-port.json points to 127.0.0.1:port.
+    *verifier.expected.lock().await =
+        Some((7001, SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)));
+    svc.invalidate_live_capabilities_cache().await;
+    let caps_mismatch = svc.capabilities_live().await;
+    assert!(
+        !caps_mismatch
+            .models
+            .iter()
+            .any(|m| m.provider == "opencodex")
+    );
+    server.abort();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn system_loopback_peer_verifier_binds_exact_established_socket_and_family() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = listener.local_addr().unwrap();
+    let accept_task = tokio::spawn(async move {
+        let (_accepted, _peer) = listener.accept().await.unwrap();
+        // Hold accepted socket open until cancelled.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    });
+
+    let client = tokio::net::TcpStream::connect(server_addr).await.unwrap();
+    let client_local = client.local_addr().unwrap();
+    let server_peer = client.peer_addr().unwrap();
+    // Give accept_task a moment to accept the socket into this process's fd table.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    let verifier = SystemLoopbackPeerVerifier;
+    let my_pid = std::process::id();
+    assert!(
+        verifier
+            .verify_connected_peer(my_pid, client_local, server_peer)
+            .await,
+        "current process owns the accepted loopback TCP socket"
+    );
+    assert!(
+        !verifier
+            .verify_connected_peer(my_pid.saturating_add(999_999), client_local, server_peer)
+            .await,
+        "unrelated PID must be rejected"
+    );
+    let wrong_family_server = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), server_peer.port());
+    assert!(
+        !verifier
+            .verify_connected_peer(my_pid, client_local, wrong_family_server)
+            .await,
+        "mismatched address family must be rejected"
+    );
+    drop(client);
+    accept_task.abort();
+}
+
+#[tokio::test]
+async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_toggles() {
+    // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses overwrite.
+    let (_tmp1, assets1, data_dir1) = make_assets_and_dir();
+    std::fs::create_dir_all(data_dir1.join("media-gen")).unwrap();
+    std::fs::write(
+        data_dir1.join("media-gen").join("provider-prefs.json"),
+        b"{corrupt json",
+    )
+    .unwrap();
+    let svc1 = MediaGenService::with_byos_runtime(
+        assets1,
+        data_dir1.clone(),
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime::disabled_for_tests(),
+    );
+    svc1.set_provider_api_key("openai", "sk-corrupt-test")
+        .await
+        .expect_err("saving key must not silently overwrite corrupt prefs");
+    let caps_corrupt = svc1.capabilities_live().await;
+    assert!(
+        caps_corrupt
+            .providers
+            .iter()
+            .all(|p| !p.enabled && !p.ready),
+        "corrupt provider-prefs.json must fail closed with all providers disabled"
+    );
+    assert!(
+        caps_corrupt.models.iter().all(|m| !m.configured),
+        "corrupt provider-prefs.json must hide all models"
+    );
+
+    // 2. Concurrent provider toggles must serialize cleanly without losing either update.
+    let (_tmp2, assets2, data_dir2) = make_assets_and_dir();
+    let svc2 = MediaGenService::with_byos_runtime(
+        assets2,
+        data_dir2,
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime::disabled_for_tests(),
+    );
+    let (r1, r2) = tokio::join!(
+        svc2.set_provider_enabled("openai", false),
+        svc2.set_provider_enabled("google", false),
+    );
+    r1.unwrap();
+    r2.unwrap();
+    let final_caps = svc2.capabilities_live().await;
+    let openai_en = final_caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .unwrap()
+        .enabled;
+    let google_en = final_caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "google")
+        .unwrap()
+        .enabled;
+    let xai_en = final_caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "xai")
+        .unwrap()
+        .enabled;
+    assert!(!openai_en, "openai must remain OFF after concurrent toggle");
+    assert!(!google_en, "google must remain OFF after concurrent toggle");
+    assert!(xai_en, "untouched xai remains ON");
 }

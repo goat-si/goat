@@ -62,7 +62,11 @@ export function MobileMediaProvidersSheet({
   }
 
   function statusLabel(p: MediaProviderStatus): string {
-    if (p.routeKind === "byok") return p.detected ? gt("Key saved") : gt("Not set");
+    if (p.routeKind === "byok") {
+      if (p.hasStoredKey) return gt("Key saved");
+      if (p.detected) return gt("From environment");
+      return gt("Not set");
+    }
     if (p.routeKind === "opencodex") return p.detected ? gt("Running") : gt("Not detected");
     return p.detected ? gt("Signed in") : gt("Not signed in");
   }

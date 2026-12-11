@@ -39,6 +39,8 @@ export interface MediaStudioController {
   readonly ratios: ReadonlyArray<string>;
   /** Capabilities answered and no configured & enabled model is available for the current mode. */
   readonly needsKey: boolean;
+  /** Configured models exist for this mode, but the draft's selected provider/model is now inactive and requires an explicit choice. */
+  readonly needsModelSelection: boolean;
   setMode(mode: MediaStudioMode): void;
   selectModel(model: MediaModelCapability): void;
   patch(patch: Partial<MediaStudioDraft>): void;
@@ -63,7 +65,8 @@ export function useMediaStudioController(): MediaStudioController {
   const providers = caps.data?.providers ?? [];
   const model = resolveMediaStudioModel(caps.data, draft);
   const ratios = mediaStudioRatios(model, MEDIA_STUDIO_RATIOS);
-  const needsKey = caps.status === "ready" && (model === null || !model.configured);
+  const needsKey = caps.status === "ready" && models.length === 0;
+  const needsModelSelection = caps.status === "ready" && models.length > 0 && (model === null || !model.configured);
 
   return {
     draft,
@@ -73,6 +76,7 @@ export function useMediaStudioController(): MediaStudioController {
     model,
     ratios,
     needsKey,
+    needsModelSelection,
     setMode: (mode) => setMediaStudioDraft((d) => withMediaStudioMode(d, mode)),
     selectModel: (chosen) =>
       setMediaStudioDraft((d) => ({
@@ -103,9 +107,13 @@ export function useMediaStudioController(): MediaStudioController {
     async toggleProvider(provider, enabled) {
       const updated = await setMediaProviderEnabledViaApi(provider, enabled);
       applyMediaCapabilities(updated);
-      if (!enabled) {
+      if (!enabled && model?.provider === provider) {
+        // Keep the disabled route pinned in the draft so resolution returns null and demands an
+        // explicit model choice instead of silently switching to another (potentially paid) route.
         setMediaStudioDraft((d) =>
-          d.provider === provider ? { ...d, provider: null, modelId: null, resolution: null, durationSeconds: null } : d,
+          d.modelId === null
+            ? { ...d, provider: model.provider, modelId: model.modelId }
+            : d,
         );
       }
     },
@@ -116,9 +124,13 @@ export function useMediaStudioController(): MediaStudioController {
     async deleteProviderKey(provider) {
       const updated = await deleteMediaProviderKeyViaApi(provider);
       applyMediaCapabilities(updated);
-      setMediaStudioDraft((d) =>
-        d.provider === provider ? { ...d, provider: null, modelId: null, resolution: null, durationSeconds: null } : d,
-      );
+      if (model?.provider === provider) {
+        setMediaStudioDraft((d) =>
+          d.modelId === null
+            ? { ...d, provider: model.provider, modelId: model.modelId }
+            : d,
+        );
+      }
     },
     generate() {
       const built = buildMediaStudioRequest(draft, model);

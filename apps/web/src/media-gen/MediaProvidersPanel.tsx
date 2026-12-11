@@ -63,7 +63,9 @@ export function MediaProvidersPanel({
 
   function statusLabel(p: MediaProviderStatus): string {
     if (p.routeKind === "byok") {
-      return p.detected ? t("mediaGen.providers.keySaved") : t("mediaGen.providers.keyNotSet");
+      if (p.hasStoredKey) return t("mediaGen.providers.keySaved");
+      if (p.detected) return t("mediaGen.providers.keyFromEnv");
+      return t("mediaGen.providers.keyNotSet");
     }
     if (p.routeKind === "opencodex") {
       return p.detected ? t("mediaGen.providers.running") : t("mediaGen.providers.notDetected");

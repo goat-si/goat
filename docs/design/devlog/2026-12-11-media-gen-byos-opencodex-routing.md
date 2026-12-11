@@ -2,9 +2,9 @@
 
 - **Date**: 2026-12-11
 - **Branch**: `goat2_feat-media-gen-byos-opencodex-routing`
-- **Base SHA**: `c445fc82c85` (`origin/goat2`)
+- **Base SHA**: `c445fc82c85` (merged `origin/goat2` at `4501a5b370c`)
 - **Work Class**: C4 (contracts, subprocess/sandbox security, loopback routing, keyed MCP visibility gating, Web & Mobile UI)
-- **Phase**: B (Implementation — all A-Gate Round 1 & Round 2 P1 findings resolved)
+- **Phase**: C (Verification & C-Gate Review Round 2)
 
 ## Goal
 
@@ -17,13 +17,14 @@ Add 100% ToS-safe media generation routes alongside existing BYOK Vault APIs:
    - **Verified loopback peer identity (fail closed, zero secret extraction)**:
      1. Anchored symlink-safe read of `runtime-port.json` verifying regular file, owned by current UID (`fstat` uid == `geteuid()` on Unix), and non-world-writable (`mode & 0o002 == 0`).
      2. Requires a live `pid` (if absent or dead, fail closed).
-     3. **Kernel socket-to-PID proof** (`LoopbackPeerVerifier`):
-        - Linux: parses `/proc/net/tcp` + `/proc/net/tcp6` (`TCP_LISTEN` on loopback + `port` owned by `geteuid()`) and verifies `/proc/<pid>` is UID-owned and `/proc/<pid>/fd/*` holds `socket:[<inode>]`.
-        - macOS: uses `libSystem` `proc_pidinfo(PROC_PIDTBSDINFO)` (UID match) + `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` to confirm `pid` holds a `TCPS_LISTEN` TCP socket on `port`.
-        - Platforms without kernel socket-to-PID proof fail closed (`Ok(false)`).
-     4. Strict loopback-only host/port validation (`127.0.0.1`, `localhost`, `::1`; non-zero port; HTTP only; `.redirect(Policy::none()).no_proxy()`).
+     3. **Connected-socket kernel peer verification** (`LoopbackPeerVerifier::verify_connected_peer`):
+        - Connects a dedicated loopback `TcpStream` to the exact IPv4 (`127.0.0.1`) or IPv6 (`::1`) `SocketAddr`, then verifies BEFORE writing a single HTTP byte over that same stream that `pid` (owned by current UID) owns that exact established TCP 4-tuple `(server_peer -> client_local)`.
+        - Linux: parses `/proc/net/tcp` (IPv4) or `/proc/net/tcp6` (IPv6, plus IPv4-mapped IPv6 only when connecting over IPv4) for `TCP_ESTABLISHED` (`01`), UID == `geteuid()`, exact `(local_addr == server_peer, rem_addr == client_local)`, and verifies `/proc/<pid>/fd/*` holds `socket:[<inode>]`.
+        - macOS: spawns `/usr/sbin/lsof -nP -a -p <pid> -iTCP:<port> -sTCP:ESTABLISHED -F pun` via `ProcessTree` + `spawn_locked`, verifying UID match and exact `n<server_peer>-><client_local>` tuple.
+        - Platforms without connected-socket peer verification fail closed (`false`).
+     4. Strict loopback-only address parsing (`127.0.0.1`/`localhost` -> IPv4, `::1`/`[::1]` -> IPv6; non-zero port; no redirects, no proxy, bounded HTTP/1.1 over the verified stream).
      5. Strict JSON response fingerprinting: `/healthz` must return HTTP 200 JSON object, `/v1/models` must return HTTP 200 JSON with `object == "list"` and valid `data[]` array.
-     6. Image generate (`POST /v1/images/generations`) and image edit (`POST /v1/images/edits` with JSON `images: [{ image_url: "data:..." }]`); image only (video returns 404).
+     6. Image generate (`POST /v1/images/generations`) and image edit (`POST /v1/images/edits` with JSON `images: [{ image_url: "data:..." }]`), forwarding `aspect_ratio` and mapped `size`; image only (video returns 404).
 3. **Composite `(provider, model)` identity everywhere**:
    - Eliminates model ID collisions between OpenCodex, BYOS CLIs, and paid BYOK APIs.
    - `MediaStudioDraft` stores both `provider: string | null` and `modelId: string | null`.
@@ -64,4 +65,29 @@ Add 100% ToS-safe media generation routes alongside existing BYOK Vault APIs:
 
 - **A-Gate Round 1 (`thr_37e9954fde5bc7119bfa6a02e9c39a7c`, `gpt-6.1-terra` high)**: `CHANGES_REQUESTED` — 5 P1s + 1 P2 + GOAT 1 parity disposition.
 - **A-Gate Round 2 (`thr_37e9954fde5bc7119bfa6a02e9c39a7c`, `gpt-6.1-terra` high)**: `CHANGES_REQUESTED` — narrowed to 3 concrete gaps: (1) empirical proof of `agy` least-privilege sandbox (`--sandbox` alone allowed `write_file`, whereas `--sandbox --mode plan` empirically auto-denied `command`/`read_file`/`write_file` while permitting `image-generator`!); (2) OpenCodex kernel socket-to-PID peer binding (`LoopbackPeerVerifier`) instead of PID-liveness alone; (3) explicit pre-spawn Plan/phone/`output_path` guards + execution-time cache invalidation. All 3 resolved and moved into Phase B implementation (verified in C-Gate).
-- **C-Gate**: Pending implementation.
+- **C-Gate Round 1 (`thr_8dbfc7996fb0025bfb431c63854442d6`, `gpt-6.1-terra` high, head `be0996cf8cc`)**: `CHANGES_REQUESTED` — 3 P1s + 3 P2s:
+  - P1 #1 (OpenCodex connected peer & address-family binding): Replaced disconnected port-listen check + `reqwest` pool with dedicated `TcpStream` HTTP/1.1 verifying the exact established TCP 4-tuple `(server_peer -> client_local)` against `pid` + UID before sending any byte; added listener-swap, address-family mismatch, and live `SystemLoopbackPeerVerifier` kernel tests.
+  - P1 #2 (Serialized prefs RMW + fail closed on corrupt/unreadable file): Added per-`data_dir` mutex serialization (`update_prefs`) in `provider_prefs.rs` and fail-closed `MediaProviderPrefs::all_disabled()` when an existing prefs file is corrupt or unreadable; added corrupt-file + concurrent `tokio::join!` toggle tests.
+  - P1 #3 (No silent switch to another paid provider on disable/key removal): Removed draft reset on `toggleProvider(_, false)` / `deleteProviderKey` in Web & Mobile controllers (and pinned active implicit defaults) so `resolveMediaStudioModel` returns `null`, prompting explicit `Choose model` with `Generate` disabled until chosen; added Web & Mobile regression tests.
+  - P2 #1 (`aspect_ratio` forwarding on OpenCodex): Added `apply_dimensions` forwarding `aspect_ratio` and mapped `size` on both generate and edit, with test assertions.
+  - P2 #2 (`tools/list` schema model narrowing): `filter_listed_schema` now narrows both `properties.provider.enum` and `properties.model.enum` to configured routes/models; added test assertions.
+  - P2 #3 (Env-provided BYOK key label): Distinguished `"From environment"` (`detected && !hasStoredKey`) from `"Key saved"` (`hasStoredKey`) across Web, Mobile, and all 9+9 locale catalogs; added Web test assertion.
+- **C-Gate Round 2**: Pending commit & re-review on `thr_8dbfc7996fb0025bfb431c63854442d6`.
+
+## Verification Proofs (Targeted — Local Mac)
+
+- `python3 scripts/check-layers.py --manifests`: 54 crates, 0 violations
+- `cargo fmt --all --check`: PASS
+- `cargo clippy --all-targets -p goat2-contracts -p goat2-host-media-gen -p goat2-host-mcp-catalog -p goat2-host-mcp -p goat2-host-ws -- -D warnings`: PASS (0 warnings)
+- `cargo test -p goat2-contracts --test generated`: 6/6 PASS
+- `cargo test -p goat2-host-media-gen`: 30/30 PASS
+- `cargo test -p goat2-host-ws media_gen_http`: 9/9 PASS
+- `cargo test -p goat2-host-mcp`: 247/247 PASS
+- `pnpm --filter @goat2/client exec vitest run src/mediaGen.test.ts src/mediaStudioDraft.test.ts`: 12/12 PASS
+- `pnpm --filter @goat2/web exec vitest run src/media-gen/MediaStudio.test.tsx`: 7/7 PASS
+- `pnpm --filter @goat2/web exec vitest run --project browser src/MediaStudio.browser.test.tsx`: 2/2 PASS (light + dark screenshots inspected)
+- `pnpm --dir apps/mobile exec vp test run src/features/media-gen/MobileMediaPromptCapsule.test.tsx src/features/media-gen/MobileMediaStudioScreen.test.tsx src/i18n/catalogs.test.ts`: 16/16 PASS
+- `pnpm check:i18n`: PASS (9 languages, 9312 keys, 0 missing)
+- `pnpm check:ratchets`: PASS (`prompt-budget +0 B`, `host-core-* +0`, `react-compiler-bailouts 0/0`)
+- `pnpm -r typecheck`: PASS (all 16 packages)
+- `NOT RUN`: repo-wide `cargo test --workspace` (per local Mac constraint; covered by CI), Windows live reparse-point test (unit logic compiled/checked, OS execution covered by Windows CI), real live network calls to paid BYOK APIs.

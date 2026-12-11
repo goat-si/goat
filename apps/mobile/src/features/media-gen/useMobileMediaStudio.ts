@@ -92,11 +92,16 @@ export function useMobileMediaStudio(environmentId: EnvironmentId): MobileMediaS
       } catch { return false; }
     },
     async toggleProvider(provider, enabled) {
+      const activeBefore = resolveMediaStudioModel(capabilities.data, getMobileMediaStudioDraft(environmentId));
       const updated = await setMobileMediaProviderEnabled(entry.target, provider, enabled);
       applyMobileMediaCapabilities(environmentId, updated);
-      if (!enabled) {
+      if (!enabled && activeBefore?.provider === provider) {
+        // Keep the disabled route pinned so resolution returns null and demands an explicit choice
+        // instead of silently switching to another (potentially paid) provider.
         updateMobileMediaStudioDraft(environmentId, (current) =>
-          current.provider === provider ? { ...current, provider: null, modelId: null, resolution: null, durationSeconds: null } : current,
+          current.modelId === null
+            ? { ...current, provider: activeBefore.provider, modelId: activeBefore.modelId }
+            : current,
         );
       }
     },
@@ -105,11 +110,16 @@ export function useMobileMediaStudio(environmentId: EnvironmentId): MobileMediaS
       applyMobileMediaCapabilities(environmentId, updated);
     },
     async deleteProviderKey(provider) {
+      const activeBefore = resolveMediaStudioModel(capabilities.data, getMobileMediaStudioDraft(environmentId));
       const updated = await deleteMobileMediaProviderKey(entry.target, provider);
       applyMobileMediaCapabilities(environmentId, updated);
-      updateMobileMediaStudioDraft(environmentId, (current) =>
-        current.provider === provider ? { ...current, provider: null, modelId: null, resolution: null, durationSeconds: null } : current,
-      );
+      if (activeBefore?.provider === provider) {
+        updateMobileMediaStudioDraft(environmentId, (current) =>
+          current.modelId === null
+            ? { ...current, provider: activeBefore.provider, modelId: activeBefore.modelId }
+            : current,
+        );
+      }
     },
   };
 }
