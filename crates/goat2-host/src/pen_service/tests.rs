@@ -112,20 +112,9 @@ fn the_channel_and_node_come_from_the_data_folder() {
 type WatchScript = fn(usize) -> (Vec<String>, bool);
 
 /// A fake Pen node on a real control socket in a fresh data folder: its watch connections follow the script,
-/// service.register is answered and held (service.clients answered); every event is reported.
-#[cfg(unix)]
-async fn fake_pen(
-    script: WatchScript,
-) -> (
-    tempfile::TempDir,
-    PathBuf,
-    mpsc::UnboundedReceiver<&'static str>,
-) {
-    fake_pen_with_outage(script, None).await
-}
-
-/// [fake_pen], whose control socket, when outage is set, is gone for that long right after the first watch it
-/// closes: new connections (a watch opened again) fail meanwhile, the open registration stays.
+/// service.register is answered and held (service.clients answered); every event is reported. With outage set, the
+/// first watch the script closes stays open until the host registered, then the control socket goes away for that
+/// long and the watch closes: new connections (the watch opened again) fail meanwhile, the open registration stays.
 #[cfg(unix)]
 async fn fake_pen_with_outage(
     script: WatchScript,
@@ -149,15 +138,18 @@ async fn fake_pen_with_outage(
     let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
     let (seen, events) = mpsc::unbounded_channel::<&'static str>();
     let watches = Arc::new(AtomicUsize::new(0));
-    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel::<()>();
+    // an outage request carries the ack sent once the socket file is gone
+    let (outage_tx, mut outage_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+    let (registered_tx, registered_rx) = tokio::sync::watch::channel(false);
     let sock = data.join("pen/control.sock");
     tokio::spawn(async move {
         let mut listener = listener;
         loop {
             let (stream, _) = tokio::select! {
                 accepted = listener.accept() => accepted.unwrap(),
-                Some(()) = outage_rx.recv() => {
+                Some(gone) = outage_rx.recv() => {
                     let _ = std::fs::remove_file(&sock);
+                    let _ = gone.send(());
                     if let Some(outage) = outage {
                         tokio::time::sleep(outage).await;
                     }
@@ -167,6 +159,7 @@ async fn fake_pen_with_outage(
                 }
             };
             let (seen, watches, outage_tx) = (seen.clone(), watches.clone(), outage_tx.clone());
+            let (registered_tx, mut registered_rx) = (registered_tx.clone(), registered_rx.clone());
             tokio::spawn(async move {
                 let mut r = BufReader::new(stream);
                 let mut line = String::new();
@@ -176,11 +169,18 @@ async fn fake_pen_with_outage(
                     let n = watches.fetch_add(1, Ordering::SeqCst);
                     let _ = seen.send("watch");
                     let (lines, close) = script(n);
-                    if close && n == 0 && outage.is_some() {
-                        let _ = outage_tx.send(());
-                    }
                     // a reader that went away (the host reopened its watch) ends this connection
                     let sent = r.get_mut().write_all(lines.concat().as_bytes()).await;
+                    if close && n == 0 && outage.is_some() && sent.is_ok() {
+                        // the host registers on this watch's first snapshot; only then does the socket go away
+                        tokio::time::timeout(Duration::from_secs(10), registered_rx.wait_for(|r| *r))
+                            .await
+                            .expect("the host registered")
+                            .unwrap();
+                        let (gone_tx, gone) = tokio::sync::oneshot::channel();
+                        let _ = outage_tx.send(gone_tx);
+                        let _ = gone.await;
+                    }
                     if close || sent.is_err() {
                         return;
                     }
@@ -193,6 +193,7 @@ async fn fake_pen_with_outage(
                         .write_all(format!("{answer}\n").as_bytes())
                         .await
                         .unwrap();
+                    let _ = registered_tx.send(true);
                     loop {
                         let mut next = String::new();
                         if r.read_line(&mut next).await.unwrap_or(0) == 0 {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::DirectMode;
 use goat2_host_kit::lan_switch::{BindRetry, BindStep, LanSwitch, needs_set};
 use goat2_host_kit::settings::SettingsStore;
-use goat2_host_mesh::code_join::keep_rendezvous;
+use crate::code_join::keep_rendezvous;
 use goat2_mesh::pen::{DirectSetAnswer, PenChannel, PenNode, Snapshot, set_direct};
 
 /// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch
@@ -111,7 +111,7 @@ pub async fn reconcile(node: PenNode, lan: LanParts) {
 
 /// Held by one run of the Pen service: when the run ends the switch forgets what that run's Pen reported, so the next
 /// run (or host_status meanwhile) never shows a dead node's listener, failure or advice.
-pub(crate) struct ForgetPenOnDrop(pub(crate) LanParts);
+pub struct ForgetPenOnDrop(pub LanParts);
 
 impl Drop for ForgetPenOnDrop {
     fn drop(&mut self) {
@@ -120,13 +120,13 @@ impl Drop for ForgetPenOnDrop {
 }
 
 /// What reconcile asks of the node; tests stand in for it.
-pub(crate) trait LanNode: Sync {
+pub trait LanNode: Sync {
     /// Op direct.set.
     fn set_direct(
         &self,
         want: DirectMode,
     ) -> impl std::future::Future<Output = Result<DirectSetAnswer, String>> + Send;
-    /// One step of the code join rendezvous (goat2_host_mesh::code_join::keep_rendezvous); the wait before the next.
+    /// One step of the code join rendezvous (crate::code_join::keep_rendezvous); the wait before the next.
     fn keep_rendezvous(
         &self,
         switch: &LanSwitch,
@@ -145,7 +145,7 @@ impl LanNode for PenNode {
 
 /// The listener and the code join rendezvous run side by side: a direct.set that waits out its deadline never holds up
 /// the rendezvous an open Add a machine dialog needs, and the other way round.
-pub(crate) async fn reconcile_with<N: LanNode>(node: &N, lan: &LanParts) {
+pub async fn reconcile_with<N: LanNode>(node: &N, lan: &LanParts) {
     tokio::select! {
         () = keep_direct(node, lan) => {}
         () = keep_code_join(node, lan) => {}

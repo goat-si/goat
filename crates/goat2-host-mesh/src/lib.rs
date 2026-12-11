@@ -37,6 +37,7 @@ pub mod control_plane;
 pub mod identity;
 pub mod machine_invite;
 pub mod pen_dial;
+pub mod pen_lan;
 pub mod pen_links;
 pub mod pen_node;
 pub mod phones;
