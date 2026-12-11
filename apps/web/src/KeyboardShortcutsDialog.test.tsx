@@ -249,4 +249,73 @@ describe("KeyboardShortcutsDialog", () => {
     expect(settingsItem()?.querySelector('[data-slot="menu-shortcut"]')).toBeNull();
     expect(settingsItem()?.getAttribute("aria-keyshortcuts")).toBeNull();
   });
+
+  it("ignores IME composition Escape in the shortcuts searchbox without clearing query or closing dialog (PR-028)", async () => {
+    const onOpenChange = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        createElement(
+          V1I18n,
+          null,
+          createElement(KeyboardShortcutsDialog, {
+            open: true,
+            onOpenChange,
+            onOpenSettings: vi.fn(),
+            platform: "MacIntel",
+          }),
+        ),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    await flushUi();
+
+    const search = document.body.querySelector<HTMLInputElement>('input[role="searchbox"]');
+    expect(search).not.toBeNull();
+    act(() => {
+      setNativeInputValue(search!, "한글");
+    });
+    await flushUi();
+    expect(search!.value).toBe("한글");
+
+    // Active IME composition Escape (isComposing=true) must neither wipe query nor close the dialog.
+    act(() => {
+      search!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }),
+      );
+    });
+    await flushUi();
+    expect(search!.value).toBe("한글");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+
+    // WebKit/macOS IME cancel Escape (isComposing=false, keyCode=229) must also preserve query and dialog.
+    const webkitEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      isComposing: false,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(webkitEscape, "keyCode", { value: 229 });
+    act(() => {
+      search!.dispatchEvent(webkitEscape);
+    });
+    await flushUi();
+    expect(search!.value).toBe("한글");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+
+    // Plain Escape clears the search query without closing the dialog.
+    act(() => {
+      search!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: false, bubbles: true, cancelable: true }),
+      );
+    });
+    await flushUi();
+    expect(search!.value).toBe("");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
 });

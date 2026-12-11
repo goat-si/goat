@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ClientSettings } from "@goat2/contracts";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
+import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { KeyboardIcon, SearchIcon, SettingsIcon } from "./components/solar";
 import {
   buildKeybindingRows,
@@ -161,6 +162,7 @@ function KeyboardShortcutsDialogBody({
                   value={query}
                   onChange={(event) => setQuery(event.currentTarget.value)}
                   onKeyDown={(event) => {
+                    if (isImeComposingEvent(event)) return;
                     if (
                       event.key === "Escape" &&
                       !event.metaKey &&
@@ -264,7 +266,19 @@ export function KeyboardShortcutsDialog({
   onOpenSettings,
   platform,
 }: KeyboardShortcutsDialogProps) {
-  const handleOpenChange = (nextOpen: boolean) => {
+  const handleOpenChange = (
+    nextOpen: boolean,
+    eventDetails?: { readonly reason?: string; readonly event?: Event; readonly cancel?: () => void },
+  ) => {
+    if (
+      !nextOpen &&
+      eventDetails?.reason === "escape-key" &&
+      eventDetails.event instanceof KeyboardEvent &&
+      isImeComposingEvent(eventDetails.event)
+    ) {
+      eventDetails.cancel?.();
+      return;
+    }
     if (!nextOpen) {
       closeShortcutsHelp();
     }
