@@ -495,14 +495,20 @@ impl FleetUpdater {
         // 4. Members with an OpenCodex Child row go after every Home (that row skipped when a Home
         // failed); their server row is checked against the Hubs unless it is one.
         if !phased.children.is_empty() {
+            let child_block = |entry: &FleetServerUpdateEntry| {
+                if hub_hosts.contains(&entry.host) {
+                    None
+                } else {
+                    hub_block(entry)
+                }
+            };
             for batch in &mut phased.children {
-                batch.gate_servers(|entry| {
-                    if hub_hosts.contains(&entry.host) {
-                        None
-                    } else {
-                        hub_block(entry)
-                    }
-                });
+                // Skipped only because this Hub restarts: resumed after the restart like the plain
+                // child servers above (#4768).
+                if local_restart_version.is_some() {
+                    after_restart.extend(batch.server_ids_blocked_by(child_block));
+                }
+                batch.gate_servers(child_block);
                 if let Some(err) = &home_failure {
                     batch.skip_children(err);
                 }

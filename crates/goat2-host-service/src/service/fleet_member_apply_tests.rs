@@ -1089,11 +1089,16 @@ async fn a_member_server_with_an_opencodex_child_is_recorded_for_after_the_hub_r
     let member = find(&result.servers, "dev-box:server");
     assert_eq!(member.status, FleetApplyItemStatus::Skipped, "{member:?}");
     assert!(
-        member.error.as_deref().unwrap().contains("restarts onto its new server"),
+        member
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("restarts onto its new server"),
         "{member:?}"
     );
     let recorded: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&journal).expect("the skipped member server was not recorded for after the Hub restart"),
+        &std::fs::read(&journal)
+            .expect("the skipped member server was not recorded for after the Hub restart"),
     )
     .unwrap();
     let ids: Vec<&str> = recorded["children"]
