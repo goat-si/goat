@@ -80,3 +80,27 @@ async fn uncommitted_navigation_is_stopped_at_the_deadline_and_recoverable() {
     port.shutdown().await;
 }
 
+/// Reloading a slow page commits a fresh document whose load event never comes: the reload landed, so it answers
+/// ok by its deadline and the next navigation runs at once.
+#[tokio::test]
+async fn reload_of_a_slow_page_answers_ok_by_the_deadline() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(slow_site()).await;
+    let tab = open(&port, &server.url("/")).await;
+    let _ = send_by(
+        &port,
+        json!({"op": "navigate", "tabRef": tab, "url": server.url("/slow")}),
+        Instant::now() + Duration::from_secs(3),
+    )
+    .await;
+    let reloaded = send_by(
+        &port,
+        json!({"op": "reload", "tabRef": tab}),
+        Instant::now() + Duration::from_secs(3),
+    )
+    .await;
+    assert_eq!(kind(&reloaded), "ok", "{reloaded:?}");
+    let home = send(&port, json!({"op": "navigate", "tabRef": tab, "url": server.url("/")})).await;
+    assert_eq!(kind(&home), "ok", "{home:?}");
+    port.shutdown().await;
+}
