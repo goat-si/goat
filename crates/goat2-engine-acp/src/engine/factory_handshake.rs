@@ -89,9 +89,13 @@ impl AcpEngineFactory {
                 session.insert("notices".into(), json!({}));
             }
             caps.insert("elicitation".into(), json!({"form": {}, "url": {}}));
-            if self.probe || self.sign_in.is_some() {
-                // v1 probe.ts:425 and auth.ts:96: advertise terminal auth when PTY is available.
-                caps.insert("auth".into(), json!({"terminal": cfg!(unix)}));
+            let advertise_terminal_auth = self.probe
+                || self.sign_in.as_deref().is_some_and(|run| {
+                    matches!(run.action(), crate::sign_in::SignInAction::Discover)
+                });
+            if advertise_terminal_auth {
+                // Advertise terminal auth during probe / method discovery on platforms with PTY/ConPTY.
+                caps.insert("auth".into(), json!({"terminal": cfg!(any(unix, windows))}));
             }
         }
         let init_value = match shared

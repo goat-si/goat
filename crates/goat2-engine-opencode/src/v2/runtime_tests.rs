@@ -501,6 +501,33 @@ fn classify_requires_a_2x_version_text() {
     assert_eq!(classify("not a version"), None);
 }
 
+#[tokio::test]
+async fn dropped_reconnect_future_restores_reconnect_allowed() {
+    let fixture = owned().await;
+    let mut runtime = fixture.started().await;
+    fixture.mock.end(0);
+    assert_eq!(runtime.next().await.unwrap_err(), STREAM_ENDED);
+    let _stalled = fixture.mock.hold_next();
+    {
+        let mut reopening = Box::pin(runtime.reconnect_with(Duration::from_secs(10), None));
+        tokio::select! {
+            _ = &mut reopening => panic!("stalled reconnect must not complete"),
+            _ = fixture.mock.requested.notified() => {}
+        }
+        // Dropping `reopening` here simulates an outer timeout/select cancelling reconnect_with.
+    }
+    let release = fixture.mock.hold_next();
+    let (reopened, ()) = tokio::join!(
+        runtime.reconnect_with(Duration::from_secs(5), None),
+        async {
+            fixture.mock.requested.notified().await;
+            let _ = release.send(());
+        }
+    );
+    reopened.expect("subsequent reconnect must succeed after dropped attempt");
+    runtime.close().await;
+}
+
 #[cfg(unix)]
 #[path = "runtime_owned_tests.rs"]
 mod owned_process;

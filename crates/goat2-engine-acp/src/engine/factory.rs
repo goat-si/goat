@@ -18,6 +18,7 @@ impl AcpEngineFactory {
             background_command_hold: BACKGROUND_COMMAND_HOLD,
             idle_turn_settlement: None,
             transcript_settlement: None,
+            subagent_idle_watch: None,
             advertisement_graces: (
                 crate::probe::MODEL_ADVERTISEMENT_GRACE,
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
@@ -81,6 +82,12 @@ impl AcpEngineFactory {
         policy: Option<TranscriptSettlementPolicy>,
     ) -> Self {
         self.transcript_settlement = Some(policy);
+        self
+    }
+
+    /// Override [AcpFlavor::subagent_idle_watch] (tests).
+    pub fn with_subagent_idle_watch(mut self, policy: Option<SubagentIdleWatch>) -> Self {
+        self.subagent_idle_watch = Some(policy);
         self
     }
 

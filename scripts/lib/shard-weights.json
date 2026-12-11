@@ -188,7 +188,6 @@
 "goat2-host:test:fleet_updater_targets": 0.1,
 "goat2-host:test:fleet_updater_ws": 0.3,
 "goat2-host:test:fleet_work": 1.0,
-"goat2-host:test:forge_helper": 27.7,
 "goat2-host:test:forge_wiring": 10.9,
 "goat2-host:test:fork_command": 10.9,
 "goat2-host:test:fork_history_ws": 1.7,

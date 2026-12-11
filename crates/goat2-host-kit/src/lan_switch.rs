@@ -19,6 +19,12 @@ pub const LEASE_TTL: Duration = Duration::from_secs(10 * 60);
 /// How often the host renews Pen's code join rendezvous while a lease is live (Pen keeps it 10 minutes per call).
 pub const RENDEZVOUS_REFRESH: Duration = Duration::from_secs(60);
 
+/// A lan listener that failed to open (a port briefly taken) is asked again this many times at most, the first after
+/// BIND_RETRY_FIRST, doubling up to BIND_RETRY_MAX_WAIT; then it waits for a change (setting, lease, new run).
+pub const BIND_RETRY_ATTEMPTS: u32 = 8;
+pub const BIND_RETRY_FIRST: Duration = Duration::from_secs(2);
+pub const BIND_RETRY_MAX_WAIT: Duration = Duration::from_secs(60);
+
 /// The reason shown while connections are on and Pen's advice for this run is "lan" (rule 5): no usable relay, and
 /// other machines or phones reach this one directly, so turning it off would disconnect them.
 pub const REASON_RELAYLESS: &str = "relayless";
@@ -175,6 +181,26 @@ impl LanSwitch {
         self.inner.lock().unwrap().direct.clone()
     }
 
+    /// A Pen service run ended: what its Pen reported (listener, failure, mode, advice, rendezvous) no longer holds.
+    pub fn forget_pen(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let had = inner.direct.is_some()
+            || inner.direct_error.is_some()
+            || inner.direct_mode.is_some()
+            || inner.advice.is_some()
+            || inner.rendezvous_sent.is_some();
+        inner.direct = None;
+        inner.direct_error = None;
+        inner.direct_mode = None;
+        inner.advice = None;
+        // the next run's Pen holds no rendezvous: a live lease opens it there at once
+        inner.rendezvous_sent = None;
+        drop(inner);
+        if had {
+            self.bump();
+        }
+    }
+
     /// The mode Pen last reported in force, None before a v1.16 Pen reports one.
     pub fn direct_mode(&self) -> Option<DirectMode> {
         self.inner.lock().unwrap().direct_mode
@@ -301,6 +327,53 @@ pub fn needs_set(want: DirectMode, have: &str, have_mode: Option<DirectMode>) ->
     let want = want == DirectMode::Lan;
     let open = have != "off" && have != "failed";
     want != open && !(want && have == "failed")
+}
+
+/// Asking a lan listener whose open failed again (a port briefly taken), apart from needs_set: at most
+/// BIND_RETRY_ATTEMPTS times, the first BIND_RETRY_FIRST after the failure was seen, each wait doubling up to
+/// BIND_RETRY_MAX_WAIT. Anything but (lan wanted, "failed" reported) starts it over, so a change of setting, a lease
+/// or the listener opening gives a later failure its full set of retries again.
+#[derive(Debug, Default)]
+pub struct BindRetry {
+    attempts: u32,
+    next_at: Option<tokio::time::Instant>,
+}
+
+/// What [BindRetry::step] says to do now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindStep {
+    /// Send direct.set again now.
+    Send,
+    /// Look again at this time.
+    WaitUntil(tokio::time::Instant),
+    /// Nothing to retry (no failure, or its retries are spent until a change).
+    Idle,
+}
+
+impl BindRetry {
+    pub fn step(&mut self, want: DirectMode, have: &str, now: tokio::time::Instant) -> BindStep {
+        if want != DirectMode::Lan || have != "failed" {
+            *self = Self::default();
+            return BindStep::Idle;
+        }
+        match self.next_at {
+            Some(at) if now < at => BindStep::WaitUntil(at),
+            Some(_) => {
+                self.attempts += 1;
+                self.next_at = None;
+                BindStep::Send
+            }
+            None if self.attempts >= BIND_RETRY_ATTEMPTS => BindStep::Idle,
+            None => {
+                let wait = BIND_RETRY_FIRST
+                    .saturating_mul(1u32 << self.attempts.min(16))
+                    .min(BIND_RETRY_MAX_WAIT);
+                let at = now + wait;
+                self.next_at = Some(at);
+                BindStep::WaitUntil(at)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

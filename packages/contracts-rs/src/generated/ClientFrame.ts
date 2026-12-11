@@ -794,7 +794,19 @@ maxBytes?: number,
  * instead of individual `thread_event` frames. Absent or `false` keeps individual
  * `thread_event` frames. Absent-only (null is invalid).
  */
-acceptBatches?: boolean, includeInherited?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+acceptBatches?: boolean, includeInherited?: boolean,
+/**
+ * `true`: a fresh or reset replay folds settled turns other than the latest: each such
+ * turn's reasoning, tool calls, tool output and commentary lines stay out of the replay
+ * and `thread_caught_up.foldedTurns` says which range each turn omitted
+ * ([crate::FoldedTurnDigest]; `read_page` expands it). Absent or `false`: every line, as
+ * before. A host older than this ignores it and sends every line with no digests, so a
+ * client treats a missing `foldedTurns` as "nothing folded". Absent-only (null is invalid).
+ * A cursor resume never folds and never resends folded lines: a client that keeps replayed
+ * lines across restarts keeps the digests with them, or drops those lines and subscribes
+ * again without a cursor.
+ */
+foldSettledTurns?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */

@@ -117,6 +117,29 @@ fn read_bounded_file(
     roots: &InputRoots,
     max_bytes: usize,
 ) -> Result<(String, Vec<u8>), MediaGenError> {
+    let (display_name, mut file, len) = open_bounded_file(raw_path, roots, max_bytes)?;
+    let mut buf = Vec::with_capacity(len as usize);
+    let mut handle = file.by_ref().take(max_bytes as u64 + 1);
+    handle
+        .read_to_end(&mut buf)
+        .map_err(|_| MediaGenError::Storage("Failed to read media input file.".into()))?;
+    if buf.len() > max_bytes {
+        return Err(MediaGenError::InvalidRequest(format!(
+            "Media input exceeds maximum size of {} MiB.",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok((display_name, buf))
+}
+
+/// Open a media file under `roots` with the same anchored, link-refusing walk and size bound as
+/// the readers above, without reading it: returns its display name, the open file at offset 0 and
+/// its length.
+pub fn open_bounded_file(
+    raw_path: &str,
+    roots: &InputRoots,
+    max_bytes: usize,
+) -> Result<(String, File, u64), MediaGenError> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty()
         || trimmed.contains('\0')
@@ -139,7 +162,7 @@ fn read_bounded_file(
         }
     }
 
-    let mut file = open_anchored_nofollow(&root, &segments)?;
+    let file = open_anchored_nofollow(&root, &segments)?;
     let meta = file
         .metadata()
         .map_err(|_| MediaGenError::PathDenied("Could not inspect media input file.".into()))?;
@@ -159,23 +182,11 @@ fn read_bounded_file(
             max_bytes / (1024 * 1024)
         )));
     }
-
-    let mut buf = Vec::with_capacity(meta.len() as usize);
-    let mut handle = file.by_ref().take(max_bytes as u64 + 1);
-    handle
-        .read_to_end(&mut buf)
-        .map_err(|_| MediaGenError::Storage("Failed to read media input file.".into()))?;
-    if buf.len() > max_bytes {
-        return Err(MediaGenError::InvalidRequest(format!(
-            "Media input exceeds maximum size of {} MiB.",
-            max_bytes / (1024 * 1024)
-        )));
-    }
     let display_name = segments
         .last()
         .cloned()
         .unwrap_or_else(|| "input".to_owned());
-    Ok((display_name, buf))
+    Ok((display_name, file, meta.len()))
 }
 
 fn resolve_anchored(

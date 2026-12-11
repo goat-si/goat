@@ -27,6 +27,24 @@ fn bad(s: &str) -> MediaGenError {
     MediaGenError::InvalidRequest(s.into())
 }
 
+// Test seam: file bytes the file route loaded into memory on this thread (the route's own reads).
+#[cfg(test)]
+thread_local! {
+    static FILE_BYTES_LOADED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn reset_file_bytes_loaded() {
+    FILE_BYTES_LOADED.with(|c| c.set(0));
+}
+#[cfg(test)]
+pub(super) fn file_bytes_loaded() -> u64 {
+    FILE_BYTES_LOADED.with(std::cell::Cell::get)
+}
+fn note_file_bytes_loaded(_n: usize) {
+    #[cfg(test)]
+    FILE_BYTES_LOADED.with(|c| c.set(c.get() + _n as u64));
+}
+
 pub(super) async fn list(
     State(state): State<MediaGenHttpState>,
     headers: HeaderMap,
@@ -267,6 +285,71 @@ fn range(raw: &str, len: usize) -> Option<(usize, usize)> {
     }
     Some((start, end))
 }
+/// Every file answer (200, 206, 416): never sniffed into another type, and a sandboxed document if
+/// a browser opens the capability URL as a page (as the asset route, assets/http.rs).
+fn attach_file_security_headers(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+}
+/// The download name inside a quoted Content-Disposition: letters, digits, '.', '-' and '_' only,
+/// so a quote, backslash, ';' or non-ASCII character can never end or bend the parameter.
+fn safe_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .take(128)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "media".into()
+    } else {
+        cleaned
+    }
+}
+const FILE_STREAM_CHUNK: u64 = 64 * 1024;
+/// Streams `length` bytes from the file's current offset in bounded chunks, so a range of a large
+/// video never loads the whole file. A file that ends early fails the body instead of answering short.
+fn stream_file(file: tokio::fs::File, length: u64) -> Body {
+    use tokio::io::AsyncReadExt;
+    if length == 0 {
+        return Body::empty();
+    }
+    let buf_len = FILE_STREAM_CHUNK.min(length) as usize;
+    let stream = futures_util::stream::try_unfold(
+        (file.take(length), vec![0u8; buf_len]),
+        |(mut reader, mut buf)| async move {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                if reader.limit() > 0 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+                }
+                return Ok(None);
+            }
+            note_file_bytes_loaded(n);
+            let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
+            Ok::<_, std::io::Error>(Some((chunk, (reader, buf))))
+        },
+    );
+    Body::from_stream(stream)
+}
+enum FileSource {
+    /// The full file, opened and checked, not read.
+    Disk(std::fs::File, u64),
+    /// A small generated thumbnail.
+    Memory(Vec<u8>),
+}
 pub(super) async fn file(
     State(state): State<MediaGenHttpState>,
     Path(token): Path<String>,
@@ -281,23 +364,29 @@ pub(super) async fn file(
         let Some(item) = lib.get(&id)? else {
             return Ok(None);
         };
-        let (bytes, mime) = match variant {
-            FileVariant::Full => (lib.read_item(&item)?, item.mime_type.clone()),
+        let (source, mime) = match variant {
+            FileVariant::Full => {
+                let (file, len) = lib.open_item(&item)?;
+                (FileSource::Disk(file, len), item.mime_type.clone())
+            }
             FileVariant::Thumb => {
                 let (b, m) = lib.thumbnail(&item)?;
-                (b, m.to_owned())
+                (FileSource::Memory(b), m.to_owned())
             }
         };
-        Ok::<_, MediaGenError>(Some((item, bytes, mime)))
+        Ok::<_, MediaGenError>(Some((item, source, mime)))
     })
     .await;
-    let (item, bytes, mime) = match result {
+    let (item, source, mime) = match result {
         Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return not_found(&state, &headers),
         Ok(Err(_)) => return not_found(&state, &headers),
         Err(_) => return not_found(&state, &headers),
     };
-    let len = bytes.len();
+    let len = match &source {
+        FileSource::Disk(_, len) => *len as usize,
+        FileSource::Memory(bytes) => bytes.len(),
+    };
     let selection = match headers.get(header::RANGE) {
         None => None,
         Some(h) => match h.to_str().ok().and_then(|v| range(v, len)) {
@@ -308,6 +397,7 @@ pub(super) async fn file(
                     .header(header::CONTENT_RANGE, format!("bytes */{len}"))
                     .body(Body::empty())
                     .unwrap();
+                attach_file_security_headers(&mut response);
                 if let Some(g) = &state.http_guard {
                     attach_origin_cors(g, &headers, &mut response);
                 }
@@ -315,25 +405,48 @@ pub(super) async fn file(
             }
         },
     };
-    let (status, body) = if let Some((start, end)) = selection {
-        (StatusCode::PARTIAL_CONTENT, bytes[start..=end].to_vec())
-    } else {
-        (StatusCode::OK, bytes)
+    let (status, start, end) = match selection {
+        Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end),
+        None => (StatusCode::OK, 0, len.saturating_sub(1)),
+    };
+    let count = if len == 0 { 0 } else { end - start + 1 };
+    let body = match source {
+        FileSource::Memory(bytes) => {
+            note_file_bytes_loaded(bytes.len());
+            Body::from(axum::body::Bytes::from(bytes).slice(start..start + count))
+        }
+        FileSource::Disk(file, _) => {
+            use tokio::io::AsyncSeekExt;
+            let mut file = tokio::fs::File::from_std(file);
+            if file
+                .seek(std::io::SeekFrom::Start(start as u64))
+                .await
+                .is_err()
+            {
+                return not_found(&state, &headers);
+            }
+            stream_file(file, count as u64)
+        }
     };
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, count)
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .header(header::ACCEPT_RANGES, "bytes");
-    if let Ok(value) = HeaderValue::from_str(&format!("inline; filename=\"{}\"", item.file_name)) {
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "inline; filename=\"{}\"",
+        safe_file_name(&item.file_name)
+    )) {
         builder = builder.header(header::CONTENT_DISPOSITION, value);
     }
     if let Some((start, end)) = selection {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
     let mut response = builder
-        .body(Body::from(body))
+        .body(body)
         .unwrap_or_else(|_| Response::new(Body::empty()));
+    attach_file_security_headers(&mut response);
     if let Some(g) = &state.http_guard {
         attach_origin_cors(g, &headers, &mut response);
     }

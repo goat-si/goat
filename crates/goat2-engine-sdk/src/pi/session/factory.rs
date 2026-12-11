@@ -365,6 +365,7 @@ impl EngineFactory for PiFactory {
             compacting: false,
             deferred_failure: None,
             abort_pending: false,
+            abort_generation: 0,
             barriers: HashMap::new(),
             translator: Translator::new(
                 spec.thread_id.clone(),

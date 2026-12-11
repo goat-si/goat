@@ -20,7 +20,8 @@ import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemSho
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
-import { dispatchDailyShortcut, dispatchForwardedCommand } from "../ui-state/v1ShortcutsDispatch.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
+import { mayMatchDailyShortcutEvent } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
@@ -29,6 +30,8 @@ import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import { BotInspector } from "../bot-home/BotInspector.tsx";
+import { DeferredMount } from "../bot-home/deferredMount.tsx";
+import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
@@ -186,6 +189,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const splitOriginMessage = useRef<string | null>(null);
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const [botWorkFocusNonce, setBotWorkFocusNonce] = useState(0);
+  // Open Work's scroll to Tasks, kept for the bot it was asked for until that bot's inspector has mounted and shown it.
+  const [workFocusRequest, setWorkFocusRequest] = useState<{ readonly botId: string; readonly nonce: number } | null>(null);
+  const clearWorkFocusRequest = useStableCallback(() => setWorkFocusRequest(null));
+  // Leaving that bot first cancels it: coming back later never jumps to Tasks on its own.
+  if (workFocusRequest !== null && workFocusRequest.botId !== bot?.botId) setWorkFocusRequest(null);
   const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = () => openCommandPalette();
 
@@ -243,6 +251,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
+      // Plain typing skips the state snapshot (and the DOM reads inside dispatchDailyShortcut) entirely.
+      if (!mayMatchDailyShortcutEvent(e, liveDailyShortcutLookup)) return;
       dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
@@ -526,15 +536,17 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               </div>
               <V1ThreadRightPanel threadId={bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={null} />
             </V1Boundary>
-          : <BotInspector key={bot.botId} bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
+          : <DeferredMount key={bot.botId} fallback={<BotPanelSkeleton />}><BotInspector bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
               focusWorkNonce={botWorkFocusNonce}
+              focusWorkRequest={workFocusRequest?.botId === bot.botId ? workFocusRequest.nonce : null}
+              onFocusWorkHandled={clearWorkFocusRequest}
               onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
               onOpenTask={(id) => setUi({ panelThreadId: id })}
               onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} })}
               onEdit={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } })}
               onOpenMachines={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
               onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
-              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })} />)
+              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })} /></DeferredMount>)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
   // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
@@ -575,7 +587,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); requestAnimationFrame(() => { document.querySelector<HTMLElement>('[data-bot-inspector] [data-inspector-section="tasks"]')?.scrollIntoView({ block: "nearest" }); }); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChat key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 

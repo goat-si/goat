@@ -54,6 +54,10 @@ pub struct MediaCallerContext {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Current relay counters for peer host status.
+    fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
+        None
+    }
     /// Live shared asset service for persisting generated media blobs and minting URLs.
     fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
         None

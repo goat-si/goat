@@ -703,6 +703,8 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
         createMockPlatformRunner(base),
       );
       assert.equal(ok.ok, true);
+      // forge-helper/dist/main.js is a legacy stand-in (LEGACY_FORGE_HELPER_ENTRIES): the verifier keeps requiring it so
+      // updaters from before Forge Step 6B accept the archive, while nothing ships a working forge helper.
       assert.ok(ok.checks.some((c) => c.includes("forge-helper/dist/main.js")), ok.checks.join("\n"));
       assert.ok(ok.checks.some((c) => c.includes("speech-engine/libtranscribe.so")), ok.checks.join("\n"));
       assert.ok(ok.checks.some((c) => c.includes("node/bin/node --version (v26.12.1)")), ok.checks.join("\n"));

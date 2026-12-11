@@ -52,6 +52,7 @@ module.registerHooks({
       if (!src.includes("export function createStdioMcpClient")) {
         src += "\nexport { createStdioMcpClient };\n";
       }
+      src += "\nexport { runtimeMode };\n";
       return { shortCircuit: true, format: "module-typescript", source: src };
     }
     return nextLoad(url, context);
@@ -59,8 +60,14 @@ module.registerHooks({
 });
 
 const mod = await import(extUrl);
-const { createStdioMcpClient } = mod;
+const { createStdioMcpClient, runtimeMode } = mod;
 assert.equal(typeof createStdioMcpClient, "function");
+assert.equal(typeof runtimeMode, "function");
+delete process.env.GOAT_PI_RUNTIME_MODE;
+assert.equal(runtimeMode(), "approval-required", "unset runtime mode must fail closed");
+process.env.GOAT_PI_RUNTIME_MODE = "invalid-mode";
+assert.equal(runtimeMode(), "approval-required", "unknown runtime mode must fail closed");
+delete process.env.GOAT_PI_RUNTIME_MODE;
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "goat2-pi-stdio-mcp-"));
 const serverScript = path.join(tmpDir, "fake-mcp.mjs");

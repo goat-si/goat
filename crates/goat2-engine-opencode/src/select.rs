@@ -108,8 +108,12 @@ fn classify_response(path: &str, reply: &Reply) -> Option<Probed> {
 
 /// External branch of `selectOpenCodeRuntime` (`select.ts:97-130`); errors never include server data.
 pub(crate) async fn external(server: &ExternalServer) -> Result<Probed, &'static str> {
-    let http = Http::new(&server.url, Some(&server.password))
-        .map_err(|_| "The OpenCode server URL is not a valid http:// or https:// URL.")?;
+    let http = Http::new(&server.url, Some(&server.password)).map_err(|err| match err {
+        crate::runtime::http::HttpError::InsecureCredentials => {
+            "Refusing to send OpenCode server credentials over plaintext http:// to a non-loopback host; use https://."
+        }
+        _ => "The OpenCode server URL is not a valid http:// or https:// URL.",
+    })?;
     for path in ["/api/info", "/global/health"] {
         let request = Request::get(path)
             .stop_at_unauthorized()

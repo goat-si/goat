@@ -7419,6 +7419,63 @@
       ],
       "type": "object"
     },
+    "FoldedTurnDigest": {
+      "description": "One settled turn that a `subscribe_thread` with `foldSettledTurns: true` replayed without its\nintermediate lines (reasoning, tool calls and their output, commentary between them). The turn's\nuser input, run start and finish, checkpoint, approval and question pauses, file changes and its\nanswer still come as lines. The omitted lines all lie in `fromSeq..=toSeq`; `read_page` with\n`before: toSeq + 1` and `limit: toSeq - fromSeq + 1` (paged by 500) returns that whole range,\nincluding the lines the replay already sent, so a client merges by `seq`. The log is unchanged:\nfolding only chooses which replayed lines go out. The latest turn and any running turn are never\nfolded.",
+      "properties": {
+        "durationMs": {
+          "description": "`run.finished` minus `run.started` time; absent when either time does not parse.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omittedBytes": {
+          "description": "Their size as stored (JSONL bytes); the wire size of their frames is close to it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "omittedItems": {
+          "description": "Lines omitted from the range.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "toSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turnIndex": {
+          "description": "The turn's place among the turns this replay carried, oldest first, from 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turnIndex",
+        "runId",
+        "fromSeq",
+        "toSeq",
+        "omittedItems",
+        "omittedBytes"
+      ],
+      "type": "object"
+    },
     "FollowUpMode": {
       "anyOf": [
         {
@@ -32877,6 +32934,14 @@
         "fold": {
           "$ref": "#/$defs/Fold",
           "description": "Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated\nbefore a checkpoint or `thread.created`, carrying active run state and open requests\nopened before the compact tail window. Absent-only."
+        },
+        "foldedTurns": {
+          "description": "Settled turns this replay folded, oldest first: only on a fresh or reset replay of a\nsubscription with `foldSettledTurns: true`, and absent when nothing was folded.",
+          "items": {
+            "$ref": "#/$defs/FoldedTurnDigest"
+          },
+          "maxItems": 50,
+          "type": "array"
         },
         "inheritedHistory": {
           "$ref": "#/$defs/InheritedHistory"

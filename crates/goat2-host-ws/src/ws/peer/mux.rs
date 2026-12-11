@@ -152,7 +152,7 @@ pub(super) async fn mux_connection(
                                         host.as_ref(),
                                         machine,
                                         access.reported_drain_state(),
-                                        None,
+                                        host.relay_telemetry(),
                                     )),
                                     live_heads: None,
                                     error: None,

@@ -8,6 +8,7 @@ import { useReadBaselines } from "../threads/useReadBaselines.ts";
 import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "../desktop/useDesktopBridges.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
+import { desktopIdleReclaimAvailable, hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -26,6 +27,10 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
     hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
+  // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim (nothing outside the desktop app).
+  const tracksIdleReclaim = desktopIdleReclaimAvailable();
+  const streaming = useHostSelector((s) => tracksIdleReclaim && hasRunningThread(s.state.cards), Object.is);
+  useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
 }
 

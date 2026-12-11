@@ -601,6 +601,8 @@ type EntitlementRefreshResult struct {
 	Unmetered    bool     `json:"unmetered,omitempty"`
 	MaxHosts     *int     `json:"maxHosts,omitempty"`
 	MaxPhones    *int     `json:"maxPhones,omitempty"`
+	ActiveHosts  *int     `json:"activeHosts,omitempty"`
+	ActivePhones *int     `json:"activePhones,omitempty"`
 	AllowProxy   bool     `json:"allowProxy"`
 	MaxRateMibS  int      `json:"maxRateMibS,omitempty"`
 }
@@ -720,8 +722,8 @@ type EarlyAccessStatus struct {
 	MaxPhones      *int   `json:"maxPhones,omitempty"`
 	AllowProxy     bool   `json:"allowProxy,omitempty"`
 	MaxRateMibS    int    `json:"maxRateMibS,omitempty"`
-	ActiveHosts    int    `json:"activeHosts,omitempty"`
-	ActivePhones   int    `json:"activePhones,omitempty"`
+	ActiveHosts    *int   `json:"activeHosts,omitempty"`
+	ActivePhones   *int   `json:"activePhones,omitempty"`
 	RedeemedAt     int64  `json:"redeemedAt,omitempty"`
 	Entitlement    string `json:"entitlement,omitempty"`
 }

@@ -52,7 +52,7 @@ async function waitHttp(url) {
 async function startHost() {
   const child = watch(spawn(hostBin, ["--data-dir", dataDir], {
     stdio: ["pipe", "pipe", "pipe"],
-    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", USER: process.env.USER ?? "", LANG: process.env.LANG ?? "", GOAT2_ENGINE: "fake", GOAT2_SHELL_PROBE: "0", GOAT2_FORGE_HELPER_NODE: process.execPath, GOAT2_FORGE_HELPER_ENTRY: path.join(repo, "apps/forge-helper/src/main.ts") },
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", USER: process.env.USER ?? "", LANG: process.env.LANG ?? "", GOAT2_ENGINE: "fake", GOAT2_SHELL_PROBE: "0" },
   }));
   let stdout = "";
   let stderr = "";

@@ -44,7 +44,7 @@ export type PullRequestCheckStatusKnown =
 /**
  * A check status the client does not know (one a newer host added) reads as neutral. The host already maps forge
  * states into this set (unfinished runs arrive as pending), and GOAT 1's GitHub mapper likewise defaults a
- * conclusion it does not know to neutral (packages/v1/source-control-github/src/server/gitHubPullRequestJson.ts).
+ * conclusion it does not know to neutral (packages/v1/source-control-github/src/server/gitHubPullRequestJson.ts @ 82fda87602).
  */
 export function normalizePullRequestCheckStatus(value: string): PullRequestCheckStatusKnown {
   switch (value) {

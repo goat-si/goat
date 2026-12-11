@@ -14,7 +14,7 @@
 //! 2. tea's `config.yml` `logins` whose `url` is this host. Several: the `default: true` one, else
 //!    none. A URL with a path (Gitea under a subpath) is skipped: a snapshot origin has no path.
 //!
-//! The token's account is read with that token through the helper's Forgejo viewer read before the
+//! The token's account is read with that token through the native Forgejo viewer read before the
 //! snapshot is made, and cached by origin and token fingerprint. A tea login recording another user,
 //! an unreachable server or any doubt yields no snapshot. No token reaches an error, a log, a Debug
 //! string or a child process (none is started).
@@ -31,7 +31,6 @@ use super::cli_credentials::normalize_host;
 use super::credentials::{
     CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
-use super::helper::HelperBackend;
 use crate::secrets::SecretValue;
 
 const CONFIG_CAP: u64 = 1024 * 1024;
@@ -45,17 +44,10 @@ const ENV_TOKENS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Reads the account of a token on `origin` with that token (the helper's viewer read).
+/// Reads the account of a token on `origin` with that token (the native Forgejo viewer read).
 #[async_trait]
 pub trait GiteaAccountReader: Send + Sync {
     async fn account(&self, origin: &str, token: &SecretValue) -> Result<String, CredentialError>;
-}
-
-#[async_trait]
-impl GiteaAccountReader for HelperBackend {
-    async fn account(&self, origin: &str, token: &SecretValue) -> Result<String, CredentialError> {
-        self.forgejo_token_account(origin, token).await
-    }
 }
 
 /// Where the login is read from. Production uses the defaults (process environment, tea's

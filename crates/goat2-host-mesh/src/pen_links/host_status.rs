@@ -61,7 +61,9 @@ impl PenLinks {
         }
         let obs_seq = AtomicU64::new(self.next_gen());
         let tracker = RemoteAttemptTracker::default();
-        let deadline = tokio::time::Instant::now() + HOST_STATUS_RPC_TIMEOUT;
+        // A cold stream gets its own dial budget; the round trip on a stream keeps HOST_STATUS_RPC_TIMEOUT (mux.rs)
+        let deadline =
+            tokio::time::Instant::now() + HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT;
         let run = async {
             match self
                 .fetch_host_status_via_mux(
@@ -155,7 +157,9 @@ impl PenLinks {
         }
         let Ok(slot) = tokio::time::timeout(
             HOST_STATUS_RPC_TIMEOUT,
-            self.links.gate().admit(DialRank::Direct),
+            self.links
+                .gate()
+                .admit(self.dial_rank_for_node(pen_node_id)),
         )
         .await
         else {
@@ -199,7 +203,7 @@ impl PenLinks {
         );
         let obs_seq = self.next_gen();
         let result = tokio::time::timeout(
-            HOST_STATUS_RPC_TIMEOUT,
+            HOST_STATUS_DIAL_TIMEOUT + HOST_STATUS_RPC_TIMEOUT,
             self.guard_peer_rpc(
                 pen_node_id,
                 device_id,
@@ -316,6 +320,7 @@ impl PenLinks {
                 m.last_status = Some(status.clone());
                 m.version_mismatch = false;
                 m.host_unreachable = false;
+                m.rpc_failures = 0;
                 if let Some(seq) = seq {
                     m.last_activity_at = std::time::Instant::now();
                     m.last_activity_seq = seq;

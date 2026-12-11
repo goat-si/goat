@@ -268,6 +268,8 @@ it("keeps availability connecting without flashing unsupported, offline, or perm
   harness.prefsLoading = true;
   await render();
   expect(view.session.availability).toBe("connecting");
+  expect(view.session.canType).toBe(true);
+  expect(view.session.canSend).toBe(false);
   // Failed preferences (loaded=false, prefsLoading=false): must NOT stay stuck in connecting.
   harness.prefsLoading = false;
   await render();
@@ -285,6 +287,7 @@ it("keeps availability connecting without flashing unsupported, offline, or perm
   await render();
   expect(view.session.availability).toBe("offline");
   expect(view.session.refusedBy).toBe("env");
+  expect(view.session.canType).toBe(false);
 
   // 3. Connected while sessionStateAtom is still Initial (phone_hello in flight): connecting, never permission flash.
   harness.environments = [environment("env", true)];
@@ -297,6 +300,7 @@ it("keeps availability connecting without flashing unsupported, offline, or perm
   harness.sessionState = AsyncResult.success({ scopes: [] });
   await render();
   expect(view.session.availability).toBe("permission");
+  expect(view.session.canType).toBe(false);
 
   // Task-scoped refusal stays immediate permission even when sessionState is Initial.
   harness.supportsTaskThreads = true;

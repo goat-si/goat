@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "월 {capGib} GiB 관리형 E2EE 릴레이",
   "settings.account.earlyAccessRelayUnlimited": "무제한 관리형 E2EE 릴레이",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "최대 호스트 {hosts}대 · 모바일 무제한",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "호스트: {hostsUsed}/{maxHosts} · 모바일 최대 {maxPhones}대",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "호스트: {hostsUsed}/{maxHosts} · 모바일 무제한",
   "settings.account.earlyAccessSlotsSummary": "최대 호스트 {hosts}대 · 모바일 {phones}대",
   "settings.account.earlyAccessSlotsUnlimited": "호스트 및 모바일 무제한",

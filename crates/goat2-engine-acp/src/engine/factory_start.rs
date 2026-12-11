@@ -181,6 +181,12 @@ impl AcpEngineFactory {
                         .unwrap_or_else(|| flavor.transcript_settlement())
                 })
                 .flatten(),
+            subagent_idle_watch: (!self.probe && !self.text_generation)
+                .then(|| {
+                    self.subagent_idle_watch
+                        .unwrap_or_else(|| flavor.subagent_idle_watch())
+                })
+                .flatten(),
             cwd: spec.engine.cwd.clone(),
             workspace_root: goat2_engine_api::tool_media::PinnedRoot::pin(std::path::Path::new(
                 &spec.engine.cwd,

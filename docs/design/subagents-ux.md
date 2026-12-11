@@ -106,6 +106,37 @@ The agent tab body is the child's **conversation**, drawn with the same v1 timel
 
 Rules: one accent only (the blue dot means "your turn" everywhere: row, tab, burst row, composer strip). No green/sky status dots in rows (G1's tone dots are dropped here; done is the quiet default). Failed is the only red. [ChatGPT `301018…:149-174` failed = `text-chart-red`; G1 `SubagentStatusDot.tsx` tones for reference]
 
+### Lifecycle invariant: a provider-native subagent leaves "running" when its child is done (owner 2026-12-11)
+
+A native subagent card is "running" only while its child still works. The status word, the elapsed timer and every live
+row of its transcript ("Working for …", "Thinking") follow that one status, so they all stop together.
+
+- **Terminal sources.** The driver ends a native subagent from the agent's own report of the child's end (Codex child
+  turn end or collab state, Claude `subagent_update` idle, Grok `subagent_finished`, a failed launch). When the agent
+  never reports an end on the wire, the driver reads the child's own record instead: agy 1.5 answers `invoke_subagent`
+  at dispatch, has no completed `SubagentState` (only `ALIVE`/`KILLED` in the 1.5.28 binary), and a finished child
+  reports with `send_message` and goes idle. GOAT's ACP driver therefore watches each running Antigravity child whose
+  session is known: every 5 s it checks the children quiet on the wire for 3 s and completes one when the latest step of
+  its `transcript.jsonl` is a `PLANNER_RESPONSE` with `status: DONE` and no tool calls
+  (`crates/goat2-engine-acp/src/engine/shared_subagent_idle.rs`, `agents/antigravity_transcript.rs` `child_idle`). The
+  child's `send_message` to its caller (the root session) is the result; else that last answer is. The parent's turn
+  ending stays the fallback for a child whose session or record GOAT cannot read.
+- **No orphan live rows.** The native transcript (`apps/web/src/agents/AgentTranscript.tsx` `nativeLines`) writes
+  `run.finished` for every lifecycle except running and queued, so a completed, failed, stopped or unknown subagent
+  never shows "Working for …" or "Thinking" under its last reply
+  (`AgentTranscript.browser.test.tsx` "shows live Working and Thinking rows only while the agent runs").
+- **An idle child does not hold the parent.** A running subagent blocks the parent turn's idle and transcript-`DONE`
+  settlement (`engine/idle.rs`), the fallbacks for an agy prompt that never answers; an idle child left "running"
+  therefore also kept such a parent run open. Completing the child re-arms those checks.
+- **Never from a stale record.** The record is read off the session lock, so a read counts only if the child showed no
+  wire step and received no message since it was picked, in the same turn. A `send_message` that names a still-running
+  child (from the parent or a peer) wakes it: its old report is dropped and only a `DONE` line written after the wake
+  (at or past the record length taken at the wake) completes it, however long agy takes to start the new work. A
+  record whose length cannot be read leaves the child to the turn's end.
+- **Reopened when woken.** An agy child the watch completed and the parent wakes again in the same turn reopens like a
+  Codex child turn does: running and live again with its old result cleared, then completed again by a later idle
+  answer or by the turn's end. The child's report is redacted whole before it is cut to 8,000 UTF-16 units.
+
 ## 5. 멈춤 (Stop / Stop all placement)
 
 - **Per agent**: Stop button in the agent tab header while running; row hover shows a small stop icon at the trailing edge (replaces elapsed on hover). Confirm-free; outcome shown inline on the row ("Stopping…", then "Stopped").

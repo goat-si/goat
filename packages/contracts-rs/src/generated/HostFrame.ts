@@ -24,6 +24,7 @@ import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
 import type { Fold } from "./Fold.ts";
+import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
@@ -643,7 +644,12 @@ card?: ThreadCard,
  * before a checkpoint or `thread.created`, carrying active run state and open requests
  * opened before the compact tail window. Absent-only.
  */
-fold?: Fold, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
+fold?: Fold,
+/**
+ * Settled turns this replay folded, oldest first: only on a fresh or reset replay of a
+ * subscription with `foldSettledTurns: true`, and absent when nothing was folded.
+ */
+foldedTurns?: Array<FoldedTurnDigest>, } | { "type": "browser_tab_owner", machine?: MachineRef, subId: string, threadId: ThreadId, tabId: string, generation: number, owner: BrowserTabOwner, sequence: number,
 /**
  * Redacted navigation metadata, present only for an agent-owned tab.
  */

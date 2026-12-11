@@ -11,7 +11,7 @@ use super::super::frame;
 use super::super::history::BoundedHistory;
 use super::{
     ATTACH_HISTORY_LINES, Attached, AttachedState, CREDIT_BATCH, LIVE_EVENTS, Owner, Registry,
-    TerminalError, TerminalEvent,
+    SuspendPolicy, TerminalError, TerminalEvent,
 };
 
 pub(super) struct AttachTask {
@@ -27,6 +27,7 @@ pub(super) struct AttachTask {
     pub(super) epoch: u64,
     pub(super) history_lines: usize,
     pub(super) history_bytes: usize,
+    pub(super) suspend_policy: Arc<SuspendPolicy>,
 }
 
 pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
@@ -68,8 +69,11 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         .and_then(|c| u32::try_from(c).ok())
         .ok_or_else(|| HcError::Protocol(format!("attach reply without a channel: {reply}")))?;
     let stream = t.client.open_stream(channel);
-    let attached = Arc::new(Attached {
+    let attached = Arc::new_cyclic(|me| Attached {
         id: t.epoch,
+        me: me.clone(),
+        suspend_policy: t.suspend_policy.clone(),
+        suspend_wake: Arc::default(),
         thread_id: t.thread_id,
         cwd: t.cwd,
         channel,
@@ -85,6 +89,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
             size_seq: 0,
             queued: Default::default(),
             next_queued: 0,
+            suspend: Default::default(),
         }),
         events: broadcast::channel(LIVE_EVENTS).0,
         resize_order: tokio::sync::Mutex::new(()),
@@ -158,6 +163,8 @@ async fn pump(
                         end,
                         data: Arc::new(bytes),
                     });
+                    // Output into a terminal nobody watches restarts its idle time.
+                    attached.touch_and_arm(&mut state);
                 }
                 credit += n;
                 if credit >= CREDIT_BATCH {
@@ -190,6 +197,7 @@ async fn pump(
                     if state.exited.is_none() {
                         state.exited = Some(reason.clone());
                         let _ = attached.events.send(TerminalEvent::Exited { reason });
+                        attached.ended_arm(&mut state);
                     }
                 }
                 if let Some(registry) = registry.upgrade() {

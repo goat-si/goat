@@ -4,8 +4,8 @@
 use super::credentials::{
     CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
-use super::helper::QuotaReport;
 use super::host::{ForgeHost, ForgeHostConfig, ForgeSpend};
+use super::quota::QuotaReport;
 use super::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeService, PullRequestRef,
     ScopedForgeBackend,

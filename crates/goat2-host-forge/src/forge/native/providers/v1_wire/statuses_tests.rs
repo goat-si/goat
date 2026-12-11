@@ -64,7 +64,7 @@ async fn the_list_matches_the_helper_with_and_without_the_clis() {
             assert_eq!(list[slot], own);
             for (index, (native, helper)) in list.iter().zip(&expected).enumerate() {
                 if index != slot {
-                    assert_eq!(native, helper, "{case} {}", helper["kind"]);
+                    assert_eq!(native, &native_view(helper), "{case} {}", helper["kind"]);
                 }
             }
         }
@@ -83,4 +83,54 @@ async fn a_missing_program_is_a_failed_probe() {
         )
         .await;
     assert_eq!(probe, ProbeOutput::default());
+}
+
+// Review P2: on Windows glab installs as glab.exe; the provider list must find it there.
+#[test]
+fn resolve_finds_the_windows_exe_and_the_plain_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("glab.exe");
+    std::fs::write(&exe, b"fake").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = dir.path().as_os_str();
+    assert_eq!(
+        resolve_in(path, "glab", true),
+        Some(std::fs::canonicalize(&exe).unwrap())
+    );
+    assert_eq!(resolve_in(path, "glab", false), None);
+    let plain = dir.path().join("gh");
+    std::fs::write(&plain, b"fake").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(
+        resolve_in(path, "gh", false),
+        Some(std::fs::canonicalize(&plain).unwrap())
+    );
+    assert_eq!(resolve_in(path, "no-such-cli", true), None);
+}
+
+// Review P2: native GitLab reads need no glab redirect proof, so no provider's list repeats the
+// helper's "unavailable until redirect safety is verified" detail.
+#[tokio::test]
+async fn the_gitlab_entry_carries_no_redirect_safety_detail() {
+    for installed in [false, true] {
+        let list = list_with(
+            &Fake { installed },
+            NativeProvider::Github,
+            json!({"own": "github"}),
+            Some("/"),
+        )
+        .await
+        .unwrap();
+        let gitlab = &list.as_array().unwrap()[2];
+        assert_eq!(gitlab["kind"], "gitlab");
+        assert_eq!(gitlab["detail"], Value::Null, "{installed}");
+    }
 }

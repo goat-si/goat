@@ -551,7 +551,7 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
   };
 
   it("with the fuse on, every helper may still start on the app's binary", () => {
-    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper"], false), FuseState.ENABLE, "darwin");
+    const audit = verifyHelperRuntimes(resources(["engine-helper"], false), FuseState.ENABLE, "darwin");
     assert.equal(audit.ok, true, audit.issues.join("\n"));
   });
 
@@ -564,7 +564,7 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
   });
 
   it("with the fuse off, all helpers use the shipped Node", () => {
-    const helpers = ["engine-helper", "forge-helper"];
+    const helpers = ["engine-helper"];
     const missing = verifyHelperRuntimes(resources(helpers, false), FuseState.DISABLE, "darwin");
     for (const helper of helpers) assert.ok(missing.issues.some((issue) => issue.startsWith(`${helper} needs`)));
     const shipped = verifyHelperRuntimes(resources(helpers, true), FuseState.DISABLE, "darwin");
@@ -578,7 +578,7 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
   it("both helpers start on the shipped Node", () => {
     assert.deepEqual(
       BUNDLED_NODE_HELPERS.filter((h) => h.onShippedNode).map((h) => h.dir),
-      ["engine-helper", "forge-helper"],
+      ["engine-helper"],
     );
   });
 });

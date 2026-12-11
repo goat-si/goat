@@ -1,5 +1,7 @@
 # Provenance
 
+Historical references below to the retired `apps/forge-helper` and `packages/v1/source-control-*` trees resolve at GOAT 2 commit `82fda87602`.
+
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `apps/forge-helper/src/drivers/github-token-diagnostics.ts` | Orca `src/main/github/accounts/auth-diagnose.ts:5-132` @ `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e` (MIT, Copyright 2026 Lovecast Inc.) | Independently implements the scope comparison idea for repo, read:org and workflow. GitHub header probing, token-kind classification, unavailable-scope handling and host validation are GOAT 2 additions; no substantial source text was copied. |
@@ -1262,7 +1264,7 @@ New in GOAT 2: the other `tests/fixtures/wire/*` (hand-written from 2.1.332 fram
 | crates/goat2-engine-acp/src/registry/agents/forms.rs | `droidAcp.ts` (66-77), `opencodeAcp.ts` (40-47) attachment suffix; `packages/contracts/src/baseSchemas.ts` (14-29 `TrimmedNonEmptyString` as `Schema.is` sees it) | ported-to-Rust |
 | crates/goat2-engine-acp/src/registry/agents/kimi.rs | `packages/provider-acp-registry/src/server/kimiAcp.ts` (1-312, whole file); `kimiAcp.test.ts` (cases) | ported-to-Rust (adapted: one process environment instead of recorded vs runtime) |
 | crates/goat2-engine-acp/src/registry/agents/vibe.rs | `packages/provider-acp-registry/src/server/adapter.ts` (100-129) | adapted (retry becomes a warning notice) |
-| crates/goat2-engine-acp/src/subagents.rs | `packages/provider-acp/src/server/adapter.ts` (465-468 gate, 1646-1669, 1790-2070 `emitSubagent`, 2335-2404 `followNativeChild`, 2519-2629 `emitTool`, 3741-3775 and 3817-3879 child routing, 4675-4725 `finishSubagentFromNotice`, 4833-4851 carryover); `acpSubagentStatus.ts` (1-17) | adapted (no child thread: progress events plus a `subagent` item) |
+| crates/goat2-engine-acp/src/subagents.rs | `packages/provider-acp/src/server/adapter.ts` (465-468 gate, 1646-1669, 1790-2070 `emitSubagent`, 2335-2404 `followNativeChild`, 2519-2629 `emitTool`, 3741-3775 and 3817-3879 child routing, 4675-4725 `finishSubagentFromNotice`, 4833-4851 carryover); `acpSubagentStatus.ts` (1-17) | adapted (no child thread: progress events plus a `subagent` item). GOAT 2 addition (owner 2026-12-11): an idle watch (`engine/shared_subagent_idle.rs`, flavor `subagent_idle_watch` / `subagent_child_idle` / `subagent_report`) completes an Antigravity child whose own `transcript.jsonl` shows it idle while the parent turn still runs (agy 1.5 never reports a subagent end on the wire; v1 settled them only with the turn, `subagentsIdleOnTurnCompletion`); its `send_message` to the caller is the result |
 | crates/goat2-engine-acp/src/items.rs (take_ordinal) | `packages/provider-acp/src/server/adapter.ts` (1841-1842 subagent item ordinal) | adapted |
 | crates/goat2-engine-acp/src/bin/acp_mock_agent.rs (GOAT_ACP_SCRIPT, GOAT_ACP_DEVIN_PLAN_BYPASS) | `apps/server/scripts/acp-mock-agent.ts` (scenario style); traffic from `copilotAcp.test.ts`, `kimiAcp.integration.test.ts`, `opencodeAcp.test.ts`, `devinAcp.ts` | adapted (GOAT 2 scripted steps) |
 | crates/goat2-engine-acp/tests/registry_agents.rs | `copilotAcp.test.ts`, `kimiAcp.integration.test.ts`, `opencodeAcp.test.ts`, `devinAcp.ts`, `droidAcp.ts`, `ompAcp.ts`, `adapter.ts` (100-129, 213-349) | adapted |

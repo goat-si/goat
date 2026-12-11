@@ -1,6 +1,9 @@
 use super::*;
 use goat2_contracts::MeshHello;
 
+#[path = "pen_links_s4c_tests.rs"]
+mod pen_links_s4c_tests;
+
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const T: &str = "2026-11-30T00:00:00Z";
@@ -325,7 +328,7 @@ fn member(node: &str) -> SnapshotMember {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
+async fn relay_samples_follow_current_bindings_and_keep_the_last_sample_on_failure() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
@@ -451,21 +454,21 @@ async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
         "{\"op\":\"ls\"}\n"
     );
     answers.send("invalid".into()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while pen.fleet_relay_usage().is_some() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("failure wake in time");
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("failed sample completes in time")
+        .unwrap();
+    // the sampler applies an answer before its connection ends; one more yield lets a (wrong) clear land first
+    tokio::task::yield_now().await;
     assert_eq!(
         *changes.borrow_and_update(),
-        previous_wakes + 1,
-        "only the failed sample wakes subscribers"
+        previous_wakes,
+        "neither the same sample nor a failed one wakes subscribers"
     );
-    assert!(
-        pen.fleet_relay_usage().is_none(),
-        "failed samples clear the prior report"
+    assert_eq!(
+        pen.fleet_relay_usage().map(|u| u.bytes_today),
+        Some(24),
+        "a failed sample keeps the last valid report"
     );
     tokio::time::advance(Duration::from_secs(120)).await;
     assert_eq!(
@@ -484,13 +487,10 @@ async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
             .to_string(),
         )
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while pen.fleet_relay_usage().is_none() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("recovery wake in time");
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("next sample completes in time")
+        .unwrap();
     bindings.forget_device("device-a");
     assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 17);
     pen.sync(&[member(A)]);
@@ -1735,6 +1735,12 @@ async fn out_of_order_concurrent_status_rpcs_keep_newer_observation() {
         .legacy_no_mux
         .insert(A.to_owned());
 
+    // A member shows GoatOff after two unreachable outcomes in a row (UNREACHABLE_AFTER_FAILURES): one earlier
+    // failure makes RPC #2 the second.
+    let generation = pen.members.lock().unwrap().get(A).unwrap().member_gen;
+    pen.on_rpc_unreachable(A, "device-a", generation, pen.next_gen());
+    assert_eq!(state_of(&pen, "device-a"), MachineState::Online);
+
     // Direction 1: older RPC #1 (Ok) starts first, newer RPC #2 (Unreachable) finishes first -> GoatOff must hold.
     let pen_1 = pen.clone();
     let rpc_1 =
@@ -1763,6 +1769,9 @@ async fn out_of_order_concurrent_status_rpcs_keep_newer_observation() {
         .unwrap();
     let res_4 = pen.fetch_host_status_for_member(A, "device-a").await;
     assert!(res_4.is_ok(), "{res_4:?}");
+    assert_eq!(state_of(&pen, "device-a"), MachineState::Online);
+    // one newer failure after #4: a late #3 counted as a second one would show GoatOff
+    pen.on_rpc_unreachable(A, "device-a", generation, pen.next_gen());
     assert_eq!(state_of(&pen, "device-a"), MachineState::Online);
 
     release_3.notify_one();
@@ -1832,8 +1841,8 @@ async fn saturated_dial_gate_does_not_poison_healthy_unlinked_peer_to_goat_off()
         "local DialGate saturation must NOT mark a healthy unlinked peer GoatOff"
     );
 
-    // 2. Re-acquire fresh slots and verify explicit status RPC also bounds caller wait without
-    // poisoning reachability when no remote dial was ever attempted.
+    // 2. Re-acquire fresh slots: an explicit status RPC has its own dial budget (HOST_STATUS_DIAL_TIMEOUT), so it
+    // outlasts the slots' 5 s hold and dials once; one refused dial is not GoatOff (two in a row are).
     drop(held_slots);
     let mut held_slots_2 = Vec::new();
     for _ in 0..goat2_mesh::connect::DIAL_SLOTS {
@@ -1844,17 +1853,17 @@ async fn saturated_dial_gate_does_not_poison_healthy_unlinked_peer_to_goat_off()
         .await
         .unwrap_err();
     assert!(matches!(err, PeerStatusError::Unreachable(_)), "{err:?}");
-    assert_eq!(opens.load(Ordering::SeqCst), 0);
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
     assert_eq!(
         state_of(&pen, "device-a"),
         MachineState::Online,
-        "explicit status RPC timing out in local DialGate must NOT mark peer GoatOff"
+        "a single refused status dial must NOT mark the peer GoatOff"
     );
 
-    // 3. Release gate slots: an actual remote refusal DOES transition to GoatOff.
+    // 3. Release gate slots: a second remote refusal in a row DOES transition to GoatOff.
     drop(held_slots_2);
     pen.probe_unlinked_host_status(A, "device-a").await;
-    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
     assert_eq!(state_of(&pen, "device-a"), MachineState::GoatOff);
 
     pen.stop();

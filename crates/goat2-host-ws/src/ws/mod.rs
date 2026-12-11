@@ -32,6 +32,7 @@ pub mod remote_settings;
 mod remote_storage;
 mod remote_thread;
 mod replay;
+mod replay_fold;
 mod storage_measure;
 mod streams;
 #[cfg(any(test, feature = "test-support"))]
@@ -48,6 +49,7 @@ use self::feeds_status::*;
 use self::live_view_control::*;
 use self::preview::*;
 use self::replay::*;
+pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;

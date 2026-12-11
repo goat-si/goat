@@ -69,6 +69,7 @@
   "settings.account.earlyAccessRelayCapSummary": "{capGib} GiB/mo managed E2EE relay",
   "settings.account.earlyAccessRelayUnlimited": "Unlimited managed E2EE relay",
   "settings.account.earlyAccessSlotsHostsUnlimitedPhones": "Up to {hosts} hosts · Unlimited phones",
+  "settings.account.earlyAccessSlotsHostsUsageCappedPhones": "Hosts: {hostsUsed}/{maxHosts} · Up to {maxPhones} phones",
   "settings.account.earlyAccessSlotsHostsUsageUnlimitedPhones": "Hosts: {hostsUsed}/{maxHosts} · Unlimited phones",
   "settings.account.earlyAccessSlotsSummary": "Up to {hosts} hosts · {phones} phones",
   "settings.account.earlyAccessSlotsUnlimited": "Unlimited hosts & phones",

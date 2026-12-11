@@ -55,7 +55,9 @@ pub(super) fn account_status(
         auth.auth_type = kind.map(str::to_string);
         auth.source = match kind {
             Some("apiKey") => Some(goat2_contracts::ProviderAuthSource::ByokApiKey),
-            Some("amazonBedrock") => Some(goat2_contracts::ProviderAuthSource::CloudIam),
+            Some("amazonBedrock") | Some("gcp") => {
+                Some(goat2_contracts::ProviderAuthSource::CloudIam)
+            }
             Some("chatgpt") => Some(goat2_contracts::ProviderAuthSource::SubscriptionOauth),
             _ => None,
         };
@@ -68,6 +70,7 @@ pub(super) fn account_status(
         auth.label = match kind {
             Some("apiKey") => Some("OpenAI API Key".into()),
             Some("amazonBedrock") => Some("Amazon Bedrock".into()),
+            Some("gcp") => Some("Google Cloud Vertex AI".into()),
             Some("chatgpt") => {
                 plan_label(a.get("planType").and_then(Value::as_str)).map(str::to_string)
             }
@@ -112,6 +115,8 @@ pub(super) fn plan_label(plan: Option<&str>) -> Option<&'static str> {
             "ChatGPT Enterprise Subscription"
         }
         "edu" | "edu_plus" | "edu_pro" => "ChatGPT Edu Subscription",
+        "sci" => "ChatGPT Science Subscription",
+        "sci_plus" => "ChatGPT Science Plus Subscription",
         "unknown" => "ChatGPT Subscription",
         _ => return None,
     })

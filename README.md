@@ -108,7 +108,7 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 | **Desktop shell** | [`apps/desktop`](./apps/desktop) | Electron desktop shell (windows, preload bridge, tray, in-app browser) |
 | **Web UI** | [`apps/web`](./apps/web) | React UI (`@goat2/web`): Bot Home (Roster, Chat, Overview), Thread view, Pull Requests |
 | **Mobile app** | [`apps/mobile`](./apps/mobile) | Expo mobile companion app (iOS & Android) |
-| **Node helpers** | [`apps/engine-helper`](./apps/engine-helper) · [`apps/forge-helper`](./apps/forge-helper) | Stdio JSONL helpers for SDK engines (Cursor, OpenCode, Muse), and Git forges (GitHub/GitLab/…) |
+| **Node helper** | [`apps/engine-helper`](./apps/engine-helper) | Stdio JSONL helper for SDK engines (Cursor, OpenCode, Muse); Git forge providers run in the host. |
 | **Rust workspace** | [`crates/`](./crates) | `goat2-host` facade + layered `goat2-host-*` crates, engine drivers, thread store, Markdown memory, Computer Use, mesh, fleet, OpenRaft control, and parity harness |
 | **Shared TS packages** | [`packages/`](./packages) | Effect Schema contracts, generated `ts-rs` bindings ([`contracts-rs`](./packages/contracts-rs)), `RuntimeStamp`, provider/bot UI primitives, secret redaction, and v1 mobile/provider lift closure ([`packages/v1`](./packages/v1)) |
 | **Pen 2 mesh** | [`pen/`](./pen) | Zero-hub E2E encrypted mesh daemon (`goat2-pen`, Go) and mobile gomobile bindings |

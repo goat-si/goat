@@ -20,8 +20,8 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
-/// Records every dispatch it receives and fails each with its own error, so a test sees which
-/// side a call reached.
+/// Records every dispatch it receives and fails each with its own error, so a test sees that a
+/// call reached it.
 struct Recorder {
     answer: ForgeError,
     calls: Mutex<Vec<String>>,
@@ -183,7 +183,6 @@ impl NativeForgeBackend for NativeRecorder {
     }
 }
 
-const HELPER: ForgeError = ForgeError::NotFound;
 const NATIVE: ForgeError = ForgeError::Forbidden;
 
 fn snapshot(provider: &str) -> CredentialSnapshot {
@@ -231,21 +230,19 @@ impl CredentialSource for Fixed {
     }
 }
 
-/// A router with a recording helper and a recording native GitHub backend.
+/// A router with a recording native GitHub backend (the only provider with a backend).
 fn router(
     selection: Result<NativeSelection, NativeConfigError>,
-) -> (RouterForgeBackend, Arc<Recorder>, Arc<Recorder>) {
-    let helper = Recorder::new(HELPER);
+) -> (RouterForgeBackend, Arc<Recorder>) {
     let native = Recorder::new(NATIVE);
     let router = RouterForgeBackend::with_backends(
-        Some(helper.clone() as Arc<dyn ScopedForgeBackend>),
         selection,
         [(
             NativeProvider::Github,
             Arc::new(NativeRecorder(native.clone())) as Arc<dyn NativeForgeBackend>,
         )],
     );
-    (router, helper, native)
+    (router, native)
 }
 
 /// One summary read through ForgeService, the way the host reaches the router.
@@ -280,58 +277,8 @@ async fn answer_of<T>(dispatched: Dispatched<T>) -> ForgeError {
 }
 
 #[tokio::test]
-async fn helper_only_sends_every_provider_to_the_helper_even_with_a_native_backend() {
-    let (router, helper, native) = router(Ok(NativeSelection::helper_only()));
-    let router = Arc::new(router);
-    for provider in ["github", "gitlab", "forgejo", "acme-forge"] {
-        assert_eq!(
-            read_summary(router.clone(), provider).await.unwrap_err(),
-            HELPER
-        );
-    }
-    assert_eq!(
-        helper.calls(),
-        [
-            "operation:github",
-            "operation:gitlab",
-            "operation:forgejo",
-            "operation:acme-forge"
-        ]
-    );
-    assert!(native.calls().is_empty());
-}
-
-#[tokio::test]
-async fn a_selected_provider_goes_native_and_the_rest_stay_on_the_helper() {
-    let (router, helper, native) = router(NativeSelection::parse(Some("github")));
-    let router = Arc::new(router);
-    assert_eq!(
-        read_summary(router.clone(), "github").await.unwrap_err(),
-        NATIVE
-    );
-    assert_eq!(
-        read_summary(router.clone(), "gitlab").await.unwrap_err(),
-        HELPER
-    );
-    assert_eq!(native.calls(), ["operation:github"]);
-    assert_eq!(helper.calls(), ["operation:gitlab"]);
-}
-
-#[tokio::test]
-async fn a_selected_provider_without_a_native_backend_is_refused_never_sent_to_the_helper() {
-    let (router, helper, native) = router(NativeSelection::parse(Some("gitlab")));
-    assert_eq!(router.route("gitlab"), Route::Refused);
-    assert_eq!(
-        read_summary(Arc::new(router), "gitlab").await.unwrap_err(),
-        ForgeError::Unavailable
-    );
-    assert!(helper.calls().is_empty());
-    assert!(native.calls().is_empty());
-}
-
-#[tokio::test]
-async fn all_moves_every_provider_off_the_helper() {
-    let (router, helper, native) = router(NativeSelection::parse(Some("all")));
+async fn a_native_provider_goes_native_and_providers_without_a_backend_are_refused() {
+    let (router, native) = router(Ok(NativeSelection::all()));
     assert_eq!(
         router.route("github"),
         Route::Native(NativeProvider::Github)
@@ -349,40 +296,52 @@ async fn all_moves_every_provider_off_the_helper() {
             ForgeError::Unavailable
         );
     }
-    assert!(helper.calls().is_empty());
     assert_eq!(native.calls(), ["operation:github"]);
 }
 
 #[tokio::test]
-async fn a_refused_configuration_refuses_every_call() {
-    let (router, helper, native) = router(NativeSelection::parse(Some("github,gitea")));
-    assert!(!router.is_inert());
-    let router = Arc::new(router);
-    for provider in ["github", "gitlab", "acme-forge"] {
-        assert_eq!(router.route(provider), Route::Refused);
-        assert_eq!(
-            read_summary(router.clone(), provider).await.unwrap_err(),
-            ForgeError::Unavailable
-        );
-    }
+async fn a_provider_outside_the_selection_is_refused_even_with_a_backend() {
+    let (router, native) = router(Ok(NativeSelection::of([NativeProvider::Gitlab])));
+    assert_eq!(router.route("github"), Route::Refused);
     assert_eq!(
-        router
-            .account("https://forge.example", &SecretValue::new("t"))
-            .await,
-        Err(CredentialError::Unavailable)
+        read_summary(Arc::new(router), "github").await.unwrap_err(),
+        ForgeError::Unavailable
     );
-    assert!(
-        router
-            .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
-            .is_none()
-    );
-    assert!(helper.calls().is_empty());
     assert!(native.calls().is_empty());
 }
 
 #[tokio::test]
+async fn a_refused_configuration_refuses_every_call() {
+    for value in ["github,gitea", "0", "helper", "github"] {
+        let (router, native) = router(NativeSelection::parse(Some(value)));
+        assert!(router.selection().is_err(), "{value}");
+        let router = Arc::new(router);
+        for provider in ["github", "gitlab", "acme-forge"] {
+            assert_eq!(router.route(provider), Route::Refused, "{value}");
+            assert_eq!(
+                read_summary(router.clone(), provider).await.unwrap_err(),
+                ForgeError::Unavailable,
+                "{value}"
+            );
+        }
+        assert_eq!(
+            router
+                .account("https://forge.example", &SecretValue::new("t"))
+                .await,
+            Err(CredentialError::Unavailable)
+        );
+        assert!(
+            router
+                .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
+                .is_none()
+        );
+        assert!(native.calls().is_empty(), "{value}");
+    }
+}
+
+#[tokio::test]
 async fn every_dispatch_kind_follows_the_route() {
-    let (router, helper, native) = router(NativeSelection::parse(Some("github")));
+    let (router, native) = router(Ok(NativeSelection::all()));
     for provider in ["github", "gitlab"] {
         let snapshot = snapshot(provider);
         let identity = snapshot.identity().clone();
@@ -419,7 +378,12 @@ async fn every_dispatch_kind_follows_the_route() {
             limit: 10,
             cursor: None,
         };
-        let expected = if provider == "github" { NATIVE } else { HELPER };
+        // gitlab has no backend in this router: every kind is refused before any dispatch.
+        let expected = if provider == "github" {
+            NATIVE
+        } else {
+            ForgeError::Unavailable
+        };
         let ctx = context(ForgeOperation::PullRequestSummary);
         let f = || fence(&snapshot);
         let answers = [
@@ -460,12 +424,7 @@ async fn every_dispatch_kind_follows_the_route() {
             ))
             .await,
         ];
-        let expected_rest = if provider == "github" {
-            ForgeError::Unavailable
-        } else {
-            HELPER
-        };
-        assert_eq!(rest, [expected_rest; 5], "{provider}");
+        assert_eq!(rest, [ForgeError::Unavailable; 5], "{provider}");
     }
     assert_eq!(
         native.calls(),
@@ -475,27 +434,14 @@ async fn every_dispatch_kind_follows_the_route() {
             "summary:github"
         ]
     );
-    assert_eq!(
-        helper.calls(),
-        [
-            "operation:gitlab",
-            "write pr.comment:gitlab",
-            "summary:gitlab",
-            "quota_spend:gitlab",
-            "pr_read:gitlab",
-            "list:gitlab",
-            "search:gitlab",
-            "repository_parent:gitlab"
-        ]
-    );
 }
 
 #[tokio::test]
-async fn without_a_helper_helper_routes_are_unavailable() {
-    let router = RouterForgeBackend::with_backends(None, Ok(NativeSelection::helper_only()), []);
-    assert!(router.is_inert());
+async fn without_native_backends_every_route_is_unavailable() {
+    let router = RouterForgeBackend::with_backends(Ok(NativeSelection::all()), []);
     let snapshot = snapshot("github");
     let identity = snapshot.identity().clone();
+    assert_eq!(router.route("github"), Route::Refused);
     assert_eq!(
         error_of(router.dispatch_quota_spend(&identity, None, fence(&snapshot))),
         ForgeError::Unavailable
@@ -518,81 +464,26 @@ async fn without_a_helper_helper_routes_are_unavailable() {
 async fn the_gitea_token_check_follows_the_forgejo_route() {
     let native = Arc::new(NativeRecorder(Recorder::new(NATIVE))) as Arc<dyn NativeForgeBackend>;
     let token = SecretValue::new("t");
-    let routed = RouterForgeBackend::with_backends(
-        None,
-        NativeSelection::parse(Some("forgejo")),
-        [(NativeProvider::Forgejo, native)],
-    );
+    let forgejo = || Ok(NativeSelection::of([NativeProvider::Forgejo]));
+    let routed = RouterForgeBackend::with_backends(forgejo(), [(NativeProvider::Forgejo, native)]);
     assert_eq!(
         routed.account("https://forge.example", &token).await,
         Ok("native-account".into())
     );
-    let refused =
-        RouterForgeBackend::with_backends(None, NativeSelection::parse(Some("forgejo")), []);
+    let refused = RouterForgeBackend::with_backends(forgejo(), []);
     assert_eq!(
         refused.account("https://forge.example", &token).await,
         Err(CredentialError::Unavailable)
     );
 }
 
+// Step 6B: with GOAT2_FORGE_NATIVE unset every one of the seven providers is native, and the
+// production router has no other place to send a call.
 #[test]
-fn production_selection_routes_selected_providers_native_only_when_a_backend_exists() {
+fn unset_routes_all_seven_providers_natively() {
     let context = NativeContext::default();
-    let helper_off =
-        RouterForgeBackend::from_selection(None, NativeSelection::parse(Some("0")), &context);
-    assert!(
-        helper_off.is_inert(),
-        "GOAT2_FORGE_NATIVE=0 without a helper keeps the host without a forge backend"
-    );
-    let selected = RouterForgeBackend::from_selection(
-        None,
-        NativeSelection::parse(Some("github,gitlab")),
-        &context,
-    );
-    assert!(!selected.is_inert());
-    assert_eq!(selected.route("forgejo"), Route::Helper);
-    for provider in [NativeProvider::Github, NativeProvider::Gitlab] {
-        let expected = if providers::build(provider, &context).is_some() {
-            Route::Native(provider)
-        } else {
-            Route::Refused
-        };
-        assert_eq!(selected.route(provider.slug()), expected, "{provider:?}");
-    }
-}
-
-/// A helper factory that counts its calls and builds a helper whose program does not exist, so
-/// a test can tell whether the router asked for one.
-fn counting_helper(
-    calls: &std::sync::atomic::AtomicUsize,
-) -> Option<Arc<crate::forge::helper::HelperBackend>> {
-    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    Some(Arc::new(crate::forge::helper::HelperBackend::new(
-        crate::forge::helper::HelperConfig {
-            program: std::env::temp_dir().join("goat2-no-forge-helper-here"),
-            args: Vec::new(),
-            initialize: json!({ "protocol": 1, "driver": "v1" }),
-            timeout: std::time::Duration::from_secs(1),
-            initialization_timeout: None,
-            run_as_node: false,
-        },
-    )))
-}
-
-// Step 6A: with GOAT2_FORGE_NATIVE unset every provider is native, and the production router
-// never builds the forge helper, so nothing can start the Node child.
-#[test]
-fn unset_routes_all_seven_providers_natively_and_never_builds_the_helper() {
-    let context = NativeContext::default();
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let router = RouterForgeBackend::production(
-        NativeSelection::parse(None),
-        || counting_helper(&calls),
-        &context,
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert!(router.helper().is_none());
-    assert!(!router.is_inert());
+    let router = RouterForgeBackend::production(NativeSelection::parse(None), &context);
+    assert_eq!(router.selection(), Ok(&NativeSelection::all()));
     for provider in NativeProvider::ALL {
         assert!(
             providers::build(provider, &context).is_some(),
@@ -604,60 +495,50 @@ fn unset_routes_all_seven_providers_natively_and_never_builds_the_helper() {
             "{provider:?}"
         );
     }
-    // A provider slug the router does not know is refused, never sent to a helper.
+    // A provider slug GOAT does not know is refused.
     assert_eq!(router.route("gitea"), Route::Refused);
-    // The GitLab CLI login and the Gitea token check come from the native side too.
+    // The GitLab CLI login comes from the native GitLab backend.
     assert!(
         router
             .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
             .is_some()
     );
-    // A refused value refuses everything without building a helper either.
-    let refused = RouterForgeBackend::production(
-        NativeSelection::parse(Some("github,gitea")),
-        || counting_helper(&calls),
-        &context,
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(refused.route("github"), Route::Refused);
 }
 
+// Step 6B: the former escape hatch and partial lists asked for the removed Node forge helper. The
+// production router refuses every forge call for them (the host logs the migration error) instead
+// of silently running natively.
 #[test]
-fn the_escape_hatch_builds_the_helper_and_routes_every_provider_to_it() {
+fn the_former_escape_hatch_refuses_every_forge_call() {
     let context = NativeContext::default();
-    for value in ["0", "off", "false", "helper", "none"] {
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let router = RouterForgeBackend::production(
-            NativeSelection::parse(Some(value)),
-            || counting_helper(&calls),
-            &context,
-        );
+    for value in [
+        "0",
+        "off",
+        "false",
+        "helper",
+        "none",
+        "github",
+        "github,gitlab",
+    ] {
+        let router = RouterForgeBackend::production(NativeSelection::parse(Some(value)), &context);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            1,
+            router.selection(),
+            Err(&NativeConfigError::HelperRemoved),
             "{value}"
         );
-        assert!(router.helper().is_some(), "{value}");
         for provider in NativeProvider::ALL {
             assert_eq!(
                 router.route(provider.slug()),
-                Route::Helper,
+                Route::Refused,
                 "{value} {provider:?}"
             );
         }
-        assert_eq!(router.route("gitea"), Route::Helper, "{value}");
+        assert!(
+            router
+                .gitlab_cli_source("/data".into(), "https://gitlab.com".into(), None)
+                .is_none(),
+            "{value}"
+        );
+        assert!(router.quota_report().is_empty(), "{value}");
     }
-    // A partial list keeps the helper for the providers it leaves there.
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let partial = RouterForgeBackend::production(
-        NativeSelection::parse(Some("github")),
-        || counting_helper(&calls),
-        &context,
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        partial.route("github"),
-        Route::Native(NativeProvider::Github)
-    );
-    assert_eq!(partial.route("gitlab"), Route::Helper);
 }

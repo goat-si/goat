@@ -107,7 +107,7 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("react-native-reanimated", () => {
-  const chain = { duration: () => chain };
+  const chain = { duration: () => chain, reduceMotion: () => chain };
   const easing = (value: unknown) => value;
   return {
     default: {

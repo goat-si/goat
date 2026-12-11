@@ -100,7 +100,7 @@ apps/web/src/lib/contextWindow.ts
 apps/web/src/lib/elementContext.ts
 apps/web/src/lib/terminalContext.ts
 apps/web/src/reviewCommentContext.ts
-apps/web/src/shortcutModifierState.ts
+adapted:apps/web/src/shortcutModifierState.ts 45a91e266c50740efa4b7b974be868dba859608d21ae810c169ed645747127c0  # GOAT 2 Perf-R4: plain key with no modifier held skips the editable closest() walk
 packages/client-runtime/src/state/composerDispatch.ts
 packages/client-runtime/src/state/contextWindow.ts
 packages/client-runtime/src/state/userInputDraft.ts
@@ -137,7 +137,7 @@ adapted:apps/web/src/components/chat/timelineScrollTarget.ts cacfb633d8150792123
 adapted:apps/web/src/components/chat/timelineViewport.ts ad9da871c481ec3970d9306e0f8f19fee53fc5424a2d78ed45545ea6f9db9edb  # GOAT 2: pass viewportHeight (clientHeight) to upward scroll detector and expose resetScrollBaseline for LegendList scrollAdjust + feed observeTimelineLayout samples to the upward scroll detector
 apps/web/src/components/chat/useTimelinePositionRestore.ts
 apps/web/src/components/chat/useTimelineRows.ts
-apps/web/src/lib/preserveReadingPosition.ts
+adapted:apps/web/src/lib/preserveReadingPosition.ts e61008eae4a2221fe0ff94f0b9778971e34e974b8981c4cf30be238b665f7ebc  # GOAT 2 Perf-R4: width from the ResizeObserver entry, no clientWidth forced layout
 apps/web/src/components/ui/anchoredCopyToast.ts
 apps/web/src/components/ui/skeleton.tsx
 apps/web/src/components/chat/turnDetailAnnouncement.ts

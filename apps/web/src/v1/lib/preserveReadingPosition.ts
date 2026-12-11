@@ -1,16 +1,25 @@
 import { observeResize } from "./observeResize";
 
+// GOAT 2 (Perf-R4): the width comes from the ResizeObserver entry; reading clientWidth forced a layout on mount and
+// on every scroll, input, resize and frame.
+function observedWidth(entries: readonly ResizeObserverEntry[]): number | null {
+  const entry = entries.at(-1);
+  if (!entry) return null;
+  return entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+}
+
 /** Native anchoring keeps a paragraph's start fixed, losing the visible line in a long paragraph. */
 export function preserveReadingPosition(
   scroller: HTMLElement,
   enabled: () => boolean = () => true,
 ): () => void {
-  let width = scroller.clientWidth;
+  // Null until the observer's first delivery, which ResizeObserver makes right after observe().
+  let width: number | null = null;
   let anchor: { range: Range; top: number } | null = null;
   let frame: number | null = null;
 
   const capture = () => {
-    if (frame !== null || scroller.clientWidth !== width) return;
+    if (frame !== null) return;
     anchor = null;
     if (!enabled() || scroller.scrollTop === 0) return;
     const box = scroller.getBoundingClientRect();
@@ -69,9 +78,11 @@ export function preserveReadingPosition(
       anchor.range.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.top;
     if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
   };
-  const stop = observeResize(scroller, () => {
-    const nextWidth = scroller.clientWidth;
-    if (nextWidth === width) {
+  const stop = observeResize(scroller, (entries) => {
+    const nextWidth = observedWidth(entries);
+    if (nextWidth === null) return;
+    if (width === null || nextWidth === width) {
+      width = nextWidth;
       capture();
       return;
     }
@@ -97,7 +108,6 @@ export function preserveReadingPosition(
     // Scrolling wins over a pending resize correction; the next frame captures the reader's new place.
     frame = requestAnimationFrame(() => {
       frame = null;
-      width = scroller.clientWidth;
       capture();
     });
   };

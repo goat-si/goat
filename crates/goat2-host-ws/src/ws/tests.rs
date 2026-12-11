@@ -9797,4 +9797,6 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
     assert!(quiet.is_err(), "unexpected frame {quiet:?}");
 }
 
+/// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
+mod fold_settled;
 mod live_view_remote;

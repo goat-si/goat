@@ -36,7 +36,7 @@ import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
-import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
+import { useGoatBotDraftOwnerState } from "./useGoatBotDraftOwner";
 import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
 import { useGoatBotTriggerSources } from "./useGoatBotTriggerSources";
 import { useMobileBotTemplateDraft } from "./useMobileBotTemplateDraft";
@@ -69,6 +69,10 @@ export interface GoatBotComposerPaneProps {
   readonly runtimeMode: RuntimeMode | null;
   readonly onUpdateRuntimeMode?: ((mode: RuntimeMode) => void) | undefined;
   readonly canSend: boolean;
+  /** Typing is open while the bot still connects (session canType); Send keeps waiting for canSend. */
+  readonly canType?: boolean | undefined;
+  /** The selected bot chat (tab); null for the bot's own chat. */
+  readonly chatThreadId?: string | null | undefined;
   readonly holdsDraft: boolean;
   readonly attachmentSupport: { readonly maxUploadBytes: number | null } | null;
   readonly modelMenu: GoatBotModelPillMenu | null;
@@ -116,6 +120,8 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     runtimeMode,
     onUpdateRuntimeMode,
     canSend,
+    canType = canSend,
+    chatThreadId,
     holdsDraft,
     attachmentSupport,
     modelMenu,
@@ -169,15 +175,20 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     if (Platform.OS === "android" && !homeOpen) flushPendingFocus();
   }, [pendingFocusTick, homeOpen, flushPendingFocus]);
 
-  const draftOwner = useGoatBotDraftOwner(
+  const draftOwnerState = useGoatBotDraftOwnerState(
     {
       botId: member?.botId ?? null,
       taskId: taskId ?? null,
       environmentId: sendEnvironmentId,
       threadId: sendThreadId,
+      chatId: chatThreadId,
     },
     () => replaceText(templateDraft()),
   );
+  const draftOwner = draftOwnerState.generation;
+  // Typing before the bot can take a message is open only while this draft has no destination yet: the first one that
+  // resolves adopts it, so early text can only reach this bot. After a destination is known, a reconnect waits for Send.
+  const editable = canSend || (canType && !draftOwnerState.destinationKnown);
   const files = useGoatBotDraftAttachments(visible, draftOwner);
   const { attachments, intake } = files;
   const answering = useGoatBotAnswering(
@@ -294,7 +305,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       replaceRevision={replacement.revision}
       replaceKeepsTyping={replacement.keepsTyping}
       onChangeText={setText}
-      editable={canSend}
+      editable={editable}
       canSend={canSubmit}
       onSend={send}
       modelMenu={modelMenu}

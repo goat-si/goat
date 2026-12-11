@@ -154,6 +154,7 @@ impl Shared {
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
+                self.ensure_subagent_idle_watch();
             }
             "elicitation/complete" | "session/elicitation/complete" => {
                 if let Some(id) = text_field(&params, "elicitationId") {
@@ -178,8 +179,8 @@ impl Shared {
                 for event in events {
                     self.on_flavor_event(event);
                 }
-                self.rearm_deferred_finalize();
                 if had_events {
+                    self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }

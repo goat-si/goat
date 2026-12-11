@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use goat2_host_mesh::pen_snapshot::{lost_relays, node_info, refused_while_stale};
 pub(super) struct AbortTaskOnDrop<T>(pub(super) Option<tokio::task::JoinHandle<T>>);
 
 impl<T> AbortTaskOnDrop<T> {
@@ -51,6 +52,16 @@ pub(super) async fn watch_changed_opt(rx: &mut Option<watch::Receiver<u64>>) -> 
 pub(super) async fn recv_opt<T>(rx: &mut Option<&mut mpsc::Receiver<T>>) -> Option<T> {
     match rx {
         Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The open watch's next snapshot, None when it ended; pending while no watch is open (it is being opened again).
+pub(super) async fn recv_snapshot(
+    watch: &mut Option<goat2_mesh::pen::SnapshotWatch>,
+) -> Option<goat2_mesh::pen::Snapshot> {
+    match watch {
+        Some(watch) => watch.snapshots.recv().await,
         None => std::future::pending().await,
     }
 }
@@ -156,23 +167,6 @@ pub fn dispatch_delivery(
             }
         }
     }
-}
-
-/// What the phone invites need from a snapshot: this node's id and Noise key and its relays.
-pub(super) fn node_info(
-    node: &PenNode,
-    snapshot: &goat2_mesh::pen::Snapshot,
-) -> Option<crate::phones::NodeInfo> {
-    let me = snapshot
-        .members
-        .iter()
-        .find(|m| m.node_id == snapshot.self_id)?;
-    Some(crate::phones::NodeInfo {
-        channel: node.channel,
-        node_id: snapshot.self_id.clone(),
-        noise_pub: goat2_mesh::pen::decode_key32(&me.noise_pub)?,
-        relays: snapshot.relays.iter().map(|r| r.url.clone()).collect(),
-    })
 }
 
 pub(super) fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {
