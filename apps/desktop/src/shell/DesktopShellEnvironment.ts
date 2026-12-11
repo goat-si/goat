@@ -158,7 +158,7 @@ const trimmed = (value: string | undefined): string | undefined => {
 // Windows variable names ignore case, JS object keys do not: a copy of process.env there holds
 // "Path", and writing "PATH" would add a second key whose winner depends on the reader (corpus
 // env-path-vs-PATH-casing). On win32 these use the key env already has and leave one key per name
-// (forge-helper apps/forge-helper/src/host/process.ts does the same); elsewhere they are plain.
+// Elsewhere they are plain.
 function envKeys(env: Env, name: string, platform: NodeJS.Platform): string[] {
   if (platform !== "win32") return name in env ? [name] : [];
   const upper = name.toUpperCase();

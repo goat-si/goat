@@ -97,3 +97,13 @@ The `forge_helper` test target above must be replaced by its native successor if
 Observed on baseline: the searches and reads described above, `git rev-parse HEAD`, and package directory enumeration. `rg` against a nonexistent root `tsconfig.json` reported no such file; this is recorded above, not a successful config check. No code or package changes made by this audit.
 
 NOT RUN: any cargo build or test, pnpm command, real package/install/update, three-OS CI, replay, live provider call, NSIS upgrade, regenerated fixture, or red/green regression. The exact three seam suite commands and old-version upgrade harness invocations must be confirmed by the 6B implementer against the merged tip; they are not asserted here. The baseline predates the reported Step 6A default and fence, so its future-only references and full import inventory remain open until the 6A diff is available.
+
+## Step 6B provider registry follow-up
+
+Base `5fffd5cf9b`: the GitHub, GitLab and v1 bridge status answers omitted adapter status behavior. Use the shared `v1_wire` registry builder with the credentialed provider's own entry, injected version probes, and the existing credential checks over the complete list. Preserve the recorded fixtures and compare their own entries in replays. The retired registry at `82fda87602:apps/forge-helper/src/drivers/registry.ts:330-347` calls each adapter in registry order.
+
+RED: `cargo test -p goat2-host-forge providers_include_available_gitcafe` exited 101 before the implementation: GitCafe was `missing`, expected `available`.
+
+Final verification: `scripts/disk-preflight.sh` exit 0 (801 GB free); `cargo fmt --all --check` exit 0; `cargo clippy -p goat2-host-forge --all-targets -- -D warnings` exit 0; `cargo test -p goat2-host-forge` exit 0 (849 passed, 0 failed, 1 ignored measurement; doc tests 0). `git diff --check` exit 0. The scripted tests cover installed and missing CLI probes for all five credentialed provider paths; replay files are unchanged.
+
+NOT RUN: `cargo test -p goat2-host` and `cargo check --workspace --all-targets --locked`; this slice was checked against the requested crate gates. NOT RUN: live third-party provider calls or packaged-app verification.

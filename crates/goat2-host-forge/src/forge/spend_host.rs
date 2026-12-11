@@ -11,7 +11,7 @@ use futures_util::stream::{self, StreamExt};
 
 use super::{ForgeHost, ForgeQuotaEntry};
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::helper::{SpendReport, parse_spend};
+use crate::forge::spend::{SpendReport, parse_spend};
 
 /// One read of every credential's spend must not hold diagnostics up for long: this bounds the
 /// whole read, however many credentials there are.

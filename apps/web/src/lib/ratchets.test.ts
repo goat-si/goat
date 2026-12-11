@@ -56,7 +56,6 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "host-core-inner-pub-fields": [],
     "host-core-internal-deps": [],
     "host-core-src-lines": [],
-    "forge-helper-v1-files": [],
     "web-v1-inward-imports": [],
     "web-v1-lift-outward-imports": [],
     "host-client-lines": [],
@@ -83,8 +82,6 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("apps/desktop/src/main.ts")).toBe(true);
     expect(isBudgetedFile("packages/contracts/src/index.ts")).toBe(true);
     expect(isBudgetedFile("scripts/check-ratchets.ts")).toBe(true);
-    // apps/forge-helper/v1 is gone (forge-helper-v1-files ratchet = 0): a copy brought back gets no exemption.
-    expect(isBudgetedFile("apps/forge-helper/v1/packages/source-control-github/src/index.ts")).toBe(true);
 
     expect(isBudgetedFile("apps/web/src/v1/components/ChatView.tsx")).toBe(false);
     expect(isBudgetedFile("packages/v1/shared/src/index.ts")).toBe(false);

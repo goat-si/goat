@@ -19,7 +19,7 @@ export const GENERATED_PATTERN =
 export const IGNORED_DIRS_PATTERN =
   /(?:^|\/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)\//u;
 const AUTHORED_ROOT_PATTERN =
-  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper)|packages|scripts)\//u;
+  /^(?:apps\/(?:web|desktop|engine-helper)|packages|scripts)\//u;
 
 export function normalizeRepoPath(filePath: string): string {
   return filePath.replaceAll("\\", "/").replace(/^\.\//u, "");

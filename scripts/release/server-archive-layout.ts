@@ -119,9 +119,13 @@ export const LEGACY_SPEECH_HELPER_ENTRIES = ["speech-helper/package.json", "spee
  */
 export const LEGACY_BROWSER_HELPER_ENTRIES = ["browser-helper/package.json", "browser-helper/dist/main.js", "browser-helper/node_modules/"] as const;
 
+/** Hosts from before Step 6B validate update archives with their own updater and installers,
+ * which require these entries. Remove once no supported host predates Step 6B. */
+export const LEGACY_FORGE_HELPER_ENTRIES = ["forge-helper/package.json", "forge-helper/dist/main.js", "forge-helper/node_modules/"] as const;
+
 /** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
 export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
   return speechEngineForTarget(platform, arch)
-    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
-    : LEGACY_BROWSER_HELPER_ENTRIES;
+    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
+    : [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES];
 }

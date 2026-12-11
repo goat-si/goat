@@ -6,7 +6,7 @@
   scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
-v1 contracts, shared, client-runtime, provider-* and source-control-* package files live once, in the workspace package packages/v1/<pkg>
+v1 contracts, shared, client-runtime, provider-* package files live once, in the workspace package packages/v1/<pkg>
 (mobile and the providers build and test them there): the lift checks them in place and never copies or writes them. A
 module of such a package the web answers from the seam ("bridge:" line) gets no re-export file inside the package: the
 lift lists it in apps/web/src/v1/workspace-bridges.json and apps/web/vite-plugin-v1.ts hands the seam module to every
@@ -278,8 +278,7 @@ AUTO_LIFT = [r"^packages/shared/src/[^/]+\.ts$", r"^packages/client-runtime/src/
              r"^apps/web/src/(filePathDisplay|timestampFormat|session-logic|sessionTimelineVisibility|sessionRevert|types)\.ts$",
              r"^apps/web/src/lib/(observeResize|tickTextContent|visibleAnimation|windowControlsOverlay)\.ts$",
              # bot-work and source-control logic the model picker reaches (modelTraits -> threadExecution -> state/models)
-             r"^packages/client-runtime/src/goatBot/[^/]+\.ts$",
-             r"^packages/source-control-[a-z-]+/src/(shared/)?[^/]+\.ts$"]
+             r"^packages/client-runtime/src/goatBot/[^/]+\.ts$"]
 # goatBot/index.ts is a barrel over the whole bot runtime; lifted files that import it get the seam barrel (face modules only).
 AUTO_DENY = [r"/state/", r"Store\.ts$", r"environment", r"^packages/contracts/", r"\.(test|testkit|browser\.test)\.tsx?$", r"^packages/client-runtime/src/goatBot/index\.ts$"]
 def auto_lift(p):
@@ -338,19 +337,6 @@ def main(check):
                 problems.append(f"split: folder is not a folder under apps/web/src/v1/seam/: {folder}")
             elif split_digest(folder) != pin:
                 problems.append(f"split folder differs from its pinned SHA-256: {folder} (record {split_digest(folder)} in its split: line)")
-    # Forge-helper imports some package roots that no browser lift imports. Its pkg entries
-    # still need aliases because the helper consumes the generated web alias map.
-    helper_list = os.path.join(LIFT_D, "forge_helper.txt")
-    for line in open(helper_list):
-        spec = line.split("#", 1)[0].strip()
-        if not spec.startswith("pkg:"):
-            continue
-        spec = spec[4:].strip()
-        target = resolve_pkg(spec)
-        if target is None:
-            problems.append(f"unresolved forge-helper package export {spec}")
-        else:
-            aliases[spec] = repo_path(target) if target in lifted else ("apps/web/src/v1/seam/" + seam_rel(target))
     externals = {}
     def scan(f, text):
         """Classify the imports of lifted file (or split part) f into rows, aliases, bridges and externals."""

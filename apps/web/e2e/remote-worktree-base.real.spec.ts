@@ -50,8 +50,6 @@ test("real goat2-host serves list_refs with machine and seeds New worktree base 
       GOAT2_HOST_PORT: "0",
       GOAT2_HOST_TOKEN: token,
       GOAT2_DEV_ALLOWED_ORIGINS: origins,
-      GOAT2_FORGE_HELPER_NODE: process.execPath,
-      GOAT2_FORGE_HELPER_ENTRY: resolve(repo, "apps/forge-helper/src/index.ts"),
     },
   });
   let socket: WebSocket | undefined;

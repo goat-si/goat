@@ -31,8 +31,8 @@ use super::{
 use crate::forge::credentials::{
     CredentialError, CredentialIdentity, CredentialSnapshot, CredentialSource,
 };
-use crate::forge::helper::{QuotaBucket, QuotaReport, Refusal};
 use crate::forge::protocol::WatchFingerprintRead;
+use crate::forge::quota::{QuotaBucket, QuotaReport, Refusal};
 use futures_util::stream::{self, StreamExt};
 use goat2_contracts::{PullRequestRef, PullRequestState, PullRequestSummary, ThreadId};
 use std::collections::HashMap;

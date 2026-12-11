@@ -123,11 +123,11 @@
     },
     "host-core-inner-fields": {
       "max": 61,
-      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md §2: domain sub-structs)"
+      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md \u00a72: domain sub-structs)"
     },
     "host-core-inner-locks": {
       "max": 29,
-      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md §1.3)"
+      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md \u00a71.3)"
     },
     "host-core-inner-pub-fields": {
       "max": 0,
@@ -135,23 +135,19 @@
     },
     "host-core-internal-deps": {
       "max": 35,
-      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
+      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
     },
     "host-core-src-lines": {
       "max": 152090,
-      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
-    },
-    "forge-helper-v1-files": {
-      "max": 0,
-      "description": "Files under apps/forge-helper/v1, the second v1 copy (PART_HOT_W4.md §5)"
+      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "web-v1-inward-imports": {
       "max": 0,
-      "description": "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md §6)"
+      "description": "GOAT 2 files under apps/web/src importing src/v1 by path instead of an @v1/* entry, the v1 stylesheets allowed (PART_HOT_W4.md \u00a76)"
     },
     "web-v1-lift-outward-imports": {
       "max": 0,
-      "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)"
+      "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md \u00a76)"
     },
     "v1-seam-pkg-v1-imports": {
       "max": 201,

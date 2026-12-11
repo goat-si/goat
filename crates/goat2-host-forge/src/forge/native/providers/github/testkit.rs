@@ -53,6 +53,7 @@ pub(crate) fn backend_with_socket(
         Arc::new(move || async move { socket }.boxed()),
     )
     .with_source_fingerprint("stable-fingerprint")
+    .with_prober(Arc::new(super::super::v1_wire::statuses::NoCli))
 }
 
 /// The recorder's credential: GitHub at `https://<host>`, account `octocat`.
@@ -102,7 +103,12 @@ pub(crate) async fn replay_with(
     account: &str,
     gh_version: Option<&'static str>,
 ) -> Vec<ReceivedRequest> {
-    let fixture = ContractFixture::load(&format!("github/{relative}"));
+    let mut fixture = ContractFixture::load(&format!("github/{relative}"));
+    if fixture.rpc.method == "forge.providers"
+        && let Some(Value::Array(entries)) = &mut fixture.rpc.result
+    {
+        entries.retain(|entry| entry["kind"] == "github");
+    }
     let method = super::rpc::METHODS
         .into_iter()
         .find(|m| *m == fixture.rpc.method)
@@ -117,7 +123,14 @@ pub(crate) async fn replay_with(
             .to_owned();
         let backend = backend(&target.origin, gh_version);
         let cx = backend.test_context(&identity(&host, &account), &target.token, &host)?;
-        GitHubBackend::call(cx, method, target.params).await
+        let mut result = GitHubBackend::call(cx, method, target.params).await?;
+        assert!(!result.to_string().contains(TOKEN));
+        if method == "forge.providers"
+            && let Value::Array(entries) = &mut result
+        {
+            entries.retain(|entry| entry["kind"] == "github");
+        }
+        Ok(result)
     })
     .await;
     result.unwrap_or_else(|problem| panic!("{problem}"))

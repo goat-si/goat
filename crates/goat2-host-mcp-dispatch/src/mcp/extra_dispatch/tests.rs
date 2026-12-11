@@ -1463,12 +1463,12 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
 }
 
 #[tokio::test]
-#[ignore = "read-only live GitHub proof; requires gh authentication and helper dependencies"]
+#[ignore = "read-only live GitHub proof; requires gh authentication"]
 async fn pull_request_watch_live_public_cycle() {
     use crate::forge::credentials::{
         CredentialError, CredentialMetadata, CredentialSnapshot, CredentialSource,
     };
-    use crate::forge::helper::{HelperBackend, HelperConfig};
+    use crate::forge::native::{NativeContext, NativeSelection, RouterForgeBackend};
     struct Source(CredentialSnapshot);
     #[async_trait::async_trait]
     impl CredentialSource for Source {
@@ -1505,23 +1505,12 @@ async fn pull_request_watch_live_public_cycle() {
         crate::secrets::SecretValue::new(token.trim().to_owned()),
     )
     .unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let helper = Arc::new(HelperBackend::new(HelperConfig {
-        program: "/usr/bin/node".into(),
-        args: vec![
-            "--experimental-strip-types".into(),
-            "--import".into(),
-            root.join("apps/forge-helper/test/support/v1Hooks.ts")
-                .into_os_string(),
-            root.join("apps/forge-helper/src/main.ts").into_os_string(),
-        ],
-        initialize: json!({"protocol":1,"driver":"v1"}),
-        timeout: Duration::from_secs(60),
-        initialization_timeout: Some(Duration::from_secs(60)),
-        run_as_node: false,
-    }));
+    let router = Arc::new(RouterForgeBackend::from_selection(
+        Ok(NativeSelection::all()),
+        &NativeContext::default(),
+    ));
     let forge = crate::forge::host::ForgeHostConfig {
-        helper: Some(helper),
+        service: Some(crate::forge::ForgeService::with_credentials(router)),
         credential_source: Some(Arc::new(Source(snapshot))),
         ..Default::default()
     };

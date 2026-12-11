@@ -1,5 +1,7 @@
 # Forge: Gitea and Forgejo reads (lane L4)
 
+> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
+
 Status: 2026-12-07, implemented on branch `goat2_forge_gitea` (plan reviewed by gpt-6.1-terra xhigh: CHANGES,
 one P1 and three P2 folded in below). Owner request: forge large item L4, the "Gitea reads" row of
 [forge-benchmark.md](./forge-benchmark.md). Sources: Orca `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e`

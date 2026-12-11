@@ -360,11 +360,11 @@ impl ScopedForgeBackend for QuotaForge {
     {
         Err(Box::new(ForgeError::Unavailable))
     }
-    fn quota_report(&self) -> Vec<crate::forge::helper::QuotaReport> {
-        vec![crate::forge::helper::QuotaReport {
+    fn quota_report(&self) -> Vec<crate::forge::quota::QuotaReport> {
+        vec![crate::forge::quota::QuotaReport {
             identity: self.0.clone(),
-            quota: Some(crate::forge::helper::QuotaSeen {
-                buckets: vec![crate::forge::helper::QuotaBucket {
+            quota: Some(crate::forge::quota::QuotaSeen {
+                buckets: vec![crate::forge::quota::QuotaBucket {
                     resource: "graphql".into(),
                     limit: 5000,
                     remaining: 4948,
