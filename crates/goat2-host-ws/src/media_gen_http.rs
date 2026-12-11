@@ -34,6 +34,9 @@ use crate::account_http::{
 use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
 
+#[path = "media_gen_library_http.rs"]
+mod library_http;
+
 const MAX_MEDIA_GEN_HTTP_BODY: usize = 256 * 1024;
 
 #[derive(Clone)]
@@ -49,7 +52,7 @@ struct MediaGenHttpState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HttpGenerateImageBody {
-    thread_id: String,
+    thread_id: Option<String>,
     #[serde(flatten)]
     args: MediaGenerateImageArgs,
 }
@@ -57,7 +60,7 @@ struct HttpGenerateImageBody {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HttpEditImageBody {
-    thread_id: String,
+    thread_id: Option<String>,
     #[serde(flatten)]
     args: MediaEditImageArgs,
 }
@@ -65,7 +68,7 @@ struct HttpEditImageBody {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HttpGenerateVideoBody {
-    thread_id: String,
+    thread_id: Option<String>,
     #[serde(flatten)]
     args: MediaGenerateVideoArgs,
 }
@@ -124,6 +127,28 @@ fn build_routes(state: MediaGenHttpState) -> Router {
             "/api/media-gen/save-output",
             post(handle_save_output).options(handle_preflight),
         )
+        .route(
+            "/api/media-gen/library",
+            get(library_http::list).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/library/{id}",
+            axum::routing::patch(library_http::patch)
+                .delete(library_http::delete)
+                .options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/library/{id}/delete",
+            post(library_http::delete).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/inputs",
+            post(library_http::upload).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/file/{token}",
+            get(library_http::file).options(handle_preflight),
+        )
         .with_state(state)
 }
 
@@ -132,8 +157,8 @@ async fn handle_preflight(State(state): State<MediaGenHttpState>, headers: Heade
         Some(guard) => cors_preflight_response(
             guard,
             &headers,
-            "GET, POST, OPTIONS",
-            "authorization, content-type",
+            "GET, POST, PATCH, DELETE, OPTIONS",
+            "authorization, content-type, range",
         ),
         None => Response::builder()
             .status(StatusCode::NO_CONTENT)
@@ -213,9 +238,19 @@ fn error_response(state: &MediaGenHttpState, headers: &HeaderMap, err: MediaGenE
 
 async fn resolve_exec_ctx(
     state: &MediaGenHttpState,
-    raw_thread_id: &str,
+    raw_thread_id: Option<&str>,
 ) -> Result<MediaExecutionContext, MediaGenError> {
-    let thread_id = ThreadId::new(raw_thread_id.trim().to_owned());
+    let raw_thread_id = raw_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let Some(raw_thread_id) = raw_thread_id else {
+        return Ok(MediaExecutionContext {
+            thread_id: None,
+            workspace_root: None,
+            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+            is_plan_mode: false,
+            is_phone_caller: state.is_phone_caller,
+        });
+    };
+    let thread_id = ThreadId::new(raw_thread_id.to_owned());
     validate_thread_id(&thread_id)?;
     let ctx = state
         .host
@@ -223,7 +258,7 @@ async fn resolve_exec_ctx(
         .await
         .ok_or_else(|| MediaGenError::InvalidRequest("Unknown threadId.".into()))?;
     Ok(MediaExecutionContext {
-        thread_id,
+        thread_id: Some(thread_id),
         workspace_root: ctx.workspace_root,
         runtime_mode: ctx.runtime_mode,
         is_plan_mode: ctx.is_plan_mode,
@@ -275,7 +310,7 @@ async fn handle_generate_image(
         Ok(s) => s,
         Err(resp) => return finish(&state, &headers, *resp),
     };
-    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+    let ctx = match resolve_exec_ctx(&state, parsed.thread_id.as_deref()).await {
         Ok(c) => c,
         Err(err) => return error_response(&state, &headers, err),
     };
@@ -315,7 +350,7 @@ async fn handle_edit_image(
         Ok(s) => s,
         Err(resp) => return finish(&state, &headers, *resp),
     };
-    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+    let ctx = match resolve_exec_ctx(&state, parsed.thread_id.as_deref()).await {
         Ok(c) => c,
         Err(err) => return error_response(&state, &headers, err),
     };
@@ -355,7 +390,7 @@ async fn handle_generate_video(
         Ok(s) => s,
         Err(resp) => return finish(&state, &headers, *resp),
     };
-    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+    let ctx = match resolve_exec_ctx(&state, parsed.thread_id.as_deref()).await {
         Ok(c) => c,
         Err(err) => return error_response(&state, &headers, err),
     };
@@ -395,7 +430,7 @@ async fn handle_save_output(
         Ok(s) => s,
         Err(resp) => return finish(&state, &headers, *resp),
     };
-    let ctx = match resolve_exec_ctx(&state, &parsed.thread_id).await {
+    let ctx = match resolve_exec_ctx(&state, Some(&parsed.thread_id)).await {
         Ok(c) => c,
         Err(err) => return error_response(&state, &headers, err),
     };
@@ -512,7 +547,7 @@ mod tests {
         (tmp, state)
     }
 
-    fn make_state(is_phone_caller: bool) -> (tempfile::TempDir, MediaGenHttpState) {
+    pub(super) fn make_state(is_phone_caller: bool) -> (tempfile::TempDir, MediaGenHttpState) {
         make_state_with_plan(is_phone_caller, false)
     }
 
@@ -676,3 +711,7 @@ mod tests {
         assert_eq!(parsed["error"]["code"], "path_denied");
     }
 }
+
+#[cfg(test)]
+#[path = "media_gen_http_tests.rs"]
+mod library_tests;

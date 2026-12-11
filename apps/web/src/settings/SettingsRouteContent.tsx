@@ -56,6 +56,7 @@ const MODE_LABEL_KEYS: Readonly<Record<SettingsReturnContext["mode"], WebTransla
   usage: "nav.usage",
   routines: "nav.routines",
   pulls: "nav.pulls",
+  media: "mediaGen.nav",
   artifacts: "artifacts.nav",
 };
 

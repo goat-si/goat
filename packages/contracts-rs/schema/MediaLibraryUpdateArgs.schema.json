@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `PATCH /api/media-gen/library/{id}`.",
+  "properties": {
+    "saved": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "title": "MediaLibraryUpdateArgs",
+  "type": "object"
+}

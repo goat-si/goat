@@ -154,6 +154,13 @@
     "kind": {
       "$ref": "#/$defs/MediaKind"
     },
+    "libraryItemId": {
+      "description": "Media library item recorded for this output (absent when recording failed).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "mediaGen": {
       "$ref": "#/$defs/CompactMediaGenRef",
       "description": "Compact metadata payload mirrored for timeline card promotion."

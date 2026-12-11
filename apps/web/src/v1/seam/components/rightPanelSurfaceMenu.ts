@@ -108,6 +108,8 @@ export function surfaceTitle(
     }
     case "device":
       return surface.title ?? surface.target?.name ?? webT("settings.memory.sync.columnDevice");
+    case "media":
+      return surface.title || webT("mediaGen.panel.title");
     case "artifact":
       return surface.title || webT("artifacts.panel.tab");
     case "preview": {

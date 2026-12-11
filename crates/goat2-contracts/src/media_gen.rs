@@ -228,6 +228,126 @@ pub struct MediaGenerationResult {
     pub transparent_background: Option<bool>,
     /// Compact metadata payload mirrored for timeline card promotion.
     pub media_gen: CompactMediaGenRef,
+    /// Media library item recorded for this output (absent when recording failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub library_item_id: Option<String>,
+}
+
+crate::open_enum! {
+    /// Where a media library item was produced: the standalone Media Studio or a chat thread.
+    pub enum MediaLibraryOrigin {
+        Studio => "studio",
+        Thread => "thread",
+    }
+}
+
+/// One generated image or video recorded in the host's persistent media library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaLibraryItem {
+    /// Stable library id (`ml_<hex>`).
+    pub id: String,
+    pub kind: MediaKind,
+    pub operation: MediaOperation,
+    pub origin: MediaLibraryOrigin,
+    pub provider: String,
+    pub model: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revised_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_audio: Option<bool>,
+    pub mime_type: String,
+    #[ts(as = "u64")]
+    pub size_bytes: u64,
+    pub sha256: String,
+    /// Unix time in milliseconds when the item was recorded.
+    #[ts(as = "u64")]
+    pub created_at_ms: u64,
+    /// Kept by the person (the Saved filter); unsaved studio items may be pruned past the library cap.
+    pub saved: bool,
+    /// Thread that produced the item (`origin = thread`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<String>,
+    /// Thread attachment id of the item's blob (`origin = thread`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attachment_id: Option<String>,
+    /// Library item an edit started from, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_item_id: Option<String>,
+    /// Host path accepted as a reference, mask or first-frame input by the next request.
+    pub input_path: String,
+    /// Suggested download file name (`goat-image-20261211-073000.png`).
+    pub file_name: String,
+    /// Short-lived host-relative capability URL for the full file (minted per listing, never stored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// Short-lived host-relative capability URL for a small preview (images only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thumb_url: Option<String>,
+    /// Unix time in milliseconds when `url` and `thumbUrl` stop working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u64>")]
+    pub urls_expire_at_ms: Option<u64>,
+}
+
+/// One page of `GET /api/media-gen/library`, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaLibraryPage {
+    pub items: Vec<MediaLibraryItem>,
+    /// Opaque cursor for the next (older) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
+    /// Items matching the filter across all pages.
+    pub total: u32,
+}
+
+/// Body of `PATCH /api/media-gen/library/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaLibraryUpdateArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saved: Option<bool>,
+}
+
+/// Result of `POST /api/media-gen/inputs`: an uploaded reference or mask image kept for requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaInputUploadResult {
+    /// Host path accepted as a reference, mask or first-frame input.
+    pub path: String,
+    pub mime_type: String,
+    #[ts(as = "u64")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub height: Option<u32>,
 }
 
 /// Per-model capability declaration returned by `GET /api/media-gen/capabilities`.

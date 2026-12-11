@@ -1,5 +1,5 @@
 // GOAT 2 seam (G23 Item D / Issue #5): adapts verbatim-lifted v1 components/sidebar/destinationRail.logic.ts
-// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts). The bots'
+// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts, Media). The bots'
 // Activity feed joins this list when Part 10 builds it; a saved order that still names "activity" is ignored.
 // Artifacts (GOAT Artifacts P1-D) is GOAT 2's own: v1's lifted logic never knew it, so it is resolved here (shown by
 // default while the host has artifacts) and the verbatim v1 file stays as lifted.
@@ -23,6 +23,7 @@ export const GOAT2_RAIL_DESTINATIONS = [
   "scheduled",
   "fleet",
   "artifacts",
+  "media",
 ] as const;
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
