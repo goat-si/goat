@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use super::launch::close_parts;
 use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
-use crate::helper::AttachmentResolver;
+use crate::attachments::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
 use scrub::Scrubber;

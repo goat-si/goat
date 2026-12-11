@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::LOG_TAIL_LINES;
 use super::session::{SteerLedger, request_kind};
-use crate::helper_redaction::HelperEventRedactor;
+use crate::event_redaction::EngineEventRedactor;
 use crate::jsonl::Inbound;
 
 /// Turns helper `event` lines into [EngineEvent]s and fills the TurnItem fields only the host
@@ -23,7 +23,7 @@ pub(crate) struct Translator {
     pub(super) ordinal: AtomicU32,
     pub(super) logs: Arc<Mutex<VecDeque<String>>>,
     pub(super) steers: Option<Arc<Mutex<SteerLedger>>>,
-    pub(super) redactor: HelperEventRedactor,
+    pub(super) redactor: EngineEventRedactor,
 }
 
 impl Translator {
@@ -34,7 +34,7 @@ impl Translator {
         thread_id: goat2_contracts::ThreadId,
         instance_id: ProviderInstanceId,
         engine_ref: String,
-        redactor: HelperEventRedactor,
+        redactor: EngineEventRedactor,
     ) -> Self {
         Self {
             thread_id,

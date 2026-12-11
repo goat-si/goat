@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use goat2_contracts::{
-    ChatAttachment, EngineDriver, ProviderCapabilities, ProviderProbeResult, ThreadId,
-};
+use goat2_contracts::{EngineDriver, ProviderCapabilities, ProviderProbeResult};
 use goat2_engine_api::{EngineError, LaunchSpec, ProviderTarget, SessionSpec};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -216,10 +214,7 @@ pub struct HelperFactory {
     auth_flows: Arc<AuthFlows>,
 }
 
-/// Finds the saved file of an attachment; the host knows the thread folder (same shape as lane
-/// B's `goat2-engine-codex` resolver, v1 `resolveAttachmentPath`). `None` = not found.
-pub type AttachmentResolver =
-    Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
+pub use crate::attachments::AttachmentResolver;
 
 impl HelperFactory {
     /// A factory for a real engine; `None` when the helper does not run this driver.

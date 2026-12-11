@@ -14,7 +14,7 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 
 use super::{AttachmentResolver, CALL_TIMEOUT, SHUTDOWN_TIMEOUT, WITHDRAW_MEMORY_TIMEOUT};
-use crate::helper_redaction::HelperRedaction;
+use crate::event_redaction::EngineRedaction;
 use crate::jsonl::{CallError, Connection, Dialect, RemoteError};
 use crate::process::{ChildProcess, group_rss_bytes_of};
 
@@ -97,10 +97,10 @@ pub(super) struct HelperSession {
     /// P0-01.8: the factory's [EngineFactory::send_gate_support](goat2_engine_api::EngineFactory::send_gate_support) for this driver.
     pub(super) send_gate_support: bool,
     /// Some when the engine takes unread steers back if the helper dies (initialize answered
-    /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread](super::translator::Translator::cancel_unread).
+    /// unreadSteersCancelledOnExit): accepted steers are recorded for [Translator::cancel_unread](crate::helper::translator::Translator::cancel_unread).
     pub(super) steers: Option<Arc<Mutex<SteerLedger>>>,
     /// Per-session Rust-side secret redactor applied to RPC replies, errors, logs, and events.
-    pub(super) redaction: Arc<HelperRedaction>,
+    pub(super) redaction: Arc<EngineRedaction>,
 }
 
 /// Sent and accepted steers per turn and the inputs the helper already settled with steer_updated. A
@@ -193,7 +193,7 @@ pub(super) fn settings_json(settings: &TurnSettings) -> Value {
 /// reached the engine (Declined); a transport failure may have (Unknown).
 fn turn_start_result(
     answer: Result<Value, CallError>,
-    redaction: &HelperRedaction,
+    redaction: &EngineRedaction,
 ) -> TurnStartResult {
     match answer {
         Ok(result) => match status_reason(&result) {
@@ -333,7 +333,7 @@ fn status_reason(result: &Value) -> (String, String) {
     (status, reason)
 }
 
-fn transport_error(error: CallError, redaction: &HelperRedaction) -> EngineError {
+fn transport_error(error: CallError, redaction: &EngineRedaction) -> EngineError {
     match error {
         CallError::Remote(remote) => EngineError::Transport(redaction.scrub_text(&remote.message)),
         other => EngineError::Transport(redaction.scrub_text(&other.to_string())),

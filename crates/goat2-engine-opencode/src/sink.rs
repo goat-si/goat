@@ -24,7 +24,7 @@ use goat2_contracts::{
     TurnItemStatus,
 };
 use goat2_engine_api::{EngineEvent, SteerStatus, TurnOutcome};
-use goat2_engine_sdk::helper_redaction::{HelperEventRedactor, HelperRedaction};
+use goat2_engine_sdk::event_redaction::{EngineEventRedactor, EngineRedaction};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -45,9 +45,9 @@ struct SteerLedger {
 }
 
 struct State {
-    redaction: HelperRedaction,
+    redaction: EngineRedaction,
     extra_secrets: Vec<String>,
-    redactor: HelperEventRedactor,
+    redactor: EngineEventRedactor,
     steers: Option<SteerLedger>,
     exited: bool,
 }
@@ -80,7 +80,7 @@ impl EventSink {
     /// A sink for one session; events go to the returned receiver.
     pub(crate) fn new(
         thread_id: ThreadId,
-        redaction: HelperRedaction,
+        redaction: EngineRedaction,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<EngineEvent>) {
         Self::with_clock(thread_id, redaction, iso_now)
     }
@@ -88,11 +88,11 @@ impl EventSink {
     /// [EventSink::new] with its own clock (tests pin [Sink::now]).
     pub(crate) fn with_clock(
         thread_id: ThreadId,
-        redaction: HelperRedaction,
+        redaction: EngineRedaction,
         clock: impl Fn() -> String + Send + Sync + 'static,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<EngineEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let redactor = HelperEventRedactor::new(Arc::new(redaction.clone()));
+        let redactor = EngineEventRedactor::new(Arc::new(redaction.clone()));
         let sink = Self {
             tx,
             thread_id,
@@ -490,7 +490,7 @@ impl Sink for EventSink {
             .redaction
             .clone()
             .with_extra_secrets(state.extra_secrets.iter().map(String::as_str));
-        state.redactor = HelperEventRedactor::new(Arc::new(redaction));
+        state.redactor = EngineEventRedactor::new(Arc::new(redaction));
     }
 
     fn now(&self) -> String {

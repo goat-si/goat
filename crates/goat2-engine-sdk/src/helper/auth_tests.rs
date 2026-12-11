@@ -9,7 +9,7 @@ use super::auth::{scrub_auth_state, terminal_auth_state};
 use super::session::settings_json;
 use super::translator::Translator;
 use super::*;
-use crate::helper_redaction::{HelperEventRedactor, HelperRedaction};
+use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
 
 #[test]
 fn settings_serialize_each_interaction_mode() {
@@ -410,7 +410,7 @@ fn helper_factory_screen_approval_identity_matches_supported_drivers() {
 #[test]
 fn translator_remember_scrubs_internal_logs() {
     let secret = ["goat", "log", "secret", "canary", "77665544"].join("-");
-    let redaction = Arc::new(HelperRedaction::from_server_password(Some(&secret), None));
+    let redaction = Arc::new(EngineRedaction::from_server_password(Some(&secret), None));
     let logs = Arc::new(Mutex::new(VecDeque::new()));
     let translator = Translator {
         thread_id: ThreadId::from("thr-log-test"),
@@ -419,7 +419,7 @@ fn translator_remember_scrubs_internal_logs() {
         ordinal: AtomicU32::new(0),
         logs: Arc::clone(&logs),
         steers: None,
-        redactor: HelperEventRedactor::new(redaction),
+        redactor: EngineEventRedactor::new(redaction),
     };
     translator.remember(format!("warn: failed connecting with {secret}"));
     let stored = logs.lock().unwrap();
@@ -453,7 +453,7 @@ fn scrub_auth_state_and_workspace_preparation_log_redact_secrets() {
     );
 
     let pw = ["prep", "log", "canary", "55443322"].join("-");
-    let redaction = HelperRedaction::from_server_password(Some(&pw), None);
+    let redaction = EngineRedaction::from_server_password(Some(&pw), None);
     let mut item: TurnItem = serde_json::from_value(json!({
         "id": "prep-1",
         "threadId": "thr-1",

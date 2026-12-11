@@ -17,9 +17,9 @@ use goat2_engine_api::{
     ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
     TextGenerationRequest,
 };
+use goat2_engine_sdk::attachments::AttachmentResolver;
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
-use goat2_engine_sdk::helper::AttachmentResolver;
-use goat2_engine_sdk::helper_redaction::HelperRedaction;
+use goat2_engine_sdk::event_redaction::EngineRedaction;
 use serde_json::Value;
 
 use crate::seam::{
@@ -61,7 +61,7 @@ fn sanitize(value: Option<String>) -> Option<String> {
 
 fn sanitize_probe(
     mut probe: ProviderProbeResult,
-    redaction: &HelperRedaction,
+    redaction: &EngineRedaction,
 ) -> ProviderProbeResult {
     probe.version = sanitize(probe.version);
     probe.installed_version = probe.installed_version.map(sanitize);
@@ -306,7 +306,7 @@ impl OpencodeFactory {
         external: Option<ExternalServer>,
         cwd: Option<&Path>,
     ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
-        let redaction = HelperRedaction::from_server_password(
+        let redaction = EngineRedaction::from_server_password(
             external.as_ref().map(|server| server.password.as_str()),
             home,
         );
@@ -353,7 +353,7 @@ impl OpencodeFactory {
             target.server_url.as_deref(),
             target.server_password.as_deref(),
         );
-        let redaction = HelperRedaction::from_server_password(
+        let redaction = EngineRedaction::from_server_password(
             external.as_ref().map(|server| server.password.as_str()),
             target.home.as_deref(),
         );
@@ -381,7 +381,7 @@ impl OpencodeFactory {
     }
 }
 
-fn scrub_error(error: EngineError, redaction: &HelperRedaction) -> EngineError {
+fn scrub_error(error: EngineError, redaction: &EngineRedaction) -> EngineError {
     match error {
         EngineError::Unavailable(m) => EngineError::Unavailable(redaction.scrub_text(&m)),
         EngineError::StartFailed(m) => EngineError::StartFailed(redaction.scrub_text(&m)),
@@ -420,7 +420,7 @@ impl EngineFactory for OpencodeFactory {
         if let Some(gate) = &gate {
             drop(gate.acquire().await.map_err(|_| refused())?);
         }
-        let redaction = HelperRedaction::from_spec(&spec);
+        let redaction = EngineRedaction::from_spec(&spec);
         let (sink, events) = EventSink::new(spec.thread_id.clone(), redaction.clone());
         let params = self.start_params(&spec);
         let selected = Self::generation(

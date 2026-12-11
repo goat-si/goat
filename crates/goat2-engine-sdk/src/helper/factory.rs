@@ -23,13 +23,13 @@ use super::auth::{
     scrub_auth_state, start_error, terminal_auth_state, watch_helper_auth,
 };
 use super::session::{HelperSession, SteerLedger};
-use super::translator::Translator;
 use super::{
     HelperEngine, HelperFactory, INITIALIZE_TIMEOUT, PROBE_TIMEOUT, SHUTDOWN_TIMEOUT,
     UNREADABLE_CATALOG, sanitize_probe_result,
 };
 use crate::catalog::ProbeCatalogUpdate;
-use crate::helper_redaction::{HelperEventRedactor, HelperRedaction};
+use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
+use crate::helper::translator::Translator;
 use crate::jsonl::{CallError, RemoteError};
 
 #[async_trait]
@@ -80,7 +80,7 @@ impl EngineFactory for HelperFactory {
                     })?,
             );
         }
-        let redaction = Arc::new(HelperRedaction::from_spec(&spec));
+        let redaction = Arc::new(EngineRedaction::from_spec(&spec));
         let (mut process, client, mut inbound) = self.spawn(
             Some(PathBuf::from(&spec.engine.cwd)),
             goat2_engine_api::agent_memory_limit::MemoryLimit::Own,
@@ -136,7 +136,7 @@ impl EngineFactory for HelperFactory {
             ordinal: AtomicU32::new(0),
             logs: Arc::clone(&logs),
             steers: steers.clone(),
-            redactor: HelperEventRedactor::new(Arc::clone(&redaction)),
+            redactor: EngineEventRedactor::new(Arc::clone(&redaction)),
         };
         tokio::spawn(translator.run(inbound, events_tx));
         let session = HelperSession {
@@ -481,7 +481,7 @@ impl HelperFactory {
         server_password: Option<&str>,
         cwd: Option<&Path>,
     ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
-        let redaction = HelperRedaction::from_server_password(server_password, home);
+        let redaction = EngineRedaction::from_server_password(server_password, home);
         let (mut process, client, _inbound) = self.spawn(None, Default::default())?;
         let mut params = self.probe_params(instance_id, home, launch, server_url, server_password);
         if let Some(cwd) = cwd {
@@ -577,7 +577,7 @@ impl HelperFactory {
         target: &ProviderTarget,
         request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<Value, EngineError> {
-        let redaction = HelperRedaction::from_server_password(
+        let redaction = EngineRedaction::from_server_password(
             target.server_password.as_deref(),
             target.home.as_deref(),
         );

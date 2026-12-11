@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goat2_contracts::{ChatAttachment, EngineDriver, ThreadId};
-use goat2_engine_sdk::helper::AttachmentResolver;
+use goat2_engine_sdk::attachments::AttachmentResolver;
 use goat2_engine_sdk::{HelperFactory, HelperLaunch, MuseFactory, PiFactory};
 
 use crate::engine::EngineFactory;

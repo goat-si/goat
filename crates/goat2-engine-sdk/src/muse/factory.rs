@@ -13,7 +13,7 @@ use goat2_engine_api::{
 use serde_json::Value;
 
 use super::launch::MuseLaunch;
-use crate::helper::AttachmentResolver;
+use crate::attachments::AttachmentResolver;
 
 /// Starts, probes and asks native Muse sessions (`muse serve` over MSP), one process per thread.
 #[derive(Clone, Default)]

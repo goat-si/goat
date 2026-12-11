@@ -1,4 +1,4 @@
-//! Rust-side secret redaction for [crate::helper] (Cursor, OpenCode, OpenCode 2, Muse).
+//! Secret redaction for engine events and diagnostics.
 //!
 //! Combines per-session exact-match secrets (`spec.mcp.bearer_token`, `spec.external_mcp_servers`
 //! redactable secrets including bare bearer tokens >= 8 chars, `target.server_password`, and
@@ -14,13 +14,13 @@ use goat2_engine_api::{
     EngineEvent, ResolvedExternalMcpServer, SessionSpec, SteerStatus, ToolRedaction, TurnOutcome,
 };
 
-/// Shared per-session secret redactor for helper RPC replies, errors, logs, and events.
+/// Shared per-session secret redactor for engine replies, errors, logs, and events.
 #[derive(Debug, Clone, Default)]
-pub struct HelperRedaction {
+pub struct EngineRedaction {
     tool_redaction: ToolRedaction,
 }
 
-impl HelperRedaction {
+impl EngineRedaction {
     /// Collect all session-owned secrets (GOAT MCP bearer token, redactable external MCP secrets +
     /// bare bearer tokens >= 8 chars, external server password, and optional private instance home).
     pub fn from_spec(spec: &SessionSpec) -> Self {
@@ -282,13 +282,13 @@ struct PendingDelta {
 }
 
 /// Stateful per-stream event redactor with chunk-boundary prefix holdback for streaming deltas.
-pub struct HelperEventRedactor {
-    redaction: Arc<HelperRedaction>,
+pub struct EngineEventRedactor {
+    redaction: Arc<EngineRedaction>,
     pending_deltas: HashMap<ItemId, PendingDelta>,
 }
 
-impl HelperEventRedactor {
-    pub fn new(redaction: Arc<HelperRedaction>) -> Self {
+impl EngineEventRedactor {
+    pub fn new(redaction: Arc<EngineRedaction>) -> Self {
         Self {
             redaction,
             pending_deltas: HashMap::new(),
@@ -591,9 +591,9 @@ mod tests {
     #[test]
     fn runtime_secrets_are_redacted_from_logs_and_split_streams() {
         let secret = "random-server-password-12345";
-        let redaction = Arc::new(HelperRedaction::default().with_extra_secrets([secret]));
+        let redaction = Arc::new(EngineRedaction::default().with_extra_secrets([secret]));
         assert!(!redaction.scrub_text(secret).contains(secret));
-        let mut redactor = HelperEventRedactor::new(redaction);
+        let mut redactor = EngineEventRedactor::new(redaction);
         let event = |text: &str| EngineEvent::TextDelta {
             turn_id: "turn".into(),
             item_id: "item".into(),
@@ -647,15 +647,15 @@ mod tests {
                 headers,
             },
         });
-        let redaction = HelperRedaction::from_spec(&spec);
+        let redaction = EngineRedaction::from_spec(&spec);
         assert!(!redaction.scrub_text(&"é".repeat(8)).contains('é'));
     }
 
     #[test]
     fn scrub_event_redacts_secrets_in_usage_limited() {
         let secret = "super-secret-helper-token-1234";
-        let redaction = Arc::new(HelperRedaction::from_server_password(Some(secret), None));
-        let mut redactor = HelperEventRedactor::new(redaction);
+        let redaction = Arc::new(EngineRedaction::from_server_password(Some(secret), None));
+        let mut redactor = EngineEventRedactor::new(redaction);
         let ev = EngineEvent::UsageLimited {
             turn_id: Some("turn-1".into()),
             message: format!("Usage limit reached for {secret}"),

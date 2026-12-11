@@ -1,7 +1,7 @@
 //! Pi RPC process and session lifecycle, ported from v1 rpc.ts and adapter.ts.
 use super::{events::Translator, extension, resolve_launch_args};
 use crate::{
-    helper::AttachmentResolver,
+    attachments::AttachmentResolver,
     jsonl::{CallError, Connection, Dialect, Inbound, RemoteError},
     process::{ChildProcess, Launch, group_rss_bytes_of},
 };

@@ -11,17 +11,19 @@
 //!
 //! One engine process (and its process group) per thread: a crash ends only that thread's run.
 
+pub mod attachments;
 pub mod capabilities;
 pub mod catalog;
-pub mod helper;
 /// Redaction of helper-compatible engine events and diagnostics.
-pub mod helper_redaction;
+pub mod event_redaction;
+pub mod helper;
 mod jsonl;
 pub mod muse;
 pub mod pi;
 pub mod process;
 mod terminal;
 
+pub use attachments::AttachmentResolver;
 pub use goat2_engine_api::native_switch;
 pub use helper::{HELPER_CHILD_NODE_OPTIONS, HelperEngine, HelperFactory, HelperLaunch};
 pub use muse::MuseFactory;

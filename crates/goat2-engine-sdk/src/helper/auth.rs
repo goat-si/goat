@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use super::session::{Client, launch_json};
 use super::{HelperEngine, PROTOCOL_VERSION, SHUTDOWN_TIMEOUT};
-use crate::helper_redaction::HelperRedaction;
+use crate::event_redaction::EngineRedaction;
 use crate::jsonl::{CallError, Inbound, RemoteError};
 use crate::process::ChildProcess;
 
@@ -70,11 +70,11 @@ pub(super) fn terminal_auth_state(
 }
 
 pub(super) fn scrub_auth_state(state: &mut ProviderAuthState) {
-    HelperRedaction::default().scrub_opt_string(&mut state.message);
+    EngineRedaction::default().scrub_opt_string(&mut state.message);
 }
 
 pub(super) fn auth_error(error: CallError) -> EngineError {
-    let redaction = HelperRedaction::default();
+    let redaction = EngineRedaction::default();
     match error {
         CallError::Remote(RemoteError { code, message }) => {
             let message = redaction.scrub_text(&message);
@@ -304,7 +304,7 @@ pub(super) async fn watch_helper_auth(
 /// that sign-in is needed only from the start failure.
 pub(super) fn reported_sign_in(
     inbound: &mut mpsc::UnboundedReceiver<Inbound>,
-    redaction: &HelperRedaction,
+    redaction: &EngineRedaction,
 ) -> Option<String> {
     let mut found = None;
     while let Ok(message) = inbound.try_recv() {
@@ -330,7 +330,7 @@ pub(super) fn reported_sign_in(
     found
 }
 
-pub(super) fn start_error(error: CallError, redaction: &HelperRedaction) -> EngineError {
+pub(super) fn start_error(error: CallError, redaction: &EngineRedaction) -> EngineError {
     match error {
         CallError::Remote(RemoteError { code, message }) => {
             let message = redaction.scrub_text(&message);
