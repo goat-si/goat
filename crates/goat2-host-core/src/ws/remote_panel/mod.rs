@@ -88,6 +88,9 @@ pub(crate) async fn execute_peer_panel_frame(
     // machine with the same id maps to the same key and replays.
     if let ClientFrame::GitPreparePullRequestThread {
         client_request_id, ..
+    }
+    | ClientFrame::WorkspaceCreateDirectory {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -107,6 +110,7 @@ pub(crate) async fn execute_peer_panel_frame(
         ClientFrame::WorkspaceListEntries { .. }
         | ClientFrame::WorkspaceReadFile { .. }
         | ClientFrame::WorkspaceWriteFile { .. }
+        | ClientFrame::WorkspaceCreateDirectory { .. }
         | ClientFrame::WorkspaceGitStatus { .. }
         | ClientFrame::WorkspaceSearchEntries { .. }
         | ClientFrame::WorkspaceSearchContents { .. } => {
@@ -336,8 +340,12 @@ async fn execute_workspace_panel(
             })
             .map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
-        mut frame @ ClientFrame::WorkspaceWriteFile { .. } => {
-            let ClientFrame::WorkspaceWriteFile { ref mut cwd, .. } = frame else {
+        // A save or New folder: the thread's folder checked for writing, then this host's own command.
+        mut frame @ (ClientFrame::WorkspaceWriteFile { .. }
+        | ClientFrame::WorkspaceCreateDirectory { .. }) => {
+            let (ClientFrame::WorkspaceWriteFile { ref mut cwd, .. }
+            | ClientFrame::WorkspaceCreateDirectory { ref mut cwd, .. }) = frame
+            else {
                 unreachable!()
             };
             let ws = validate_peer_thread_cwd(

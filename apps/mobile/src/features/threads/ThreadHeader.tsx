@@ -15,7 +15,7 @@ import { copyThreadShell } from "../../lib/copyThreadReference";
 import { useSafeGT } from "../../i18n/safeGT";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { openConversationFind } from "../conversation-find/conversationFindStore";
-import { terminalButtonActive, terminalButtonLabel } from "./ThreadGitControls";
+import { terminalButtonActive, terminalButtonLabel } from "./ThreadGitControls.logic";
 import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
 
 export function ThreadHeader(

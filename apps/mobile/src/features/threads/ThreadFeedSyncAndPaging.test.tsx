@@ -123,7 +123,10 @@ describe("ThreadFeedPlaceholder", () => {
 });
 
 describe("ThreadFeedLoadEarlierControl", () => {
-  it("renders disabled loading state while earlier history is in flight", async () => {
+  // Scrolling up loads earlier history by itself, so the control is quiet chrome: a spinner while a page loads,
+  // the error with one Retry after a failure, and Load earlier as the fallback for a list that cannot scroll and
+  // for screen reader users.
+  it("shows a spinner and no button while earlier history is in flight", async () => {
     const onLoadEarlier = vi.fn();
     await using view = await renderIntoDom(
       <ThreadFeedLoadEarlierControl
@@ -135,13 +138,12 @@ describe("ThreadFeedLoadEarlierControl", () => {
       />,
     );
 
-    const button = view.container.querySelector("button");
-    expect(button).not.toBeNull();
-    expect(button?.disabled).toBe(true);
-    expect(button?.textContent).toContain("Loading earlier activity…");
+    expect(view.container.querySelector('[data-testid="activity-indicator"]')).not.toBeNull();
+    expect(view.container.textContent).toContain("Loading earlier activity…");
+    expect(view.container.querySelector("button")).toBeNull();
   });
 
-  it("renders error recovery state with error detail and tappable retry button", async () => {
+  it("shows the error detail with one Retry that asks once", async () => {
     const onLoadEarlier = vi.fn();
     await using view = await renderIntoDom(
       <ThreadFeedLoadEarlierControl
@@ -153,10 +155,31 @@ describe("ThreadFeedLoadEarlierControl", () => {
       />,
     );
 
-    const button = view.container.querySelector("button");
-    expect(button).not.toBeNull();
-    expect(button?.disabled).toBe(false);
+    const buttons = view.container.querySelectorAll("button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.getAttribute("aria-label")).toBe("Retry loading earlier activity");
+    expect(buttons[0]?.textContent).toContain("Retry");
     expect(view.container.textContent).toContain("Connection timed out");
+    await act(async () => {
+      buttons[0]?.click();
+    });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Load earlier when idle", async () => {
+    const onLoadEarlier = vi.fn();
+    await using view = await renderIntoDom(
+      <ThreadFeedLoadEarlierControl
+        hasMoreHistory
+        loading={false}
+        error={null}
+        onLoadEarlier={onLoadEarlier}
+        onLoadThrough={async () => true}
+      />,
+    );
+
+    const button = view.container.querySelector("button");
+    expect(button?.getAttribute("aria-label")).toBe("Load earlier activity");
     await act(async () => {
       button?.click();
     });

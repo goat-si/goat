@@ -252,6 +252,7 @@ const KEYBINDING_GROUPS = [
     title: msg("Navigation"),
     prefixes: [
       "navigation",
+      "rail",
       "sidebar",
       "rightPanel",
       "commandPalette",

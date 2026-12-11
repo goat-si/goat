@@ -35,6 +35,8 @@ pub struct Bindings {
     cache: Mutex<MeshCache>,
     /// Device ids forgotten from a machine row: only their former node may bind them until the instant (memory only).
     held: Mutex<HashMap<String, (String, std::time::Instant)>>,
+    /// Bumped after every saved change to the table (Perf-R7: the host's card-hold reconcile waits on it).
+    changes: watch::Sender<u64>,
 }
 
 impl Bindings {
@@ -77,6 +79,7 @@ impl Bindings {
             store,
             cache: Mutex::new(cache),
             held: Mutex::new(HashMap::new()),
+            changes: watch::channel(0).0,
         }
     }
 
@@ -86,7 +89,13 @@ impl Bindings {
             store: Store::Memory,
             cache: Mutex::new(empty()),
             held: Mutex::new(HashMap::new()),
+            changes: watch::channel(0).0,
         }
+    }
+
+    /// Changes whenever a binding is made, forgotten or edited (a new binding can arrive at any time after a launch).
+    pub fn watch_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     pub fn node_of(&self, device: &str) -> Option<String> {
@@ -300,6 +309,12 @@ impl Bindings {
     }
 
     pub(super) fn save(&self, cache: &MeshCache) -> std::io::Result<()> {
+        self.save_store(cache)?;
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
+    }
+
+    fn save_store(&self, cache: &MeshCache) -> std::io::Result<()> {
         let path = match &self.store {
             Store::Memory => return Ok(()),
             Store::Broken => {

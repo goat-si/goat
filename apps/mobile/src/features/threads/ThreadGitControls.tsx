@@ -30,7 +30,14 @@ import {
   type TerminalMenuSession,
 } from "../terminal/terminalMenu";
 import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
-import { compactMenuBranchLabel } from "./ThreadGitControls.logic";
+import {
+  compactMenuBranchLabel,
+  type TerminalButton,
+  terminalButtonActive,
+  terminalButtonLabel,
+} from "./ThreadGitControls.logic";
+
+export { type TerminalButton, terminalButtonActive, terminalButtonLabel };
 
 function compactMenuStatus(gitStatus: VcsStatusResult | null): string {
   if (!gitStatus) {
@@ -126,21 +133,6 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
    */
   readonly terminalButton?: TerminalButton;
 };
-
-export interface TerminalButton {
-  /** The thread's terminals still running or starting. */
-  readonly liveCount: number;
-  readonly onPress: () => void;
-}
-
-/** Filled glyph (selected on Android) while a terminal runs: one monochrome state, no extra chrome. */
-export function terminalButtonActive(button: TerminalButton): boolean {
-  return button.liveCount > 0;
-}
-
-export function terminalButtonLabel(button: TerminalButton, gt: SafeGTFn): string {
-  return button.liveCount > 0 ? gt("Open terminal ({count} running)", { count: button.liveCount }) : gt("Open terminal");
-}
 
 function terminalSessionSubtitle(session: TerminalMenuSession) {
   return [

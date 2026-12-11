@@ -125,6 +125,27 @@ describe("appearance", () => {
       customThemes: [{ id: "c" }],
     });
     expect(parseAppearanceRead({ activeThemeId: "legacy" })).toEqual({ themeMode: "system", themeId: "legacy", customThemes: [] });
+    // Layout slots, history and an open agent theme review survive the read (a window opened mid-review shows it).
+    const review = { generation: 2, snapshotId: "s", expiresAt: "2026-12-11T00:00:15.000Z", applied: {} };
+    expect(
+      parseAppearanceRead({
+        appearance: {
+          themeMode: "system",
+          customThemes: [],
+          layout: { composerStyle: "docked" },
+          themeHistory: [{ id: "s", savedAt: "2026-12-11T00:00:00.000Z" }],
+          themeReview: review,
+          themeReviewGeneration: 2,
+        },
+      }),
+    ).toEqual({
+      themeMode: "system",
+      customThemes: [],
+      layout: { composerStyle: "docked" },
+      themeHistory: [{ id: "s", savedAt: "2026-12-11T00:00:00.000Z" }],
+      themeReview: review,
+      themeReviewGeneration: 2,
+    });
     expect(parseAppearanceRead({ appearance: null, themeMode: "light" })).toEqual({ themeMode: "light", customThemes: [] });
     expect(parseAppearanceRead({ environmentTheme: { id: "e" }, machineColor: { hue: 1 }, customThemes: "bad" })).toEqual({
       themeMode: "system",

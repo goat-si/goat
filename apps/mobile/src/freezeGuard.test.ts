@@ -73,6 +73,13 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getShowcaseOrientation": SHOWCASE,
   "goat-native-controls/ios sync prepareShowcaseCapture": SHOWCASE,
   "goat-native-controls/ios async-concurrent markShowcaseReady": SHOWCASE,
+  "goat-native-controls/ios sync isLowPowerModeEnabled": "reads ProcessInfo.processInfo.isLowPowerModeEnabled, constant time with no I/O",
+  "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
+  "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
+  "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
+  "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",
   "goat-review-diff/android view-async-main scrollToFile": VIEW_MAIN,
   "goat-review-diff/android view-async-main scrollToTop": VIEW_MAIN,
   "goat-review-diff/android view-async-main setRowsJson": "decodes on payloadDecodeExecutor, applies on main",
@@ -86,6 +93,7 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-widget-expiry/android sync schedule": `${KNOWN_P2}: SharedPreferences.apply and AlarmManager binder calls on the JS thread, per usage snapshot`,
+  "goat-widget-expiry/android async-own-queue hasInstalledWidgets": "queries AppWidgetManager.getAppWidgetIds on moduleScope single-thread executor",
 };
 
 /** Calls that park a thread until something else happens. */

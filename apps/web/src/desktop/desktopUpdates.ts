@@ -56,7 +56,7 @@ export function isRestartingDesktopUpdateStatus(status: DesktopUpdateStatus | un
   );
 }
 
-function isErrorDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
+export function isErrorDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
   return (
     status === "error" ||
     status === "error_retryable" ||

@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "Nova pasta “{name}”",
+  "newThread.addProject.newFolderFailed": "Não foi possível criar a pasta",
+  "newThread.addProject.newFolderIn": "Criar em {parent} e abrir",
   "newThread.addProject.remoteOutdated": "{name} usa uma versão antiga do GOAT 2 que não adiciona projetos a partir de outra máquina. Atualize-a pela Frota ou abra o GOAT em {name} para adicionar o projeto lá.",
   "newThread.addProject.remoteUnknown": "{name} ainda não respondeu, então não é possível adicionar um projeto lá a partir daqui. Aguarde a conexão e tente novamente.",
   "newThread.addProject.sourcesOn": "Adicionar projeto em {name}",

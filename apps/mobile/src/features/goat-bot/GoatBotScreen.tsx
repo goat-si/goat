@@ -80,6 +80,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadPullRefresh } from "../../state/use-environment-pull-refresh";
 import { uuidv4 } from "../../lib/uuid";
 import {
   clearMobileSession,
@@ -109,8 +110,13 @@ import {
   useGoatBotUnread,
 } from "./GoatBotUnreadMarker";
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
+import { useGoatBotEarlierHistory } from "./useGoatBotEarlierHistory";
+import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
+import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
+import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
+import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
 import {
   GOAT_BOT_AT_END_FRACTION,
@@ -163,6 +169,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   useEffect(() => {
     chatTabRun.current = onChatTab;
   }, [onChatTab]);
+  // A pull on the chat checks its machine, then catches this conversation up; none while the
+  // history itself is still arriving (the chat already says it is loading).
+  const pullRefresh = useThreadPullRefresh(
+    session.historyEnvironmentId,
+    session.historyLoading ? null : session.threadId,
+  );
   const title = goatBotName(member ?? props.main ?? null);
   const gt = useSafeGT();
   const editing = useMobileBotEditing(member, mainName);
@@ -214,10 +226,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [navigation, member],
   );
   const insets = useSafeAreaInsets();
+  const duoBottomBarInset = useDuoBottomBarInset();
+  const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerPadding = goatBotComposerBottomPadding(
     props.floatingTabs
       ? { bottomSafeArea: props.floatingTabs.bottomSafeArea, floatingTabs: true }
-      : { bottomSafeArea: insets.bottom, floatingTabs: false },
+      : {
+          bottomSafeArea: insets.bottom,
+          floatingTabs: false,
+          duoBottomBarInset,
+          hasSidebarTabBar,
+        },
   );
   // The padding follows the keyboard frame by frame on the UI thread, in step with the
   // KeyboardAvoidingView lift, so the composer never jumps when the keyboard opens or closes.
@@ -428,6 +447,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
   }, [caughtUp, reducedMotion]);
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
+  // Earlier messages load as the person drags up toward the top, and the rows they read hold still.
+  const historyControls = useGoatBotHistoryControls(session.historyEnvironmentId, session.threadId);
+  const earlierHistory = useGoatBotEarlierHistory({
+    controls: historyControls,
+    threadKey: sweepStatusKey,
+    itemCount: unread.items.length,
+  });
+  const earlierHistoryScroll = earlierHistory.onScroll;
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
   const findKey =
     session.historyEnvironmentId && session.threadId
@@ -624,8 +651,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           contentHeight: contentSize.height,
         }),
       );
+      earlierHistoryScroll(event);
     },
-    [measureList, onNewBelowScroll],
+    [earlierHistoryScroll, measureList, onNewBelowScroll],
   );
   const handleFeedContentSizeChange = useCallback(
     (_width: number, height: number) => measureList({ contentHeight: height }),
@@ -896,6 +924,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         >
           <LegendList
             renderScrollComponent={NativeScrollView}
+            {...(pullRefresh
+              ? {
+                  refreshing: pullRefresh.refreshing,
+                  onRefresh: pullRefresh.onRefresh,
+                  alwaysBounceVertical: true,
+                }
+              : {})}
             // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
             recycleItems={false}
             style={{ flex: 1 }}
@@ -924,9 +959,25 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
             scrollEventThrottle={16}
             onScroll={handleFeedScroll}
+            onScrollBeginDrag={earlierHistory.onScrollBeginDrag}
+            onScrollEndDrag={earlierHistory.onScrollEndDrag}
+            onMomentumScrollBegin={earlierHistory.onMomentumScrollBegin}
+            onMomentumScrollEnd={earlierHistory.onMomentumScrollEnd}
+            onLoad={earlierHistory.onLoad}
+            {...(earlierHistory.maintainVisibleContentPosition
+              ? { maintainVisibleContentPosition: earlierHistory.maintainVisibleContentPosition }
+              : {})}
             onContentSizeChange={handleFeedContentSizeChange}
             onLayout={handleFeedLayout}
             ListEmptyComponent={listEmptyComponent}
+            ListHeaderComponent={
+              historyControls ? (
+                <ThreadFeedLoadEarlierControl
+                  {...historyControls}
+                  onLoadEarlier={earlierHistory.loadEarlier}
+                />
+              ) : null
+            }
             ListFooterComponent={listFooterComponent}
           />
           {unread.pill !== null ? (

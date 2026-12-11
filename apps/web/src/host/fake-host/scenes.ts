@@ -1,7 +1,7 @@
 // FakeHost layer 2: the scene setters tests and demo scenes use (keybindings, appearance, fleet, phones, bots,
 // memory, disk, LAN, secrets, computer use, identity, tailnet, code join, SSH).
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
-import type { BotWorkRow,ProjectCloneSnapshot,StorageMeasurement } from "@goat2/contracts-rs";
+import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageMeasurement } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
@@ -60,6 +60,51 @@ export abstract class FakeHostScenes extends FakeHostState {
   pushAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
     this.emit({ type: "appearance_updated", appearance: next });
+  }
+
+  /**
+   * Tests: an agent's appearance.theme_set as the host applies it (goat2-host-kit appearance_review.rs): the current
+   * look becomes the review baseline unless a review is open, the deadline is kept on a later write, and every window
+   * gets the stored value.
+   */
+  agentAppearanceWrite(change: { readonly theme?: EnvironmentThemeRecord | null; readonly layout?: AppearanceLayoutSlots }, reviewMs = 15_000): AppearanceThemeReview {
+    const now = Date.parse(this.opts.now());
+    const next: ClientAppearanceSettings = { ...this.appearance };
+    const history = [...(next.themeHistory ?? [])];
+    let review = next.themeReview;
+    if (!review) {
+      const snapshotId = "fake-base-" + now;
+      history.unshift({
+        id: snapshotId,
+        savedAt: new Date(now).toISOString(),
+        ...(next.themeId ? { themeId: next.themeId } : {}),
+        ...(next.environmentTheme ? { environmentTheme: next.environmentTheme } : {}),
+        ...(next.layout ? { layout: next.layout } : {}),
+      });
+      review = { generation: 0, snapshotId, expiresAt: new Date(now + reviewMs).toISOString(), applied: {} };
+    }
+    if (change.theme) {
+      next.environmentTheme = change.theme;
+      next.themeId = change.theme.id;
+    } else if (change.theme === null) {
+      if (next.environmentTheme && next.themeId === next.environmentTheme.id) delete next.themeId;
+      delete next.environmentTheme;
+    }
+    if (change.layout) {
+      if (Object.keys(change.layout).length > 0) next.layout = change.layout;
+      else delete next.layout;
+    }
+    const generation = (next.themeReviewGeneration ?? 0) + 1;
+    next.themeReviewGeneration = generation;
+    next.themeHistory = history.slice(0, 10);
+    const applied = {
+      ...(next.themeId ? { themeId: next.themeId } : {}),
+      ...(next.environmentTheme ? { environmentThemeUpdatedAt: next.environmentTheme.updatedAt } : {}),
+      ...(next.layout ? { layout: next.layout } : {}),
+    };
+    next.themeReview = { generation, snapshotId: review.snapshotId, expiresAt: review.expiresAt, applied };
+    this.pushAppearance(next);
+    return next.themeReview;
   }
 
   setAppearanceSyncSupported(supported: boolean): void {
@@ -271,7 +316,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.storageMeasurement !== null ? { storageMeasure: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),

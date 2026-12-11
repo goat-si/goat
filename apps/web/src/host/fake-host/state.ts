@@ -63,6 +63,8 @@ export abstract class FakeHostState {
   /** E2E-only injected directory replies; absent entries retain the demo's unavailable response. */
   browseDirectories: Record<string, import("@goat2/contracts-rs").DirectoryBrowse> = {};
   browseErrors: Record<string, NonNullable<CommandResult['error']>> = {};
+  /** New folder in the demo Files tree: the folders made per workspace (cwd), workspace-relative. */
+  createdWorkspaceFolders = new Map<string, Set<string>>();
   /** Tests only: when set, mark_read is refused with this error code. */
   refuseMarkRead: string | null = null;
   protected frameCbs = new Set<(f: HostFrame) => void>();

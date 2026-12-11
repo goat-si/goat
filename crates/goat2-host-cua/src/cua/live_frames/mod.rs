@@ -20,6 +20,8 @@ mod driver_source;
 mod fake_source;
 mod helper_source;
 mod hub;
+#[cfg(test)]
+mod idle_timer_tests;
 mod jpeg_encode;
 mod png_to_jpeg;
 #[cfg(test)]

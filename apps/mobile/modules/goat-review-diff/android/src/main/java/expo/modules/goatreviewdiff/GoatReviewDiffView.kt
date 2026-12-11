@@ -1,6 +1,8 @@
 package expo.modules.goatreviewdiff
 
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -50,14 +52,18 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
   private var lastVisibleFileId: String? = null
   private var tokensResetKey = ""
   private var contentResetKey = ""
+  private var contentInsetTopDp = 0f
+  private var contentInsetBottomDp = 0f
   private var contentInsetTopPx = 0
   private var contentInsetBottomPx = 0
+  private val styleJsonOverrides = JSONObject()
+  private var rowHeightDp: Float? = null
 
   @Volatile private var rowsDecodeGeneration = 0
   private var tokensDecodeGeneration = 0
   private val payloadDecodeExecutor = Executors.newSingleThreadExecutor()
-  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-  private val minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+  private var touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private var minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
   private val verticalScroller = OverScroller(context)
   private val horizontalScroller = OverScroller(context)
   private var dragAxis: DragAxis? = null
@@ -157,14 +163,42 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun setStyleJson(value: String) {
-    canvasView.style = DiffStyle.fromJson(value, canvasView.style, resources.displayMetrics.density)
+    val parsed = try {
+      JSONObject(value)
+    } catch (_: Exception) {
+      return
+    }
+    val keys = parsed.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      styleJsonOverrides.put(key, parsed.get(key))
+    }
+    if (parsed.has("rowHeight")) {
+      rowHeightDp = null
+    }
+    val density = resources.displayMetrics.density
+    val scaledDensity = density * resources.configuration.fontScale
+    canvasView.style = DiffStyle.fromJson(parsed, canvasView.style, density, scaledDensity)
   }
 
   fun setRowHeight(value: Float) {
-    canvasView.style = canvasView.style.copy(rowHeightPx = dp(value))
+    rowHeightDp = value
+    val density = resources.displayMetrics.density
+    val scaledDensity = density * resources.configuration.fontScale
+    val textScale = DiffStyle.textGeometryScale(density, scaledDensity)
+    canvasView.style = canvasView.style.copy(
+      rowHeightPx = DiffStyle.resolveRowHeightPx(
+        rawPx = value * textScale,
+        codeFontSizePx = canvasView.style.codeFontSizePx,
+        hunkFontSizePx = canvasView.style.hunkFontSizePx,
+        density = density,
+        scaledDensity = scaledDensity,
+      ),
+    )
   }
 
   fun setContentInsetTop(value: Float) {
+    contentInsetTopDp = value
     contentInsetTopPx = max(0, dp(value).toInt())
     canvasView.setPadding(0, contentInsetTopPx, 0, contentInsetBottomPx)
     canvasView.setVerticalOffset(canvasView.verticalOffset())
@@ -172,10 +206,47 @@ class GoatReviewDiffView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun setContentInsetBottom(value: Float) {
+    contentInsetBottomDp = value
     contentInsetBottomPx = max(0, dp(value).toInt())
     canvasView.setPadding(0, contentInsetTopPx, 0, contentInsetBottomPx)
     canvasView.setVerticalOffset(canvasView.verticalOffset())
     canvasView.invalidate()
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val config = ViewConfiguration.get(context)
+    touchSlop = config.scaledTouchSlop
+    minimumFlingVelocity = config.scaledMinimumFlingVelocity
+    canvasView.refreshDensity(resources, newConfig)
+    contentInsetTopPx = max(0, dp(contentInsetTopDp).toInt())
+    contentInsetBottomPx = max(0, dp(contentInsetBottomDp).toInt())
+    canvasView.setPadding(0, contentInsetTopPx, 0, contentInsetBottomPx)
+    rebuildStyle(newConfig)
+    canvasView.setVerticalOffset(canvasView.verticalOffset())
+  }
+
+  private fun rebuildStyle(config: Configuration = resources.configuration) {
+    val density = resources.displayMetrics.density
+    val fontScale = config.fontScale.takeIf { it > 0f } ?: resources.configuration.fontScale
+    val scaledDensity = density * fontScale
+    var nextStyle = DiffStyle.defaults(density, scaledDensity)
+    if (styleJsonOverrides.length() > 0) {
+      nextStyle = DiffStyle.fromJson(styleJsonOverrides, nextStyle, density, scaledDensity)
+    }
+    rowHeightDp?.let {
+      val textScale = DiffStyle.textGeometryScale(density, scaledDensity)
+      nextStyle = nextStyle.copy(
+        rowHeightPx = DiffStyle.resolveRowHeightPx(
+          rawPx = it * textScale,
+          codeFontSizePx = nextStyle.codeFontSizePx,
+          hunkFontSizePx = nextStyle.hunkFontSizePx,
+          density = density,
+          scaledDensity = scaledDensity,
+        ),
+      )
+    }
+    canvasView.style = nextStyle
   }
 
   fun setInitialRowIndex(value: Double) {
@@ -684,69 +755,147 @@ internal data class DiffStyle(
   val fileHeaderSubtextFontWeight: String
 ) {
   companion object {
-    fun defaults(density: Float): DiffStyle = DiffStyle(
-      wordWrap = false,
-      rowHeightPx = 20f * density,
-      gutterWidthPx = 72f * density,
-      codePaddingPx = 10f * density,
-      changeBarWidthPx = 3f * density,
-      fileHeaderHeightPx = 44f * density,
-      fileHeaderHorizontalPaddingPx = 10f * density,
-      codeFontSizePx = 12f * density,
-      codeFontWeight = "regular",
-      lineNumberFontSizePx = 10f * density,
-      lineNumberFontWeight = "regular",
-      hunkFontSizePx = 11f * density,
-      hunkFontWeight = "medium",
-      fileHeaderFontSizePx = 11f * density,
-      fileHeaderFontWeight = "semibold",
-      fileHeaderMetaFontSizePx = 10f * density,
-      fileHeaderMetaFontWeight = "semibold",
-      fileHeaderSubtextFontSizePx = 11f * density,
-      fileHeaderSubtextFontWeight = "medium",
-    )
+    internal fun textGeometryScale(density: Float, scaledDensity: Float): Float =
+      max(density, scaledDensity)
 
-    fun fromJson(value: String, fallback: DiffStyle, density: Float): DiffStyle = try {
-      val json = JSONObject(value)
-      DiffStyle(
+    internal fun resolveRowHeightPx(
+      rawPx: Float,
+      codeFontSizePx: Float,
+      hunkFontSizePx: Float,
+      density: Float,
+      scaledDensity: Float,
+    ): Float = if (scaledDensity > density) {
+      max(rawPx, ceil(max(codeFontSizePx, hunkFontSizePx) * 1.45f))
+    } else {
+      rawPx
+    }
+
+    internal fun resolveFileHeaderHeightPx(
+      rawPx: Float,
+      fileHeaderFontSizePx: Float,
+      fileHeaderMetaFontSizePx: Float,
+      density: Float,
+      scaledDensity: Float,
+    ): Float = if (scaledDensity > density) {
+      max(rawPx, ceil(max(fileHeaderFontSizePx, fileHeaderMetaFontSizePx) * 2.0f))
+    } else {
+      rawPx
+    }
+
+    fun defaults(density: Float, scaledDensity: Float = density): DiffStyle {
+      val textScale = textGeometryScale(density, scaledDensity)
+      val codeFontSizePx = 12f * scaledDensity
+      val hunkFontSizePx = 11f * scaledDensity
+      val fileHeaderFontSizePx = 11f * scaledDensity
+      val fileHeaderMetaFontSizePx = 10f * scaledDensity
+      return DiffStyle(
+        wordWrap = false,
+        rowHeightPx = resolveRowHeightPx(
+          20f * textScale,
+          codeFontSizePx,
+          hunkFontSizePx,
+          density,
+          scaledDensity,
+        ),
+        gutterWidthPx = 72f * textScale,
+        codePaddingPx = 10f * density,
+        changeBarWidthPx = 3f * density,
+        fileHeaderHeightPx = resolveFileHeaderHeightPx(
+          44f * textScale,
+          fileHeaderFontSizePx,
+          fileHeaderMetaFontSizePx,
+          density,
+          scaledDensity,
+        ),
+        fileHeaderHorizontalPaddingPx = 10f * density,
+        codeFontSizePx = codeFontSizePx,
+        codeFontWeight = "regular",
+        lineNumberFontSizePx = 10f * scaledDensity,
+        lineNumberFontWeight = "regular",
+        hunkFontSizePx = hunkFontSizePx,
+        hunkFontWeight = "medium",
+        fileHeaderFontSizePx = fileHeaderFontSizePx,
+        fileHeaderFontWeight = "semibold",
+        fileHeaderMetaFontSizePx = fileHeaderMetaFontSizePx,
+        fileHeaderMetaFontWeight = "semibold",
+        fileHeaderSubtextFontSizePx = 11f * scaledDensity,
+        fileHeaderSubtextFontWeight = "medium",
+      )
+    }
+
+    fun fromJson(
+      value: String,
+      fallback: DiffStyle,
+      density: Float,
+      scaledDensity: Float = density,
+    ): DiffStyle = try {
+      fromJson(JSONObject(value), fallback, density, scaledDensity)
+    } catch (_: Exception) {
+      fallback
+    }
+
+    internal fun fromJson(
+      json: JSONObject,
+      fallback: DiffStyle,
+      density: Float,
+      scaledDensity: Float = density,
+    ): DiffStyle {
+      val textScale = textGeometryScale(density, scaledDensity)
+      val codeFontSizePx = json.floatSp("codeFontSize", fallback.codeFontSizePx, scaledDensity)
+      val hunkFontSizePx = json.floatSp("hunkFontSize", fallback.hunkFontSizePx, scaledDensity)
+      val fileHeaderFontSizePx = json.floatSp(
+        "fileHeaderFontSize",
+        fallback.fileHeaderFontSizePx,
+        scaledDensity,
+      )
+      val fileHeaderMetaFontSizePx = json.floatSp(
+        "fileHeaderMetaFontSize",
+        fallback.fileHeaderMetaFontSizePx,
+        scaledDensity,
+      )
+      return DiffStyle(
         wordWrap = json.optBoolean("wordWrap", fallback.wordWrap),
-        rowHeightPx = json.floatDp("rowHeight", fallback.rowHeightPx, density),
-        gutterWidthPx = json.floatDp("gutterWidth", fallback.gutterWidthPx, density),
+        rowHeightPx = resolveRowHeightPx(
+          json.floatDp("rowHeight", fallback.rowHeightPx, textScale),
+          codeFontSizePx,
+          hunkFontSizePx,
+          density,
+          scaledDensity,
+        ),
+        gutterWidthPx = json.floatDp("gutterWidth", fallback.gutterWidthPx, textScale),
         codePaddingPx = json.floatDp("codePadding", fallback.codePaddingPx, density),
         changeBarWidthPx = json.floatDp("changeBarWidth", fallback.changeBarWidthPx, density),
-        fileHeaderHeightPx = json.floatDp("fileHeaderHeight", fallback.fileHeaderHeightPx, density),
+        fileHeaderHeightPx = resolveFileHeaderHeightPx(
+          json.floatDp("fileHeaderHeight", fallback.fileHeaderHeightPx, textScale),
+          fileHeaderFontSizePx,
+          fileHeaderMetaFontSizePx,
+          density,
+          scaledDensity,
+        ),
         fileHeaderHorizontalPaddingPx = json.floatDp(
           "fileHeaderHorizontalPadding",
           fallback.fileHeaderHorizontalPaddingPx,
           density,
         ),
-        codeFontSizePx = json.floatSp("codeFontSize", fallback.codeFontSizePx, density),
+        codeFontSizePx = codeFontSizePx,
         codeFontWeight = json.optString("codeFontWeight", fallback.codeFontWeight),
         lineNumberFontSizePx = json.floatSp(
           "lineNumberFontSize",
           fallback.lineNumberFontSizePx,
-          density,
+          scaledDensity,
         ),
         lineNumberFontWeight = json.optString(
           "lineNumberFontWeight",
           fallback.lineNumberFontWeight,
         ),
-        hunkFontSizePx = json.floatSp("hunkFontSize", fallback.hunkFontSizePx, density),
+        hunkFontSizePx = hunkFontSizePx,
         hunkFontWeight = json.optString("hunkFontWeight", fallback.hunkFontWeight),
-        fileHeaderFontSizePx = json.floatSp(
-          "fileHeaderFontSize",
-          fallback.fileHeaderFontSizePx,
-          density,
-        ),
+        fileHeaderFontSizePx = fileHeaderFontSizePx,
         fileHeaderFontWeight = json.optString(
           "fileHeaderFontWeight",
           fallback.fileHeaderFontWeight,
         ),
-        fileHeaderMetaFontSizePx = json.floatSp(
-          "fileHeaderMetaFontSize",
-          fallback.fileHeaderMetaFontSizePx,
-          density,
-        ),
+        fileHeaderMetaFontSizePx = fileHeaderMetaFontSizePx,
         fileHeaderMetaFontWeight = json.optString(
           "fileHeaderMetaFontWeight",
           fallback.fileHeaderMetaFontWeight,
@@ -754,21 +903,22 @@ internal data class DiffStyle(
         fileHeaderSubtextFontSizePx = json.floatSp(
           "fileHeaderSubtextFontSize",
           fallback.fileHeaderSubtextFontSizePx,
-          density,
+          scaledDensity,
         ),
         fileHeaderSubtextFontWeight = json.optString(
           "fileHeaderSubtextFontWeight",
           fallback.fileHeaderSubtextFontWeight,
         ),
       )
-    } catch (_: Exception) {
-      fallback
     }
   }
 }
 
 private class DiffCanvasView(context: Context) : View(context) {
-  private val density = resources.displayMetrics.density
+  var density = resources.displayMetrics.density
+    private set
+  var scaledDensity = density * resources.configuration.fontScale
+    private set
   private val drawing = ReviewDiffCanvasDrawing(context)
   private val backgroundPaint = drawing.backgroundPaint
   private val borderPaint = drawing.borderPaint
@@ -868,7 +1018,7 @@ private class DiffCanvasView(context: Context) : View(context) {
       if (style.wordWrap) rebuildOffsets()
       invalidate()
     }
-  var style: DiffStyle = DiffStyle.defaults(density)
+  var style: DiffStyle = DiffStyle.defaults(density, scaledDensity)
     set(value) {
       field = value
       rebuildOffsets()
@@ -878,6 +1028,24 @@ private class DiffCanvasView(context: Context) : View(context) {
   var onContentHeightChanged: ((Int) -> Unit)? = null
   var onVerticalAnchorRestored: (() -> Unit)? = null
   var onViewportSizeChanged: (() -> Unit)? = null
+
+  fun refreshDensity(resources: Resources, config: Configuration = resources.configuration): Boolean {
+    val nextDensity = resources.displayMetrics.density
+    val fontScale = config.fontScale.takeIf { it > 0f } ?: resources.configuration.fontScale
+    val nextScaledDensity = nextDensity * fontScale
+    drawing.refreshDensity(resources)
+    if (nextDensity == density && nextScaledDensity == scaledDensity) return false
+    density = nextDensity
+    scaledDensity = nextScaledDensity
+    return true
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    if (refreshDensity(resources, newConfig)) {
+      rebuildOffsets()
+    }
+  }
 
   fun prepareRows(isCancelled: () -> Boolean = { false }) =
     drawing.prepareRows(tokensByRowId, style, width, isCancelled)
@@ -1017,17 +1185,20 @@ private class DiffCanvasView(context: Context) : View(context) {
     onContentHeightChanged?.invoke(rowOffsets.last())
   }
 
-  private fun rowHeight(row: DiffRow): Int = when (row.kind) {
-    "file" -> style.fileHeaderHeightPx.toInt()
-    "notice" -> max((style.rowHeightPx * 2f).toInt(), (44 * density).toInt())
-    "comment" -> if (collapsedCommentIds.contains(row.id)) {
-      (44 * density).toInt()
-    } else {
-      (124 * density).toInt()
-    }
-    "line" -> codeWrap.rowHeight(row, style.rowHeightPx.toInt())
-    else -> style.rowHeightPx.toInt()
-  }.coerceAtLeast(1)
+  private fun rowHeight(row: DiffRow): Int {
+    val textScale = DiffStyle.textGeometryScale(density, scaledDensity)
+    return when (row.kind) {
+      "file" -> style.fileHeaderHeightPx.toInt()
+      "notice" -> max((style.rowHeightPx * 2f).toInt(), (44 * textScale).toInt())
+      "comment" -> if (collapsedCommentIds.contains(row.id)) {
+        (44 * textScale).toInt()
+      } else {
+        (124 * textScale).toInt()
+      }
+      "line" -> codeWrap.rowHeight(row, style.rowHeightPx.toInt())
+      else -> style.rowHeightPx.toInt()
+    }.coerceAtLeast(1)
+  }
 
   private fun rowIndexAt(y: Int): Int = rowIndexAtOffset(y, rowOffsets, rows.size)
 
@@ -1270,12 +1441,16 @@ private class DiffCanvasView(context: Context) : View(context) {
     canvas.drawRoundRect(cardRect, 10f * density, 10f * density, borderPaint)
     borderPaint.style = Paint.Style.FILL
 
+    val textScale = DiffStyle.textGeometryScale(density, scaledDensity)
     val collapsed = collapsedCommentIds.contains(row.id)
+    val headerRowHeight = 34f * textScale
+    val chevronSize = 16f * density
+    val chevronTop = cardRect.top + (headerRowHeight - chevronSize) / 2f
     val chevronRect = RectF(
       cardRect.left + 10f * density,
-      cardRect.top + 11f * density,
-      cardRect.left + 26f * density,
-      cardRect.top + 27f * density,
+      chevronTop,
+      cardRect.left + 10f * density + chevronSize,
+      chevronTop + chevronSize,
     )
     drawing.drawDisclosureChevron(canvas, chevronRect, theme.mutedText, collapsed)
     drawing.configureUiPaint(
@@ -1288,7 +1463,7 @@ private class DiffCanvasView(context: Context) : View(context) {
     canvas.drawText(
       ellipsize(title, textPaint, cardRect.right - chevronRect.right - 20f * density),
       chevronRect.right + 10f * density,
-      cardRect.top + 22f * density,
+      centeredBaseline(cardRect.top.toInt(), (cardRect.top + headerRowHeight).toInt(), textPaint),
       textPaint,
     )
     if (!collapsed) {
@@ -1308,9 +1483,10 @@ private class DiffCanvasView(context: Context) : View(context) {
         .setMaxLines(4)
         .setEllipsize(TextUtils.TruncateAt.END)
         .build()
+      val bodyTop = cardRect.top + headerRowHeight + 2f * density
       canvas.save()
-      canvas.clipRect(bodyX, cardRect.top + 36f * density, cardRect.right - 12f * density, cardRect.bottom - 8f * density)
-      canvas.translate(bodyX, cardRect.top + 38f * density)
+      canvas.clipRect(bodyX, bodyTop, cardRect.right - 12f * density, cardRect.bottom - 8f * density)
+      canvas.translate(bodyX, bodyTop + 2f * density)
       bodyLayout.draw(canvas)
       canvas.restore()
     }
@@ -1619,8 +1795,8 @@ private fun JSONObject.optNullableInt(key: String): Int? =
 private fun JSONObject.floatDp(key: String, fallbackPx: Float, density: Float): Float =
   if (has(key)) optDouble(key).toFloat() * density else fallbackPx
 
-private fun JSONObject.floatSp(key: String, fallbackPx: Float, density: Float): Float =
-  if (has(key)) optDouble(key).toFloat() * density else fallbackPx
+private fun JSONObject.floatSp(key: String, fallbackPx: Float, scaledDensity: Float): Float =
+  if (has(key)) optDouble(key).toFloat() * scaledDensity else fallbackPx
 
 @Suppress("ReturnCount")
 private fun rowIndexAtOffset(y: Int, rowOffsets: IntArray, rowCount: Int): Int {

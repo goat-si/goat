@@ -12,9 +12,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use goat2_host_kit::scan_loop::{AdaptiveScanLoop, ScanCadence};
 use goat2_mesh::pen::{PenChannel, PenNode};
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 mod external;
 mod probe;
@@ -24,6 +25,23 @@ pub use {probe::ControlSocketProbe, process::RealProcessSpawner};
 
 /// Maximum bytes retained from a supervised child's stderr tail.
 pub const MAX_STDERR_TAIL_BYTES: usize = 4096;
+
+/// After [HEALTH_PROBE_IDLE_STREAK] probes in a row found nothing new (healthy, or still stopped), probes back off to
+/// this many probe intervals (Perf-R7). A failed probe brings back one probe per interval, so a wedged child is still
+/// confirmed [SupervisorConfig::unhealthy_threshold] intervals apart; a child exit is seen at once; and
+/// [PenSupervisor::probe_now] cuts an idle wait.
+pub const HEALTH_PROBE_IDLE_FACTOR: u32 = 6;
+pub const HEALTH_PROBE_IDLE_STREAK: u32 = 3;
+
+/// The probe cadence of one supervisor state; its first probe comes one interval after it starts.
+fn probe_scan(interval: Duration, wake: &Arc<Notify>) -> AdaptiveScanLoop {
+    let cadence = ScanCadence {
+        active: interval,
+        idle: interval.saturating_mul(HEALTH_PROBE_IDLE_FACTOR),
+        idle_streak: HEALTH_PROBE_IDLE_STREAK,
+    };
+    AdaptiveScanLoop::new(cadence, wake.clone()).with_first_pass_after(interval)
+}
 
 /// Boxed future alias used by [`HealthProbe`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -158,46 +176,7 @@ impl SupervisorConfig {
     }
 }
 
-/// Bounded exponential backoff policy that resets after a stable run.
-#[derive(Debug, Clone)]
-pub struct BackoffPolicy {
-    initial: Duration,
-    max: Duration,
-    stable_run_threshold: Duration,
-    current: Duration,
-}
-
-impl BackoffPolicy {
-    pub fn new(initial: Duration, max: Duration, stable_run_threshold: Duration) -> Self {
-        let safe_initial = initial.max(Duration::from_millis(1));
-        let safe_max = max.max(safe_initial);
-        Self {
-            initial: safe_initial,
-            max: safe_max,
-            stable_run_threshold,
-            current: Duration::ZERO,
-        }
-    }
-
-    /// Computes the next retry delay given how long the previous run lasted.
-    pub fn next_delay(&mut self, run_duration: Duration) -> Duration {
-        if run_duration >= self.stable_run_threshold {
-            self.current = self.initial;
-            return self.current;
-        }
-        if self.current.is_zero() {
-            self.current = self.initial;
-        } else {
-            self.current = self.current.saturating_mul(2).clamp(self.initial, self.max);
-        }
-        self.current
-    }
-
-    /// Resets the backoff state so the next failure starts at `initial`.
-    pub fn reset(&mut self) {
-        self.current = Duration::ZERO;
-    }
-}
+pub use goat2_host_kit::backoff::BackoffPolicy;
 
 /// Lifecycle and health state of the supervised Pen process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +249,7 @@ pub trait ProcessSpawner: Send + Sync {
 pub struct PenSupervisor {
     shutdown_tx: watch::Sender<bool>,
     health_rx: watch::Receiver<PenHealthSnapshot>,
+    probe_wake: Arc<Notify>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -306,18 +286,27 @@ impl PenSupervisor {
             ..PenHealthSnapshot::default()
         };
         let (health_tx, health_rx) = watch::channel(initial);
+        let probe_wake = Arc::new(Notify::new());
         let task = tokio::spawn(run_supervisor_loop(
             config,
             spawner,
             probe,
             shutdown_rx,
             health_tx,
+            probe_wake.clone(),
         ));
         Self {
             shutdown_tx,
             health_rx,
+            probe_wake,
             task: Some(task),
         }
+    }
+
+    /// Probes at once when the supervisor waits at its idle cadence, e.g. after the host's Pen
+    /// session registered or ended (Perf-R7).
+    pub fn probe_now(&self) {
+        self.probe_wake.notify_one();
     }
 
     /// Subscribes to live [`PenHealthSnapshot`] updates.
@@ -351,6 +340,7 @@ async fn run_supervisor_loop(
     probe: Option<Arc<dyn HealthProbe>>,
     mut shutdown_rx: watch::Receiver<bool>,
     health_tx: watch::Sender<PenHealthSnapshot>,
+    probe_wake: Arc<Notify>,
 ) {
     let bundled_version = resolve_bundled_version(&config).await;
     let mut node_restarted = false;
@@ -430,9 +420,7 @@ async fn run_supervisor_loop(
                     uptime_ms: Some(0),
                 });
 
-                let mut ext_timer = tokio::time::interval(probe_interval);
-                ext_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                ext_timer.tick().await;
+                let mut ext_scan = probe_scan(probe_interval, &probe_wake);
                 let mut ext_probe_failures: u32 = 0;
 
                 loop {
@@ -443,8 +431,9 @@ async fn run_supervisor_loop(
                                 return;
                             }
                         }
-                        _ = ext_timer.tick() => {
+                        () = ext_scan.next_pass() => {
                             let ok = run_probe(health_probe.as_ref(), config.health_probe_timeout).await.is_ok();
+                            ext_scan.record(!ok);
                             if ok {
                                 ext_probe_failures = 0;
                                 publish(PenHealthSnapshot {
@@ -480,9 +469,7 @@ async fn run_supervisor_loop(
             consecutive_failures = 0;
             backoff.reset();
             publish(stopped_snap(restart_count, 0, last_exit.clone()));
-            let mut standby_timer = tokio::time::interval(probe_interval);
-            standby_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            standby_timer.tick().await;
+            let mut standby_scan = probe_scan(probe_interval, &probe_wake);
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -491,7 +478,8 @@ async fn run_supervisor_loop(
                             return;
                         }
                     }
-                    _ = standby_timer.tick() => {
+                    () = standby_scan.next_pass() => {
+                        standby_scan.record(false);
                         if let Some(ref health_probe) = probe {
                             let external_alive = tokio::select! {
                                 _ = shutdown_rx.changed() => {
@@ -604,10 +592,8 @@ async fn run_supervisor_loop(
             uptime_ms: Some(started_at.elapsed().as_millis() as u64),
         });
 
-        let mut probe_timer = tokio::time::interval(probe_interval);
-        probe_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Consume immediate first tick; we already probed on start.
-        probe_timer.tick().await;
+        // The first periodic probe comes one interval after the start probe.
+        let mut child_scan = probe_scan(probe_interval, &probe_wake);
 
         let exit_info = loop {
             tokio::select! {
@@ -621,7 +607,7 @@ async fn run_supervisor_loop(
                 exit = child.wait() => {
                     break exit;
                 }
-                _ = probe_timer.tick() => {
+                () = child_scan.next_pass() => {
                     let child_alive = child.probe_health().await;
                     let probe_ok = if !child_alive {
                         false
@@ -642,6 +628,8 @@ async fn run_supervisor_loop(
                     };
 
                     let ran = started_at.elapsed();
+
+                    child_scan.record(!(child_alive && probe_ok));
                     if child_alive && probe_ok {
                         consecutive_probe_failures = 0;
                         let since = *healthy_since.get_or_insert_with(Instant::now);
@@ -729,9 +717,7 @@ async fn run_supervisor_loop(
                 return;
             }
             let mut saw_marker = stop_marker_present(&config.pen_home);
-            let mut standby_timer = tokio::time::interval(probe_interval);
-            standby_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            standby_timer.tick().await;
+            let mut standby_scan = probe_scan(probe_interval, &probe_wake);
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -740,7 +726,8 @@ async fn run_supervisor_loop(
                             return;
                         }
                     }
-                    _ = standby_timer.tick() => {
+                    () = standby_scan.next_pass() => {
+                        standby_scan.record(false);
                         let marker_now = stop_marker_present(&config.pen_home);
                         if marker_now {
                             saw_marker = true;
@@ -776,6 +763,9 @@ async fn run_supervisor_loop(
             continue;
         }
 
+        // Healthy probes can be an idle interval apart (Perf-R7): a child healthy since before the threshold is stable.
+        stable_achieved |=
+            healthy_since.is_some_and(|since| since.elapsed() >= config.stable_run_threshold);
         let effective_run_for_backoff = if stable_achieved {
             config.stable_run_threshold
         } else {

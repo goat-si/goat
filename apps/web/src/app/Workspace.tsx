@@ -30,9 +30,11 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputer
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
-import { BotInspector, type InspectorTab } from "../bot-home/BotInspector.tsx";
+import type { InspectorTab } from "../bot-home/BotInspector.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
@@ -45,7 +47,7 @@ import { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
-import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.ts";
+import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.ts";
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
@@ -87,6 +89,12 @@ const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ 
 const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
 const MediaStudioMode = lazy(() => import("../media-gen/MediaStudioMode.tsx").then((m) => ({ default: m.MediaStudioMode })));
+// Perf-R6 entry split: the bot inspector (overview, work, computers, routines) is its own chunk. It holds the panel's
+// skeleton while the chunk loads, the same one DeferredMount shows on the first commit, so the panel never blanks.
+const BotInspector = deferredSurface(() => import("../bot-home/BotInspector.tsx").then((m) => m.BotInspector), {
+  pending: BotPanelSkeleton,
+  failed: DeferredLoadFailedNotice,
+});
 
 export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const dreamReview = useMemoryDreamReview();
@@ -374,16 +382,23 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     };
   });
 
-  const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
-    <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
+  // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS) opens the rail's destinations top to bottom: main bot, rail bots, Threads,
+  // then the shown destinations (More and the account menu have no slot). Cmd+1..9 stays with the inner sidebar.
+  const railJumpLabels = useRailJumpShortcutLabels();
+  const railSlot = (index: number, name: string) => ({ index, name, shortcut: railJumpLabels[index] ?? null });
+  const railExtraRows = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main");
+  const railFirstExtraSlot = main ? 1 : 0;
+  const railThreadsSlot = railFirstExtraSlot + railExtraRows.length;
+  const railExtra = railExtraRows.map((r, i) => (
+    <RailDestinationTooltip key={r.botId} label={r.name} slot={railSlot(railFirstExtraSlot + i, r.name)}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
       button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
   ));
   const rail = (
     <P.Rail
-      main={main ? <RailDestinationTooltip label={main.name}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+      main={main ? <RailDestinationTooltip label={main.name} slot={railSlot(0, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger)} />}</RailDestinationTooltip> : null}
       extra={railExtra}
-      home={<RailDestinationTooltip label={webT("nav.threads")}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
+      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
         {railSearch && (
@@ -426,9 +441,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
             width: "100%",
           }}
         >
-          {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
+          {resolvedRailDestinations.filter((item) => item.shown).map((item, i) => (
             <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
+              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label} slot={railSlot(railThreadsSlot + 1 + i, railDestinationMeta[item.id].label)}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
             </div>
           ))}
         </div>
@@ -647,6 +662,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       browse={async (partialPath, cwd, machine) => {
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
+      }}
+      createDirectory={async (parentPath, name, machine) => {
+        const r = await client.command({ type: "create_directory", parentPath, name, ...(machine ? { machine } : {}) });
+        return (r.ok ? r.value?.directoryCreated : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
       cloneProject={async (input) => {
         const result = await client.cloneProject(input);

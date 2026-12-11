@@ -5,6 +5,7 @@ use super::*;
 /// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
+    let _update_lock = activation::lock_update(&options.prefix)?;
     #[cfg(unix)]
     let bin = crate::config::home_dir()
         .ok_or("no HOME for launchers")?
@@ -12,8 +13,9 @@ pub fn run(options: &Options) -> Result<String, String> {
     #[cfg(not(unix))]
     let bin = options.prefix.join("bin");
     // An update that died part way through a launcher switch is settled first (#4768).
-    let recovered = activation::recover(
+    let recovered = activation::recover_for_bin(
         &options.prefix,
+        &bin,
         now_unix_ms(),
         |pid| crate::host_process::process_gone(pid) != Some(true),
         |target| switch_launchers(&options.prefix, &bin, target),

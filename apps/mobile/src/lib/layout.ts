@@ -8,16 +8,28 @@ function clamp(value: number, min: number, max: number): number {
 
 export const SPLIT_LAYOUT_MIN_WIDTH = 720;
 export const SPLIT_LAYOUT_MIN_HEIGHT = 600;
+/**
+ * Android unfolded foldables (e.g. Galaxy Z Fold4/5 690x829dp, Fold6 707x823dp, Fold7/8 749x832dp)
+ * use a slimmer 52dp navigation rail and 204-212dp sidebar below the 840dp large-tablet breakpoint
+ * so the active chat pane keeps generous reading/writing space (>= 344dp at 600dp, ~431dp on Fold4).
+ */
+export const ANDROID_SPLIT_LAYOUT_MIN_WIDTH = 600;
+export const ANDROID_SPLIT_LAYOUT_MIN_HEIGHT = 480;
+export const ANDROID_LARGE_TABLET_MIN_WIDTH = 840;
+export const ANDROID_COMPACT_WORKSPACE_RAIL_WIDTH = 52;
+export const ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH = 204;
+export const ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH = 212;
+export const SPLIT_DETAIL_MIN_WIDTH = 320;
 
 export const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
 
-const DUO_PORTRAIT_SIDEBAR_WIDTH = 350;
+const DUO_PORTRAIT_SIDEBAR_WIDTH = 300;
 
 export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 960;
 export const CHAT_CONTENT_MAX_WIDTH = 960;
-// Limit Android reading width for wide foldables and keyboard-open split views.
-export const ANDROID_READING_MAX_WIDTH = 640;
+// Limit Android reading width on wide foldables and tablets for comfortable desktop-parity prose lines.
+export const ANDROID_READING_MAX_WIDTH = 760;
 // min-h-8 uses the 14px rem configured in metro.config.js.
 export const THREAD_WORK_ROW_MIN_HEIGHT = 28;
 
@@ -106,12 +118,20 @@ export type WorkspaceAuxiliaryPaneRole = "supplementary" | "inspector";
 export function deriveLayout(input: {
   readonly width: number;
   readonly height: number;
+  readonly platform?: string;
+  readonly leadingWidth?: number;
+  readonly horizontalSafeArea?: number;
   readonly nativeMetrics?: NativeLayoutMetrics | null;
   readonly nativeWorkspace?: boolean;
 }): Layout {
   const { width, height } = input;
   const metrics = input.nativeMetrics;
-  const usableWidth = width - (metrics?.safeArea.left ?? 0) - (metrics?.safeArea.right ?? 0);
+  const resolvedHorizontalSafeArea = metrics
+    ? metrics.safeArea.left + metrics.safeArea.right
+    : Math.max(0, input.horizontalSafeArea ?? 0);
+  const usableWidth = Math.max(0, width - resolvedHorizontalSafeArea);
+  const isAndroidFoldablePath = !metrics && input.platform === "android";
+  const leadingWidth = input.leadingWidth ?? 0;
   // UIKit retains split columns below the generic tablet breakpoint. Native
   // columns follow its size class while reserving room for both column minimums.
   // Unfolded in portrait, the inner display reports neither a side bar nor a
@@ -124,9 +144,13 @@ export function deriveLayout(input: {
   const wideEnoughForSplit =
     metrics && (input.nativeWorkspace || hasDuoGeometry)
       ? metrics.horizontalSizeClass === "regular" &&
-        usableWidth >= SPLIT_SIDEBAR_MIN_WIDTH + 320 &&
+        usableWidth >= SPLIT_SIDEBAR_MIN_WIDTH + SPLIT_DETAIL_MIN_WIDTH &&
         (input.nativeWorkspace || height >= 400)
-      : width >= SPLIT_LAYOUT_MIN_WIDTH && height >= SPLIT_LAYOUT_MIN_HEIGHT;
+      : isAndroidFoldablePath
+        ? usableWidth >= ANDROID_SPLIT_LAYOUT_MIN_WIDTH &&
+          height >= ANDROID_SPLIT_LAYOUT_MIN_HEIGHT &&
+          usableWidth - leadingWidth >= ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH + SPLIT_DETAIL_MIN_WIDTH
+        : width >= SPLIT_LAYOUT_MIN_WIDTH && height >= SPLIT_LAYOUT_MIN_HEIGHT;
 
   if (!wideEnoughForSplit) {
     return {
@@ -143,10 +167,35 @@ export function deriveLayout(input: {
       region.kind === "division" &&
       region.height >= height / 2 &&
       region.x - metrics.safeArea.left >= SPLIT_SIDEBAR_MIN_WIDTH &&
-      width - region.x - region.width - metrics.safeArea.right >= 320,
+      width - region.x - region.width - metrics.safeArea.right >= SPLIT_DETAIL_MIN_WIDTH,
   );
   const portraitDuo =
     input.nativeWorkspace === true && metrics?.hasHinge === true && width < height;
+  const isCompactAndroidFoldable =
+    isAndroidFoldablePath && usableWidth < ANDROID_LARGE_TABLET_MIN_WIDTH;
+  const minSidebar = isCompactAndroidFoldable
+    ? ANDROID_FOLDABLE_SIDEBAR_MIN_WIDTH
+    : SPLIT_SIDEBAR_MIN_WIDTH;
+  const maxSidebar = isCompactAndroidFoldable
+    ? Math.max(
+        minSidebar,
+        Math.min(
+          ANDROID_FOLDABLE_SIDEBAR_MAX_WIDTH,
+          usableWidth - leadingWidth - SPLIT_DETAIL_MIN_WIDTH,
+        ),
+      )
+    : isAndroidFoldablePath
+      ? Math.max(
+          minSidebar,
+          Math.min(
+            SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
+            usableWidth - leadingWidth - SPLIT_DETAIL_MIN_WIDTH,
+          ),
+        )
+      : SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH;
+  const sidebarRatio = isCompactAndroidFoldable ? 0.3 : isAndroidFoldablePath ? 0.34 : 0.32;
+  const isDuoLandscape =
+    metrics?.hasHinge === true && metrics.verticalBarEdge !== "none" && width > height;
   return {
     variant: "split",
     usesSplitView: true,
@@ -156,9 +205,11 @@ export function deriveLayout(input: {
       (portraitDuo
         ? Math.min(DUO_PORTRAIT_SIDEBAR_WIDTH, usableWidth - INSPECTOR_MIN_MAIN_WIDTH)
         : clamp(
-            Math.round(width * 0.32),
-            SPLIT_SIDEBAR_MIN_WIDTH,
-            SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
+            Math.round(
+              (isAndroidFoldablePath || isDuoLandscape ? usableWidth : width) * sidebarRatio,
+            ),
+            minSidebar,
+            maxSidebar,
           )),
     ...(division ? { listPaneGap: division.width } : {}),
     shellPadding: 0,
@@ -179,13 +230,23 @@ export function alignListPaneToHinge(input: {
   readonly hinge: VerticalHinge | null;
   readonly viewportWidth: number;
   readonly leadingWidth: number;
+  readonly leftInset?: number;
+  readonly rightInset?: number;
+  readonly minSidebarWidth?: number;
 }): Layout {
   const { layout, hinge } = input;
   if (!hinge || !layout.usesSplitView) return layout;
+  const minSidebarWidth = input.minSidebarWidth ?? SPLIT_SIDEBAR_MIN_WIDTH;
+  const leftInset = Math.max(0, input.leftInset ?? 0);
+  const rightInset = Math.max(0, input.rightInset ?? 0);
+  // Keep listPaneWidth in the measured root coordinate system so leadingWidth + listPaneWidth === hinge.x.
   const listPaneWidth = hinge.x - input.leadingWidth;
+  const usableListWidth = hinge.x - Math.max(input.leadingWidth, leftInset);
+  const usableDetailWidth = input.viewportWidth - rightInset - hinge.x - hinge.width;
   if (
-    listPaneWidth < SPLIT_SIDEBAR_MIN_WIDTH ||
-    input.viewportWidth - hinge.x - hinge.width < 320
+    listPaneWidth < minSidebarWidth ||
+    usableListWidth < minSidebarWidth ||
+    usableDetailWidth < SPLIT_DETAIL_MIN_WIDTH
   ) {
     return layout;
   }

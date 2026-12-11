@@ -161,6 +161,17 @@ export function artifactSymbol(kind: ArtifactKind): AppSymbolName {
   }
 }
 
+const sourceExtensions = new Set(["ts", "tsx", "js", "py", "rs", "go", "json", "swift", "kt", "sh", "md", "css", "html", "yaml", "sql"]);
+
+export function artifactLanguage(kind: ArtifactKind, title: string): string {
+  const extension = title.match(/\.([^.\/\\]+)$/)?.[1]?.toLowerCase();
+  return kind === "code" && extension && sourceExtensions.has(extension) ? extension : kind;
+}
+
+export function artifactLineNumbers(text: string): string {
+  return text.split("\n").map((_, index) => String(index + 1)).join("\n");
+}
+
 
 /** The host's largest list page (goat2-host-store LIST_MAX_LIMIT). */
 export const ARTIFACT_LIST_PAGE = 100;

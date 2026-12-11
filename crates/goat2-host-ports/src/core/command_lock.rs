@@ -255,6 +255,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::BrowseDirectory { .. } => "BrowseDirectory",
         crate::api::Command::WorkspaceReadFile { .. } => "WorkspaceReadFile",
         crate::api::Command::WorkspaceWriteFile { .. } => "WorkspaceWriteFile",
+        crate::api::Command::WorkspaceCreateDirectory { .. } => "WorkspaceCreateDirectory",
+        crate::api::Command::CreateDirectory { .. } => "CreateDirectory",
         crate::api::Command::NativeAppIconUrl { .. } => "NativeAppIconUrl",
         crate::api::Command::SurfaceIconUrl { .. } => "SurfaceIconUrl",
         crate::api::Command::WorkspaceAssetUrl { .. } => "WorkspaceAssetUrl",

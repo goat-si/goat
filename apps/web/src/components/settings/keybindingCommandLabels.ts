@@ -3,7 +3,11 @@ import { msg } from "gt-react";
 
 type NamedCommand = Exclude<
   KeybindingCommand,
-  `script.${string}.run` | `thread.jump.${number}` | `bot.jump.${number}` | `modelPicker.jump.${number}`
+  | `script.${string}.run`
+  | `thread.jump.${number}`
+  | `bot.jump.${number}`
+  | `rail.jump.${number}`
+  | `modelPicker.jump.${number}`
 >;
 const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "bot.previous": msg("Bot: Previous"),

@@ -5,7 +5,7 @@ import type { StorageCleanupFeed } from "../host/client.ts";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadNotifications } from "../notifications/ThreadNotifications.tsx";
-import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "../surfaces.ts";
+import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, mountAppearanceGuard, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "../surfaces.ts";
 import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
@@ -108,13 +108,15 @@ function WithProviders({ children }: { children: ReactNode }) {
     const stopSnoozeSettings = connectSnoozeSettings(client);
     // Sync appearance theme mode, palettes, and custom/environment themes with host appearance state (localStorage cache fallback).
     const stopAppearanceHost = connectAppearanceHost(client);
+    // The agent theme review and safe mode bar, outside the themed tree (Layers 1 and 4).
+    const stopAppearanceGuard = mountAppearanceGuard();
     // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
     const stopKeybindingsHost = connectKeybindingsHost(client);
     // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
     const stopSignInChanged = client.watchSignInChanged((kind) => requestSignInReconcile(kind));
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceGuard(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }

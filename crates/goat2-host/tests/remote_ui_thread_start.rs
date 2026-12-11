@@ -1557,3 +1557,49 @@ async fn remote_add_project_is_refused_in_place_for_an_older_machine_before_anyt
         "nothing is added here instead"
     );
 }
+
+/// Add project's New folder on another machine: the UI socket sends it to peer-b, which makes the folder in the
+/// folder being browsed there (never here) and answers its full path; a taken name is refused there.
+#[tokio::test]
+async fn remote_add_project_new_folder_is_made_on_the_chosen_machine() {
+    let a = make_peer("peer-a", &["peer-b"], FakeScript::default()).await;
+    let b = make_peer("peer-b", &["peer-a"], FakeScript::default()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer.clone());
+    let browsed = tempfile::tempdir().unwrap();
+    let parent = std::fs::canonicalize(browsed.path()).unwrap();
+    let (ws_url, _ws_server) = bind_ws(a.host.clone()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let frame = |req: &str, key: &str, name: &str| {
+        serde_json::json!({
+            "type": "create_directory", "reqId": req, "clientRequestId": key,
+            "parentPath": format!("{}/", parent.display()), "name": name, "machine": on_studio()
+        })
+    };
+    let made = send_and_read_ws(&mut ws, frame("rn", "cn", "fresh-app")).await;
+    assert_eq!(made["ok"], true, "{made}");
+    assert_eq!(made["value"]["directoryCreated"]["name"], "fresh-app");
+    assert_eq!(
+        made["value"]["directoryCreated"]["fullPath"],
+        parent.join("fresh-app").to_string_lossy().as_ref()
+    );
+    assert!(parent.join("fresh-app").is_dir());
+    let taken = send_and_read_ws(&mut ws, frame("rt", "ct", "fresh-app")).await;
+    assert_eq!(taken["ok"], false, "{taken}");
+    assert_eq!(taken["error"]["reason"], "already_exists", "{taken}");
+    // Into peer-b's own data folder: refused there.
+    let protected = send_and_read_ws(
+        &mut ws,
+        serde_json::json!({
+            "type": "create_directory", "reqId": "rp", "clientRequestId": "cp",
+            "parentPath": b._dir.path().to_string_lossy(), "name": "x", "machine": on_studio()
+        }),
+    )
+    .await;
+    assert_eq!(
+        protected["error"]["reason"], "protected_location",
+        "{protected}"
+    );
+    assert!(!b._dir.path().join("x").exists());
+}

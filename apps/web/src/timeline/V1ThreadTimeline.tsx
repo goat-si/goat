@@ -4,7 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
@@ -466,6 +466,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
 
+  // Kept as a memo: checkpointRollback.test.tsx (plain unit project, no compiler) holds the context's consumers at one
+  // render across streamed deltas, which a new map per render would break.
   // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
   const projectedItemsById = useMemo(() => {
     const map = new Map<string, OrchestrationV2ProjectedTurnItem>();
@@ -542,30 +544,28 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     firstVisibleRunStartsAtTurn1;
 
   const childRuns = childProjected.runs;
-  const openTurnDiff = useCallback<OpenTurnDiff>(
-    (runId, filePath, sourceItem) => {
-      const address = composed?.runs.get(runId);
-      if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
-      const hostRunId = address ? RunId.make(address.originalRunId) : runId;
-      if (onOpenTurnDiffProp) {
-        onOpenTurnDiffProp(hostRunId, filePath);
-        return;
-      }
-      useChangesScopeStore.getState().setThreadScope(threadKey, false);
-      if (sourceItem) {
-        useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
-      } else {
-        useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
-      }
-      useRightPanelStore.getState().open(threadRef, "diff");
-      onShowTurnDiff?.();
-    },
-    [childRuns, composed, onOpenTurnDiffProp, onShowTurnDiff, threadId, threadKey, threadRef],
-  );
+  const openTurnDiff: OpenTurnDiff = (runId, filePath, sourceItem) => {
+    const address = composed?.runs.get(runId);
+    if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
+    const hostRunId = address ? RunId.make(address.originalRunId) : runId;
+    if (onOpenTurnDiffProp) {
+      onOpenTurnDiffProp(hostRunId, filePath);
+      return;
+    }
+    useChangesScopeStore.getState().setThreadScope(threadKey, false);
+    if (sourceItem) {
+      useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
+    } else {
+      useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
+    }
+    useRightPanelStore.getState().open(threadRef, "diff");
+    onShowTurnDiff?.();
+  };
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
     : undefined;
 
+  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
   const {
     liveFollowEnabled,
     showScrollToEnd,
@@ -574,8 +574,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     handleToolOutputCollapsedAtEnd,
     scrollToEnd: handleScrollToEnd,
     isPostSendGuarded,
-  } = useTimelineFollow({ threadKey, listRef, pending });
-  const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
+  } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   const scrollToEndPlacement = useScrollToEndClearance({
     composerArea,
@@ -805,7 +804,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
   // A steer sits below what showed before it and above what showed after it (steerOrder.ts), in a fork's ids too.
   const inheritedSegments = inherited?.segments;
-  const steerSources = useMemo(() => steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inheritedSegments : null }), [threadId, lines, projectedLines, running, firstSeen, composed, inheritedSegments]);
+  const steerSources = steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inheritedSegments : null });
   const entries = useSteerOrderedEntries(derivedEntries, steerSources, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history

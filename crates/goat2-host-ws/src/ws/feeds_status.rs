@@ -349,6 +349,9 @@ pub(super) async fn host_status(
                         // Settings > Appearance: read_appearance / update_appearance / appearance_updated,
                         // local UI windows only (phones refuse the frames).
                         appearance_sync: local && host.watch_appearance().is_some(),
+                        // Layout slots, theme history and the agent theme review; phones read the appearance and
+                        // answer a review under their own scopes (phone_policy.rs).
+                        appearance_review: host.watch_appearance().is_some(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),

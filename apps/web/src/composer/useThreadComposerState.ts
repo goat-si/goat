@@ -2,7 +2,7 @@ import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideCh
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
-import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
@@ -178,45 +178,36 @@ export function useThreadComposerState(input: {
     }
   };
 
-  const setDraft = useCallback(
-    (update: string | ((current: string) => string)) => {
-      draftRef.current = typeof update === "function" ? update(draftRef.current) : update;
-      if (sideChatDraft) {
-        sideChatDraft.setDraft(update);
-      } else {
-        setPersistedText(update);
-      }
-    },
-    [sideChatDraft, setPersistedText],
-  );
+  const setDraft = (update: string | ((current: string) => string)) => {
+    draftRef.current = typeof update === "function" ? update(draftRef.current) : update;
+    if (sideChatDraft) {
+      sideChatDraft.setDraft(update);
+    } else {
+      setPersistedText(update);
+    }
+  };
 
-  const setLargePastes = useCallback(
-    (next: ReadonlyArray<LargePasteChip>) => {
-      pastesRef.current = next;
-      if (sideChatDraft) {
-        setSidePastes(next);
-      } else {
-        setPersistedDraft({ text: persistedText, largePastes: next });
-      }
-    },
-    [sideChatDraft, setPersistedDraft, persistedText],
-  );
+  const setLargePastes = (next: ReadonlyArray<LargePasteChip>) => {
+    pastesRef.current = next;
+    if (sideChatDraft) {
+      setSidePastes(next);
+    } else {
+      setPersistedDraft({ text: persistedText, largePastes: next });
+    }
+  };
 
-  const setDraftWithPastes = useCallback(
-    (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>) => {
-      draftRef.current = nextText;
-      pastesRef.current = nextPastes;
-      contextRecordsRef.current = [];
-      if (sideChatDraft) {
-        sideChatDraft.setDraft(nextText);
-        setSidePastes(nextPastes);
-        setSideContextRecords([]);
-      } else {
-        setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
-      }
-    },
-    [sideChatDraft, setPersistedDraft],
-  );
+  const setDraftWithPastes = (nextText: string, nextPastes: ReadonlyArray<LargePasteChip>) => {
+    draftRef.current = nextText;
+    pastesRef.current = nextPastes;
+    contextRecordsRef.current = [];
+    if (sideChatDraft) {
+      sideChatDraft.setDraft(nextText);
+      setSidePastes(nextPastes);
+      setSideContextRecords([]);
+    } else {
+      setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
+    }
+  };
 
   // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
   // from the recalled entry, ends history browsing for good: the render that sees it lets the cursor go.
@@ -230,62 +221,53 @@ export function useThreadComposerState(input: {
     setHistoryCursor(null);
   }
 
-  const handleLargePaste = useCallback(
-    (pastedText: string) => {
-      const existingNames = pastesRef.current.map((item) => item.fileName);
-      const chip = createLargePasteChip(pastedText, { existingNames });
-      const duplicate = pastesRef.current.find(
-        (item) => item.contentHash === chip.contentHash && item.byteLength === chip.byteLength,
-      );
-      if (duplicate) {
-        toastManager.add({
-          type: "info",
-          title: webT("composer.pastedTextDuplicate", { name: duplicate.fileName }),
-        });
-        return;
-      }
-      setHistoryCursor(null);
-      if (sideChatDraft) {
-        setSidePastes((prev) => [...prev, chip]);
-      } else {
-        addPersistedLargePaste(chip);
-        onPasteUploadRef.current?.(chip);
-      }
-    },
-    [sideChatDraft, addPersistedLargePaste],
-  );
+  const handleLargePaste = (pastedText: string) => {
+    const existingNames = pastesRef.current.map((item) => item.fileName);
+    const chip = createLargePasteChip(pastedText, { existingNames });
+    const duplicate = pastesRef.current.find(
+      (item) => item.contentHash === chip.contentHash && item.byteLength === chip.byteLength,
+    );
+    if (duplicate) {
+      toastManager.add({
+        type: "info",
+        title: webT("composer.pastedTextDuplicate", { name: duplicate.fileName }),
+      });
+      return;
+    }
+    setHistoryCursor(null);
+    if (sideChatDraft) {
+      setSidePastes((prev) => [...prev, chip]);
+    } else {
+      addPersistedLargePaste(chip);
+      onPasteUploadRef.current?.(chip);
+    }
+  };
 
-  const removeLargePaste = useCallback(
-    (chipId: string) => {
+  const removeLargePaste = (chipId: string) => {
+    onReleasePasteUploadRef.current?.(chipId);
+    if (sideChatDraft) {
+      setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
+    } else {
+      removePersistedLargePaste(chipId);
+    }
+  };
+
+  const expandLargePaste = (chipId: string) => {
+    if (sideChatDraft) {
+      const chip = pastesRef.current.find((item) => item.id === chipId);
+      if (!chip) return;
+      const unwrapped = unwrapLargePasteIntoText(draftRef.current, chip);
+      if (!unwrapped.ok) return;
       onReleasePasteUploadRef.current?.(chipId);
-      if (sideChatDraft) {
-        setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
-      } else {
-        removePersistedLargePaste(chipId);
-      }
-    },
-    [sideChatDraft, removePersistedLargePaste],
-  );
-
-  const expandLargePaste = useCallback(
-    (chipId: string) => {
-      if (sideChatDraft) {
-        const chip = pastesRef.current.find((item) => item.id === chipId);
-        if (!chip) return;
-        const unwrapped = unwrapLargePasteIntoText(draftRef.current, chip);
-        if (!unwrapped.ok) return;
-        onReleasePasteUploadRef.current?.(chipId);
-        sideChatDraft.setDraft(unwrapped.text);
-        setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
-        return;
-      }
-      const expanded = expandPersistedLargePaste(chipId);
-      if (expanded !== null) {
-        onReleasePasteUploadRef.current?.(chipId);
-      }
-    },
-    [sideChatDraft, expandPersistedLargePaste],
-  );
+      sideChatDraft.setDraft(unwrapped.text);
+      setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
+      return;
+    }
+    const expanded = expandPersistedLargePaste(chipId);
+    if (expanded !== null) {
+      onReleasePasteUploadRef.current?.(chipId);
+    }
+  };
 
   const buildSubmitPayload = (
     textOverride?: string,

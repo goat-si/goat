@@ -21,6 +21,29 @@ export function mergeRefusedRoutes(
     : next;
 }
 
+/** Equal states need no republish: failures and SSH evidence compare by reference. */
+export function supervisorStatesEqual(
+  a: SupervisorConnectionState,
+  b: SupervisorConnectionState,
+): boolean {
+  return (
+    a.desired === b.desired &&
+    a.network === b.network &&
+    a.phase === b.phase &&
+    a.stage === b.stage &&
+    a.attempt === b.attempt &&
+    a.generation === b.generation &&
+    a.lastFailure === b.lastFailure &&
+    a.failureOrigin === b.failureOrigin &&
+    a.sshPreparation === b.sshPreparation &&
+    a.sshRuntimeReady === b.sshRuntimeReady &&
+    a.retryAt === b.retryAt &&
+    (a.refusedRouteIds === b.refusedRouteIds ||
+      (a.refusedRouteIds.length === b.refusedRouteIds.length &&
+        a.refusedRouteIds.every((id, index) => id === b.refusedRouteIds[index])))
+  );
+}
+
 export function availableState(
   intent: SupervisorIntent,
   generation: number,

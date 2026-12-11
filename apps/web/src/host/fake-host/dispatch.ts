@@ -7,7 +7,7 @@ worktreeNotReadyReason,
 } from "../threadCwd.ts";
 import type { CommandError } from "@goat2/contracts-rs";
 import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings,EnvironmentThemeRecord,MachineRef } from "@goat2/contracts-rs";
+import type { AppearanceThemeAction, AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MachineRef } from "@goat2/contracts-rs";
 import { demoFolderExists, demoHostEntry, demoHostListing, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
@@ -15,6 +15,24 @@ import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,t
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
+
+/** A demo listing with the folders New folder made in that folder (a folder that exists only that way lists too). */
+function withCreatedFolders(
+  listing: NonNullable<CommandValue["workspaceListing"]> | undefined,
+  created: ReadonlySet<string> | undefined,
+  directoryPath: string,
+): NonNullable<CommandValue["workspaceListing"]> | undefined {
+  if (created === undefined) return listing;
+  const prefix = directoryPath === "" ? "" : directoryPath + "/";
+  const children = [...created].filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/"));
+  if (listing === undefined && !created.has(directoryPath)) return undefined;
+  const entries = [...(listing?.entries ?? [])];
+  for (const path of children) {
+    if (!entries.some((entry) => entry.path === path)) entries.push({ path, kind: "directory" });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { entries, truncated: listing?.truncated ?? false };
+}
 
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
 
@@ -244,9 +262,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.terminals.subscribe(frame);
         return;
       case "subscribe_workspace": {
-        // The demo tree never changes, so a watch only confirms which folders exist.
-        const directories = frame.directories.filter(demoFolderExists);
-        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        // The demo tree changes only by New folder, so a watch only confirms which folders exist.
+        const created = this.createdWorkspaceFolders.get(frame.cwd);
+        const exists = (d: string) => demoFolderExists(d) || created?.has(d) === true;
+        const directories = frame.directories.filter(exists);
+        const failed = frame.directories.filter((d) => !exists(d));
         this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
         return;
       }
@@ -371,7 +391,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "workspace_list_entries") {
-      const listing = demoProjectListing(frame.cwd, frame.directoryPath);
+      const listing = withCreatedFolders(
+        demoProjectListing(frame.cwd, frame.directoryPath),
+        this.createdWorkspaceFolders.get(frame.cwd),
+        frame.directoryPath,
+      );
       this.emit({
         ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
         reqId: frame.reqId,
@@ -620,6 +644,17 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (Array.isArray(frame.customThemes)) {
       next.customThemes = frame.customThemes as EnvironmentThemeRecord[];
     }
+    if ("themeId" in frame && next.themeId !== this.appearance.themeId) {
+      // As the host: a person's palette choice closes an open agent theme review.
+      delete next.themeReview;
+    }
+    if (frame.themeAction) {
+      const refused = applyFakeThemeAction(next, frame.themeAction, Date.parse(this.opts.now()));
+      if (refused) {
+        this.emit({ ...this.fail("invalid_request", refused), reqId: frame.reqId });
+        return;
+      }
+    }
     this.appearance = next;
     this.emit({
       type: "command_result",
@@ -629,5 +664,67 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     });
     // Like the real host: every window, the sender included, gets the stored value.
     this.emit({ type: "appearance_updated", appearance: next });
+  }
+}
+
+/**
+ * The host's answer to a person's themeAction (goat2-host-kit appearance_review.rs apply_person_action), on a copy of
+ * the stored value. Returns why it was refused, or null.
+ */
+function applyFakeThemeAction(next: ClientAppearanceSettings, action: AppearanceThemeAction, now: number): string | null {
+  const review = next.themeReview;
+  const history = [...(next.themeHistory ?? [])];
+  const look = (id: string): AppearanceThemeSnapshot => ({
+    id,
+    savedAt: new Date(now).toISOString(),
+    ...(next.themeId ? { themeId: next.themeId } : {}),
+    ...(next.environmentTheme ? { environmentTheme: next.environmentTheme } : {}),
+    ...(next.layout ? { layout: next.layout } : {}),
+  });
+  const putBack = (snapshot: AppearanceThemeSnapshot) => {
+    if (snapshot.themeId) next.themeId = snapshot.themeId;
+    else delete next.themeId;
+    if (snapshot.environmentTheme) next.environmentTheme = snapshot.environmentTheme;
+    else delete next.environmentTheme;
+    if (snapshot.layout) next.layout = snapshot.layout;
+    else delete next.layout;
+  };
+  switch (action.kind) {
+    case "keep":
+      if (review?.generation !== action.generation) return null;
+      if (action.saveAs) {
+        if (!next.environmentTheme) return "themeAction.saveAs needs an environment theme on screen";
+        const copy = { ...next.environmentTheme, id: action.saveAs.id, label: action.saveAs.label };
+        next.customThemes = [...(next.customThemes ?? []).filter((t) => t.id !== copy.id), copy];
+      }
+      delete next.themeReview;
+      return null;
+    case "revert": {
+      if (review?.generation !== action.generation) return null;
+      const index = history.findIndex((entry) => entry.id === review.snapshotId);
+      const baseline = index >= 0 ? history.splice(index, 1)[0] : undefined;
+      if (baseline) putBack(baseline);
+      next.themeHistory = history;
+      delete next.themeReview;
+      return null;
+    }
+    case "restore": {
+      const index = history.findIndex((entry) => entry.id === action.snapshotId);
+      const target = index < 0 ? undefined : history.splice(index, 1)[0];
+      if (!target) return "themeAction.snapshotId names no saved theme";
+      if (!review) history.unshift(look("fake-snap-" + now));
+      putBack(target);
+      next.themeHistory = history.slice(0, 10);
+      delete next.themeReview;
+      return null;
+    }
+    case "resetToDefault":
+      if (!review && (next.themeId || next.environmentTheme || next.layout)) history.unshift(look("fake-snap-" + now));
+      delete next.themeId;
+      delete next.environmentTheme;
+      delete next.layout;
+      delete next.themeReview;
+      next.themeHistory = history.slice(0, 10);
+      return null;
   }
 }

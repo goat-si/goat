@@ -69,6 +69,17 @@ impl ReceiptLang {
         }
     }
 
+    /// [super::guards::SESSION_NO_REPLY]: a completed run that wrote no reply and handed no work on.
+    pub fn session_no_reply(self) -> &'static str {
+        match self {
+            Self::En => super::guards::SESSION_NO_REPLY,
+            Self::Ko => "답장을 쓰지 못한 채 끝났어요. 다시 물어봐 주세요.",
+            Self::Ja => "返信を書かずに終わってしまいました。もう一度聞いてください。",
+            Self::Zh => "我没有写出回复就结束了。请再问我一次。",
+            Self::Ru => "Я закончил, не написав ответа. Спросите меня ещё раз.",
+        }
+    }
+
     /// The 20 s line for a session that has not replied itself ([super::guards::progress_line]).
     pub fn progress_line(self, progress: &Progress) -> Option<String> {
         match progress {
@@ -286,6 +297,7 @@ mod tests {
                 lang.progress_line(&Progress::Working(Vec::new())).unwrap(),
                 lang.progress_line(&Progress::Queued).unwrap(),
                 lang.session_working().to_owned(),
+                lang.session_no_reply().to_owned(),
             ] {
                 assert!(
                     !line.chars().any(|c| c.is_ascii_alphabetic()),

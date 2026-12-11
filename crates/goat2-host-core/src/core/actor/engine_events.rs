@@ -191,6 +191,9 @@ impl Actor {
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))
+                    // A blank message (an engine closing its turn with an empty final answer after
+                    // the real one) never replaces the run's answer.
+                    && !text.trim().is_empty()
                 {
                     let text = text.clone();
                     self.host

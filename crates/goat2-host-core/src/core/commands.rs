@@ -734,7 +734,7 @@ async fn locked_admission<'a>(
     let checkout_receipt = matches!(&frame, Command::GitPreparePullRequestThread { .. });
     let git_receipt = checkout_receipt || pull_receipt;
     let client_settings_receipt = matches!(&frame, Command::ClientSettingsUpdate { .. });
-    let pr_write = super::command_receipts::is_pr_write(&frame);
+    let pr_write = super::command_receipts::is_reserved_write(&frame);
     let durable = super::command_receipts::is_durable_receipt_command(&frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
@@ -1312,6 +1312,8 @@ async fn locked_admission<'a>(
             | Command::RescanGlobalSkills { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
+            | Command::WorkspaceCreateDirectory { .. }
+            | Command::CreateDirectory { .. }
             | Command::GetTurnItem { .. }
             | Command::CreateAssetUrl { .. }
             // Waits up to stop_agents_wait for runs to end: never under the command lock.
@@ -1454,7 +1456,12 @@ async fn locked_admission<'a>(
             };
             // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
             // (lane C review on be147f7).
-            let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
+            let pathless_cache = matches!(
+                frame,
+                Command::WorkspaceWriteFile { .. }
+                    | Command::WorkspaceCreateDirectory { .. }
+                    | Command::CreateDirectory { .. }
+            );
             // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
             // more and a later repeat must read again (a session may have started), as handoff_take_over
             // (lane E review on 92d40ef).
@@ -1568,16 +1575,14 @@ async fn locked_admission<'a>(
                 };
                 if recorded.is_err() {
                     Err(command_error(
-                Reason::UnknownOutcome,
-                if args.get("type").and_then(Value::as_str) == Some("issue_write") {
-                    "The change may have been applied. Check the issue before trying again."
-                } else if pr_write {
-                    "The change may have been applied. Check the pull request before trying again."
-                } else {
-                    "command completed but its receipt could not be stored"
-                },
-            )
-            .into())
+                        Reason::UnknownOutcome,
+                        if pr_write {
+                            super::command_receipts::unknown_write_message(&args)
+                        } else {
+                            "command completed but its receipt could not be stored"
+                        },
+                    )
+                    .into())
                 } else {
                     executed
                 }
@@ -1735,7 +1740,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ForgetMachine { .. }
         | Command::ForkThread { .. }
         | Command::TrustMachine { .. }
-        | Command::WorkspaceWriteFile { .. } => 0,
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. } => 0,
         Command::OpenMachine { .. }
         | Command::RetryMachine { .. }
         | Command::LocateThread { .. }
