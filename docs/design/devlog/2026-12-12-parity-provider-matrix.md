@@ -42,3 +42,7 @@ cannot steer takes a steer as a queued input, so the host-level trace differs by
   scenario), every `providers.json` missing.
 - GREEN: `cargo test -p goat2-parity --test provider_matrix`: both tests pass, 30 of 30 cells. Every provider subset
   was run again and stays green.
+- Pre-existing failure fixed on the way: `tests/goat2_runner.rs` `fx_prompt_error_fails_run_passes_on_goat2` failed on
+  `origin/goat2` (checked with this crate's `origin/goat2` sources): #5199 made `format_prompt_rpc_error`
+  (`crates/goat2-engine-acp/src/engine/shared_prompt.rs`) record the agent's error as `Internal error: fx parity: model
+  backend unavailable`, and the scenario still expected the raw JSON `data`. Its expected `cause` now matches.
