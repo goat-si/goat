@@ -17,7 +17,8 @@ import type { PenLiveActivityBridge } from "./penLiveActivityBridge";
 export interface LocalAgentActivityInput {
   readonly threads: ReadonlyArray<LocalActivityThread>;
   readonly approvals: ReadonlyArray<LocalApprovalRef>;
-  readonly liveActivitiesEnabled: boolean;
+  /** The person's Live Activities preference; null until it has loaded (the card is left as it is). */
+  readonly liveActivitiesEnabled: boolean | null;
 }
 
 /** The parts of a thread row the card reads (EnvironmentThreadShell). */
@@ -60,7 +61,7 @@ export function collectLocalAgentActivityInput(input: {
   readonly connectedEnvironmentIds: ReadonlyArray<string>;
   readonly projectTitle: (environmentId: string, projectId: string) => string;
   readonly decisionFeed: (environmentId: string) => LocalDecisionFeed | null;
-  readonly liveActivitiesEnabled: boolean;
+  readonly liveActivitiesEnabled: boolean | null;
   readonly nowMs: number;
 }): LocalAgentActivityInput {
   const connected = new Set(input.connectedEnvironmentIds);
@@ -98,6 +99,8 @@ export interface LocalAgentActivityRuntimeDeps {
   readonly liveActivity: Pick<PenLiveActivityBridge, "publish" | "clear" | "flush">;
   /** A build that can show a Live Activity this runtime owns (no cloud push driving the card). */
   readonly liveActivitySupported: () => boolean;
+  /** Whether a card is on screen already (one an earlier run of the app left). */
+  readonly hasLiveActivity: () => boolean;
   /** The Watch bridge, or null on a build without one; it gets the approval handler. */
   readonly createWatch: (
     onApprovalDecision: (reply: WatchApprovalReply) => Promise<void>,
@@ -124,6 +127,7 @@ let running: (() => void) | null = null;
  * session lives. One instance at a time: starting again stops the one before, so nothing subscribes twice.
  *
  * - The card starts only for active work; once shown it gets the final state, and ends when nothing is left.
+ *   A card an earlier run left is taken over at start, so it is updated or ended like one this run started.
  * - The person's Live Activities preference ends a shown card at once and keeps it off.
  * - Going to the background flushes the update the bridge was coalescing, so the card shows the last state
  *   before JS suspends; coming back reads again (finished runs age off the card).
@@ -134,6 +138,11 @@ export function startLocalAgentActivity(deps: LocalAgentActivityRuntimeDeps): ()
   running?.();
   let stopped = false;
   let cardShown = false;
+  try {
+    cardShown = deps.liveActivitySupported() && deps.hasLiveActivity();
+  } catch {
+    cardShown = false;
+  }
   let lastWatchKey: string | null = null;
   let issued = new Map<string, LocalApprovalAction>();
   let byToken = new Map<string, LocalApprovalAction>();
@@ -188,7 +197,9 @@ export function startLocalAgentActivity(deps: LocalAgentActivityRuntimeDeps): ()
     if (stopped) return;
     const nowMs = deps.now();
     const activity = buildLocalAgentActivity(input.threads, nowMs);
-    if (!deps.liveActivitySupported() || !input.liveActivitiesEnabled) {
+    if (input.liveActivitiesEnabled === null) {
+      // The preference has not loaded: neither start nor end a card yet.
+    } else if (!deps.liveActivitySupported() || !input.liveActivitiesEnabled) {
       endCard("immediate");
     } else if (activity === null) {
       endCard("default");

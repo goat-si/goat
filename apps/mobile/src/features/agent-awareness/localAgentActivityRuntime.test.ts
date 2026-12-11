@@ -58,6 +58,7 @@ function setup(initial: LocalAgentActivityInput = EMPTY) {
     source,
     liveActivity,
     liveActivitySupported: () => true,
+    hasLiveActivity: () => false,
     createWatch: (onApprovalDecision) => {
       decide = onApprovalDecision;
       return watch;
@@ -163,6 +164,31 @@ describe("local agent activity runtime (P9-3 wired to the run lifecycle)", () =>
     expect(t.liveActivity.publish).toHaveBeenCalledTimes(1);
     t.registry.set(t.source, running);
     expect(t.liveActivity.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes over a card an earlier run left and ends it when nothing is active", () => {
+    const t = setup(EMPTY);
+    start({ ...t.deps, hasLiveActivity: () => true });
+    expect(t.liveActivity.clear.mock.calls).toEqual([["default"]]);
+  });
+
+  it("ends a card an earlier run left at once when the person turned Live Activities off", () => {
+    const t = setup({ ...EMPTY, liveActivitiesEnabled: false });
+    start({ ...t.deps, hasLiveActivity: () => true });
+    expect(t.liveActivity.clear.mock.calls).toEqual([["immediate"]]);
+  });
+
+  it("leaves the card alone until the person's preferences have loaded", () => {
+    const running = [thread({ threadId: "run", runStatus: "running" })];
+    const t = setup({ ...EMPTY, threads: running, liveActivitiesEnabled: null });
+    start({ ...t.deps, hasLiveActivity: () => true });
+    expect(t.liveActivity.clear).not.toHaveBeenCalled();
+    expect(t.liveActivity.publish).not.toHaveBeenCalled();
+    // The Watch does not wait for the Live Activity preference.
+    expect(t.watch.syncSnapshot).toHaveBeenCalledTimes(1);
+    t.registry.set(t.source, { ...EMPTY, threads: running, liveActivitiesEnabled: true });
+    expect(t.liveActivity.publish).toHaveBeenCalledTimes(1);
+    expect(t.liveActivity.clear).not.toHaveBeenCalled();
   });
 
   it("publishes nothing to the Live Activity on a build without it, and still feeds the Watch", () => {

@@ -14,6 +14,7 @@ import { createWatchCompanionBridge } from "../watch/watchCompanionBridge";
 import { isLowPowerModeEnabled } from "../../connection/background-ergonomics";
 import { supportsAppleWatchCompanion, supportsLocalLiveActivity } from "./capabilities";
 import { getSharedPenLiveActivityBridge } from "./penLiveActivityBridge";
+import { getAgentLiveActivities } from "./agentLiveActivity";
 import {
   collectLocalAgentActivityInput,
   startLocalAgentActivity,
@@ -34,9 +35,11 @@ const localAgentActivitySourceAtom = Atom.make((get): LocalAgentActivityInput =>
       )?.title ?? "",
     decisionFeed: (environmentId) =>
       get(serverEnvironment.decisionFeed(EnvironmentId.make(environmentId))),
-    // Off until the person's preferences have loaded, so a card they turned off never flashes on.
-    liveActivitiesEnabled:
-      AsyncResult.isSuccess(preferences) && preferences.value.liveActivitiesEnabled !== false,
+    // Unknown until the person's preferences have loaded: a card they turned off never flashes on, and a
+    // card already on screen is not ended before the preference is known.
+    liveActivitiesEnabled: AsyncResult.isSuccess(preferences)
+      ? preferences.value.liveActivitiesEnabled !== false
+      : null,
     nowMs: Date.now(),
   });
 }).pipe(Atom.withLabel("mobile-local-agent-activity"));
@@ -52,6 +55,7 @@ export function startAppLocalAgentActivity(registry: AtomRegistry.AtomRegistry):
     liveActivity: getSharedPenLiveActivityBridge(),
     liveActivitySupported: () =>
       Platform.OS === "ios" && supportsLocalLiveActivity() && !isGoatConnectPushAvailable(),
+    hasLiveActivity: () => getAgentLiveActivities().length > 0,
     createWatch: (onApprovalDecision) =>
       Platform.OS === "ios" && supportsAppleWatchCompanion()
         ? createWatchCompanionBridge({ onApprovalDecision, isLowPowerMode: isLowPowerModeEnabled })
