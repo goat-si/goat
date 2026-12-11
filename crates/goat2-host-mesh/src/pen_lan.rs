@@ -5,10 +5,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::code_join::keep_rendezvous;
 use goat2_contracts::DirectMode;
 use goat2_host_kit::lan_switch::{BindRetry, BindStep, LanSwitch, needs_set};
 use goat2_host_kit::settings::SettingsStore;
-use crate::code_join::keep_rendezvous;
 use goat2_mesh::pen::{DirectSetAnswer, PenChannel, PenNode, Snapshot, set_direct};
 
 /// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch

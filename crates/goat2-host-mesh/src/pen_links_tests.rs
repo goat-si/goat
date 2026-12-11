@@ -328,7 +328,7 @@ fn member(node: &str) -> SnapshotMember {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
+async fn relay_samples_follow_current_bindings_and_keep_the_last_sample_on_failure() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
@@ -454,21 +454,21 @@ async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
         "{\"op\":\"ls\"}\n"
     );
     answers.send("invalid".into()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while pen.fleet_relay_usage().is_some() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("failure wake in time");
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("failed sample completes in time")
+        .unwrap();
+    // the sampler applies an answer before its connection ends; one more yield lets a (wrong) clear land first
+    tokio::task::yield_now().await;
     assert_eq!(
         *changes.borrow_and_update(),
-        previous_wakes + 1,
-        "only the failed sample wakes subscribers"
+        previous_wakes,
+        "neither the same sample nor a failed one wakes subscribers"
     );
-    assert!(
-        pen.fleet_relay_usage().is_none(),
-        "failed samples clear the prior report"
+    assert_eq!(
+        pen.fleet_relay_usage().map(|u| u.bytes_today),
+        Some(24),
+        "a failed sample keeps the last valid report"
     );
     tokio::time::advance(Duration::from_secs(120)).await;
     assert_eq!(
@@ -487,13 +487,10 @@ async fn relay_samples_follow_current_bindings_and_clear_on_failure() {
             .to_string(),
         )
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while pen.fleet_relay_usage().is_none() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("recovery wake in time");
+    tokio::time::timeout(Duration::from_secs(10), completion_rx.recv())
+        .await
+        .expect("next sample completes in time")
+        .unwrap();
     bindings.forget_device("device-a");
     assert_eq!(pen.fleet_relay_usage().unwrap().bytes_today, 17);
     pen.sync(&[member(A)]);
