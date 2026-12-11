@@ -17,6 +17,16 @@ Orca — https://github.com/stablyai/orca
   MIT License, Copyright (c) 2026 Lovecast Inc.
   Full license text: LICENSES/Orca-MIT.txt.
 
+Lucide — https://github.com/lucide-icons/lucide
+  Icon path data, including GalleryIcon (Lucide `images`) in apps/web/src/media-gen/icons.tsx.
+  ISC License, Copyright (c) 2026 Lucide Icons and Contributors.
+  Full license text: LICENSES/Lucide-ISC.txt.
+
+LobeHub Icons — https://github.com/lobehub/lobe-icons
+  The Antigravity mark's outline in packages/goat2-client/src/provider-meta/antigravityMark.ts
+  (from @lobehub/icons-static-svg 1.107.0). MIT License, Copyright (c) 2023 LobeHub.
+  Full license text: LICENSES/LobeHub-Icons-MIT.txt.
+
 Pen (packages/pen-protocol, pen/) contains material derived from the projects below.
 
 Ovis — https://github.com/devswha/ovis
