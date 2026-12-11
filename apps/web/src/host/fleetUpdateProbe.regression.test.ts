@@ -65,6 +65,10 @@ describe("fleet probe regressions", () => {
     h.reply({ ok: true, value: { ...settled.value, autoUpdate: [{ host: "remote", state: { ...state, servers: false } }] } });
     await retry; await flush();
     expect(probe.getSnapshot().latest?.autoUpdate).toEqual([{ host: "local", state }, { host: "remote", state: { ...state, servers: false } }]);
+    const absent = probe.request({ hosts: ["remote"] });
+    h.reply(settled);
+    await absent; await flush();
+    expect(probe.getSnapshot().latest?.autoUpdate).toEqual([{ host: "local", state }, { host: "remote", state: { ...state, servers: false } }]);
     h.connect(false);
   });
 });
