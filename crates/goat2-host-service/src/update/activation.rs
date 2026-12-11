@@ -328,13 +328,16 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 /// units and launchd agents whose file name holds `goat2`.
 #[must_use]
 pub fn service_definition_texts() -> Vec<String> {
-    let Some(home) = crate::config::home_dir() else {
-        return Vec::new();
-    };
-    let dirs = [
-        home.join(".config/systemd/user"),
-        crate::service::launchd::agents_dir(&home),
-    ];
+    let mut dirs = Vec::new();
+    if let Some(home) = crate::config::home_dir() {
+        dirs.push(home.join(".config/systemd/user"));
+        dirs.push(crate::service::launchd::agents_dir(&home));
+    }
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        && config.is_absolute()
+    {
+        dirs.push(config.join("systemd/user"));
+    }
     dirs.iter()
         .filter_map(|dir| fs::read_dir(dir).ok())
         .flatten()
