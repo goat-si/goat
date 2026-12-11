@@ -131,4 +131,55 @@ describe("useScopedUsageLedger stale answers", () => {
     await act(async () => h.calls[0]?.done.resolve(answer("initial")));
     expect(h.state?.ledger?.snapshot.generatedAt).toBe("refreshed");
   });
+
+  it("clears cached answers on client swap and retries a failed target on reconnect", async () => {
+    const callsA: Array<{ done: ReturnType<typeof deferred<ScopedUsageLedger | null>> }> = [];
+    const callsB: Array<{ done: ReturnType<typeof deferred<ScopedUsageLedger | null>> }> = [];
+    const clientA = {
+      queryScopedUsageLedger() {
+        const done = deferred<ScopedUsageLedger | null>();
+        callsA.push({ done });
+        return done.promise;
+      },
+    };
+    const clientB = {
+      queryScopedUsageLedger() {
+        const done = deferred<ScopedUsageLedger | null>();
+        callsB.push({ done });
+        return done.promise;
+      },
+    };
+    let state: ScopedUsageLedgerState | null = null;
+    function Probe(props: {
+      client: typeof clientA;
+      connected: boolean | number;
+      target: UsageLedgerTarget | null;
+    }) {
+      state = useScopedUsageLedger(props.client, true, props.target, props.connected);
+      return null;
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    unmount = () => act(() => root.unmount());
+
+    act(() => root.render(<Probe client={clientA} connected={0} target={{ fleet: true }} />));
+    await act(async () => callsA[0]?.done.resolve(answer("host-a")));
+    expect((state as ScopedUsageLedgerState | null)?.status).toBe("ready");
+    expect((state as ScopedUsageLedgerState | null)?.ledger?.snapshot.generatedAt).toBe("host-a");
+
+    // Swapping primary host to clientB must immediately clear Host A's cached fleet ledger.
+    act(() => root.render(<Probe client={clientB} connected={0} target={{ fleet: true }} />));
+    expect((state as ScopedUsageLedgerState | null)?.status).toBe("loading");
+    expect((state as ScopedUsageLedgerState | null)?.ledger).toBeNull();
+
+    // Host B fails, then recovers on a same-frame drop+reopen (epoch 0 -> 1 without observing -1).
+    await act(async () => callsB[0]?.done.resolve(null));
+    expect((state as ScopedUsageLedgerState | null)?.status).toBe("failed");
+
+    act(() => root.render(<Probe client={clientB} connected={1} target={{ fleet: true }} />));
+    expect(callsB).toHaveLength(2);
+    await act(async () => callsB[1]?.done.resolve(answer("host-b-reconnected")));
+    expect((state as ScopedUsageLedgerState | null)?.status).toBe("ready");
+    expect((state as ScopedUsageLedgerState | null)?.ledger?.snapshot.generatedAt).toBe("host-b-reconnected");
+  });
 });

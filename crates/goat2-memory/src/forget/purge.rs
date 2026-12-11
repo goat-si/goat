@@ -81,16 +81,7 @@ pub fn purge_files_and_history_with_bot_scope(
             md_files.push((l1.to_owned(), false));
         }
     }
-    for dir_name in [
-        "projects",
-        "machines",
-        "companies",
-        "concepts",
-        "agent",
-        "people",
-        "sites",
-        "threads",
-    ] {
+    for &dir_name in crate::paths::SCOPED_PAGE_DIRS.iter().chain(&["threads"]) {
         if dir_name == "threads" && matches!(thread_scope, ThreadPurgeScope::None) {
             continue;
         }
@@ -143,6 +134,9 @@ pub fn purge_files_and_history_with_bot_scope(
             let bot_mem_rel = format!("bots/{bot_id}/MEMORY.md");
             if resolve_no_symlinks(root, Path::new(&bot_mem_rel))?.exists() {
                 md_files.push((bot_mem_rel, false));
+            }
+            for rel in crate::parts::list_bot_taxonomy_pages(root, &bot_id)? {
+                md_files.push((rel, false));
             }
             let routines_rel = Path::new("bots").join(&bot_id).join("routines");
             let routines_dir = resolve_no_symlinks(root, &routines_rel)?;

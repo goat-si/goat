@@ -1,7 +1,7 @@
 // Host state reducer moved from apps/web/src/host/store.ts (Part 3 slice 5B): the same folds, now shared by Web and phone.
 import { describe, expect, it } from "vitest";
 import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
-import { apply, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./hostStore.ts";
+import { apply, emptyState, emptyThread, expandFoldedTurn, isToolOutputFrame, type HostState } from "./hostStore.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 
 const line = (seq: number, body: Record<string, unknown>): LogLine =>
@@ -72,3 +72,55 @@ describe("trimLiveLines", () => {
 function emptyFoldOf() {
   return { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [], openRequests: [] };
 }
+
+describe("folded settled turns (Perf-R6a)", () => {
+  const digest = { turnIndex: 0, runId: "r1", fromSeq: 3, toSeq: 704, omittedItems: 700, omittedBytes: 64_000, durationMs: 9_000 };
+  const caughtUp = (subId: string, seq: number, extra: Record<string, unknown> = {}): HostFrame =>
+    ({ type: "thread_caught_up", subId, threadId: "t", cursor: { epoch: "e1", seq }, ...extra }) as unknown as HostFrame;
+  const page = (reqId: string, seqs: number[], hasMore: boolean): HostFrame =>
+    ({ type: "page", reqId, threadId: "t", lines: seqs.map((seq) => line(seq, { type: "item.completed", runId: "r1", item: { type: "reasoning", id: `i${seq}` } })), hasMore }) as unknown as HostFrame;
+  const folded = (): HostState => run(withSub(),
+    ev(line(1, { type: "run.started", runId: "r1", inputIds: [] })), ev(line(705, { type: "run.finished", runId: "r1", outcome: "completed" })),
+    caughtUp("s1", 705, { foldedTurns: [digest] }));
+
+  it("keeps the replay's digests, keeps them across a cursor resume and drops them on a reset", () => {
+    let s = folded();
+    expect(s.threads.t?.foldedTurns).toEqual([digest]);
+    s = run(s, caughtUp("s1", 706));
+    expect(s.threads.t?.foldedTurns).toEqual([digest]);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
+    expect(s.threads.t?.foldedTurns).toBeUndefined();
+  });
+
+  it("expands a folded turn page by page without touching scroll-back, then forgets its digest", () => {
+    const start = expandFoldedTurn(folded(), "t", "r1", "q1");
+    expect(start?.frame).toEqual({ type: "read_page", reqId: "q1", threadId: "t", before: 705, limit: 500 });
+    let s = start!.state;
+    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: "q1", base: "q1", before: 705 } });
+    // A second click while the page is out sends nothing.
+    expect(expandFoldedTurn(s, "t", "r1", "q9")).toBeNull();
+    const first = apply(s, page("q1", [205, 704], true));
+    // The next page's id grows by its seq only: it stays short whatever the thread key or run id (reqId max 256).
+    expect(first.outgoing).toEqual([{ type: "read_page", reqId: "q1:205", threadId: "t", before: 205, limit: 202 }]);
+    s = first.state;
+    expect(s.threads.t?.lines.map((l) => l.seq)).toEqual([1, 205, 704, 705]);
+    expect(s.threads.t).toMatchObject({ hasOlder: false, pageReqId: null, loadedOlder: true, foldedTurns: [digest] });
+    const last = apply(s, page("q1:205", [3, 4], true));
+    expect(last.outgoing).toEqual([]);
+    expect(last.state.threads.t?.lines.map((l) => l.seq)).toEqual([1, 3, 4, 205, 704, 705]);
+    expect(last.state.threads.t?.foldedTurns).toBeUndefined();
+    expect(last.state.threads.t?.foldPages).toBeUndefined();
+    expect(last.state.threads.t?.hasOlder).toBe(false);
+  });
+
+  it("keeps a failed expansion's place so a retry reads from there", () => {
+    const s = run(expandFoldedTurn(folded(), "t", "r1", "q1")!.state, { type: "error", reqId: "q1", code: "internal", message: "boom" } as unknown as HostFrame);
+    expect(s.threads.t?.foldPages).toEqual({ r1: { reqId: null, base: "q1", before: 705, error: "boom" } });
+    expect(s.threads.t?.pageError ?? null).toBeNull();
+    expect(expandFoldedTurn(s, "t", "r1", "q2")?.frame).toMatchObject({ reqId: "q2", before: 705 });
+  });
+
+  it("ignores a turn the replay did not fold", () => {
+    expect(expandFoldedTurn(folded(), "t", "r9", "q1")).toBeNull();
+  });
+});

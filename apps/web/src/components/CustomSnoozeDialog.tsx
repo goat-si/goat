@@ -7,9 +7,8 @@ import { ptBR } from "@daypicker/react/locale/pt-BR";
 import { ru } from "@daypicker/react/locale/ru";
 import { zhCN } from "@daypicker/react/locale/zh-CN";
 import { useGT, useLocale } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
-import { create } from "zustand";
 import {
   localSnoozeDate,
   localSnoozeTime,
@@ -43,31 +42,13 @@ import {
   DialogFooter,
 } from "./ui/dialog";
 
-type SnoozeChoice = { readonly snoozedUntil: string };
-type Request = { readonly resolve: (choice: SnoozeChoice | null) => void };
-const useRequest = create<{ request: Request | null }>(() => ({ request: null }));
-
-export function requestCustomSnooze(): Promise<SnoozeChoice | null> {
-  useRequest.getState().request?.resolve(null);
-  return new Promise((resolve) => useRequest.setState({ request: { resolve } }));
-}
-
-function finish(choice: SnoozeChoice | null) {
-  const request = useRequest.getState().request;
-  useRequest.setState({ request: null });
-  request?.resolve(choice);
-}
+// The request store and its host live in CustomSnoozeDialogHost.tsx (entry chunk); this dialog is the chunk it loads.
+import { finishCustomSnooze as finish } from "./CustomSnoozeDialogHost.tsx";
 
 function startOfLocalDay(ms: number) {
   const day = new Date(ms);
   day.setHours(0, 0, 0, 0);
   return day;
-}
-
-export function CustomSnoozeDialogHost() {
-  const request = useRequest((state) => state.request);
-  useEffect(() => () => finish(null), []);
-  return request ? <CustomSnoozeDialog /> : null;
 }
 
 const calendarLocales: Record<string, typeof de | undefined> = {
@@ -81,7 +62,7 @@ const calendarLocales: Record<string, typeof de | undefined> = {
   zh: zhCN,
 };
 
-function CustomSnoozeDialog() {
+export function CustomSnoozeDialog() {
   const gt = useGT();
   const locale = useLocale();
   const id = useId();

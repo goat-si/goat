@@ -4,6 +4,7 @@ import {
   chunkTerminalWrite,
   encodeTerminalPaste,
   resolveModifiedTerminalInput,
+  TERMINAL_NAVIGATION_KEYS,
   TERMINAL_WRITE_MAX_LENGTH,
 } from "./terminalInput";
 
@@ -12,6 +13,49 @@ const ESC = byte(0x1b);
 const CTRL_V = byte(0x16);
 
 describe("resolveModifiedTerminalInput", () => {
+  it("offers Home, End, Page Up and Page Down as xterm sequences", () => {
+    expect(TERMINAL_NAVIGATION_KEYS.map(({ key, label, data }) => [key, label, data])).toEqual([
+      ["home", "home", `${ESC}[H`],
+      ["end", "end", `${ESC}[F`],
+      ["pgup", "pgup", `${ESC}[5~`],
+      ["pgdn", "pgdn", `${ESC}[6~`],
+    ]);
+  });
+
+  it.each([
+    ["H", "ctrl", `${ESC}[1;5H`],
+    ["F", "ctrl", `${ESC}[1;5F`],
+    ["H", "meta", `${ESC}[1;3H`],
+    ["F", "meta", `${ESC}[1;3F`],
+  ] as const)("encodes %s (Home/End) with the %s cursor modifier", (final, modifier, data) => {
+    expect(
+      resolveModifiedTerminalInput({ data: `${ESC}[${final}`, modifier, hostPlatform: "linux" }),
+    ).toEqual({ kind: "write", data });
+  });
+
+  it.each([
+    ["5", "ctrl", `${ESC}[5;5~`],
+    ["6", "ctrl", `${ESC}[6;5~`],
+    ["5", "meta", `${ESC}[5;3~`],
+    ["6", "meta", `${ESC}[6;3~`],
+  ] as const)("encodes Page key %s with the %s modifier parameter", (code, modifier, data) => {
+    expect(
+      resolveModifiedTerminalInput({ data: `${ESC}[${code}~`, modifier, hostPlatform: "linux" }),
+    ).toEqual({ kind: "write", data });
+  });
+
+  it.each(["A", "B", "C", "D", "H", "F"])(
+    "turns application-mode (SS3) %s into the modified CSI form for Alt and Ctrl",
+    (final) => {
+      expect(
+        resolveModifiedTerminalInput({ data: `${ESC}O${final}`, modifier: "meta", hostPlatform: "linux" }),
+      ).toEqual({ kind: "write", data: `${ESC}[1;3${final}` });
+      expect(
+        resolveModifiedTerminalInput({ data: `${ESC}O${final}`, modifier: "ctrl", hostPlatform: "linux" }),
+      ).toEqual({ kind: "write", data: `${ESC}[1;5${final}` });
+    },
+  );
+
   it.each(["A", "B", "C", "D"])("encodes ctrl+arrow %s with the cursor modifier", (arrow) => {
     expect(
       resolveModifiedTerminalInput({
@@ -32,7 +76,7 @@ describe("resolveModifiedTerminalInput", () => {
     ).toEqual({ kind: "write", data: `${ESC}[1;3${arrow}` });
   });
 
-  it.each(["a", "", ESC, `${ESC}[H`, `${ESC}[1;5D`, `${ESC}[D\n`])(
+  it.each(["a", "", ESC, `${ESC}[1;5D`, `${ESC}[D\n`, `${ESC}[3~`, `${ESC}OP`])(
     "preserves non-arrow modifier handling for %j",
     (data) => {
       expect(

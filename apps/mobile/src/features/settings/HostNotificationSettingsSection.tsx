@@ -1,4 +1,3 @@
-import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_NOTIFICATIONS_METHODS,
   type Goat2NotificationSettingsPatch,
@@ -7,43 +6,20 @@ import {
   type HostNotificationSettings,
   type TurnCompleteNotificationMode,
 } from "@goat2/client/notifications";
-import { createEnvironmentCommand } from "@goat2/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import { useEffect, useState } from "react";
 import { Text } from "react-native";
 
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { useSafeGT } from "../../i18n/safeGT";
+import { callGoat2NotificationsCommand } from "../agent-awareness/hostNotificationSettingsReader";
+import { askForNotificationsIfNeverAsked } from "../agent-awareness/notificationPermissionPrompt";
 import { useEnvironments } from "../../state/environments";
 import { mobileGoatBotHomeEnvironmentIdAtom } from "../../state/goatBotHomeEnvironment";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-
-type DynamicClient = Record<
-  string,
-  ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined
->;
-
-export const callGoat2NotificationsCommand = createEnvironmentCommand(connectionAtomRuntime, {
-  label: "host notification settings",
-  execute: Effect.fn("MobileHostNotifications.call")(function* (input: {
-    readonly method: string;
-    readonly payload?: unknown;
-  }) {
-    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-    const session = yield* SubscriptionRef.get(supervisor.session);
-    if (Option.isNone(session)) return null;
-    const method = (session.value.client as unknown as DynamicClient)[input.method];
-    if (typeof method !== "function") return null;
-    return yield* method(input.payload).pipe(Effect.catch(() => Effect.succeed(null)));
-  }),
-});
 
 const QUIET_WINDOW_PRESETS = [
   { start: "22:00", end: "08:00" },
@@ -138,6 +114,10 @@ export function HostNotificationSettingsSection() {
     const parsed = AsyncResult.isSuccess(res) ? asUpdateResult(res.value) : null;
     if (parsed?.ok) {
       setSettings(parsed.notifications);
+      // These settings decide what reaches this phone; a phone that never asked would show none of it.
+      void askForNotificationsIfNeverAsked().catch((cause) =>
+        console.warn("Could not ask for notification permission", cause),
+      );
     } else {
       setSettings(previous);
       setError(parsed?.message ?? gt("The computer did not save the setting."));

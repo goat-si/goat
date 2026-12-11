@@ -3338,6 +3338,10 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "directoryCreated": {
+          "$ref": "#/$defs/DirectoryBrowseEntry",
+          "description": "`create_directory`: the folder that was made, by name and full path."
+        },
         "fleetRouting": {
           "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
         },
@@ -3617,6 +3621,17 @@
             }
           ],
           "description": "Result of `memory_effective_prompt`."
+        },
+        "memoryExternalSources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryExternalSourcesResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of every `memory_external_source*` command: all registered external folders."
         },
         "memoryFile": {
           "anyOf": [
@@ -4131,6 +4146,10 @@
         "usageLedgerScope": {
           "$ref": "#/$defs/UsageLedgerScopeReport",
           "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
+        },
+        "workspaceDirectoryCreated": {
+          "$ref": "#/$defs/WorkspaceDirectoryCreated",
+          "description": "`workspace_create_directory`: the folder was made."
         },
         "workspaceFile": {
           "$ref": "#/$defs/WorkspaceFile",
@@ -13321,6 +13340,196 @@
       ],
       "type": "string"
     },
+    "MemoryExternalSkipCounts": {
+      "description": "Files an index pass left out, by reason.",
+      "properties": {
+        "denied": {
+          "description": "Inside a hidden, credential or system folder.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "forgotten": {
+          "description": "Forgotten with `memory.forget`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "description": "The secret scanner fired; the file is never indexed.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symlink": {
+          "description": "Symlinks (never followed).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tooLarge": {
+          "description": "Over the per-file size cap.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "The file or byte cap stopped the walk early.",
+          "type": "boolean"
+        },
+        "unreadable": {
+          "description": "Not UTF-8 text, or failed the open-handle identity check.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tooLarge",
+        "secret",
+        "denied",
+        "symlink",
+        "unreadable",
+        "forgotten",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "MemoryExternalSourceRef": {
+      "description": "Provenance of a search hit from an external read-only markdown folder.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "label"
+      ],
+      "type": "object"
+    },
+    "MemoryExternalSourceState": {
+      "description": "State of one external read-only markdown folder.",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "Indexed; search and recall read it.",
+          "type": "string"
+        },
+        {
+          "const": "indexing",
+          "description": "An index pass is running.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last pass failed (see `error`); earlier rows stay searchable.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "The folder is gone, moved, or no longer passes validation; its rows are not searched.",
+          "type": "string"
+        }
+      ]
+    },
+    "MemoryExternalSourceStatus": {
+      "description": "One registered external read-only markdown folder.",
+      "properties": {
+        "addedAt": {
+          "type": "string"
+        },
+        "error": {
+          "description": "Stable error code of the last failed pass or validation (`external_source_*`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fileCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "indexedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastIndexedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute folder path on the machine that owns the memory store.",
+          "type": "string"
+        },
+        "skipped": {
+          "$ref": "#/$defs/MemoryExternalSkipCounts",
+          "default": {
+            "denied": 0,
+            "forgotten": 0,
+            "secret": 0,
+            "symlink": 0,
+            "tooLarge": 0,
+            "truncated": false,
+            "unreadable": 0
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/MemoryExternalSourceState"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "path",
+        "addedAt",
+        "state",
+        "fileCount",
+        "indexedBytes"
+      ],
+      "type": "object"
+    },
+    "MemoryExternalSourcesResult": {
+      "description": "Every registered external folder, answered by each external source command.",
+      "properties": {
+        "sources": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryExternalSourceStatus"
+          },
+          "type": "array"
+        },
+        "supported": {
+          "description": "False on hosts that cannot read external folders safely (non-Unix); add is refused there.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported"
+      ],
+      "type": "object"
+    },
     "MemoryFileDocument": {
       "description": "Full contents and metadata of a memory file.",
       "properties": {
@@ -13389,6 +13598,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "entityKind": {
+          "description": "Frontmatter `kind` of an `entities/` page (`person`, `org`, `school`, `course`, `service`,\n`place`, ...), so clients can filter people and organizations without reading each file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "hasConflict": {
           "type": "boolean"
         },
@@ -13452,27 +13668,63 @@
     },
     "MemoryFileKind": {
       "description": "Classification of a file inside the memory store.",
-      "enum": [
-        "l1",
-        "project",
-        "machine",
-        "company",
-        "concept",
-        "agent",
-        "people",
-        "site",
-        "bot",
-        "routine",
-        "thread",
-        "episodic",
-        "conflict",
-        "tombstone"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "l1",
+            "project",
+            "machine",
+            "company",
+            "concept",
+            "agent",
+            "people",
+            "site",
+            "bot",
+            "routine",
+            "thread",
+            "episodic",
+            "conflict",
+            "tombstone"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "`entities/<slug>.md` (Memory v3): a person, organization, school, course, service or place.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "`work/<slug>.md` (Memory v3): a non-coding project, class, contract or life project.",
+          "type": "string"
+        },
+        {
+          "const": "playbook",
+          "description": "`playbooks/<slug>.md` (Memory v3): a recurring procedure or service usage rule.",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "`tasks/<slug>.md` (Memory v3): a ledger of commitments and action items.",
+          "type": "string"
+        },
+        {
+          "const": "external",
+          "description": "A file from an external read-only markdown folder (`external/<sourceId>/<relPath>`); never\na file of the memory store itself.",
+          "type": "string"
+        }
+      ]
     },
     "MemoryForgetResult": {
       "description": "Result of forgetting a memory target and emitting a tombstone.",
       "properties": {
+        "externalUntouched": {
+          "description": "External read-only files (`external/<sourceId>/<relPath>`) dropped from memory search; the\nfiles themselves are never changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "noop": {
           "type": "boolean"
         },
@@ -13852,6 +14104,17 @@
         },
         "excerpt": {
           "type": "string"
+        },
+        "externalSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryExternalSourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set on hits from an external read-only markdown folder (`kind: external`)."
         },
         "kind": {
           "$ref": "#/$defs/MemoryFileKind"
@@ -15313,6 +15576,16 @@
         "name"
       ],
       "type": "object"
+    },
+    "PhoneAlertKind": {
+      "description": "What a phone alert is about (the push doorbell kinds that alert; a silent dismiss is never one).",
+      "enum": [
+        "needs_you",
+        "bot_reply",
+        "turn_completed",
+        "turn_failed"
+      ],
+      "type": "string"
     },
     "PhoneCapacity": {
       "additionalProperties": false,
@@ -31184,6 +31457,18 @@
       ],
       "type": "object"
     },
+    "WorkspaceDirectoryCreated": {
+      "description": "`command_result.value.workspaceDirectoryCreated`: the folder `workspace_create_directory` made,\nrelative to the workspace (`./a`, `a/` and `b/../a` all report `a`).",
+      "properties": {
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relativePath"
+      ],
+      "type": "object"
+    },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
       "properties": {
@@ -33300,6 +33585,51 @@
         "threadId",
         "reason",
         "threadOpenAsks"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as\nits push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and\npresence), sent the moment it is admitted, so a `notification_dismissed` for it always comes\nafter. Host-wide and unsolicited, sent only to paired phone connections that sent\n`set_client_presence` and may read orchestration; older clients drop the unknown frame type.\n`viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a\nphone registered there can leave it to the push.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PhoneAlertKind"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "phone_alert",
+          "type": "string"
+        },
+        "viaPush": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "eventId",
+        "kind",
+        "threadId",
+        "viaPush"
       ],
       "type": "object"
     },

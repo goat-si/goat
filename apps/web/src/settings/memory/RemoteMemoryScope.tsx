@@ -16,14 +16,40 @@ export function useRemoteMemoryMachine(scopeCtx: SettingsMachineScopeContextValu
   return scopeCtx.scope.remoteMachine;
 }
 
+interface RemoteMemoryBinding {
+  readonly hostClient: ReturnType<typeof useHostContext>["client"];
+  readonly transport: NonNullable<ReturnType<typeof useHostContext>["transport"] | ReturnType<typeof useHostContext>["rawTransport"]>;
+  readonly nodeId: string;
+  readonly name: string;
+  readonly remote: RemoteMemoryClient;
+}
+
 export function RemoteMemoryScope({ machine, children }: {
   readonly machine: MachineRef;
   readonly children: (remote: RemoteMemoryClient) => ReactNode;
 }) {
   const hostCtx = useHostContext();
   const transport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
-  const [remote] = useState(() => (transport ? new RemoteMemoryClient(hostCtx.client, transport, machine) : null));
-  // oxlint-disable-next-line goat/react-effect-budget -- stop the scoped memory feed's transport listeners when this machine's page closes
-  useEffect(() => () => remote?.close(), [remote]);
-  return remote ? children(remote) : <MemoryRemoteScopeView />;
+  const { nodeId, name } = machine;
+  const [binding, setBinding] = useState<RemoteMemoryBinding | null>(null);
+  // oxlint-disable-next-line goat/react-effect-budget -- own the scoped memory client per host/transport/machine and close on switch or unmount
+  useEffect(() => {
+    if (!transport) {
+      setBinding(null);
+      return;
+    }
+    const next = new RemoteMemoryClient(hostCtx.client, transport, { nodeId, name });
+    setBinding({ hostClient: hostCtx.client, transport, nodeId, name, remote: next });
+    return () => {
+      next.close();
+    };
+  }, [hostCtx.client, transport, nodeId, name]);
+  if (!transport) return <MemoryRemoteScopeView />;
+  const matches =
+    binding !== null &&
+    binding.hostClient === hostCtx.client &&
+    binding.transport === transport &&
+    binding.nodeId === nodeId &&
+    binding.name === name;
+  return matches ? children(binding.remote) : null;
 }

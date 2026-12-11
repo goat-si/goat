@@ -1,0 +1,7 @@
+{
+  "type": "phone_alert",
+  "eventId": "evt_00000000000000000000000000000002",
+  "kind": "turn_completed",
+  "threadId": "thr_00000000000000000000000000000001",
+  "viaPush": true
+}

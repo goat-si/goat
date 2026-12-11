@@ -19,7 +19,7 @@ import {
   notifyDeleteReceiptsChanged,
   showThreadDeletedUndoToast,
 } from "../sidebar/threadDeleteUndoToast.ts";
-import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
+import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost";
 import {
   threadActionRequiresOperate,
   type ThreadActionMenuId,

@@ -614,11 +614,8 @@ export function V1ThreadComposer(props: {
                             </button>
                           ) : null}
                           {props.footerExtra}
-                          {props.voice ? (
-                            <span data-composer-voice="" className="contents">
-                              <ComposerVoiceControl key={props.voice.scopeKey} {...props.voice} />
-                            </span>
-                          ) : null}
+                          {/* Voice sits right before Send; the toolbar slot hides it by [data-composer-voice-control] (lift-entry.css). */}
+                          {props.voice ? <ComposerVoiceControl key={props.voice.scopeKey} {...props.voice} /> : null}
                           {props.send}
                         </div>
                       </div>

@@ -30,6 +30,7 @@ import IconArrowsSort from "@tabler/icons-react-native/IconArrowsSort";
 import IconBan from "@tabler/icons-react-native/IconBan";
 import IconBellRinging from "@tabler/icons-react-native/IconBellRinging";
 import IconBolt from "@tabler/icons-react-native/IconBolt";
+import IconBoltOff from "@tabler/icons-react-native/IconBoltOff";
 import IconBook from "@tabler/icons-react-native/IconBook";
 import IconBox from "@tabler/icons-react-native/IconBox";
 import IconBrain from "@tabler/icons-react-native/IconBrain";
@@ -212,6 +213,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "bolt.fill": IconBolt,
   "bolt.circle": IconBolt,
   "bolt.horizontal.circle": IconBolt,
+  "flashlight.on.fill": IconBolt,
+  "flashlight.off.fill": IconBoltOff,
   book: IconBook,
   brain: IconBrain,
   briefcase: IconBriefcase,

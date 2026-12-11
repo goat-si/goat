@@ -193,11 +193,14 @@ pub(super) fn render_recalled_memories_block(
             continue;
         }
 
-        let scope_word = match chunk.scope {
-            RecallScopeTag::Shared => "Shared",
-            RecallScopeTag::Bot => "Bot",
+        let mut tag_parts = match chunk.scope {
+            RecallScopeTag::Shared => vec!["Shared".to_owned()],
+            RecallScopeTag::Bot => vec!["Bot".to_owned()],
+            RecallScopeTag::External => Vec::new(),
         };
-        let mut tag_parts = vec![scope_word.to_owned()];
+        if let Some(tag) = super::proactive::category_tag(chunk, today) {
+            tag_parts.push(tag);
+        }
         if let Some(obs) = format_observed_date(chunk.observed_date.as_deref(), today) {
             tag_parts.push(obs);
         }
@@ -209,7 +212,11 @@ pub(super) fn render_recalled_memories_block(
             tag_parts.push(hist_tag);
         }
 
-        let safe_path = chunk.path.replace('<', "&lt;").replace('>', "&gt;");
+        let safe_path = if chunk.scope == RecallScopeTag::External {
+            super::proactive::neutralize_meta(&chunk.path, 200)
+        } else {
+            chunk.path.replace('<', "&lt;").replace('>', "&gt;")
+        };
         let location = match chunk
             .section
             .as_deref()

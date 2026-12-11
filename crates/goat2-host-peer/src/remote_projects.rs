@@ -12,6 +12,7 @@ const ALLOWED_PROJECT_TYPES: &[&str] = &[
     "browse_directory",
     "open_project_folder",
     "create_project",
+    "create_directory",
     "subscribe_projects",
 ];
 
@@ -47,7 +48,8 @@ pub fn projects_machine(frame: &ClientFrame) -> Option<&MachineRef> {
     match frame {
         ClientFrame::BrowseDirectory { machine, .. }
         | ClientFrame::OpenProjectFolder { machine, .. }
-        | ClientFrame::CreateProject { machine, .. } => machine.as_ref(),
+        | ClientFrame::CreateProject { machine, .. }
+        | ClientFrame::CreateDirectory { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -58,7 +60,8 @@ pub fn clear_projects_machine(frame: &mut ClientFrame) -> bool {
     match frame {
         ClientFrame::BrowseDirectory { machine, .. }
         | ClientFrame::OpenProjectFolder { machine, .. }
-        | ClientFrame::CreateProject { machine, .. } => {
+        | ClientFrame::CreateProject { machine, .. }
+        | ClientFrame::CreateDirectory { machine, .. } => {
             *machine = None;
             true
         }
@@ -90,7 +93,9 @@ pub fn clear_projects_feed_machine(frame: &mut ClientFrame) -> bool {
 pub fn is_mutating_projects_frame(frame: &ClientFrame) -> bool {
     matches!(
         frame,
-        ClientFrame::OpenProjectFolder { .. } | ClientFrame::CreateProject { .. }
+        ClientFrame::OpenProjectFolder { .. }
+            | ClientFrame::CreateProject { .. }
+            | ClientFrame::CreateDirectory { .. }
     )
 }
 
@@ -115,6 +120,7 @@ mod tests {
             json!({"type":"browse_directory","reqId":"r","clientRequestId":"c","partialPath":"~/"}),
             json!({"type":"open_project_folder","reqId":"r","clientRequestId":"c","workspaceRoot":"/a"}),
             json!({"type":"create_project","reqId":"r","clientRequestId":"c","title":"a","workspaceRoot":"/a","createWorkspaceRootIfMissing":true}),
+            json!({"type":"create_directory","reqId":"r","clientRequestId":"c","parentPath":"~/","name":"new-app"}),
             json!({"type":"subscribe_projects","subId":"s"}),
         ] {
             let parsed = body(frame.clone())

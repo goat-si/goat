@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CompositionEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "~/components/solar";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
@@ -35,6 +43,21 @@ export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
 
 export function ThreadFindBar(props: ThreadFindBarProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // An IME syllable being composed is shown but not searched: find searches it
+  // once the composition commits, so each intermediate step does not repaint
+  // matches and move the timeline.
+  const [composing, setComposing] = useState<string | null>(null);
+  const commit = (value: string) => {
+    setComposing(null);
+    if (value !== props.query) props.onQueryChange(value);
+  };
+  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const native = event.nativeEvent as InputEvent;
+    if (native.isComposing || composing !== null) setComposing(event.target.value);
+    else commit(event.target.value);
+  };
+  const handleCompositionEnd = (event: CompositionEvent<HTMLInputElement>) =>
+    commit(event.currentTarget.value);
 
   useEffect(() => {
     if (!props.open) return;
@@ -63,7 +86,10 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
   });
   if (announcement !== storedAnnouncement) setAnnouncement(announcement);
 
-  if (!props.open) return null;
+  if (!props.open) {
+    if (composing !== null) setComposing(null);
+    return null;
+  }
 
   const navigationDisabled =
     props.matchCount === 0 || props.status === "loading" || props.counting === true;
@@ -95,13 +121,15 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           ref={inputRef}
           type="search"
           size="sm"
-          value={props.query}
+          value={composing ?? props.query}
           aria-label="Find in thread"
           placeholder="Find in thread"
           maxLength={200}
           spellCheck={false}
           autoComplete="off"
-          onChange={(event) => props.onQueryChange(event.target.value)}
+          onChange={handleChange}
+          onCompositionStart={(event) => setComposing(event.currentTarget.value)}
+          onCompositionEnd={handleCompositionEnd}
           onKeyDown={handleKeyDown}
         />
         <InputGroupAddon align="inline-end" inset="pill">

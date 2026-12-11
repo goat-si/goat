@@ -2,6 +2,8 @@ import { normalizeComputedColor, readThemeColor } from "./terminal/terminalTheme
 import { terminalFontOptions } from "./terminal/terminalFontOptions";
 import { withLiveVisibility, runtimeEnvSignature } from "./terminal/terminalViewportUtils";
 import { useTerminalLinkValidation } from "./terminal/useTerminalLinkValidation";
+import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
+import { threadKeyParts } from "../host/threadIdentity";
 import {
   DRAG_HEIGHT_PROPERTY,
   resolveTerminalDrawerMaxHeight,
@@ -506,6 +508,9 @@ function TerminalSessionViewport({
     }),
   );
   const liquidGlass = useClientSettings((s) => s.appearancePreset === "liquid-glass");
+  // GOAT 2 (Perf-R6c): a terminal on another machine draws typed characters ahead of their slow echo. Read when the
+  // surface is set up; a card that names the machine later does not rebuild the terminal.
+  const predictiveEcho = useRemoteThreadMachine(threadId) !== null || threadKeyParts(threadId) !== null;
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
   const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
@@ -615,6 +620,7 @@ function TerminalSessionViewport({
         theme: terminalThemeFromApp(mount),
         font: terminalFontOptions(setupFont.family, setupFont.size),
         transparentBackground: liquidGlass,
+        predictiveEcho,
         onData: (data) => handleData(data),
         onResize: (cols, rows) => void resizeTerminal(cols, rows),
         onSelectionChange: () => {},

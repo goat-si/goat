@@ -1,3 +1,4 @@
+import { PrMergeProofBanner } from "./PrMergeProofBanner.tsx";
 import { useWebT } from "../i18n/index";
 // GOAT 2 data boundary for the lifted GOAT 1 PR Code tab.
 import { useEffect, useRef, useState } from "react";
@@ -27,6 +28,10 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   const [withheld, setWithheld] = useState<Record<string, { status: "loading" | "error" | "empty" | "loaded"; result?: PullRequestDiffResult }>>({});
   const [seenVersion, setSeenVersion] = useState(version);
   if (seenVersion !== version) { setSeenVersion(version); setCursor(null); setWithheld({}); }
+  // The read the shown pages came from. A newer first-page read (a new version, refresh, retry or commit) makes the
+  // shown hazard verdict stale until it lands; loading further pages of the same read does not.
+  const proofScope = `${version}\0${refreshTick}\0${retry}\0${commit ?? ""}\0${generation}`;
+  const [pagesProofScope, setPagesProofScope] = useState<string | null>(null);
   const selectionGeneration = useRef(0);
   const base = { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}) };
   // ratchet-allow react-effect-hooks -- v1 code tab loads commit metadata when the panel and capability are available.
@@ -41,7 +46,8 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setError(null);
-    const request: DiffInput = { ...base, ...(commit ? { commit } : {}), ...(cursor ? { cursor } : {}), ...(cursor && pages[0]?.revision ? { revision: pages[0].revision } : {}), ...(refreshTick || retry ? { refresh: true } : {}) };
+    const requestScope = proofScope;
+    const request: DiffInput = { ...base, mergeProof: true, ...(commit ? { commit } : {}), ...(cursor ? { cursor } : {}), ...(cursor && pages[0]?.revision ? { revision: pages[0].revision } : {}), ...(refreshTick || retry ? { refresh: true } : {}) };
     void (async () => {
       if (!port.getPullRequestDiff) throw new Error(t("pullRequestPanel.diffUnavailable"));
       let result = await port.getPullRequestDiff(request);
@@ -53,7 +59,10 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
         if (!result.revision || result.revision.baseSha !== pinned.baseSha || result.revision.headSha !== pinned.headSha) throw new Error(t("pullRequestPanel.diffChangedWhileLoading"));
       }
       if (cursor && pages[0]?.revision && (!result.revision || result.revision.baseSha !== pages[0].revision.baseSha || result.revision.headSha !== pages[0].revision.headSha)) throw new Error(t("pullRequestPanel.diffChangedWhileLoading"));
-      if (!cancelled) setPages((old) => cursor ? [...old, result] : [result]);
+      if (!cancelled) {
+        setPages((old) => cursor ? [...old, result] : [result]);
+        if (!cursor) setPagesProofScope(requestScope);
+      }
     })().catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : t("pullRequestPanel.diffLoadFailed")); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [port, cwd, threadId, reference.host, reference.repository, reference.number, commit, cursor, refreshTick, retry, version, generation]);
@@ -85,6 +94,6 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
     : next && !commit && !pages[0]?.revision
       ? t("pullRequestPanel.diffMissingRevision")
       : null;
-  if (error && !pages.length) return <div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></div>;
-  return <><PullRequestCodeTab key={`${commit ?? "all"}:${localViewedKey ?? ""}`} localViewedKey={commit === null ? localViewedKey : null} viewed={viewedState.viewed} viewedError={viewedState.viewedError} viewedPending={viewedState.viewedPending} onViewedChange={viewedEnabled && port.supportsPrMethod?.("pull_request_set_file_viewed") === true && port.setPrFileViewed ? viewedState.toggle : undefined} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">{t("pullRequestPanel.commitsError", { error: activityError })} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>{t("pullRequestPanel.retryCommits")}</Button></div> : null}</>;
+  if (error && !pages.length) return <><PrMergeProofBanner pages={pages} loading={loading} error /><div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></div></>;
+  return <div className="flex min-h-0 flex-1 flex-col"><PrMergeProofBanner pages={pages} loading={loading} stale={pagesProofScope !== proofScope} error={Boolean(error || paginationError)} /><PullRequestCodeTab key={`${commit ?? "all"}:${localViewedKey ?? ""}`} localViewedKey={commit === null ? localViewedKey : null} viewed={viewedState.viewed} viewedError={viewedState.viewedError} viewedPending={viewedState.viewedPending} onViewedChange={viewedEnabled && port.supportsPrMethod?.("pull_request_set_file_viewed") === true && port.setPrFileViewed ? viewedState.toggle : undefined} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">{t("pullRequestPanel.commitsError", { error: activityError })} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>{t("pullRequestPanel.retryCommits")}</Button></div> : null}</div>;
 }

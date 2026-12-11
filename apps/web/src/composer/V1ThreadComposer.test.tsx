@@ -85,6 +85,18 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(voice).not.toBeNull();
     expect(voice?.nextElementSibling).toBe(send);
   });
+  it("hides the voice control by the same attribute the theme's toolbar slot targets", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const css = readFileSync(resolve(import.meta.dirname, "../lift-entry.css"), "utf8");
+    const rule = /\[data-toolbar-hidden~="voice"\] \*\) (\[[^\],]+\])/.exec(css);
+    act(() => root.render(createElement(V1ThreadComposer, {
+      variant: "thread", input: null, picker: null, send: null,
+      voice: { scopeKey: "thread", onTranscript: vi.fn() },
+    })));
+    expect(rule?.[1]).toBeDefined();
+    expect(host.querySelector(rule?.[1] ?? "[data-missing]")).toBe(host.querySelector("[data-composer-voice-control]"));
+  });
   it("reports unsupported file attachments on drop when an editor is present", () => {
     const toast = vi.spyOn(toastManager, "add").mockImplementation(() => "test");
     const uploads: ComposerUploads = { available: false, add: vi.fn(), remove: vi.fn(), retry: vi.fn(), clearSent: vi.fn(), items: [], attachments: [], pending: false, hasFailed: false };

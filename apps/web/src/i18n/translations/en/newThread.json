@@ -1,4 +1,7 @@
 {
+  "newThread.addProject.newFolder": "New folder “{name}”",
+  "newThread.addProject.newFolderFailed": "Could not create the folder",
+  "newThread.addProject.newFolderIn": "Create it in {parent} and open it",
   "newThread.addProject.remoteOutdated": "{name} runs an older GOAT 2 that cannot add projects from another machine. Update it from Fleet, or open GOAT on {name} to add the project there.",
   "newThread.addProject.remoteUnknown": "{name} has not answered yet, so a project cannot be added there from here. Wait until it is connected, then try again.",
   "newThread.addProject.sourcesOn": "Add project on {name}",

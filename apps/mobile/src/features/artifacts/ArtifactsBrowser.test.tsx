@@ -361,6 +361,30 @@ describe("ArtifactsBrowser", () => {
     unmount();
   });
 
+  it("waits for the connection instead of failing while the machine reconnects", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={false} connecting searchQuery="" onSelectThread={() => undefined} />,
+    ));
+    expect(q(host, "artifacts-waiting")?.textContent).toContain("Waiting for connection…");
+    expect(q(host, "artifacts-error")).toBeNull();
+    expect(mocks.list).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("waits for the connection to read a version that was never cached", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={false} connecting searchQuery="" onSelectThread={() => undefined} initialArtifact={A} />,
+    ));
+    expect(q(host, "artifact-text-waiting")?.textContent).toContain("Waiting for connection…");
+    expect(q(host, "artifact-unavailable")).toBeNull();
+    expect(mocks.read).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
   it("disables pinning at 25 pins and shows the host refusal text", async () => {
     const full = Array.from({ length: 26 }, (_, i) => v(26 - i, 26 - i <= 25));
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));

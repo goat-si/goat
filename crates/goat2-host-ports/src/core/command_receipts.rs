@@ -33,6 +33,9 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
                 | Command::GitPreparePullRequestThread { .. }
                 | Command::GitPull { .. }
                 | Command::CreateProject { .. }
+                // New folder: a late repeat must never make a folder again after it was moved or removed.
+                | Command::WorkspaceCreateDirectory { .. }
+                | Command::CreateDirectory { .. }
                 | Command::StopThread { .. }
                 | Command::PromoteToSteer { .. }
                 | Command::PullRequestRunAction { .. }
@@ -72,16 +75,75 @@ pub fn is_pr_write(command: &Command) -> bool {
         )
 }
 
+/// Writes whose outcome is reserved durably before they run ([reserve_pr_write]): forge writes and New folder, so a
+/// late repeat after a crash, or after the folder was moved away, never runs again (it replays the first answer or
+/// an unknown outcome).
+pub fn is_reserved_write(command: &Command) -> bool {
+    is_pr_write(command)
+        || matches!(
+            command,
+            Command::WorkspaceCreateDirectory { .. } | Command::CreateDirectory { .. }
+        )
+}
+
+/// What a reserved write answers while its outcome is unknown.
+pub fn unknown_write_message(args: &Value) -> &'static str {
+    match args.get("type").and_then(Value::as_str) {
+        Some("issue_write") => {
+            "The change may have been applied. Check the issue before trying again."
+        }
+        Some("workspace_create_directory" | "create_directory") => {
+            "The folder may have been made. Check the folder before trying again."
+        }
+        _ => "The change may have been applied. Check the pull request before trying again.",
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn unknown_pr_reply(args: &Value) -> CommandReply {
     Err(crate::api::command_error(
         crate::api::Reason::UnknownOutcome,
-        if args.get("type").and_then(Value::as_str) == Some("issue_write") {
-            "The change may have been applied. Check the issue before trying again."
-        } else {
-            "The change may have been applied. Check the pull request before trying again."
-        },
+        unknown_write_message(args),
     ))
+}
+
+/// A New folder reply as a receipt or the dedupe cache keeps it: without the folder's path or name.
+#[allow(clippy::result_large_err)] // reason: CommandReply's error is the shared CommandError, as every reply here
+pub fn without_folder_path(reply: CommandReply) -> CommandReply {
+    reply.map(|mut value| {
+        if let Some(made) = value.workspace_directory_created.as_mut() {
+            made.relative_path.clear();
+        }
+        if let Some(made) = value.directory_created.as_mut() {
+            made.name.clear();
+            made.full_path.clear();
+        }
+        value
+    })
+}
+
+/// A kept New folder reply with its path rebuilt from the retry's own arguments (the same arguments, so the same
+/// folder), as a file save's is; any other reply unchanged.
+#[allow(clippy::result_large_err)] // reason: CommandReply's error is the shared CommandError, as every reply here
+pub fn with_folder_path(reply: CommandReply, args: &Value) -> CommandReply {
+    let text = |field: &str| args.get(field).and_then(Value::as_str).unwrap_or_default();
+    reply.map(|mut value| {
+        if let Some(made) = value.workspace_directory_created.as_mut()
+            && made.relative_path.is_empty()
+        {
+            made.relative_path =
+                goat2_host_assets::files::file_io::relative_display(text("relativePath"));
+        }
+        if let Some(made) = value.directory_created.as_mut()
+            && made.full_path.is_empty()
+            && let Ok(parent) =
+                goat2_host_assets::files::browse::resolve_target(text("parentPath"), None)
+        {
+            made.name = text("name").to_owned();
+            made.full_path = parent.join(text("name")).to_string_lossy().into_owned();
+        }
+        value
+    })
 }
 
 /// Atomically reserve a forge write or return its existing receipt. A successful insertion
@@ -97,12 +159,13 @@ pub async fn reserve_pr_write(
     let key = request_hash(key);
     let digest = store.digest(args);
     let unknown = serde_json::to_string(&unknown_pr_reply(args)).map_err(|_| ())?;
+    let args = args.clone();
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let inserted = db.execute("INSERT INTO command_receipts (request_hash,args_digest,reply,expires_at) VALUES (?1,?2,?3,?4) ON CONFLICT(request_hash) DO UPDATE SET args_digest=excluded.args_digest,reply=excluded.reply,expires_at=excluded.expires_at WHERE command_receipts.expires_at <= ?5", params![key,digest,unknown,i64::MAX,now_ms()])?;
         if inserted == 1 { return Ok(None); }
         let (saved, reply): (String,String) = db.query_row("SELECT args_digest,reply FROM command_receipts WHERE request_hash=?1", params![key], |row| Ok((row.get(0)?,row.get(1)?)))?;
         if saved != digest { return Ok(Some(Found::Conflict)); }
-        serde_json::from_str(&reply).map(|reply| Some(Found::Replay(Box::new(reply)))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Text,Box::new(e)))
+        serde_json::from_str(&reply).map(|reply| Some(Found::Replay(Box::new(with_folder_path(reply, &args))))).map_err(|e| rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Text,Box::new(e)))
     })).await.map_err(|_| ())?.map_err(|_| ())
 }
 
@@ -119,7 +182,8 @@ pub async fn finish_pr_write(
     let key = request_hash(key);
     let digest = store.digest(args);
     let unknown = serde_json::to_string(&unknown_pr_reply(args)).map_err(|_| ())?;
-    let reply = serde_json::to_string(&reply).map_err(|_| ())?;
+    let kept: CommandReply = reply.cloned().map_err(Clone::clone);
+    let reply = serde_json::to_string(&without_folder_path(kept)).map_err(|_| ())?;
     tokio::task::spawn_blocking(move || store.with_db(|db| {
         let updated=db.execute("UPDATE command_receipts SET reply=?1 WHERE request_hash=?2 AND args_digest=?3 AND reply=?4",params![reply,key,digest,unknown])?;
         if updated == 1 { Ok(()) } else { Err(rusqlite::Error::QueryReturnedNoRows) }
@@ -298,6 +362,7 @@ pub async fn lookup(keys: &KeysHandle, key: &str, args: &Value) -> Result<Option
     };
     let key = request_hash(key);
     let digest = store.digest(args);
+    let args = args.clone();
     tokio::task::spawn_blocking(move || {
         store.with_db(|db| {
             let row: Option<(String, String)> = db.query_row(
@@ -308,7 +373,7 @@ pub async fn lookup(keys: &KeysHandle, key: &str, args: &Value) -> Result<Option
                 None => Ok(None),
                 Some((saved, _)) if saved != digest => Ok(Some(Found::Conflict)),
                 Some((_, reply)) => serde_json::from_str(&reply)
-                    .map(|reply| Some(Found::Replay(Box::new(reply))))
+                    .map(|reply| Some(Found::Replay(Box::new(with_folder_path(reply, &args)))))
                     .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))),
             }
         })
@@ -742,10 +807,94 @@ mod tests {
         ));
     }
 
+    /// New folder is a reserved write: the key is reserved before the folder is made, so a host that stops in between
+    /// answers an unknown outcome to the retry (the folder may have been moved away since) instead of making it again;
+    /// a finished receipt keeps no path, and its replay rebuilds the path from the retry's own arguments.
+    #[tokio::test]
+    async fn a_new_folder_is_reserved_before_it_is_made_and_its_receipt_keeps_no_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let open = || {
+            KeysHandle(Keys::Durable(Arc::new(
+                KeyStore::open(&data, now_ms()).unwrap(),
+            )))
+        };
+        let made: Command = serde_json::from_value(json!({"type":"workspace_create_directory","reqId":"r","clientRequestId":"k","cwd":"/w","threadId":"t","relativePath":"a/b"})).unwrap();
+        assert!(is_reserved_write(&made) && is_durable_receipt_command(&made));
+        let stopped = json!({"type":"workspace_create_directory","clientRequestId":"k","cwd":"/w","threadId":"t","relativePath":"a/b"});
+        let keys = open();
+        assert!(
+            reserve_pr_write(&keys, "stopped", &stopped)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(keys);
+        // The host stopped before it answered: the retry never runs the create again.
+        let keys = open();
+        let Some(Found::Replay(reply)) =
+            reserve_pr_write(&keys, "stopped", &stopped).await.unwrap()
+        else {
+            panic!("the reservation answers the retry");
+        };
+        let error = (*reply).unwrap_err();
+        assert_eq!(error.reason, "unknown_outcome");
+        assert_eq!(
+            error.message,
+            "The folder may have been made. Check the folder before trying again."
+        );
+        let browsed = json!({"type":"create_directory","clientRequestId":"b","parentPath":"/srv/","name":"app"});
+        assert!(
+            reserve_pr_write(&keys, "browsed", &browsed)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let value = CommandValue {
+            directory_created: Some(goat2_contracts::browse::DirectoryBrowseEntry {
+                name: "app".into(),
+                full_path: "/srv/app".into(),
+            }),
+            ..Default::default()
+        };
+        finish_pr_write(&keys, "browsed", &browsed, Ok(&value))
+            .await
+            .unwrap();
+        let saved: String = keys
+            .durable()
+            .unwrap()
+            .with_db(|db| {
+                db.query_row(
+                    "SELECT reply FROM command_receipts WHERE reply LIKE '%directoryCreated%'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert!(!saved.contains("/srv") && !saved.contains("app"), "{saved}");
+        let Some(Found::Replay(replayed)) = lookup(&keys, "browsed", &browsed).await.unwrap()
+        else {
+            panic!("the receipt answers the retry");
+        };
+        assert_eq!(
+            (*replayed).unwrap().directory_created,
+            value.directory_created
+        );
+    }
+
     #[test]
     fn command_receipts_classification() {
         let checkout: Command = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"req", "clientRequestId":"key", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
         assert!(is_durable_receipt_command(&checkout));
+        // New folder: a late repeat replays the first answer, never a second folder.
+        for frame in [
+            json!({"type":"workspace_create_directory","reqId":"r","clientRequestId":"k","cwd":"/repo","threadId":"t","relativePath":"a"}),
+            json!({"type":"create_directory","reqId":"r","clientRequestId":"k","parentPath":"/repo","name":"a"}),
+        ] {
+            let command: Command = serde_json::from_value(frame).unwrap();
+            assert!(is_durable_receipt_command(&command));
+        }
         let common = || ("req".to_owned(), "key".to_owned(), "thread".into());
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::ForkThread {

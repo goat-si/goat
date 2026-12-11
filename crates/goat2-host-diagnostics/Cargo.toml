@@ -32,6 +32,10 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+# The Problem Report `.zip` download (problem_report_zip).
+zip.workspace = true
+# zip's deflate needs a flate2 backend: flate2's default (rust_backend), as goat2-host-assets does.
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

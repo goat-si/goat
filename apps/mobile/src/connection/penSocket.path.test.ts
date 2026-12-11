@@ -112,6 +112,53 @@ describe("PenSocket and the machine's path (Part 8 TS-4)", () => {
     expect(penPaths.get("node-pairing").at).toBe(0);
   });
 
+  it("tells its owner once when the machine answers that it no longer lists this phone", async () => {
+    harness();
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), { code: "ERR_PEN_REFUSED" });
+    });
+    const onNotListed = vi.fn();
+    const socket = new PenSocket({ nodeId: "node-unlisted-hook", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key", onNotListed });
+    await vi.waitFor(() => expect(penPaths.get("node-unlisted-hook").failure).toBe("not-listed"));
+    socket.close();
+    expect(onNotListed).toHaveBeenCalledTimes(1);
+  });
+
+  it("never reads a plain refusal, GOAT not registered or a 4401 close as a removal", async () => {
+    const closes = harness();
+    const onNotListed = vi.fn();
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: refused (4401)"), { code: "ERR_PEN_REFUSED" });
+    });
+    new PenSocket({ nodeId: "node-plain-refusal", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key", onNotListed });
+    await vi.waitFor(() => expect(penPaths.get("node-plain-refusal").failure).toBe("not-admitted"));
+
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: GOAT is not registered right now"), { code: "ERR_PEN_REFUSED" });
+    });
+    new PenSocket({ nodeId: "node-unregistered", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key", onNotListed });
+    await vi.waitFor(() => expect(penPaths.get("node-unregistered").failure).toBe("unregistered"));
+
+    native.openSocket.mockReset().mockImplementation(async () => "socket-4401");
+    const live = new PenSocket({ nodeId: "node-4401", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "key", onNotListed });
+    await vi.waitFor(() => expect(live.readyState).toBe(1));
+    closes.at(-1)!({ socketId: "socket-4401", code: 4401, reason: "", clean: false });
+    expect(penPaths.get("node-4401").failure).toBe("not-admitted");
+
+    expect(onNotListed).not.toHaveBeenCalled();
+  });
+
+  it("leaves a pairing socket's refusal to the machine store", async () => {
+    harness();
+    native.openSocket.mockReset().mockImplementation(async () => {
+      throw Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), { code: "ERR_PEN_REFUSED" });
+    });
+    const onNotListed = vi.fn();
+    const socket = new PenSocket({ nodeId: "node-pairing-unlisted", noisePub: "pub", relays: ["wss://relay.example"], purpose: "pairing", loadNoiseKey: async () => "key", onNotListed });
+    await vi.waitFor(() => expect(socket.readyState).toBe(3));
+    expect(onNotListed).not.toHaveBeenCalled();
+  });
+
   it("ends only that machine's live machine sockets with a retryable close when the person asks to try direct", async () => {
     harness();
     let next = 0;

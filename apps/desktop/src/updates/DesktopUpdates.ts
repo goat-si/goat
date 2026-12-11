@@ -53,6 +53,8 @@ export interface DesktopUpdatesOptions {
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
   restartStallTimeoutMs?: number;
+  /** A hung swap may be force-quit: false where an installer helper owns the relaunch (Windows NSIS handoff). */
+  swapEscapeHatch?: boolean;
   presence?: PresencePort;
   awayRecheckMs?: number;
   autoDownload?: boolean;
@@ -631,7 +633,7 @@ export class DesktopUpdates {
     if (this.disposed) return this.result(false);
     const allowed =
       this.state.status === "unlinked_bundle_restart_required" ||
-      this.state.restart?.stalled === true ||
+      (this.state.restart?.stalled === true && (this.state.status !== "restarting_swapping" || this.options.swapEscapeHatch === true)) ||
       this.state.status === "timeout_stalled";
     if (!allowed) return this.result(false);
     this.clearRestartStallTimer();
@@ -774,7 +776,9 @@ export class DesktopUpdates {
       });
       this.clearRestartStallTimer();
       this.restartStallTimer = setTimeout(() => {
-        if (this.disposed || this.state.status !== "restarting_stopping_work" || this.state.restart?.attemptId !== attemptId) {
+        // A hung swap (quitAndInstall never settles) gets the escape hatch too, where no installer helper owns the relaunch.
+        const restarting = this.state.status === "restarting_stopping_work" || (this.state.status === "restarting_swapping" && this.options.swapEscapeHatch === true);
+        if (this.disposed || !restarting || this.state.restart?.attemptId !== attemptId) {
           return;
         }
         this.set({
@@ -922,7 +926,8 @@ export class DesktopUpdates {
       this.set({
         ...this.state,
         status: "restarting_swapping",
-        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping" } : null,
+        // A stall of the stop is no license to interrupt a swap an installer helper owns.
+        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping", ...(this.options.swapEscapeHatch === true ? {} : { stalled: false }) } : null,
       });
 
       const outcome = await this.options.updater.quitAndInstall(

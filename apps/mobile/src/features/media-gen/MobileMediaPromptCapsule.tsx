@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Image, Pressable, ScrollView, TextInput, View, type TextInputInstance } from "react-native";
 import { File } from "expo-file-system";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { filterConfiguredMediaModels, MEDIA_STUDIO_RATIOS, mediaStudioOperation, mediaStudioRatios, resolveMediaStudioModel } from "@goat2/client";
 import type { MediaStudioReference } from "@goat2/client";
@@ -36,6 +37,10 @@ async function pickPhotos(controller: MobileMediaStudioController, onError: () =
 export function MobileMediaPromptCapsule({ controller, onConnectKey, onPickFromLibrary }: { readonly controller: MobileMediaStudioController; readonly onConnectKey: () => void; readonly onPickFromLibrary: () => void }) {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
+  // The studio's keyboard-avoiding view lifts the capsule by the whole keyboard, which already
+  // covers the One UI navigation bar; the bar's inset on top of that left a gap above the keys.
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const bottomPadding = keyboardVisible ? 8 : Math.max(insets.bottom, 8);
   const input = useRef<TextInputInstance>(null);
   const [option, setOption] = useState<MobileMediaOption | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -56,7 +61,7 @@ export function MobileMediaPromptCapsule({ controller, onConnectKey, onPickFromL
   function pill(label: string, target: MobileMediaOption, glyph?: string) {
     return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => setOption(target)} className="flex-row items-center gap-1 rounded-full border border-border bg-card-alt px-2.5 py-2 active:opacity-70">{glyph ? <MediaRatioGlyph ratio={glyph} /> : null}<AppText numberOfLines={1} className="font-sans text-xs text-foreground">{label}</AppText></Pressable>;
   }
-  return <View style={{ paddingBottom: Math.max(insets.bottom, 8) }} className="px-3 pt-2"><View className="overflow-hidden rounded-[14px] border border-border bg-card p-2"><View pointerEvents="none" className="absolute left-2 right-2 top-0 h-px bg-card-alt" />
+  return <View style={{ paddingBottom: bottomPadding }} className="px-3 pt-2"><View className="overflow-hidden rounded-[14px] border border-border bg-card p-2"><View pointerEvents="none" className="absolute left-2 right-2 top-0 h-px bg-card-alt" />
     <View className="flex-row flex-wrap items-center gap-1">{draft.references.map((reference, index) => <ReferenceChip key={`${reference.path}-${index}`} reference={reference} index={index} controller={controller} />)}<Menu actions={[{ id: "library", title: gt("Library"), image: "photo.on.rectangle" }, { id: "photos", title: gt("Photos"), image: "photo" }]} onPressAction={({ nativeEvent }) => { if (nativeEvent.event === "library") onPickFromLibrary(); else if (nativeEvent.event === "photos") void pickPhotos(controller, () => setHint(gt("Could not add image"))); }}><Pressable accessibilityLabel={gt("Add image")} accessibilityRole="button" className="size-10 items-center justify-center rounded-full"><SymbolView name="plus" size={20} tintColorClassName="accent-icon" type="monochrome" /></Pressable></Menu><TextInput ref={input} multiline value={draft.prompt} onChangeText={prompt => { setHint(null); controller.setDraft(previous => ({ ...previous, prompt })); }} placeholder={gt("Describe…")} accessibilityLabel={gt("Prompt")} className="min-w-[120px] flex-1 font-sans text-sm text-foreground" /></View>
     {hint ? <AppText className="px-2 py-1 font-sans text-xs text-foreground-muted">{hint}</AppText> : null}
     <View className="flex-row items-center gap-2"><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="items-center gap-1">{pill(modeLabel, "mode")}{configuredModels.length === 0 ? <Pressable accessibilityRole="button" onPress={onConnectKey} className="rounded-full border border-border bg-card-alt px-2.5 py-2"><AppText className="font-sans text-xs text-foreground">{gt("Connect key")}</AppText></Pressable> : !model?.configured ? pill(gt("Choose model"), "model") : <>{pill(model.displayName, "model")}{ratio ? pill(ratio, "ratio", ratio) : null}{model.resolutions.length ? pill(draft.resolution && model.resolutions.includes(draft.resolution) ? draft.resolution : model.resolutions[0]!, "resolution") : null}{draft.mode === "video" ? (model.durationsSeconds.length ? pill(`${draft.durationSeconds && model.durationsSeconds.includes(draft.durationSeconds) ? draft.durationSeconds : model.durationsSeconds[0]}s`, "duration") : null) : pill(String(draft.count), "count")}</>}</ScrollView><Pressable accessibilityRole="button" accessibilityLabel={gt("Generate")} accessibilityState={{ disabled: !canGenerate }} disabled={!canGenerate} onPress={generate} className="size-10 items-center justify-center rounded-full bg-primary disabled:opacity-50"><SymbolView name="arrow.up" size={20} tintColorClassName="accent-icon-inverse" type="monochrome" /></Pressable></View>

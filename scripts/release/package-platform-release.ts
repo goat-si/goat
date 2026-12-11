@@ -267,6 +267,11 @@ export {
   type WindowsUninstallInventory,
 } from "./windows-nsis-script.ts";
 
+/** The Linux desktop executable, and the base name of its .desktop file. */
+export function linuxDesktopExeName(channel: ReleaseChannel): string {
+  return channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
+}
+
 export function linuxDesktopWrapperName(channel: ReleaseChannel): string {
   return channel === "nightly" ? "goat2-desktop-nightly.sh" : "goat2-desktop.sh";
 }
@@ -630,7 +635,20 @@ export async function packagePlatformRelease(
 
     await writeFile(
       join(asarStage, "package.json"),
-      `${JSON.stringify({ name: `goat2-${options.channel}`, productName: appName, version, type: "module", main: "dist/main.js" }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          name: `goat2-${options.channel}`,
+          productName: appName,
+          version,
+          type: "module",
+          main: "dist/main.js",
+          // Electron names the app's Linux identity after this (the notification desktop-entry hint, the Wayland
+          // app_id, the X11 WM_CLASS and the launcher badge); it must match the .desktop file the tarball ships.
+          ...(platform === "linux" ? { desktopName: `${linuxDesktopExeName(options.channel)}.desktop` } : {}),
+        },
+        null,
+        2,
+      )}\n`,
       "utf8",
     );
     // Cross-compiled: goat2-host cannot run here, so the tag it reports is found inside the binary (write-build-info.ts).
@@ -729,7 +747,7 @@ export async function packagePlatformRelease(
     await rm(desktopPackagePath, { force: true });
 
     if (platform === "linux") {
-      const linuxExe = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop";
+      const linuxExe = linuxDesktopExeName(options.channel);
       const electronBin = join(appDir, "electron");
       await assertRegularFile(electronBin, "Electron Linux executable");
       await assertPlatformBinaryArch(electronBin, "linux", arch, "Electron Linux executable");

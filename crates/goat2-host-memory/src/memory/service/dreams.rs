@@ -98,6 +98,14 @@ impl MemoryService {
         now: DateTime<Utc>,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
+        if !opts.dry_run && !outcome.cancelled {
+            // Memory v3: resolved tasks move to History, and external folders catch up once per
+            // cycle (the only periodic pass they get; there is no watcher or timer of their own).
+            if let Err(e) = self.archive_resolved_task_pages().await {
+                tracing::warn!(%e, "archiving resolved tasks after the dream cycle failed");
+            }
+            self.refresh_all_external_sources().await;
+        }
         if !opts.dry_run && !outcome.cancelled && !outcome.file_changes.is_empty() {
             let total_added: u32 = outcome.file_changes.iter().map(|f| f.facts_added).sum();
             let total_moved: u32 = outcome
@@ -168,5 +176,41 @@ impl MemoryService {
         schedule: DreamScheduleConfig,
     ) -> DreamSchedulerHandle {
         spawn_dream_scheduler(Arc::clone(self), Arc::clone(&self.dream), source, schedule)
+    }
+}
+
+impl MemoryService {
+    /// Moves resolved items (`[x]`, `[-]`) of every shared `tasks/` page to its `## History`.
+    /// Returns how many pages changed.
+    pub async fn archive_resolved_task_pages(&self) -> Result<u32, MemoryError> {
+        let mut changed = 0;
+        for entry in self.list_files(None, false).await? {
+            if entry.kind != goat2_contracts::MemoryFileKind::Task
+                || entry.path.starts_with("bots/")
+            {
+                continue;
+            }
+            let doc = match self.read_file(entry.path.clone(), false).await {
+                Ok(doc) => doc,
+                Err(MemoryError::NotFound { .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            let (archived, moved) = goat2_memory::taxonomy::archive_resolved_tasks(&doc.content);
+            if moved == 0 {
+                continue;
+            }
+            self.write_file(goat2_memory::EditRequest {
+                path: entry.path,
+                content: archived,
+                base_revision: Some(doc.revision),
+                require_base_if_exists: true,
+                allow_shrink: true,
+                actor: "memory-dream".to_owned(),
+                source: None,
+            })
+            .await?;
+            changed += 1;
+        }
+        Ok(changed)
     }
 }

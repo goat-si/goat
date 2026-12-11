@@ -48,6 +48,7 @@
   "settings.projects.add.nameOptionalAria": "Nom du nouveau projet",
   "settings.projects.add.nameOptionalLabel": "Nom du projet (facultatif)",
   "settings.projects.add.nameOptionalPlaceholder": "Déduit du nom du dossier",
+  "settings.projects.add.newFolder": "Nouveau dossier",
   "settings.projects.add.suggestionsAria": "Suggestions de dossiers",
   "settings.projects.add.title": "Ajouter un projet",
   "settings.projects.add.titleAria": "Titre du nouveau projet",

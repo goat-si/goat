@@ -85,6 +85,8 @@ export interface TimelineRowSharedState {
     readonly scopeId: string;
   }) => void;
   onToggleTurnFold: (runId: RunId) => void;
+  /** Loads the work of a settled turn the host's replay folded (Perf-R6a); null where the timeline has no host thread. */
+  onExpandHostFoldedTurn?: ((runId: RunId) => void) | null | undefined;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
   onFileDownload: (attachment: ChatFileAttachment) => void;

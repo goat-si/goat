@@ -61,6 +61,8 @@ export interface ArtifactsBrowserProps {
   readonly environmentId: EnvironmentId;
   readonly machineLabel: string;
   readonly connected: boolean;
+  /** The machine is connecting or reconnecting: with nothing cached to show, wait for it instead of an error. */
+  readonly connecting?: boolean;
   readonly searchQuery: string;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
   readonly onOpenArtifact?: (record: ArtifactRecord) => void;
@@ -570,6 +572,11 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
             <AppActivityIndicator size="small" />
             <Text className="text-sm text-foreground-muted">{gt("Opening artifact...")}</Text>
           </View>
+        ) : viewer.text.phase === "unavailable" && viewer.text.message === null && !props.connected && props.connecting ? (
+          <View testID="artifact-text-waiting" className="flex-row items-center gap-2 py-6">
+            <AppActivityIndicator size="small" />
+            <Text className="text-sm text-foreground-muted">{gt("Waiting for connection…")}</Text>
+          </View>
         ) : viewer.text.phase === "unavailable" ? (
           <View testID="artifact-unavailable" className="gap-2 py-2">
             <SourceBadge source={{ kind: "unavailable" }} gt={gt} />
@@ -688,6 +695,15 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
       <View testID="artifacts-loading" className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5">
         <AppActivityIndicator size="small" />
         <Text className="text-sm text-foreground-muted">{gt("Loading artifacts...")}</Text>
+      </View>
+    );
+  }
+
+  if (list.phase === "error" && !props.connected && props.connecting) {
+    return (
+      <View testID="artifacts-waiting" className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5">
+        <AppActivityIndicator size="small" />
+        <Text className="text-sm text-foreground-muted">{gt("Waiting for connection…")}</Text>
       </View>
     );
   }

@@ -1,5 +1,6 @@
 use super::{
     credentials::{self, CredError, PushCredentials},
+    phone_alerts::{PhoneAlert, PhoneAlertHub, phone_alert_kind},
     sign::{
         NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
         random_event_id,
@@ -39,6 +40,8 @@ pub struct DoorbellEvent {
     pub enqueued_at: Instant,
     /// For a [PushKind::Dismiss]: the phone-thread generation it was queued for.
     pub dismiss_generation: u64,
+    /// Chosen when the doorbell admits the alert: the phone alert and its push carry the same id.
+    pub event_id: Option<String>,
 }
 impl DoorbellEvent {
     pub fn new(kind: PushKind, thread_id: ThreadId, bot_id: Option<String>) -> Self {
@@ -51,6 +54,7 @@ impl DoorbellEvent {
             from_held: false,
             enqueued_at: Instant::now(),
             dismiss_generation: 0,
+            event_id: None,
         }
     }
 }
@@ -217,6 +221,17 @@ impl Doorbell {
         presence: Arc<dyn PresenceProbe>,
         timeouts: Timeouts,
     ) -> Result<Self, reqwest::Error> {
+        Self::spawn_routes(Some(Relay { cfg, creds }), gate, presence, timeouts, None)
+    }
+    /// The doorbell with both routes: the push relay when the host has one, and the phone alert feed (paired phones'
+    /// live sockets). Without a relay every alert it lets through goes to the feed alone, with `via_push: false`.
+    pub fn spawn_routes(
+        relay: Option<Relay>,
+        gate: Arc<dyn OutputGate>,
+        presence: Arc<dyn PresenceProbe>,
+        timeouts: Timeouts,
+        alerts: Option<PhoneAlertHub>,
+    ) -> Result<Self, reqwest::Error> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeouts.connect)
@@ -238,12 +253,12 @@ impl Doorbell {
             Arc::downgrade(&shared),
             shared.notify.clone(),
             WorkerCtx {
-                cfg,
-                creds,
+                relay,
                 gate,
                 presence,
                 client,
                 timeouts,
+                alerts,
             },
         ));
         Ok(Self {
@@ -371,22 +386,52 @@ async fn probe_idle(presence: &Arc<dyn PresenceProbe>) -> Option<Duration> {
     .flatten()
 }
 struct WorkerCtx {
-    cfg: PushRelayConfig,
-    creds: Arc<dyn CredentialSource>,
+    relay: Option<Relay>,
     gate: Arc<dyn OutputGate>,
     presence: Arc<dyn PresenceProbe>,
     client: reqwest::Client,
     timeouts: Timeouts,
+    alerts: Option<PhoneAlertHub>,
+}
+/// The push relay route: where to send and the node credentials that sign.
+pub struct Relay {
+    pub cfg: PushRelayConfig,
+    pub creds: Arc<dyn CredentialSource>,
+}
+/// Hands an alert the doorbell let through to the phone feed, with whether it also goes to the push relay.
+fn publish_alert(
+    alerts: Option<&PhoneAlertHub>,
+    ev: &DoorbellEvent,
+    event_id: &str,
+    via_push: bool,
+) {
+    let (Some(hub), Some(kind)) = (alerts, phone_alert_kind(ev.kind)) else {
+        return;
+    };
+    hub.publish(PhoneAlert {
+        event_id: event_id.to_owned(),
+        kind,
+        thread_id: ev.thread_id.clone(),
+        bot_id: ev.bot_id.clone(),
+        request_id: ev.request_id.clone(),
+        via_push,
+    });
 }
 async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
     let WorkerCtx {
-        cfg,
-        creds,
+        relay,
         gate,
         presence,
         client,
         timeouts,
+        alerts,
     } = ctx;
+    // Without a relay the host still holds and gates alerts as it would for a push; the away window is the
+    // relay config's default.
+    let suppress_window = relay.as_ref().map_or(
+        Duration::from_secs(goat2_host_kit::presence::DESKTOP_ACTIVE_SUPPRESS_SECS),
+        |r| r.cfg.suppress_window,
+    );
     while let Some(s) = shared.upgrade() {
         let (ev, next_deadline) = {
             let mut state = lock(&s.state);
@@ -421,18 +466,33 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             continue;
         };
         let ev = if ev.kind == PushKind::Dismiss {
+            // A silent dismiss only exists for the relay; the phone socket gets notification_dismissed instead.
+            if relay.is_none() {
+                continue;
+            }
             ev
         } else {
-            match admit(&s, &notify, ev, &cfg, gate.as_ref(), &presence).await {
+            let routes = Routes {
+                suppress_window,
+                alerts: alerts.as_ref(),
+                via_push: relay.is_some(),
+            };
+            match admit(&s, &notify, ev, routes, gate.as_ref(), &presence).await {
                 Some(ev) => ev,
                 None => continue,
             }
+        };
+        let Some(Relay { cfg, creds }) = relay.as_ref() else {
+            let mut state = lock(&s.state);
+            finish_send(&mut state, &ev, false);
+            continue;
         };
         let source = creds.clone();
         let credentials = match tokio::task::spawn_blocking(move || source.load()).await {
             Ok(Ok(c)) => c,
             result => {
                 let mut state = lock(&s.state);
+                fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
                 finish_send(&mut state, &ev, false);
                 state.stats.skipped_creds += 1;
                 if state.stats.skipped_creds.is_power_of_two() {
@@ -441,7 +501,7 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 continue;
             }
         };
-        let mut event_id = random_event_id();
+        let mut event_id = ev.event_id.clone().unwrap_or_else(random_event_id);
         let routing = NotifyRouting {
             thread_id: Some(ev.thread_id.as_str().to_owned()),
             bot_id: ev.bot_id.clone(),
@@ -449,6 +509,8 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         };
         let badge = gate.badge_hint(ev.kind);
         let mut success = false;
+        // Whether the relay's whole PushNotifyResult shows every registered device took it.
+        let mut delivered_everywhere = false;
         for attempt in 1..=3 {
             // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
             if attempt > 1 && ev.kind == PushKind::Dismiss {
@@ -479,8 +541,12 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 .await;
             let delay = match result {
                 Ok(response) if response.status().is_success() => {
-                    if ev.kind != PushKind::Dismiss || all_devices_accepted(response).await {
+                    let counts = all_devices_accepted(response).await;
+                    // A dismiss needs no device missed; an alert also needs a device that got it.
+                    let none_missed = counts.as_ref().is_some_and(|c| c.missed == 0);
+                    if ev.kind != PushKind::Dismiss || none_missed {
                         success = true;
+                        delivered_everywhere = none_missed && counts.is_some_and(|c| c.reached > 0);
                         None
                     } else {
                         Some(timeouts.backoff_base * (1 << (attempt - 1)))
@@ -501,6 +567,9 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             tokio::time::sleep(delay).await;
         }
         let mut state = lock(&s.state);
+        if !(success && delivered_everywhere) {
+            fall_back_to_phone(&mut state, alerts.as_ref(), &ev);
+        }
         if success {
             state.stats.sent += 1
         } else {
@@ -510,6 +579,18 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             drop(state);
             notify.notify_one();
         }
+    }
+}
+/// The push did not reach every registered device (relay error, unreadable credentials, a rate-limited or unavailable
+/// device, or no device at all): the phone socket gets the alert again with `via_push: false`, same event id, so a
+/// phone the push missed shows it and one that already showed it drops the repeat. Under the state lock and only
+/// while the alert still stands, so a settle that came first leaves no fallback and one that comes later dismisses it.
+fn fall_back_to_phone(state: &mut State, alerts: Option<&PhoneAlertHub>, ev: &DoorbellEvent) {
+    if ev.kind == PushKind::Dismiss || state.is_cancelled(ev, Instant::now()) {
+        return;
+    }
+    if let Some(event_id) = ev.event_id.as_deref() {
+        publish_alert(alerts, ev, event_id, false);
     }
 }
 fn dismiss_event(thread_id: &ThreadId, generation: u64) -> DoorbellEvent {
@@ -538,12 +619,11 @@ fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
 }
 /// A relay 2xx answer counts for a dismiss only when its whole `PushNotifyResult` shows no rate-limited
 /// or unavailable device.
-async fn all_devices_accepted(response: reqwest::Response) -> bool {
+async fn all_devices_accepted(response: reqwest::Response) -> Option<RelayCounts> {
     // Every counter must be there (a relay that serves dismiss always answers the whole result); anything else is
-    // not proof the dismiss reached every device, so it stays pending.
+    // not proof the push reached every device.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
-    #[allow(dead_code)] // discipline-allow: suppression-reason the counters are read only to prove the body is whole.
     struct Result {
         accepted: u64,
         coalesced: u64,
@@ -551,23 +631,37 @@ async fn all_devices_accepted(response: reqwest::Response) -> bool {
         rate_limited: u64,
         unavailable: u64,
     }
-    match response.bytes().await {
-        Ok(body) => serde_json::from_slice::<Result>(&body)
-            .is_ok_and(|r| r.rate_limited == 0 && r.unavailable == 0),
-        Err(_) => false,
-    }
+    let body = response.bytes().await.ok()?;
+    let r = serde_json::from_slice::<Result>(&body).ok()?;
+    Some(RelayCounts {
+        reached: r.accepted + r.coalesced + r.duplicate,
+        missed: r.rate_limited + r.unavailable,
+    })
+}
+/// The relay's answer for one push: devices it reached and devices it could not reach now.
+struct RelayCounts {
+    reached: u64,
+    missed: u64,
+}
+/// Where an admitted alert goes besides the relay: the away window and the phone alert feed.
+struct Routes<'a> {
+    suppress_window: Duration,
+    alerts: Option<&'a PhoneAlertHub>,
+    via_push: bool,
 }
 /// Every host gate for an alert (output gate, bot alerts, turn mode, quiet hours, desktop hold and
-/// presence); `None` when it must not go out now. Its last cancel check and the phone-thread
-/// registration share one lock, so a settle either cancels it or sees it in flight.
+/// presence); `None` when it must not go out now. Its last cancel check, the phone-thread
+/// registration and the phone alert share one lock, so a settle either cancels it or comes after
+/// it: the phone always gets an alert before the dismissal that answers it.
 async fn admit(
     s: &Shared,
     notify: &Notify,
-    ev: DoorbellEvent,
-    cfg: &PushRelayConfig,
+    mut ev: DoorbellEvent,
+    routes: Routes<'_>,
     gate: &dyn OutputGate,
     presence: &Arc<dyn PresenceProbe>,
 ) -> Option<DoorbellEvent> {
+    let suppress_window = routes.suppress_window;
     if !gate.allowed(&ev.thread_id).await {
         lock(&s.state).stats.skipped_gate += 1;
         return None;
@@ -602,7 +696,7 @@ async fn admit(
         lock(&s.state).stats.skipped_quiet += 1;
         return None;
     }
-    let away_window = if cfg.suppress_window.is_zero() {
+    let away_window = if suppress_window.is_zero() {
         Duration::ZERO
     } else {
         Duration::from_secs(u64::from(settings.away_after_secs.max(5)))
@@ -665,6 +759,8 @@ async fn admit(
     state
         .queue
         .retain(|e| !(e.kind == PushKind::Dismiss && e.thread_id == ev.thread_id));
+    let event_id = ev.event_id.get_or_insert_with(random_event_id).clone();
+    publish_alert(routes.alerts, &ev, &event_id, routes.via_push);
     Some(ev)
 }
 

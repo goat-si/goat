@@ -1200,6 +1200,18 @@ export const client_frame__create_bot = {
   "type": "create_bot"
 } satisfies ClientFrame;
 
+export const client_frame__create_directory = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "cc-07",
+    "nodeId": "cc-07"
+  },
+  "name": "new-app",
+  "parentPath": "~/Developer/",
+  "reqId": "r",
+  "type": "create_directory"
+} satisfies ClientFrame;
+
 export const client_frame__create_phone_invite = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -2048,6 +2060,34 @@ export const client_frame__memory_effective_prompt = {
   "clientRequestId": "creq-mem-14",
   "reqId": "req-mem-14",
   "type": "memory_effective_prompt"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_source_add = {
+  "clientRequestId": "creq-mem-ext-2",
+  "label": "Notes",
+  "path": "/data/notes",
+  "reqId": "req-mem-ext-2",
+  "type": "memory_external_source_add"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_source_refresh = {
+  "clientRequestId": "creq-mem-ext-3",
+  "reqId": "req-mem-ext-3",
+  "sourceId": "src-0123456789ab",
+  "type": "memory_external_source_refresh"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_source_remove = {
+  "clientRequestId": "creq-mem-ext-4",
+  "reqId": "req-mem-ext-4",
+  "sourceId": "src-0123456789ab",
+  "type": "memory_external_source_remove"
+} satisfies ClientFrame;
+
+export const client_frame__memory_external_sources = {
+  "clientRequestId": "creq-mem-ext-1",
+  "reqId": "req-mem-ext-1",
+  "type": "memory_external_sources"
 } satisfies ClientFrame;
 
 export const client_frame__memory_forget = {
@@ -4019,6 +4059,15 @@ export const client_frame__workspace_asset_url = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "workspace_asset_url"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_create_directory = {
+  "clientRequestId": "c",
+  "cwd": "/Users/demo/Developer/web",
+  "relativePath": "src/components",
+  "reqId": "r",
+  "threadId": "thr_1",
+  "type": "workspace_create_directory"
 } satisfies ClientFrame;
 
 export const client_frame__workspace_git_status = {
@@ -7533,6 +7582,24 @@ export const host_frame__page = {
   "reqId": "example",
   "threadId": "example",
   "type": "page"
+} satisfies HostFrame;
+
+export const host_frame__phone_alert = {
+  "botId": "main",
+  "eventId": "evt_00000000000000000000000000000001",
+  "kind": "needs_you",
+  "requestId": "req_00000000000000000000000000000001",
+  "threadId": "thr_00000000000000000000000000000001",
+  "type": "phone_alert",
+  "viaPush": false
+} satisfies HostFrame;
+
+export const host_frame__phone_alert_turn = {
+  "eventId": "evt_00000000000000000000000000000002",
+  "kind": "turn_completed",
+  "threadId": "thr_00000000000000000000000000000001",
+  "type": "phone_alert",
+  "viaPush": true
 } satisfies HostFrame;
 
 export const host_frame__phone_hello = {

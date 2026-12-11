@@ -8,6 +8,7 @@ import { decommissionPill } from "./fleetDecommissionClient.ts";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
+import { FleetMachineSshRecovery } from "./FleetMachineSshRecovery";
 import {
   FLEET_VIRTUALIZE_THRESHOLD,
   fleetTableOrder,
@@ -275,6 +276,7 @@ export interface FleetMachinesTableProps {
 export function FleetMachinesTable(props: FleetMachinesTableProps) {
   const webT = useWebT();
   const { view, live, hostControls, statusNotice } = props;
+  const [recovery, setRecovery] = useState<{ name: string; lastSeen: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
   const [showHidden, setShowHidden] = useState(false);
@@ -452,6 +454,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             machineId={machine.id}
             machineLabel={machine.label}
             controlMode={controlMode}
+            onSshRecovery={record?.status && fleetMachineState(record.status) === "offline" ? () => setRecovery({ name: machine.label, lastSeen: record.status.lastSeenAt ?? null }) : undefined}
             onToggleCordon={props.onToggleCordon}
             onToggleDrain={props.onToggleDrain}
             onFinishDrain={props.onFinishDrain}
@@ -471,6 +474,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
       aria-label={webT("fleet.table.sectionAria")}
       style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, minWidth: 0, width: "100%" }}
     >
+      {recovery && <FleetMachineSshRecovery name={recovery.name} lastSeen={recovery.lastSeen} onClose={() => setRecovery(null)} />}
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
         <div style={text(13, 18, INK, 600)}>{webT("fleet.table.heading")}</div>
         {scopedToSelected ? (

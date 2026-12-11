@@ -425,6 +425,7 @@
   "desktop.updates.stagingAction": "Préparation…",
   "desktop.updates.stagingDescription": "Préparation de la mise à jour{version}…",
   "desktop.updates.stopAndForceRestart": "Arrêter et forcer le redémarrage",
+  "desktop.updates.swapTakingLong": "Cela prend plus de temps que prévu. Le programme d'installation rouvrira GOAT une fois terminé ; vous pouvez consulter le journal de mise à jour.",
   "desktop.updates.unlinkedBundleDescription": "GOAT 2 a été déplacé ou remplacé sur le disque pendant son exécution. Quittez et rouvrez pour lancer la version sur le disque.",
   "desktop.updates.unlinkedBundleTitle": "Redémarrage requis pour terminer la mise à jour",
   "desktop.updates.upToDateDescription": "GOAT est à jour (v{version}).",

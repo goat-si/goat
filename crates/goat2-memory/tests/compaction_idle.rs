@@ -12,6 +12,7 @@ const TICK: u64 = 60_000;
 fn remember(store: &mut MemoryStore, text: &str) {
     store
         .remember(RememberRequest {
+            taxonomy: None,
             scope: MemoryScope::User,
             text: text.to_owned(),
             memory_id: None,

@@ -245,6 +245,10 @@ impl MemoryStore {
             title: labels.title,
             subtitle: labels.subtitle,
             summary: labels.summary,
+            entity_kind: (info.kind == MemoryFileKind::Entity)
+                .then(|| fm.kind().map(str::to_owned))
+                .flatten()
+                .filter(|k| k != "entity"),
         }))
     }
 
@@ -292,15 +296,7 @@ impl MemoryStore {
                 out.push(l1.to_owned());
             }
         }
-        for dir_name in [
-            "projects",
-            "machines",
-            "companies",
-            "concepts",
-            "agent",
-            "people",
-            "sites",
-        ] {
+        for &dir_name in crate::paths::SCOPED_PAGE_DIRS {
             let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
             if !dir.exists() {
                 continue;
@@ -344,6 +340,7 @@ impl MemoryStore {
                 if resolve_no_symlinks(&self.root, Path::new(&mem_rel))?.exists() {
                     out.push(mem_rel);
                 }
+                out.extend(parts::list_bot_taxonomy_pages(&self.root, &bot_id)?);
                 let routines_dir = resolve_no_symlinks(
                     &self.root,
                     &Path::new("bots").join(&bot_id).join("routines"),

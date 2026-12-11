@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "配置工作树自动保留规则、快照和磁盘清理。",
   "settings.general.related.storageTitle": "工作树清理与存储",
   "settings.general.related.title": "相关设置",
-  "settings.general.related.updatesDescription": "查看应用版本、构建详情和开源声明。自动更新即将推出。",
+  "settings.general.related.updatesDescription": "查看应用版本、构建详情、自动更新和开源声明。",
   "settings.general.related.updatesTitle": "更新与版本",
   "settings.general.residencyDescription": "关闭窗口时将 GOAT 收到菜单栏，使本地主机和进行中的运行保持运作。",
   "settings.general.residencySectionTitle": "菜单栏与后台",

@@ -279,3 +279,53 @@ describe("Pen push registrar", () => {
     });
   });
 });
+
+describe("whether a machine pushes to this phone", () => {
+  it("is true only once the machine's push account holds this phone's registration", async () => {
+    const h = harness();
+    const registrar = h.make();
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+    h.setToken(null);
+    await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+    h.setToken(TOKEN);
+    await registrar.sync();
+    expect(await registrar.pushesTo("env-1")).toBe(true);
+    await registrar.setEnvironmentTarget("env-2", { phoneKeyRef: "ref-b", push: null });
+    expect(await registrar.pushesTo("env-2")).toBe(false);
+  });
+
+  it("never counts a stored registration this run has not confirmed with the current token", async () => {
+    const h = harness();
+    await h.make().setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    // Next launch: the token changed and the gateway refuses the new one; the old record is still stored.
+    const next = h.make();
+    h.setToken("f".repeat(64));
+    h.native.registerPushDevice.mockRejectedValueOnce(new Error("gateway answered 503"));
+    await next.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    expect(await next.pushesTo("env-1")).toBe(false);
+    // The phone cannot read a token at all: nothing is confirmed.
+    h.setToken(null);
+    await next.sync();
+    expect(await next.pushesTo("env-1")).toBe(false);
+  });
+
+  it("counts a stored registration on an ordinary cold start with the same token, without sending anything", async () => {
+    const h = harness();
+    await h.make().setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    // Next launch, same token: nothing is sent, and the phone leaves background alerts to the push. When the relay
+    // misses this phone, the computer sends the alert to the socket again (viaPush false).
+    const next = h.make();
+    await next.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+    expect(await next.pushesTo("env-1")).toBe(true);
+  });
+
+  it("never counts the app's fallback push account for a machine that advertises no push of its own", async () => {
+    const h = harness({ configTarget: () => PUSH });
+    const registrar = h.make();
+    await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: null });
+    expect(h.native.registerPushDevice).toHaveBeenCalledTimes(1);
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+  });
+});

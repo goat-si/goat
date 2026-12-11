@@ -3,9 +3,10 @@ import { createElement, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+const capsuleHarness = vi.hoisted(() => ({ bottomInset: 0, keyboardVisible: false }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  View: ({ children, style }: { children?: ReactNode; style?: unknown }) => createElement("div", { "data-style": style ? JSON.stringify(style) : undefined }, children),
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   Image: () => null,
@@ -13,7 +14,8 @@ vi.mock("react-native", () => ({
   Pressable: (p: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean }) => createElement("button", { onClick: p.onPress, "aria-label": p.accessibilityLabel, disabled: p.disabled }, p.children),
 }));
 vi.mock("expo-file-system", () => ({ File: class {} }));
-vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: capsuleHarness.bottomInset }) }));
+vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: (select: (state: { isVisible: boolean }) => unknown) => select({ isVisible: capsuleHarness.keyboardVisible }) }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
@@ -41,6 +43,21 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 describe("media prompt capsule", () => {
+  it("clears the One UI navigation bar, and sits right on the keyboard when it is open", async () => {
+    const bottomPadding = () => JSON.parse(container.querySelector("[data-style]")!.getAttribute("data-style")!).paddingBottom;
+    capsuleHarness.bottomInset = 48;
+    capsuleHarness.keyboardVisible = false;
+    await render();
+    expect(bottomPadding()).toBe(48);
+    // The keyboard-avoiding view already lifts the capsule by the whole keyboard, which covers the bar.
+    capsuleHarness.keyboardVisible = true;
+    await render();
+    expect(bottomPadding()).toBe(8);
+    capsuleHarness.bottomInset = 0;
+    capsuleHarness.keyboardVisible = false;
+    await render();
+    expect(bottomPadding()).toBe(8);
+  });
   it("shows image and video options", async () => { await render(); expect(container.textContent).toContain("Image"); expect(container.textContent).toContain("720p"); expect(container.textContent).toContain("1"); controller.setDraft(d => ({ ...d, mode: "video" })); await render(); expect(container.textContent).toContain("Video"); expect(container.textContent).toContain("6s"); });
   it("offers key connection when unconfigured", async () => { (controller as unknown as { capabilities: unknown }).capabilities = { status: "ready", data: { models: [{ ...model, configured: false }] }, error: null }; await render(); expect(container.textContent).toContain("Connect key"); expect(container.textContent).not.toContain("720p"); });
   it("shows only configured models grouped by route and unlocks BYOS CLI without BYOK key", async () => {

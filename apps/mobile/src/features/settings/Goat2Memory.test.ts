@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { loadGoat2MemorySnapshot, removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
+import { loadGoat2MemorySnapshot, removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory, toGoat2MemoryFileItem } from "./Goat2Memory";
 
 const status: MemoryStatusSnapshot = {
   enabled: true,
@@ -37,6 +37,7 @@ const status: MemoryStatusSnapshot = {
 
 function client(overrides: Partial<Goat2MemoryClient> = {}): Goat2MemoryClient {
   return {
+    "goat2.memory.externalSources": () => Effect.succeed({ sources: [] }),
     [GOAT2_MEMORY_METHODS.status]: () => Stream.succeed(status),
     [GOAT2_MEMORY_METHODS.listFiles]: () => Effect.succeed([{
       path: "USER.md", kind: "l1", bytes: 12, revision: "r1", updatedAt: "2026-12-02T00:00:00Z",
@@ -62,6 +63,30 @@ function client(overrides: Partial<Goat2MemoryClient> = {}): Goat2MemoryClient {
 }
 
 describe("GOAT 2 mobile Memory adapter", () => {
+  it("places taxonomy and legacy pages together while keeping private pages under bots", () => {
+    const entry = { bytes: 1, revision: "r", updatedAt: "2026-12-12", synced: true, virtualMerged: false, hasConflict: false };
+    const cases = [
+      ["entities/a.md", "entity", "people"], ["people/a.md", "people", "people"],
+      ["companies/a.md", "company", "people"], ["work/a.md", "work", "projects"],
+      ["playbooks/a.md", "playbook", "agent"], ["tasks/open.md", "task", "tasks"],
+      ["bots/b/entities/a.md", "entity", "bots"],
+    ] as const;
+    for (const [path, kind, group] of cases) {
+      const result = toGoat2MemoryFileItem({ ...entry, path, kind, entityKind: "person" });
+      expect(result.group).toBe(group);
+      if (path.startsWith("bots/")) expect(result.botId).toBe("b");
+      if (kind === "entity") expect(result.entityKind).toBe("person");
+    }
+  });
+  it("keeps source listing failure separate from the rest of the snapshot", async () => {
+    const failing = client({ "goat2.memory.externalSources": (() => Effect.fail(new Error("offline"))) as never });
+    const result = await Effect.runPromise(loadGoat2MemorySnapshot(failing, "Device", status));
+    expect(result.externalSources).toEqual({ state: "error", sources: [] });
+    expect(result.files).toHaveLength(1);
+    const success = await Effect.runPromise(loadGoat2MemorySnapshot(client(), "Device", status));
+    expect(success.externalSources).toEqual({ state: "ready", sources: [] });
+  });
+
   it("reads before removing the same revision and writes a create-only undo", async () => {
     const calls: unknown[] = [];
     const base = client();

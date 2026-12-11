@@ -1,6 +1,8 @@
 // M6 TopBar Connection-Path Pill, Host Switcher, and Primary Hub Offline Fallback Banner (#364 §2).
-import { useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { consumeEscape, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
@@ -130,6 +132,42 @@ export function HostedUpdatePill({
   );
 }
 
+function useHostedPopoverDismiss(
+  open: boolean,
+  setOpen: (next: boolean) => void,
+  containerRef: RefObject<HTMLDivElement | null>,
+  triggerRef: RefObject<HTMLButtonElement | null>,
+) {
+  // oxlint-disable-next-line goat/react-effect-budget -- dismiss hosted popover on outside pointerdown and IME-safe Escape with trigger focus restoration
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const root = containerRef.current;
+      if (!root) return;
+      if (event.target instanceof Node && root.contains(event.target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      const root = containerRef.current;
+      if (root) {
+        for (const modal of document.querySelectorAll(MODAL_SELECTOR)) {
+          if (!isNonBlockingOverlay(modal) && !root.contains(modal)) return;
+        }
+      }
+      consumeEscape(event);
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, setOpen, containerRef, triggerRef]);
+}
+
 export function HostedConnectionPill({
   path,
   relayHost,
@@ -149,23 +187,20 @@ export function HostedConnectionPill({
 }) {
   const tr = useWebT();
   const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const version = useHostedVersionStore();
   const deepLink = buildNativeAppDeepLink(activeNodeId);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && open) {
-      event.stopPropagation();
-      setOpen(false);
-    }
-  };
+  useHostedPopoverDismiss(open, setOpen, containerRef, triggerRef);
 
   return (
     <div
+      ref={containerRef}
       data-hosted-connection-pill=""
-      onKeyDown={handleKeyDown}
       style={{ position: "relative", display: "inline-flex" }}
     >
       <button
+        ref={triggerRef}
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -306,23 +341,20 @@ export function HostedHostSwitcher({
 }) {
   const tr = useWebT();
   const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const sorted = sortHostsOnlineFirst(hosts);
   const active = sorted.find((h) => h.nodeId === activeNodeId) ?? sorted[0] ?? null;
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && open) {
-      event.stopPropagation();
-      setOpen(false);
-    }
-  };
+  useHostedPopoverDismiss(open, setOpen, containerRef, triggerRef);
 
   return (
     <div
+      ref={containerRef}
       data-hosted-host-switcher=""
-      onKeyDown={handleKeyDown}
       style={{ position: "relative", display: "inline-flex" }}
     >
       <button
+        ref={triggerRef}
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"

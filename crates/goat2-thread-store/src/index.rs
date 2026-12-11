@@ -20,6 +20,16 @@ const INCREMENTAL_VACUUM_PAGES: i64 = 64;
 /// page cache. The index is rebuilt from the thread logs, so a file damaged under the map costs a
 /// rebuild, and clean mapped pages are shared with the OS page cache.
 pub const MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
+/// Secondary indexes older builds created on `cards`. No query filters the table (it is loaded
+/// whole and deleted by its primary key), so they only cost every card write; an open drops them.
+const DROP_OLD_CARD_INDEXES: &str = "
+    DROP INDEX IF EXISTS cards_parent;
+    DROP INDEX IF EXISTS cards_status;
+    DROP INDEX IF EXISTS cards_cwd;
+    DROP INDEX IF EXISTS cards_project;
+    DROP INDEX IF EXISTS cards_bot;
+    DROP INDEX IF EXISTS cards_kind;
+    DROP INDEX IF EXISTS cards_marks;";
 
 /// Why the index was rebuilt from the folders.
 #[derive(Debug, Clone)]
@@ -145,6 +155,8 @@ impl Index {
             drop(conn);
             return Ok(Err(None));
         }
+        // Best effort: a file that keeps them still works, only its writes stay slower.
+        let _ = conn.execute_batch(DROP_OLD_CARD_INDEXES);
         let index = Index {
             conn,
             fsync,
@@ -192,13 +204,6 @@ impl Index {
                creating INTEGER NOT NULL DEFAULT 0,
                active_run INTEGER NOT NULL DEFAULT 0,
                doc TEXT);
-             CREATE INDEX cards_parent ON cards(parent_thread_id);
-             CREATE INDEX cards_status ON cards(status);
-             CREATE INDEX cards_cwd ON cards(cwd);
-             CREATE INDEX cards_project ON cards(project_id);
-             CREATE INDEX cards_bot ON cards(bot_id);
-             CREATE INDEX cards_kind ON cards(kind);
-             CREATE INDEX cards_marks ON cards(dirty, active_run);
              PRAGMA user_version = 1;",
         )?;
         Ok(index)
@@ -480,6 +485,114 @@ mod tests {
             {
                 assert!(actual.is_none());
             }
+        }
+    }
+
+    /// Secondary indexes on `cards` (the primary key's automatic index has no SQL).
+    fn card_secondary_indexes(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'cards' AND sql IS NOT NULL ORDER BY name",
+            )
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// The secondary indexes builds before this one created (no query filters `cards`).
+    const OLD_CARD_INDEXES: &str = "
+        CREATE INDEX cards_parent ON cards(parent_thread_id);
+        CREATE INDEX cards_status ON cards(status);
+        CREATE INDEX cards_cwd ON cards(cwd);
+        CREATE INDEX cards_project ON cards(project_id);
+        CREATE INDEX cards_bot ON cards(bot_id);
+        CREATE INDEX cards_kind ON cards(kind);
+        CREATE INDEX cards_marks ON cards(dirty, active_run);";
+
+    #[test]
+    fn a_new_index_has_no_secondary_card_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = Index::open(&dir.path().join(INDEX_FILE), false).unwrap();
+        assert_eq!(card_secondary_indexes(&index.conn), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_older_index_file_drops_its_card_indexes_on_open_without_a_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let (index, _) = Index::open(&path, false).unwrap();
+        index.conn.execute_batch(OLD_CARD_INDEXES).unwrap();
+        index.mark("t-1", true, false).unwrap();
+        index.set_meta("complete", "1").unwrap();
+        assert_eq!(card_secondary_indexes(&index.conn).len(), 7);
+        drop(index);
+
+        let (reopened, reason) = Index::open(&path, false).unwrap();
+        assert!(reason.is_none(), "kept, not rebuilt: {reason:?}");
+        assert_eq!(card_secondary_indexes(&reopened.conn), Vec::<String>::new());
+        let rows = reopened.load_all().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "t-1");
+        assert!(rows[0].dirty);
+    }
+
+    /// Times card-row upserts with and without the old secondary indexes:
+    /// `cargo test -p goat2-thread-store --lib index::tests::card_upsert_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing benchmark, run by hand"]
+    fn card_upsert_cost_with_and_without_the_old_secondary_indexes() {
+        const ROWS: usize = 20_000;
+        let doc = "x".repeat(2_048);
+        for with_old_indexes in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut index, _) = Index::open(&dir.path().join(INDEX_FILE), false).unwrap();
+            if with_old_indexes {
+                index.conn.execute_batch(OLD_CARD_INDEXES).unwrap();
+            }
+            let started = std::time::Instant::now();
+            for round in 0..2 {
+                let tx = index.conn.transaction().unwrap();
+                {
+                    let mut stmt = tx
+                        .prepare(
+                            "INSERT INTO cards (id, card_seq, kind, status, parent_thread_id, bot_id,
+                               project_id, cwd, archived, updated_at, dirty, creating, active_run, doc)
+                             VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, ?7, 0, ?8, 0, 0, ?9, ?10)
+                             ON CONFLICT(id) DO UPDATE SET card_seq = excluded.card_seq,
+                               status = excluded.status, updated_at = excluded.updated_at,
+                               active_run = excluded.active_run, doc = excluded.doc",
+                        )
+                        .unwrap();
+                    for i in 0..ROWS {
+                        stmt.execute(params![
+                            format!("thread-{i:08}"),
+                            (round * ROWS + i) as i64,
+                            if (i + round) % 3 == 0 {
+                                "running"
+                            } else {
+                                "idle"
+                            },
+                            format!("parent-{}", i % 97),
+                            format!("bot-{}", i % 11),
+                            format!("project-{}", i % 23),
+                            format!("/work/project-{}/{}", i % 23, i % 7),
+                            format!("2026-12-11T00:00:{:02}.{round}Z", i % 60),
+                            ((i + round) % 5 == 0) as i64,
+                            doc,
+                        ])
+                        .unwrap();
+                    }
+                }
+                tx.commit().unwrap();
+            }
+            println!(
+                "{} upserts, old indexes {with_old_indexes}: {:?}",
+                ROWS * 2,
+                started.elapsed()
+            );
         }
     }
 

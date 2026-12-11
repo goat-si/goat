@@ -11,18 +11,11 @@ import { WelcomeShell } from "./WelcomeShell.tsx";
 import { readWelcomeSettings, writeWelcomeSettings } from "./welcomeSettings.ts";
 import { primaryButtonStyle, secondaryButtonStyle } from "./onboardingStyles.ts";
 
-export const WELCOME_IN_PROGRESS_KEY = "goat2.welcome.inProgress";
+import { WELCOME_IN_PROGRESS_KEY } from "./welcomeProgress.ts";
+export { readWelcomeInProgress, WELCOME_IN_PROGRESS_KEY } from "./welcomeProgress.ts";
 const WELCOME_STEP_KEY = "goat2.welcome.step";
 type ResumableStep = "machines" | "providers" | "preferences" | "ready";
 const RESUMABLE_STEPS: ReadonlySet<string> = new Set(["machines", "providers", "preferences", "ready"]);
-
-export function readWelcomeInProgress(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(WELCOME_IN_PROGRESS_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
 
 function writeWelcomeInProgress(active: boolean): void {
   try {

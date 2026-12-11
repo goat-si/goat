@@ -132,7 +132,7 @@
   "settings.general.related.storageDescription": "Configurez les règles de conservation automatique des arbres de travail, les instantanés et le nettoyage du disque.",
   "settings.general.related.storageTitle": "Nettoyage des arbres de travail et stockage",
   "settings.general.related.title": "Paramètres associés",
-  "settings.general.related.updatesDescription": "Consultez la version de l’application, les détails du build et les mentions open source. Les mises à jour automatiques arrivent bientôt.",
+  "settings.general.related.updatesDescription": "Consultez la version de l’application, les détails du build, les mises à jour automatiques et les mentions open source.",
   "settings.general.related.updatesTitle": "Mises à jour et version",
   "settings.general.residencyDescription": "Masque GOAT dans la barre des menus à la fermeture de la fenêtre afin que l’hôte local et les exécutions actives restent en vie.",
   "settings.general.residencySectionTitle": "Barre des menus et arrière-plan",
