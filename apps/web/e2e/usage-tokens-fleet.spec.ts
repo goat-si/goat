@@ -169,6 +169,22 @@ for (const theme of ["light", "dark"] as const) {
     await chart.locator('[data-usage-chart-column="14"]').hover();
     await expect(usage.locator("[data-usage-chart-tooltip]")).toBeVisible();
     await page.screenshot({ path: join(out, "usage-remote-hourly-line-" + theme + ".png") });
+    await pickRange(page, "7d");
+    await expect(usage.locator('[data-usage-chart-kind="line"]')).toBeVisible();
+    await chart.locator("[data-usage-chart-column]").nth(5).hover();
+    await expect(usage.locator("[data-usage-chart-tooltip]")).toBeVisible();
+    await page.screenshot({ path: join(out, "usage-remote-7d-line-" + theme + ".png") });
+    // Lines stack vertically like the bars: Claude is drawn on top of Codex, so its line is never below Codex's.
+    await pickRange(page, "Today");
+    const knotYs = async (provider: string) =>
+      ((await chart.locator('[data-usage-chart-line="' + provider + '"]').getAttribute("d")) ?? "")
+        .split(" C")
+        .map((part) => Number(part.trim().split(" ").pop()?.split(",")[1]));
+    const codexYs = await knotYs("codex");
+    const claudeYs = await knotYs("claude");
+    expect(claudeYs).toHaveLength(codexYs.length);
+    expect(claudeYs.every((y, i) => y <= (codexYs[i] ?? 0))).toBe(true);
+    expect(claudeYs.some((y, i) => y < (codexYs[i] ?? 0))).toBe(true);
 
     // A machine that does not answer says so instead of showing another machine's numbers.
     await page.locator('[data-usage-nav-machine="macbookpro2"]').click();
