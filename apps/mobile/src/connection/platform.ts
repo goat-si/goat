@@ -308,7 +308,10 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       };
       const record = (state: Network.NetworkState) => {
         const roomState = mapNetworkStateToAccountRoomState(state);
-        if (roomState !== null) {
+        // In the background the rooms stay paused ("background"): a wifi or cellular state would wake the room socket
+        // and its ping ticker until the next background event. Offline still goes through; the return to the
+        // foreground sends "foreground".
+        if (roomState !== null && (roomState === "offline" || AppState.currentState === "active")) {
           syncActiveAccountRoomsNetworkState(roomState);
         }
         if (tracker.record(state)) {

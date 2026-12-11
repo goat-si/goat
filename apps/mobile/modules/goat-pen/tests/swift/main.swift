@@ -207,6 +207,14 @@ func testDiscoveryStatusEventsAndPathChange() {
   check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == true }, "browsing again")
   discovery.pause()
   check(discovery.status(for: "n1")["browsing"] as? Bool == false, "paused in the background")
+  // Paused: a path change drops the addresses but does not browse in the background.
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en1")
+  check(discovery.status(for: "n1")["browsing"] as? Bool == false, "no browse while paused")
+  // In the foreground with the window over, a path change still browses the new network.
+  discovery.start()
+  check(waitUntil(3) { discovery.status(for: "n1")["browsing"] as? Bool == false }, "the window ended again")
+  discovery.networkChanged(summary: "satisfied|wifi|wifi:en0")
+  check(discovery.status(for: "n1")["browsing"] as? Bool == true, "a path change after the window browses the new network")
   discovery.stop()
 }
 

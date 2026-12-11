@@ -44,6 +44,8 @@ final class PenLANDiscovery {
   private var pendingEvents: Set<String> = []
   private var permission = "unknown"
   private var pathSummary: String?
+  /// Set by pause() (the app is in the background), cleared by start(): no browse opens while paused.
+  private var paused = false
   private var stopped = false
 
   init(
@@ -63,16 +65,23 @@ final class PenLANDiscovery {
 
   /// Opens a browse window, or extends the one that runs.
   func start() {
-    queue.async { [weak self] in self?.startOnQueue() }
+    queue.async { [weak self] in
+      self?.paused = false
+      self?.startOnQueue()
+    }
   }
 
   /// The app went to the background: ends the browse window and the resolutions in flight. Addresses stay.
   func pause() {
-    queue.sync { self.endBrowse() }
+    queue.sync {
+      self.paused = true
+      self.endBrowse()
+    }
   }
 
   /// The network path changed (PenNetworkPath's summary). The first summary only seeds. A new path drops the addresses
-  /// and results of the old one and, when a browse window runs or the phone browsed before, browses again at once.
+  /// and results of the old one and, unless the app is in the background, browses the new network at once when a
+  /// window runs or the phone browsed before.
   func networkChanged(summary: String) {
     queue.sync {
       guard !stopped else { return }
@@ -85,7 +94,7 @@ final class PenLANDiscovery {
       advertised.removeAll()
       lastResult.removeAll()
       pendingEvents.removeAll()
-      if wasBrowsing { startOnQueue() }
+      if !paused && (wasBrowsing || defaults.bool(forKey: Self.usedKey)) { startOnQueue() }
     }
   }
 
@@ -111,7 +120,8 @@ final class PenLANDiscovery {
       guard let self, let browser, self.browser === browser else { return }
       switch state {
       case .ready:
-        if self.permission != "denied" { self.permission = "granted" }
+        // A browser that became ready has Local Network access (granted again after a denial, too).
+        self.permission = "granted"
       case .waiting(let error):
         // A denied Local Network prompt leaves the browser waiting with PolicyDenied; other waits are transient.
         if Self.isPolicyDenied(error) { self.permission = "denied" }

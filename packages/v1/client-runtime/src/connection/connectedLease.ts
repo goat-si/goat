@@ -376,6 +376,8 @@ export function makeConnectedLeaseMonitor<
     const upgradeDue = yield* Queue.sliding<void>(1);
     const directCandidate = yield* Queue.sliding<void>(1);
     let upgradeStep = 0;
+    /** A direct candidate arrived while an upgrade dialed: that dial may predate it, so probe again soon. */
+    let candidateDuringUpgrade = false;
     let upgradeTimer: Fiber.Fiber<void> | undefined;
     let upgrade: Fiber.Fiber<UpgradeOutcome> | undefined;
     const scheduleUpgrade = (delayMs: number) =>
@@ -436,6 +438,12 @@ export function makeConnectedLeaseMonitor<
         upgrade = undefined;
         // The direct session waits for the next attempt, which adopts it without a dial.
         if (event.outcome === "upgraded") return true;
+        if (candidateDuringUpgrade) {
+          candidateDuringUpgrade = false;
+          upgradeStep = 0;
+          yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+          continue;
+        }
         upgradeStep += 1;
         const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
         if (delay !== undefined) yield* scheduleUpgrade(delay);
@@ -444,6 +452,7 @@ export function makeConnectedLeaseMonitor<
       if (event._tag === "DirectCandidate") {
         upgradeStep = 0;
         if (upgrade === undefined) yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
+        else candidateDuringUpgrade = true;
         continue;
       }
       if (event._tag === "UpgradeDue") {

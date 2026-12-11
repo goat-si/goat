@@ -528,6 +528,28 @@ describe("mobile connection platform wakeups and network transitions", () => {
     }
   });
 
+  it("keeps account rooms paused in the background: a Wi-Fi or cellular event there passes only offline through", async () => {
+    platformHooks.currentAppState = "background";
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const wakeups = yield* Wakeups.ConnectionWakeups;
+        yield* Stream.runDrain(wakeups.changes);
+      }).pipe(Effect.provide(layerWakeups)),
+    );
+    try {
+      await vi.waitFor(() => expect(platformHooks.networkListeners.size).toBeGreaterThan(0));
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: false, type: "NONE" });
+      await vi.waitFor(() => expect(native.updateActiveAccountRoomsNetworkState).toHaveBeenCalledWith("offline"));
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
+      await new Promise((resolve) => setImmediate(resolve));
+      // A "wifi" or "cellular" state would unpause the room's socket and its ping ticker while GOAT is in the background.
+      expect(native.updateActiveAccountRoomsNetworkState.mock.calls.map(([state]) => state)).toEqual(["offline"]);
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
   it("emits network-changed, retires tunnels, and updates account room state on WIFI -> offline -> WIFI", async () => {
     const received: Array<string> = [];
     const fiber = Effect.runFork(

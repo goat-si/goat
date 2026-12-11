@@ -134,6 +134,26 @@ describe("Pen upgrade probe", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("a candidate that arrives during an upgrade landing on a relay probes again soon", () =>
+    Effect.gen(function* () {
+      const candidates = yield* Queue.unbounded<void>();
+      const h = yield* connectedPen({
+        penPath: () => "relay",
+        replacement: () => Effect.void,
+        // discipline-allow: test-fixed-sleep TestClock virtual time stands for the dial's connect time; no real wait
+        upgrade: () => Effect.sleep("1 second"),
+        directCandidates: Stream.fromQueue(candidates),
+      });
+      yield* TestClock.adjust(ms(PEN_UPGRADE_SCHEDULE_MS[0]));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(1);
+      yield* Queue.offer(candidates, undefined);
+      yield* TestClock.adjust("1 second");
+      // The dial that started before the candidate landed on a relay: the next probe follows the candidate, not 300 s.
+      yield* TestClock.adjust(ms(PEN_UPGRADE_TRIGGER_DELAY_MS + 10));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("a resume race stops an upgrade in flight, so the machine never holds more than two sessions", () =>
     Effect.gen(function* () {
       const h = yield* connectedPen({
