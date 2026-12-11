@@ -280,7 +280,7 @@ type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>;
 /// Test seam: occupies `launch`'s check slot with a check that has started (proved before this
 /// returns, with no clock advanced) and answers only when the returned sender fires. Keep the
 /// sender to hold the check stuck.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::oneshot::Sender<()> {
     let slot = launch_slot(launch);
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -304,7 +304,7 @@ pub(crate) async fn hold_driver_check(launch: &DriverLaunch) -> tokio::sync::one
 
 /// Test seam: returns once `launch`'s running check (if any) has returned and recorded its
 /// answer, without moving the clock.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) async fn settle_driver_check(launch: &DriverLaunch) {
     launch_slot(launch).settled().await;
 }
