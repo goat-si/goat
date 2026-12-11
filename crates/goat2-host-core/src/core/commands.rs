@@ -1992,6 +1992,10 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::MemorySyncNow { .. }
         | Command::MemoryCompact { .. }
         | Command::MemoryRebuildIndex { .. }
+        | Command::MemoryExternalSources { .. }
+        | Command::MemoryExternalSourceAdd { .. }
+        | Command::MemoryExternalSourceRefresh { .. }
+        | Command::MemoryExternalSourceRemove { .. }
         | Command::MemoryDreamNow { .. }
         | Command::MemoryCancelDream { .. }
         | Command::MemoryDreamPending { .. }

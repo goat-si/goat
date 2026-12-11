@@ -642,6 +642,18 @@ impl ClientFrame {
             | Self::MemoryRebuildIndex {
                 client_request_id, ..
             }
+            | Self::MemoryExternalSources {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceAdd {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceRefresh {
+                client_request_id, ..
+            }
+            | Self::MemoryExternalSourceRemove {
+                client_request_id, ..
+            }
             | Self::MemoryDreamNow {
                 client_request_id, ..
             }

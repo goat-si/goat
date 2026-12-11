@@ -225,6 +225,10 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::MemorySyncNow { .. }
             | ClientFrame::MemoryCompact { .. }
             | ClientFrame::MemoryRebuildIndex { .. }
+            | ClientFrame::MemoryExternalSources { .. }
+            | ClientFrame::MemoryExternalSourceAdd { .. }
+            | ClientFrame::MemoryExternalSourceRefresh { .. }
+            | ClientFrame::MemoryExternalSourceRemove { .. }
             | ClientFrame::MemoryDreamNow { .. }
             | ClientFrame::MemoryCancelDream { .. }
             | ClientFrame::MemoryDreamPending { .. }
@@ -498,6 +502,10 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::MemorySyncNow { req_id, .. }
                 | ClientFrame::MemoryCompact { req_id, .. }
                 | ClientFrame::MemoryRebuildIndex { req_id, .. }
+                | ClientFrame::MemoryExternalSources { req_id, .. }
+                | ClientFrame::MemoryExternalSourceAdd { req_id, .. }
+                | ClientFrame::MemoryExternalSourceRefresh { req_id, .. }
+                | ClientFrame::MemoryExternalSourceRemove { req_id, .. }
                 | ClientFrame::MemoryDreamNow { req_id, .. }
                 | ClientFrame::MemoryCancelDream { req_id, .. }
                 | ClientFrame::MemoryDreamPending { req_id, .. }

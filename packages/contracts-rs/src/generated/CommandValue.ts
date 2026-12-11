@@ -71,6 +71,7 @@ import type { MemoryDreamPendingApproval } from "./MemoryDreamPendingApproval.ts
 import type { MemoryDreamReport } from "./MemoryDreamReport.ts";
 import type { MemoryEditResult } from "./MemoryEditResult.ts";
 import type { MemoryEffectivePromptPreview } from "./MemoryEffectivePromptPreview.ts";
+import type { MemoryExternalSourcesResult } from "./MemoryExternalSourcesResult.ts";
 import type { MemoryFileDocument } from "./MemoryFileDocument.ts";
 import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
 import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
@@ -443,6 +444,10 @@ memoryCompact?: MemoryCompactResult,
  * Result of `memory_rebuild_index`.
  */
 memoryRebuildIndex?: MemoryRebuildIndexResult,
+/**
+ * Result of every `memory_external_source*` command: all registered external folders.
+ */
+memoryExternalSources?: MemoryExternalSourcesResult,
 /**
  * Result of `memory_dream_now`.
  */

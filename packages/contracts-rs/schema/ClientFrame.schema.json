@@ -15966,6 +15966,151 @@
       "type": "object"
     },
     {
+      "description": "List the external read-only markdown folders (Memory v3) and their index status.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_sources",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Register a local markdown folder as a read-only memory source (a person's action:\nvalidated fail-closed on the owning host, then indexed; files are never modified).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "label": {
+          "description": "Display label; defaults to the folder name.",
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "path": {
+          "description": "Absolute folder path on the owning machine.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_add",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Re-index one external folder now (incremental).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceId": {
+          "description": "Registered source id (`src-<hex>`).",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_refresh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "sourceId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unregister one external folder and purge its index rows (files on disk untouched).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Memory for another Pen-linked machine (only sent when\n`host_status.remoteMemory`): that machine's memory store answers."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceId": {
+          "description": "Registered source id (`src-<hex>`).",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_external_source_remove",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "sourceId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Trigger an immediate memory consolidation (dreaming) run, optionally as a dry run.",
       "properties": {
         "clientRequestId": {
