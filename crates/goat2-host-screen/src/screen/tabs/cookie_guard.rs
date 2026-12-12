@@ -44,6 +44,31 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "getEntriesByType",
     "getEntriesByName",
 ];
+/// Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`).
+const CODE_SINK_KEYS: &[&str] = &[
+    "eval",
+    "Function",
+    "setTimeout",
+    "setInterval",
+    "execScript",
+];
+/// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`).
+const MAX_STRING_DEPTH: u8 = 2;
+/// A string is read as code only when it holds one of these (a cheap filter before tokenizing).
+const STRING_CODE_HINTS: &[&str] = &[
+    "cookie",
+    "Storage",
+    "indexedDB",
+    "caches",
+    "credentials",
+    "getEntries",
+    "eval",
+    "Function",
+    "import",
+    "setTimeout",
+    "setInterval",
+    "__lookup",
+];
 
 /// Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest.
 fn build_str_prefix(tokens: &Toks, targets: &[&str]) -> Vec<u32> {
@@ -139,11 +164,126 @@ fn is_sensitive_host_member_blocked(tokens: &Toks, pos: usize, kind: HostKind) -
     }
 }
 
+/// The constant string a `[` at `open` indexes with (the tokenizer folds `'ev' + 'al'`).
+fn const_bracket_key(tokens: &Toks, open: usize) -> Option<&str> {
+    let end = find_matching_bracket_end(tokens, open)?;
+    match (end == open + 3, tokens.get(open + 1)) {
+        (true, Some(EvalTok::Str(key))) => Some(key.as_str()),
+        _ => None,
+    }
+}
+
+/// Rules that need no alias analysis (P15-1 probe, 2026-12-12). In code (`in_string` false):
+/// - a member named `cookie` on any value (`this.cookie`, `opener.document.cookie`,
+///   `arguments[0].cookie`, `o['d']['cookie']`): the analysis cannot prove the value is not a
+///   Document, and pages rarely name their own fields `cookie`;
+/// - code run from a value the analysis cannot read: a bare `eval` value (`(0, eval)(...)`), a
+///   `Function` reached as a value or through a member (`new (win.Function)(...)`), a code-running
+///   global by constant key (`window['ev'+'al']`), `import(...)`, and `setTimeout` / `setInterval`
+///   given a string or a call's result instead of a function.
+///
+/// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name anywhere in the expression,
+/// and every string literal that names a blocked API is read as code itself
+/// ([MAX_STRING_DEPTH] levels), so `setTimeout('...document.cookie')` or a `javascript:` URL is
+/// judged by what it runs.
+fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
+    let in_string = depth > 0;
+    let (mut lookup, mut reflect_name) = (false, false);
+    for i in 0..tokens.len() {
+        let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
+        match &tokens[i] {
+            EvalTok::Ident(id)
+                if !in_string && id == "cookie" && preceded_by_dot && ends_value(tokens, i - 1) =>
+            {
+                return true;
+            }
+            EvalTok::LBracket if !in_string => {
+                let indexes = ends_value(tokens, i)
+                    || (tokens.get(i.wrapping_sub(1)) == Some(&EvalTok::OptDot)
+                        && ends_value(tokens, i - 1));
+                if indexes
+                    && const_bracket_key(tokens, i)
+                        .is_some_and(|key| key == "cookie" || CODE_SINK_KEYS.contains(&key))
+                {
+                    return true;
+                }
+            }
+            EvalTok::Ident(id)
+                if !in_string && id == "eval" && tokens.get(i + 1) != Some(&EvalTok::Colon) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !in_string
+                    && id == "Function"
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && (preceded_by_dot
+                        || (!is_dot(tokens.get(i + 1))
+                            && !matches!(i.checked_sub(1).and_then(|p| tokens.get(p)), Some(EvalTok::Ident(k)) if k == "instanceof"))) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !in_string
+                    && id == "import"
+                    && !preceded_by_dot
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if (id == "setTimeout" || id == "setInterval" || id == "execScript")
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                let runs_text = match tokens.get(i + 2) {
+                    Some(EvalTok::Str(_) | EvalTok::TmplStart) => true,
+                    Some(EvalTok::Ident(f)) => {
+                        f != "function"
+                            && f != "async"
+                            && tokens.get(i + 3) == Some(&EvalTok::LParen)
+                    }
+                    _ => false,
+                };
+                if runs_text {
+                    return true;
+                }
+            }
+            EvalTok::Ident(id) if id == "__lookupGetter__" || id == "__lookupSetter__" => {
+                lookup = true;
+            }
+            EvalTok::Str(text) => {
+                if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
+                    reflect_name = true;
+                }
+                if depth < MAX_STRING_DEPTH
+                    && STRING_CODE_HINTS.iter().any(|hint| text.contains(hint))
+                    && is_blocked_at_depth(text, depth + 1)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    lookup && reflect_name
+}
+
 pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
+    is_blocked_at_depth(expression, 0)
+}
+
+/// [is_blocked_cookie_evaluate_expression] for code (`depth` 0) or a string literal's text read as
+/// code (`depth` 1 or more). In a string a bare blocked global counts only when it is used as a
+/// value (`localStorage.getItem`), so prose such as "No caches found" stays allowed.
+fn is_blocked_at_depth(expression: &str, depth: u8) -> bool {
     if expression.is_empty() {
         return false;
     }
     let tokens = Toks::new(tokenize_js_for_cookie_guard(expression));
+    if blocks_without_aliases(&tokens, depth) {
+        return true;
+    }
+    let in_string = depth > 0;
     let aliases = collect_sensitive_aliases(&tokens);
     let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
     let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
@@ -177,7 +317,17 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
             EvalTok::Ident(id)
                 if BLOCKED_GLOBALS.contains(&id.as_str())
                     && !preceded_by_dot
-                    && tokens.get(i + 1) != Some(&EvalTok::Colon) =>
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && (!in_string
+                        || matches!(
+                            tokens.get(i + 1),
+                            Some(
+                                EvalTok::Dot
+                                    | EvalTok::OptDot
+                                    | EvalTok::LBracket
+                                    | EvalTok::LParen
+                            )
+                        )) =>
             {
                 return true;
             }

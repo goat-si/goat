@@ -70,6 +70,25 @@ const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
 const REFLECT_METHODS: ReadonlySet<string> = new Set(["get", "set", "getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptor"]);
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
+/** Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`). */
+const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
+/** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`). */
+const MAX_STRING_DEPTH = 2;
+/** A string is read as code only when it holds one of these (a cheap filter before tokenizing). */
+const STRING_CODE_HINTS: ReadonlyArray<string> = [
+  "cookie",
+  "Storage",
+  "indexedDB",
+  "caches",
+  "credentials",
+  "getEntries",
+  "eval",
+  "Function",
+  "import",
+  "setTimeout",
+  "setInterval",
+  "__lookup",
+];
 
 /** Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest. */
 function buildStrPrefix(tokens: ReadonlyArray<EvalTok>, targets: ReadonlySet<string>): Int32Array {
@@ -166,10 +185,94 @@ function isSensitiveHostMemberBlocked(tokens: ReadonlyArray<EvalTok>, pos: numbe
  * Runs fail-closed before execution.
  */
 export function checkBlockedEvaluateExpression(expression: string): EvaluateGuardVerdict {
-  if (typeof expression !== "string" || expression.length === 0) {
+  if (typeof expression !== "string") {
     return { blocked: false };
   }
-  const tokens = tokenizeJsForCookieGuard(expression);
+  return isBlockedAtDepth(expression, 0) ? { blocked: true, reason: COOKIE_BLOCK_REASON } : { blocked: false };
+}
+
+/** The constant string a "[" at open indexes with (the tokenizer folds `'ev' + 'al'`), else null. */
+function constBracketKey(tokens: ReadonlyArray<EvalTok>, open: number): string | null {
+  const end = findMatchingBracketEnd(tokens, open);
+  const inner = tokens[open + 1];
+  return end === open + 3 && inner?.kind === "str" ? inner.value : null;
+}
+
+/**
+ * Rules that need no alias analysis (P15-1 probe, 2026-12-12; mirrors cookie_guard.rs
+ * `blocks_without_aliases`). In code: a member named `cookie` on any value (`this.cookie`,
+ * `opener.document.cookie`, `arguments[0].cookie`, `o['d']['cookie']`), and code run from a value the
+ * analysis cannot read (a bare `eval` value, `Function` as a value or through a member, a code-running
+ * global by constant key, `import(...)`, `setTimeout` / `setInterval` given a string or a call's result).
+ * Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, and every string literal that
+ * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
+ */
+function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): boolean {
+  const inString = depth > 0;
+  let lookup = false;
+  let reflectName = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] as EvalTok;
+    const precededByDot = i > 0 && isDot(tokens[i - 1]);
+    if (tok.kind === "ident") {
+      if (!inString && tok.value === "cookie" && precededByDot && endsValue(tokens, i - 1)) return true;
+      if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon") return true;
+      if (
+        !inString &&
+        tok.value === "Function" &&
+        tokens[i + 1]?.kind !== "colon" &&
+        (precededByDot || (!isDot(tokens[i + 1]) && !isIdent(tokens[i - 1], "instanceof")))
+      ) {
+        return true;
+      }
+      if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
+      if (
+        (tok.value === "setTimeout" || tok.value === "setInterval" || tok.value === "execScript") &&
+        tokens[i + 1]?.kind === "lParen"
+      ) {
+        const first = tokens[i + 2];
+        const runsText =
+          first?.kind === "str" ||
+          first?.kind === "tmplStart" ||
+          (first?.kind === "ident" &&
+            first.value !== "function" &&
+            first.value !== "async" &&
+            tokens[i + 3]?.kind === "lParen");
+        if (runsText) return true;
+      }
+      if (tok.value === "__lookupGetter__" || tok.value === "__lookupSetter__") lookup = true;
+    } else if (tok.kind === "lBracket" && !inString) {
+      const indexes = endsValue(tokens, i) || (tokens[i - 1]?.kind === "optDot" && endsValue(tokens, i - 1));
+      const key = indexes ? constBracketKey(tokens, i) : null;
+      if (key !== null && (key === "cookie" || CODE_SINK_KEYS.has(key))) return true;
+    } else if (tok.kind === "str") {
+      if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
+      if (
+        depth < MAX_STRING_DEPTH &&
+        STRING_CODE_HINTS.some((hint) => tok.value.includes(hint)) &&
+        isBlockedAtDepth(tok.value, depth + 1)
+      ) {
+        return true;
+      }
+    }
+  }
+  return lookup && reflectName;
+}
+
+/**
+ * The guard for code (depth 0) or a string literal's text read as code (depth 1 or more). In a string a bare
+ * blocked global counts only when it is used as a value (`localStorage.getItem`), so prose such as
+ * "No caches found" stays allowed.
+ */
+function isBlockedAtDepth(expression: string, depth: number): boolean {
+  if (expression.length === 0) return false;
+  const verdict = checkTokens(tokenizeJsForCookieGuard(expression), depth);
+  return verdict.blocked;
+}
+
+function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number): EvaluateGuardVerdict {
+  if (blocksWithoutAliases(tokens, depth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+  const inString = depth > 0;
   const aliases = collectSensitiveAliases(tokens);
   const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
   const reflectStrs = buildStrPrefix(tokens, BLOCKED_REFLECT_PROPS);
@@ -196,7 +299,8 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
       tok.kind === "ident" &&
       BLOCKED_GLOBALS.has(tok.value) &&
       !precededByDot &&
-      tokens[i + 1]?.kind !== "colon"
+      tokens[i + 1]?.kind !== "colon" &&
+      (!inString || ["dot", "optDot", "lBracket", "lParen"].includes(tokens[i + 1]?.kind ?? ""))
     ) {
       return { blocked: true, reason: COOKIE_BLOCK_REASON };
     }

