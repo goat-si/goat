@@ -22,7 +22,7 @@ export type AddMachineAnswer<T> =
 export interface AddMachinePort {
   readonly listHosts: () => Promise<AddMachineAnswer<SshHostList>>;
   /** Online tailnet computers (tailnet_peers_list). Absent on hosts without host_status.tailnetPeers. */
-  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList>>;
+  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList & { readonly needsLogin?: boolean }>>;
   readonly connect: (input: {
     readonly target: string;
     readonly user?: string;

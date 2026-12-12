@@ -62,6 +62,27 @@ function makeCard(patch: Partial<ThreadCard> = {}): ThreadCard {
 }
 
 describe("ThreadComposerBannerStack", () => {
+  it("disables usage-limit retry while the turn is running and re-enables it when the turn ends", async () => {
+    const onRetry = vi.fn(async () => null);
+    const render = (isRunning: boolean) => act(() => root.render(createElement(ThreadComposerBannerStack, {
+      threadId: "t-stack", card: makeCard(), cards: {}, lines: [], runningItems: {}, agents: [],
+      isRunning, fenced: false, parentAwaitingUser: false, hasBlockingTopDrawer: false,
+      composerHasContent: false, stoppingBackgroundWork: false, currentCheckoutBranch: null,
+      restoringBranch: false, onOpenThread: vi.fn(), onStopBackgroundWork: vi.fn(async () => {}), onRestoreBranch: vi.fn(),
+      usageLimit: { requestId: "usage_limit:1:r1", runId: "r1", summary: "Rate limited", resetAt: null, resetUnknown: false },
+      onRetryUsageLimit: onRetry,
+    })));
+    const retry = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Retry now")!;
+    render(true);
+    expect(retry().disabled).toBe(true);
+    retry().click();
+    expect(onRetry).not.toHaveBeenCalled();
+    render(false);
+    expect(retry().disabled).toBe(false);
+    await act(async () => retry().click());
+    expect(onRetry).toHaveBeenCalledWith("r1");
+  });
+
   it("offers recovery actions and keeps a refused dismissal visible", async () => {
     const onRetry = vi.fn(async () => null);
     const onDismiss = vi.fn(async () => "Host refused the request");

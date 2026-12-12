@@ -34,6 +34,7 @@ mod auth_status;
 mod child;
 mod version;
 
+pub(crate) use auth_status::has_env_api_key;
 pub use auth_status::parse_auth_status;
 use auth_status::*;
 use child::*;

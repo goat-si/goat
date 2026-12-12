@@ -65,8 +65,12 @@ struct CmdRun {
 }
 
 async fn run_goat2(args: &[&str]) -> CmdRun {
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_goat2"))
-        .args(args)
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_goat2"));
+    command.args(args);
+    // The CLI never inherits the identity of a GOAT host this test runs under (AGENTS.md,
+    // self-hosting isolation); each call names its scratch data dir with --data-dir.
+    goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+    let output = tokio::process::Command::from(command)
         .output()
         .await
         .expect("spawn goat2 binary");
@@ -337,6 +341,46 @@ async fn cli_controls_running_host_without_leaking_credentials() {
         .as_array()
         .expect("machines should be an array");
     assert!(!machines.is_empty(), "expected local machine in {body}");
+
+    running.shutdown().await;
+}
+
+/// #5542: host-backed commands answer a running host instead of overflowing the stack. Windows
+/// gives a process's main thread 1 MiB, and `goat2` ran the whole CLI there: in a debug build
+/// `goat2 --json connect status` needed about 1.8 MiB and `mcp list`, `bot list`, `ssh list` and
+/// `channel list` about 2.5 MiB (measured with copies relinked to larger stacks), so each died with
+/// STATUS_STACK_OVERFLOW before printing anything. Linux and macOS give the main thread 8 MiB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_backed_commands_answer_json_instead_of_overflowing_the_stack() {
+    let dir = private_tempdir();
+    let data_dir = dir.path().to_str().expect("utf-8 tempdir path");
+    let running = start_test_host(dir.path()).await;
+
+    for command in [
+        &["connect", "status"][..],
+        &["mcp", "list"],
+        &["bot", "list"],
+        &["ssh", "list"],
+        &["channel", "list"],
+    ] {
+        let mut args = vec!["--json"];
+        args.extend_from_slice(command);
+        args.extend_from_slice(&["--data-dir", data_dir]);
+        let res = run_goat2(&args).await;
+        assert!(
+            !res.stderr.contains("overflowed its stack"),
+            "goat2 {command:?} overflowed its stack: code={} stderr={}",
+            res.code,
+            res.stderr
+        );
+        assert_eq!(
+            res.code, 0,
+            "goat2 {command:?}: stdout={} stderr={}",
+            res.stdout, res.stderr
+        );
+        let body = parse_stdout_json(&res);
+        assert_eq!(body["status"], "ok", "goat2 {command:?}: {body}");
+    }
 
     running.shutdown().await;
 }

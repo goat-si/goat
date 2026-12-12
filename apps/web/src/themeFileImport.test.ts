@@ -2,7 +2,7 @@
 // that later shows it (GOAT 1 ThemeImportDialog.tsx:44-47 validateThemeCss @916b5ccc1b2): CSS the sanitizer refuses
 // refuses the import, with images named as the reason when the CSS loads a resource.
 import { describe, expect, it } from "vitest";
-import { importThemeFiles, importThemeJson, readThemeSource } from "./themeFileImport.ts";
+import { importThemeFiles, importThemeJson } from "./themeFileImport.ts";
 
 const SIDEBAR_CSS = '[data-slot="sidebar"]{color:rgb(1, 2, 3)}';
 const UNSUPPORTED_CSS = ".panel{color:rgb(9, 9, 9)}";
@@ -24,12 +24,6 @@ function nativeFile(css: unknown, extra: Record<string, unknown> = {}): string {
 }
 
 describe("theme file import keeps and checks theme CSS", () => {
-  it("reads comments and preserves strings across large JSONC input", () => {
-    const raw = `{/* ${"x".repeat(100_000)} */ "name":"😀\\ud800//x", // comment\n "colors":{"canvas":"#101010","text":"#f5f5f5",},}`;
-    const plain = '{"name":"😀\\ud800//x","colors":{"canvas":"#101010","text":"#f5f5f5"}}';
-    expect(readThemeSource(raw)).toEqual(readThemeSource(plain));
-    expect(readThemeSource("").ok).toBe(false);
-  });
   it("keeps the CSS of a GOAT 1 theme file", async () => {
     const result = await importThemeJson(goat1File(SIDEBAR_CSS));
     expect(result.ok && result.theme.css).toBe(SIDEBAR_CSS);
@@ -43,6 +37,31 @@ describe("theme file import keeps and checks theme CSS", () => {
   it("imports a file without CSS as before", async () => {
     const result = await importThemeJson(nativeFile(undefined));
     expect(result.ok && "css" in result.theme).toBe(false);
+  });
+
+  it("rejects malformed GOAT 2 role JSON instead of repairing it", async () => {
+    const trailingComma =
+      '{"name":"QA Trailing Comma","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff",},}';
+    const unterminatedComment =
+      '{"name":"QA Trailing Garbage","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff"}} /* unterminated';
+
+    for (const raw of [trailingComma, unterminatedComment]) {
+      const result = await importThemeJson(raw);
+      expect(!result.ok && result.errorCode, raw.slice(0, 40)).toBe("invalid_json");
+    }
+  });
+
+  it("keeps a deeply nested malformed file from aborting the rest of a batch", async () => {
+    const deeplyNested = "[".repeat(10_000) + "0" + "]".repeat(10_000);
+    const { themes, failures } = await importThemeFiles([
+      { name: "nested.json", text: deeplyNested },
+      { name: "good.json", text: nativeFile(undefined) },
+    ]);
+
+    expect(themes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]);
+    expect(failures.map((failure) => [failure.name, failure.errorCode])).toEqual([
+      ["nested.json", "invalid_json"],
+    ]);
   });
 
   it("refuses a file whose CSS the strict sanitizer refuses", async () => {

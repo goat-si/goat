@@ -4,6 +4,7 @@
 // it, or the file is refused (ThemeImportDialog.tsx:44-47 validateThemeCss). The GOAT 2 role JSON format lives in
 // appearanceThemeImport.ts (readNativeThemeJson).
 import type { ThemeAppearance, ThemeDefinition } from "@goat2/client/theme-palettes";
+import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { isThemeCssResourceError } from "./themeCssErrors";
 import { isVsCodeThemeFile, pairVsCodeThemes, parseThemeImport, parseVsCodeThemeFile, resolveThemeLabelCollisions } from "./vscodeThemeImport.ts";
 import { THEME_FILE_VERSION, themeColorToHex, themeIdFromName } from "./themePalette.ts";
@@ -22,50 +23,8 @@ import {
 } from "./appearanceThemeImport.ts";
 
 // Reading theme files moved here from appearanceThemeImport.ts (P14-4a): GOAT 1's converter and jsonc-parser load with
-// the import flow, not with the boot path that applies the stored palette.
-function stripJsonComments(raw: string): string {
-  // The text between comments is copied in slices: a line comment becomes the newline that ends it, a block comment goes.
-  const parts: string[] = [];
-  let copyFrom = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw.charAt(i);
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    const next = raw.charAt(i + 1);
-    if (ch === "/" && next === "/") {
-      parts.push(raw.slice(copyFrom, i), "\n");
-      while (i < raw.length && raw.charAt(i) !== "\n") i++;
-      // The loop's i++ steps over the newline the pushed "\n" stands for.
-      copyFrom = i + 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      parts.push(raw.slice(copyFrom, i));
-      i += 2;
-      while (i < raw.length && !(raw.charAt(i) === "*" && raw.charAt(i + 1) === "/")) i++;
-      i++;
-      copyFrom = i + 1;
-      continue;
-    }
-  }
-  parts.push(raw.slice(copyFrom));
-  // Remove trailing commas before `}` or `]`.
-  return parts.join("").replace(/,\s*([}\]])/g, "$1");
-}
+// the import flow, not with the boot path that applies the stored palette. The real parser reports malformed JSONC
+// instead of repairing it; GOAT 2 role JSON then still has to pass strict JSON.parse below.
 
 export type ThemeSource =
   | { readonly ok: true; readonly definition: ThemeDefinition; readonly unnamed: boolean }
@@ -80,14 +39,23 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       detail: `File exceeds ${THEME_IMPORT_MAX_BYTES} bytes.`,
     };
   }
+  const errors: ParseError[] = [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsonComments(raw));
+    parsed = parse(raw, errors, { allowTrailingComma: true });
   } catch (error) {
     return {
       ok: false,
       errorCode: "invalid_json",
       detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
+    };
+  }
+  const first = errors[0];
+  if (first !== undefined) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: `${printParseErrorCode(first.error)} at offset ${first.offset}.`,
     };
   }
   if (!isRecord(parsed)) {
@@ -123,7 +91,24 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       };
     }
   }
-  return readNativeThemeJson(parsed, fallbackName);
+  let nativeParsed: unknown;
+  try {
+    nativeParsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
+    };
+  }
+  if (!isRecord(nativeParsed)) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: "Theme JSON root must be an object.",
+    };
+  }
+  return readNativeThemeJson(nativeParsed, fallbackName);
 }
 
 function toGoat2ThemeColors(colors: Readonly<Record<string, string>>): Record<string, string> {

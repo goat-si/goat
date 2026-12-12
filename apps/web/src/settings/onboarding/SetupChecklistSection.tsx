@@ -13,10 +13,11 @@ import { type CloudAccountStoreSnapshot, useCloudAccountStore } from "../../auth
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
+import { readComputerUsePermissions, type ComputerUsePermissions } from "../../host/computerUsePermissions.ts";
 import type { PhonesFeed } from "../../host/phones.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { useMachineIdentity } from "../../identity/machineIdentity.ts";
-import { notificationPrefs } from "../../notifications/prefs.ts";
+import { notificationPrefs, type NotificationPrefsSnapshot } from "../../notifications/prefs.ts";
 import { useProviderEntries, useProviderFeed } from "../../providers/context.tsx";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import {
@@ -143,6 +144,99 @@ function useOptionalComputerUseEnabled(client: HostClient | null): boolean {
   );
 }
 
+type ComputerUsePermissionsStore = ReturnType<typeof createComputerUsePermissionsStore>;
+const computerUsePermissionsStores = new WeakMap<HostClient, ComputerUsePermissionsStore>();
+const nullComputerUsePermissionsSnapshot = (): ComputerUsePermissions | null => null;
+
+function createComputerUsePermissionsStore(client: HostClient) {
+  let snapshot: ComputerUsePermissions | null = null;
+  const listeners = new Set<() => void>();
+  let inFlight = false;
+
+  const refresh = () => {
+    if (inFlight || document.visibilityState === "hidden") return;
+    inFlight = true;
+    void readComputerUsePermissions(true, (body) => client.command(body))
+      .then((result) => {
+        if (result !== snapshot) {
+          snapshot = result;
+          for (const listener of listeners) listener();
+        }
+      })
+      .catch(() => {
+        if (snapshot !== null) {
+          snapshot = null;
+          for (const listener of listeners) listener();
+        }
+      })
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        refresh();
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          window.removeEventListener("focus", refresh);
+          document.removeEventListener("visibilitychange", refresh);
+        }
+      };
+    },
+    getSnapshot: () => snapshot,
+  };
+}
+
+function getComputerUsePermissionsStore(client: HostClient): ComputerUsePermissionsStore {
+  let store = computerUsePermissionsStores.get(client);
+  if (!store) {
+    store = createComputerUsePermissionsStore(client);
+    computerUsePermissionsStores.set(client, store);
+  }
+  return store;
+}
+
+function useOptionalComputerUsePermissions(
+  client: HostClient | null,
+  capable: boolean | null,
+  enabled: boolean,
+): ComputerUsePermissions | null {
+  const store = client && capable === true && enabled ? getComputerUsePermissionsStore(client) : null;
+  return useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    store ? store.getSnapshot : nullComputerUsePermissionsSnapshot,
+    nullComputerUsePermissionsSnapshot,
+  );
+}
+
+export function notificationSetupComplete(
+  notifications: Readonly<Pick<NotificationPrefsSnapshot, "mode" | "modeIsExplicit">>,
+  notificationPermission: NotificationPermission | null,
+  trustRendererPermission: boolean,
+): boolean {
+  if (notifications.mode === "off") return false;
+  if (notifications.mode === "sound" || notifications.modeIsExplicit) return true;
+  return trustRendererPermission && notificationPermission === "granted";
+}
+
+export function computerUseSetupComplete(
+  enabled: boolean,
+  permissions: ComputerUsePermissions | null,
+): boolean {
+  if (!enabled || permissions?.state !== "ready") return false;
+  if (permissions.platform === "macos") {
+    return permissions.accessibility === "granted" && permissions.screenRecording === "granted";
+  }
+  return true;
+}
+
 const HEADER_BAR_STYLE: CSSProperties = {
   alignItems: "center",
   display: "flex",
@@ -252,6 +346,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
   );
   const computerUseCap = useHostCapability(client, "computerUsePermissions");
   const computerUseEnabled = useOptionalComputerUseEnabled(client);
+  const computerUsePermissions = useOptionalComputerUsePermissions(client, computerUseCap, computerUseEnabled);
   const prefs = useOnboardingChecklistPrefs();
   const checkpoint = useOnboardingCheckpoint();
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -270,9 +365,11 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
     providerFeed?.status !== "disconnected" &&
     providerFeed?.status !== "disposed" &&
     identity.state.status !== "error";
-  const notificationsEnabled =
-    notifications.mode !== "off" &&
-    (notifications.threadAlerts !== undefined || notifications.botAlerts !== "off");
+  const notificationsEnabled = notificationSetupComplete(
+    notifications,
+    typeof Notification === "undefined" ? null : Notification.permission,
+    typeof window !== "undefined" && window.goat2Desktop === undefined,
+  );
 
   const recovery = evaluateWebOnboardingCheckpoint(checkpoint, {
     signedIn: account.data ? signedIn : null,
@@ -318,7 +415,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
       },
       computer_use: {
         applicable: computerUseCap === true,
-        completed: computerUseEnabled,
+        completed: computerUseSetupComplete(computerUseEnabled, computerUsePermissions),
         skipped: skippedSet.has("computer_use"),
       },
     },

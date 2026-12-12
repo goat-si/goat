@@ -1,20 +1,14 @@
 //! Native SDK and RPC engine registrations for the host: Pi, OmO, and the native Cursor, Muse and
 //! OpenCode drivers (Node Exit EH-2 deleted the engine helper). An engine whose retired
 //! `GOAT2_*_NATIVE` switch asks for the removed helper ([goat2_engine_api::retired_switch]) is
-//! registered behind [RetiredSwitch]: its probe and every session answer the migration message
-//! until the variable is unset, as forge Step 6B does for `GOAT2_FORGE_NATIVE=0`.
+//! registered behind a [RefusedEngine]: it stays listed with its own identity, offers no sign-in,
+//! and its probe and every session answer the migration message until the variable is unset, as
+//! forge Step 6B does for `GOAT2_FORGE_NATIVE=0`.
 
+use super::refused::RefusedEngine;
 use crate::engine::EngineFactory;
-use async_trait::async_trait;
-use goat2_contracts::{
-    ChatAttachment, EngineDriver, ProviderAuthMethod, ProviderAuthState, ProviderCapabilities,
-    ProviderProbeResult, ProviderSetup, ThreadId,
-};
+use goat2_contracts::{ChatAttachment, EngineDriver, ThreadId};
 use goat2_engine_api::retired_switch;
-use goat2_engine_api::{
-    EngineError, EngineHandle, ProbeOptions, ProbeOutcome, ProviderTarget, SendGate, SessionSpec,
-    TextGenerationRequest,
-};
 use goat2_engine_sdk::attachments::AttachmentResolver;
 use goat2_engine_sdk::{MuseFactory, PiFactory};
 use std::collections::BTreeMap;
@@ -53,10 +47,7 @@ pub fn sdk_factories_checked(
     let guarded = |switch: &str, factory: Arc<dyn EngineFactory>| -> Arc<dyn EngineFactory> {
         match check(switch) {
             Ok(()) => factory,
-            Err(message) => Arc::new(RetiredSwitch {
-                inner: factory,
-                message,
-            }),
+            Err(message) => Arc::new(RefusedEngine::new(factory, message)),
         }
     };
     factories.insert(
@@ -89,98 +80,11 @@ pub fn sdk_factories_checked(
     factories
 }
 
-/// An engine whose retired switch asks for the removed engine helper: it keeps its identity
-/// (capabilities, screen identity, install setup) so the provider list still shows it, offers no
-/// sign-in, and answers every probe, session, sign-in and text generation with the migration
-/// message. Everything else answers the trait's `Unsupported` defaults.
-pub struct RetiredSwitch {
-    inner: Arc<dyn EngineFactory>,
-    message: String,
-}
-
-impl RetiredSwitch {
-    fn refused(&self) -> EngineError {
-        EngineError::Unavailable(self.message.clone())
-    }
-}
-
-#[async_trait]
-impl EngineFactory for RetiredSwitch {
-    async fn start(&self, _spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        Err(self.refused())
-    }
-    async fn start_gated(
-        &self,
-        _spec: SessionSpec,
-        _gate: Option<Arc<dyn SendGate>>,
-    ) -> Result<EngineHandle, EngineError> {
-        Err(self.refused())
-    }
-    fn send_gate_support(&self) -> bool {
-        self.inner.send_gate_support()
-    }
-    fn capabilities(&self) -> ProviderCapabilities {
-        self.inner.capabilities()
-    }
-    fn screen_approval_identity(&self) -> bool {
-        self.inner.screen_approval_identity()
-    }
-    fn setup(&self) -> ProviderSetup {
-        ProviderSetup {
-            can_authenticate: false,
-            ..self.inner.setup()
-        }
-    }
-    async fn auth_methods(
-        &self,
-        _target: &ProviderTarget,
-    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
-        Err(self.refused())
-    }
-    async fn auth_start(
-        &self,
-        _target: &ProviderTarget,
-        _method_id: Option<String>,
-        _updates: tokio::sync::mpsc::UnboundedSender<ProviderAuthState>,
-    ) -> Result<ProviderAuthState, EngineError> {
-        Err(self.refused())
-    }
-    async fn generate_text(
-        &self,
-        _target: &ProviderTarget,
-        _request: TextGenerationRequest,
-    ) -> Result<serde_json::Value, EngineError> {
-        Err(self.refused())
-    }
-    async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        Err(self.refused())
-    }
-    async fn probe_instance(
-        &self,
-        _target: &ProviderTarget,
-    ) -> Result<ProviderProbeResult, EngineError> {
-        Err(self.refused())
-    }
-    async fn probe_instance_with(
-        &self,
-        _target: &ProviderTarget,
-        _options: &ProbeOptions,
-    ) -> Result<ProviderProbeResult, EngineError> {
-        Err(self.refused())
-    }
-    async fn probe_instance_full(
-        &self,
-        _target: &ProviderTarget,
-        _options: &ProbeOptions,
-    ) -> Result<ProbeOutcome, EngineError> {
-        Err(self.refused())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use goat2_contracts::{BlobRef, ChatAttachmentType};
+    use goat2_engine_api::ProviderTarget;
 
     #[test]
     fn all_native_engines_register_with_capabilities() {

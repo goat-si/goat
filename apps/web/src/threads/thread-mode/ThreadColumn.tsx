@@ -645,7 +645,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     planMode: interactionMode === "plan",
   });
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
-  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, runningPrimary, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
+  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
   // handlers re-rendered the whole composer on every streamed delta.
   const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
@@ -659,6 +659,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     browserAnnotations.length > 0 ||
     uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
   const primaryActionButton = (
     <ComposerPrimaryActionButton
@@ -760,6 +761,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>}
         <V1ThreadComposer
           variant="thread"
+          onShortcutStop={running && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (
