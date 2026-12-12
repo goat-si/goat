@@ -10,7 +10,7 @@ use std::cell::RefCell;
 
 use super::*;
 use goat2_contracts::{
-    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState, Reason,
+    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState,
     TurnItemBody, TurnItemStatus,
 };
 use goat2_host::api::CardUpdate;
@@ -116,7 +116,7 @@ async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
         .command(retry_thread("ul-retry-active"))
         .await
         .unwrap_err();
-    assert_eq!(error.reason, Reason::NotAllowed);
+    assert_eq!(error.reason, "not_allowed");
     assert!(
         error.message.contains("active run") && error.message.contains("usage limit"),
         "{error:?}"

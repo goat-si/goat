@@ -100,7 +100,7 @@ impl Actor {
             return Ok(None);
         }
         if let Some(run) = request.and_then(|r| parse_usage_limit_run_id(&r.request_id)) {
-            return Ok(Some(run));
+            return Ok(Some(run).filter(|run| expected.is_none_or(|expected| expected == run)));
         }
         if request.is_none()
             && (expected.is_none()
