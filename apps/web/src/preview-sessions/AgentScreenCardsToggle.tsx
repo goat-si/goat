@@ -1,5 +1,6 @@
 // Adapted from GOAT 1 AgentScreenCardsToggle.tsx @916b5ccc1b2; GOAT 2 session adapter.
 import type { MachineRef } from "@goat2/contracts-rs";
+import "../i18n/groups/stage.ts";
 import { ListIcon, PresentationIcon, SquareIcon } from "../components/solar/index.tsx";
 import { toastManager } from "../components/ui/toast";
 import { useWebT } from "../i18n/index.ts";

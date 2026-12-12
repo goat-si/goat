@@ -23,6 +23,7 @@ import {
 import { BrowserUseIcon, ComputerUseIcon, PhoneUseIcon, type SurfaceUseKind } from "../components/icons/SurfaceUseIcons.tsx";
 import { LockIcon, PresentationIcon, RotateCcwIcon, SquareIcon, XIcon } from "../components/solar/index.tsx";
 import "../i18n/groups/stage.ts";
+import "../i18n/groups/stageMode.ts";
 import "../i18n/groups/devices.ts";
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

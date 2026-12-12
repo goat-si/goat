@@ -1,5 +1,6 @@
 // Command palette entry for Stage Mode (Part 15 P15-4): Enter stage mode while the active thread has a live surface
 // (the thread header's stage toggle is mounted), Exit stage mode while its stage is open; nothing otherwise.
+import "../i18n/groups/stage.ts";
 import { PresentationIcon } from "../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";
 import { webT } from "../i18n/index.ts";
