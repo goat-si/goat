@@ -220,7 +220,7 @@ function observeReadyUploads(host: PersistenceHost): void {
     observingReadyUploads = true;
     subscribeAttachmentUploadReady(() => synchronizeReadyUploads(host));
   }
-  // The module is lazy, so a fast upload can have become ready before it loaded. Scanning here catches that race;
+  // A fast upload can have become ready before the first draft write. Scanning here catches that race;
   // the subscription catches every later transition.
   synchronizeReadyUploads(host);
 }

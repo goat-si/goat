@@ -120,12 +120,14 @@ export function writeComposerAttachmentDraft(
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
   knownClients.add(client);
-  persistDraft(client, key, entries);
+  let removed = false;
   if (entries.length === 0) {
-    if (!removeHeldDraft(client, key)) return;
+    removed = removeHeldDraft(client, key);
   } else {
     ensureHeld(client).drafts.set(key, entries);
   }
+  persistDraft(client, key, entries);
+  if (entries.length === 0 && !removed) return;
   notify();
 }
 
