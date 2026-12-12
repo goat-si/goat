@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   lastGlassStyle: null as unknown,
   lastMenuProps: null as Record<string, unknown> | null,
   setThemeMode: vi.fn(),
+  setSyncHostTheme: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -83,6 +84,14 @@ vi.mock("../../components/ui/Chip", () => ({
   Chip: (props: { label: string }) => <span>{props.label}</span>,
 }));
 
+// ThemeAppearanceSection's "Sync computer theme" row (#5466): a native list row (Switch, font-scale layout) this test
+// does not cover; its own tests do.
+vi.mock("../settings/components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: (props: { label: string; value: boolean }) => (
+    <span role="switch" aria-checked={props.value}>{props.label}</span>
+  ),
+}));
+
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: () => <span />,
 }));
@@ -128,6 +137,8 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     setThemeIdForAppearance: vi.fn(),
     setThemeIdForBothAppearances: vi.fn(),
     setThemeMode: mocks.setThemeMode,
+    syncHostTheme: true,
+    setSyncHostTheme: mocks.setSyncHostTheme,
   }),
 }));
 
