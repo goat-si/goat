@@ -929,8 +929,8 @@ mod tests {
         host.shutdown().await;
     }
 
-    /// After a restart the doorbell never saw a queued message's input.accepted line: the run's inputs come from
-    /// the durable queue (note_run_inputs, as begin_run calls it) and a person's queued message still rings.
+    /// After a restart the doorbell never saw a queued message's input.accepted line: the actor names the run's
+    /// inputs from the durable queue (note_run_inputs, before run.started), so a person's queued message still rings.
     #[tokio::test]
     async fn a_queued_message_from_before_a_restart_rings_only_when_a_person_wrote_it() {
         use crate::push::sign::PushKind;

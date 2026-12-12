@@ -48,10 +48,9 @@ banner, and a coordinator thread whose lanes, PR watches and reports kept ringin
 - P1 restart: first answered with a bounded log recall; round 2 (FAIL 1 P1) showed a queue behind more than 2,048
   lines still lost its person. Final fix: the actor names each input's source from the durable queue
   (`QueuedInput.source`) right before it writes `run.started` (`begin_run.rs`, `started.rs` fail-before-send) or
-  `input.steering` (`steer.rs`), through `Host::note_run_inputs`; no log reads. Tests:
+  `input.steering` (`steer.rs`), through `Doorbell::note_inputs` (called from `classify_background_wake_batch` and `steer_now`); no log reads. Tests:
   `ring_tests.rs` `a_queued_message_the_durable_queue_names_keeps_its_person`, host-core `bot/routing.rs`
-  `a_queued_message_from_before_a_restart_rings_only_when_a_person_wrote_it` (fails with `note_run_inputs`
-  stubbed out, passes wired). This also covers round 2's P2 (a steer evicted from the tracker).
+  `a_queued_message_from_before_a_restart_rings_only_when_a_person_wrote_it` (fails with the wake tracking stubbed out, passes wired). This also covers round 2's P2 (a steer evicted from the tracker).
 - P1 preview on the push path: answered as a limitation. A phone registered at the relay shows the relay's
   content-free push in the background (the owner's privacy rule); the computer publishes the socket alert before it
   sends the push, so a local replacement would lose the race and double the banner. Enriching pushes needs a native

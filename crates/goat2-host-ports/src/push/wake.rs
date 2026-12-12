@@ -1,8 +1,8 @@
 //! Who woke each run, so only work a person asked for rings when it ends (owner anti-spam rule 2026-12-12), and the
 //! first line of the answer it ended with ([super::preview]). An input's source comes from its live input.accepted
-//! line and again from the durable queue just before its run.started or input.steering is written (the host's
-//! note_run_inputs), so a queue that outlived a restart keeps its sources; then the inputs a run starts with and a
-//! steer the engine took into a running run decide the run's wake.
+//! line and again from the durable queue just before its run.started or input.steering is written
+//! ([super::doorbell::Doorbell::note_inputs]), so a queue that outlived a restart keeps its sources; then the inputs a
+//! run starts with and a steer the engine took into a running run decide the run's wake.
 
 use super::preview::alert_preview;
 use goat2_contracts::{

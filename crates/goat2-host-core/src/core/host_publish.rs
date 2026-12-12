@@ -31,12 +31,8 @@ impl Host {
             ));
         }
     }
-
-    /// The durable queue's input sources for the doorbell, before run.started or input.steering (push/wake.rs).
     pub(crate) fn note_run_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
-        if let Some(doorbell) = self.inner.doorbell.get() {
-            doorbell.note_inputs(inputs);
-        }
+        self.inner.doorbell.get().inspect(|d| d.note_inputs(inputs));
     }
 
     pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {

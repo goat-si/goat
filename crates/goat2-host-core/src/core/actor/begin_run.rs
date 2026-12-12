@@ -98,8 +98,6 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
-        // Who wrote these inputs, from the durable queue: the doorbell rings a run's end only for a person's.
-        self.host.note_run_inputs(&batch);
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
         if self.host.new_run_pressure_held() {
             self.requeue_overflow(permit);
