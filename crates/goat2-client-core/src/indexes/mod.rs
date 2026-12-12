@@ -486,7 +486,8 @@ impl CardIndexes {
         })
     }
 
-    /// True when told keys wait for [CardIndexes::drain_notifications].
+    /// True when told keys wait for [CardIndexes::drain_notifications]; the drain may still return nothing when every
+    /// waiting child list ended the frame as it started.
     pub fn has_pending_notifications(&self) -> bool {
         !(self.pending_child_lists.is_empty()
             && self.pending_bots.is_empty()
@@ -495,7 +496,9 @@ impl CardIndexes {
 
     /// Every key told since the last drain, each once: one UI frame's worth of re-reads. A child list told during the
     /// frame that ends it holding the cards it started with (a card that joined in one call and left in the next) is
-    /// left out, as one call leaves out such a list. Use either this or the keys each call returns, not both.
+    /// left out, as one call leaves out such a list; bots and followed threads are reported as told. The shell drains
+    /// once per frame: the frame state (each touched list's first members, the told keys) lives until the next drain.
+    /// The keys each call returns are the same keys before the frame filter, for callers and tests that act at once.
     pub fn drain_notifications(&mut self) -> IndexNotifications {
         let frame_before = std::mem::take(&mut self.frame_before);
         let child_lists = std::mem::take(&mut self.pending_child_lists)

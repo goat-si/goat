@@ -145,6 +145,20 @@ fn followed_lists_and_followers_change_together_and_tell_only_what_changed() {
 }
 
 #[test]
+fn a_follow_updates_every_held_row_of_that_thread_and_task() {
+    let mut indexes = CardIndexes::new(None);
+    let first = row("env-1", "t1", "task-1", None);
+    let other = row("env-1", "t2", "task-2", None);
+    indexes.replace_followed_threads("bot-x", vec![first.clone(), other.clone(), first]);
+    let done = row("env-1", "t1", "task-1", Some("done"));
+    indexes.follow_thread("bot-x", done.clone());
+    assert_eq!(
+        indexes.followed_threads("bot-x"),
+        vec![done.clone(), other, done]
+    );
+}
+
+#[test]
 fn follows_and_child_lists_never_tell_each_other() {
     let mut indexes = CardIndexes::new(None);
     // A bot id with the same text as a parent thread id.

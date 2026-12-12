@@ -60,9 +60,18 @@ three fields).
   `packages/client-runtime/src/goat2/`. The golden test is a new file there (`threadRegistryGolden.test.ts`) so it
   edits no existing test.
 
+- C gate, Grok 4.7: PASS (one P3, a golden-test comment that contradicted the behaviour, fixed). C gate, aside Opus
+  advisor: PASS, no P0/P1, no way found for the parity proof to pass while Rust differs. Fixed now: the drain contract
+  is documented (the shell drains each frame; frame state lives until then; bots and followed threads are not
+  net-filtered; `has_pending_notifications` is a "maybe"), and a follow updates every held row of that thread and task.
+- Handed to P12-8 (UniFFI binding): ship one `ThreadCard -> ChildCard` mapping where the binding holds the contract
+  types and have `indexes_parity.rs` call it (today the mapping lives in that test); expose owned signatures
+  (`Option<String>`, owned cards for `select_child_cards`); decide whether `CardIndexes` sits inside `ClientCore` under
+  one lock and one drain.
+
 ## Evidence
 
-- `cargo test -p goat2-client-core`: all binaries pass (index binaries: batch 3, follows 2, parity 1 over 14 vectors and 541 steps, property 1 over 12 seeds x 400 steps, remote ids 4).
+- `cargo test -p goat2-client-core`: all binaries pass (index binaries: batch 3, follows 3, parity 1 over 14 vectors and 541 steps, property 1 over 12 seeds x 400 steps, remote ids 4).
 - Mutation check (each applied alone, then reverted): ECMAScript trim -> `str::trim`; running excerpt compared; `.`
   percent-encoded; self-exclusion removed; owner index told on update; per-call net filter removed; frame net filter
   removed; host node id ignored. Every one fails at least one index test binary.

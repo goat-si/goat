@@ -108,14 +108,20 @@ impl Follows {
         told.bots.insert(bot_id.to_owned());
     }
 
-    /// The bot follows `row`'s thread for `row`'s task: a held row for the same thread and task keeps its place and
-    /// takes the new fields; otherwise the row goes last.
+    /// The bot follows `row`'s thread for `row`'s task: every held row for the same thread and task takes the new fields
+    /// in its place; with none, the row goes last.
     pub(crate) fn follow(&mut self, bot_id: &str, row: FollowedThread, told: &mut FollowTold) {
         let mut rows = self.by_bot.get(bot_id).cloned().unwrap_or_default();
-        let same = |held: &FollowedThread| held.key() == row.key() && held.task_id == row.task_id;
-        match rows.iter_mut().find(|held| same(held)) {
-            Some(held) => *held = row,
-            None => rows.push(row),
+        let mut found = false;
+        for held in rows
+            .iter_mut()
+            .filter(|held| held.key() == row.key() && held.task_id == row.task_id)
+        {
+            *held = row.clone();
+            found = true;
+        }
+        if !found {
+            rows.push(row);
         }
         self.replace(bot_id, rows, told);
     }
