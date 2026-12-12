@@ -8,10 +8,13 @@ use super::capture::Snapshot;
 const OP: &str = "materialize snapshot";
 const HASH_BATCH: usize = 200;
 
-struct Entry {
-    path: String,
-    mode: String,
-    oid: String,
+/// One changed path of a raw diff: its new mode and object (`000000` and zeros when deleted).
+pub(super) struct Entry {
+    pub(super) path: String,
+    pub(super) mode: String,
+    pub(super) oid: String,
+    /// The path did not exist on the old side.
+    pub(super) added: bool,
 }
 
 fn invalid(cwd: &Path, detail: impl Into<String>) -> GitCommandError {
@@ -25,7 +28,9 @@ fn oid_valid(oid: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn parse_diff(cwd: &Path, bytes: &[u8]) -> Result<Vec<Entry>, GitCommandError> {
+/// Parses `git diff --raw -z --no-renames --no-abbrev` (or `diff-tree` with the same options).
+/// Gitlinks, renames, copies and paths that are not plain relative components are refused.
+pub(super) fn parse_diff(cwd: &Path, bytes: &[u8]) -> Result<Vec<Entry>, GitCommandError> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -75,6 +80,7 @@ fn parse_diff(cwd: &Path, bytes: &[u8]) -> Result<Vec<Entry>, GitCommandError> {
             path: path.into(),
             mode: parts[1].into(),
             oid: parts[3].into(),
+            added: parts[4] == "A",
         });
     }
     Ok(entries)
@@ -101,8 +107,23 @@ pub async fn materialize_snapshot(
     destination: &Path,
     snapshot: &Snapshot,
 ) -> Result<(), GitCommandError> {
-    let base = snapshot.base_commit.as_str();
-    let commit = snapshot.commit_oid.as_str();
+    materialize_commit(
+        git,
+        destination,
+        &snapshot.base_commit,
+        &snapshot.commit_oid,
+    )
+    .await
+}
+
+/// Writes the difference between `base` (the destination's clean `HEAD`) and `commit` into the
+/// destination's files, leaving the index alone, then checks every written path.
+pub async fn materialize_commit(
+    git: &Git,
+    destination: &Path,
+    base: &str,
+    commit: &str,
+) -> Result<(), GitCommandError> {
     if !oid_valid(base) || !oid_valid(commit) || base.len() != commit.len() {
         return Err(invalid(destination, "Invalid snapshot commit OID"));
     }
@@ -122,30 +143,7 @@ pub async fn materialize_snapshot(
     if !status.is_empty() {
         return Err(invalid(destination, "Destination has existing changes"));
     }
-    let diff = git
-        .run(
-            OP,
-            destination,
-            &[
-                "diff",
-                "--raw",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-abbrev",
-                base,
-                commit,
-                "--",
-            ],
-            GitOptions {
-                max_stdout: Some(STDOUT_CAP),
-                raw_stdout: true,
-                ..Default::default()
-            },
-        )
-        .await?;
-    complete(OP, destination, &diff)?;
-    let entries = parse_diff(destination, &diff.stdout_bytes)?;
+    let entries = diff_entries(git, destination, base, commit).await?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -176,6 +174,39 @@ pub async fn materialize_snapshot(
         .await?;
     complete(OP, destination, &restored)?;
     verify(git, destination, &entries).await
+}
+
+/// The paths `commit` changes against `base`, read in `cwd`'s repository.
+pub(super) async fn diff_entries(
+    git: &Git,
+    cwd: &Path,
+    base: &str,
+    commit: &str,
+) -> Result<Vec<Entry>, GitCommandError> {
+    let diff = git
+        .run(
+            OP,
+            cwd,
+            &[
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-abbrev",
+                base,
+                commit,
+                "--",
+            ],
+            GitOptions {
+                max_stdout: Some(STDOUT_CAP),
+                raw_stdout: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    complete(OP, cwd, &diff)?;
+    parse_diff(cwd, &diff.stdout_bytes)
 }
 
 async fn verify(git: &Git, cwd: &Path, entries: &[Entry]) -> Result<(), GitCommandError> {
@@ -441,6 +472,7 @@ mod tests {
             path: "modified".into(),
             mode: "100644".into(),
             oid: oid.trim().into(),
+            added: false,
         };
         verify(&Git::default(), dir.path(), &[entry]).await.unwrap();
         fs::write(dir.path().join("modified"), b"wrong").unwrap();
@@ -448,12 +480,14 @@ mod tests {
             path: "modified".into(),
             mode: "100644".into(),
             oid: oid.trim().into(),
+            added: false,
         };
         assert!(verify(&Git::default(), dir.path(), &[entry]).await.is_err());
         let deleted = Entry {
             path: "modified".into(),
             mode: "000000".into(),
             oid: "0".repeat(40),
+            added: false,
         };
         assert!(
             verify(&Git::default(), dir.path(), &[deleted])

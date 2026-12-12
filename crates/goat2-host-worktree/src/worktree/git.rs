@@ -95,6 +95,8 @@ pub struct GitOptions<'a> {
     pub on_line: Option<LineSink<'a>>,
     pub on_stream_line: Option<StreamLineSink<'a>>,
     pub stdin: Option<String>,
+    /// Binary standard input (a pack for `index-pack --stdin`); written after [`Self::stdin`].
+    pub stdin_bytes: Option<Vec<u8>>,
     /// Failure text when git exits non-zero, before the end of its stderr.
     pub fallback_detail: Option<&'static str>,
     /// Overrides [`STDOUT_CAP`] (tests).
@@ -196,13 +198,41 @@ impl GitCommandError {
 #[derive(Debug, Clone)]
 pub struct Git {
     program: PathBuf,
+    /// Applied to every run of this runner and its clones (carry pack handoff, `carry/pack_handoff`).
+    hardening: Option<std::sync::Arc<GitHardening>>,
 }
 
 impl Default for Git {
     fn default() -> Self {
         Self {
             program: PathBuf::from("git"),
+            hardening: None,
         }
+    }
+}
+
+/// A fixed profile for a runner that must not run anything a repository configures: `-c`
+/// settings put before every command's own arguments, variables removed from git's environment,
+/// and variables set after the caller's own (`GitOptions::env`), so a call site cannot undo them.
+#[derive(Default)]
+pub struct GitHardening {
+    pub config_args: Vec<String>,
+    pub env_remove: Vec<&'static str>,
+    pub env: Vec<(String, String)>,
+    /// Kept for as long as a runner with this profile exists (an empty hooks folder on Windows).
+    pub keep: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for GitHardening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHardening")
+            .field("config_args", &self.config_args)
+            .field("env_remove", &self.env_remove)
+            .field(
+                "env_keys",
+                &self.env.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
     }
 }
 
@@ -268,7 +298,25 @@ impl Git {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            hardening: None,
         }
+    }
+
+    /// The same git program with `hardening` applied to every run (it replaces any earlier profile).
+    pub fn hardened(&self, hardening: GitHardening) -> Self {
+        Self {
+            program: self.program.clone(),
+            hardening: Some(std::sync::Arc::new(hardening)),
+        }
+    }
+
+    /// The plain runner this one was made from, without its profile.
+    pub fn plain(&self) -> Self {
+        Self::new(self.program.clone())
+    }
+
+    pub fn is_hardened(&self) -> bool {
+        self.hardening.is_some()
     }
 
     /// Runs git and returns its output. Non-zero exit is an error unless
@@ -280,8 +328,11 @@ impl Git {
         args: &[S],
         mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
-        let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+        let mut args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
         let command = format!("git {}", args.join(" "));
+        if let Some(hardening) = &self.hardening {
+            args.splice(0..0, hardening.config_args.iter().cloned());
+        }
         let fail = |reason, detail: String, exit_code| GitCommandError {
             operation,
             command: command.clone(),
@@ -307,7 +358,15 @@ impl Git {
         for (key, value) in &opts.env {
             cmd.env(key, value);
         }
-        cmd.stdin(if opts.stdin.is_some() {
+        if let Some(hardening) = &self.hardening {
+            for name in &hardening.env_remove {
+                cmd.env_remove(name);
+            }
+            for (key, value) in &hardening.env {
+                cmd.env(key, value);
+            }
+        }
+        cmd.stdin(if opts.stdin.is_some() || opts.stdin_bytes.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -364,11 +423,17 @@ impl Git {
             )
         })?;
         let mut guard = GroupGuard::new(child.id());
-        if let Some(input) = opts.stdin.clone()
-            && let Some(mut stdin) = child.stdin.take()
-        {
+        let mut input = opts
+            .stdin
+            .take()
+            .map(String::into_bytes)
+            .unwrap_or_default();
+        if let Some(bytes) = opts.stdin_bytes.take() {
+            input.extend(bytes);
+        }
+        if let Some(mut stdin) = child.stdin.take() {
             tokio::spawn(async move {
-                let _ = stdin.write_all(input.as_bytes()).await;
+                let _ = stdin.write_all(&input).await;
             });
         }
         let (tx, mut rx) = mpsc::channel::<(bool, Vec<u8>)>(64);
