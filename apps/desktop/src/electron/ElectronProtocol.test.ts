@@ -109,6 +109,9 @@ describe("serveDesktopAsset under nested routes", () => {
       assert.equal((await get(root, "goat2://app/threads/..%2f..%2f..%2f..%2fetc%2fhosts.js")).status, 404);
       assert.equal((await get(root, "goat2://app/assets/app.js")).body, "export const app = 1;");
       assert.equal((await get(root, "goat2://other/threads/assets/app.js")).status, 404);
+      // Only the nested routes the renderer has reach the root's files; any other missing file stays missing.
+      assert.equal((await get(root, "goat2://app/assets/theme-boot.js")).status, 404);
+      assert.equal((await get(root, "goat2://app/settings/providers/assets/app.js")).status, 404);
     });
   });
 });

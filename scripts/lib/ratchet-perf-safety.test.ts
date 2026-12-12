@@ -124,8 +124,9 @@ test("ime-enter-guard-missing: Enter checks in DOM code need an IME composition 
 });
 
 // #5660: a form submits on Enter by itself, so the IME Enter that ends a composition submitted it; the explicit-Enter
-// ratchet above cannot see that. A <form onSubmit> needs the IME form props (ui-state/imeForm.ts) or an IME-guarded onKeyDown.
-test("form-ime-submit-guard-missing: <form onSubmit> without the IME form props or an IME-guarded onKeyDown", () => {
+// ratchet above cannot see that. A <form onSubmit> needs the IME form props (ui-state/imeForm.ts), not overridden after
+// the spread; an onKeyDown that checks isImeComposingEvent misses Chrome's second, plain Enter.
+test("form-ime-submit-guard-missing: <form onSubmit> without the IME form props, or with them overridden", () => {
   const source = [
     'import { useImeSafeFormProps as useIme, createImeSafeFormProps } from "../ui-state/imeForm.ts";',
     'import { isImeComposingEvent } from "../ui-state/ime.ts";',
@@ -141,12 +142,14 @@ test("form-ime-submit-guard-missing: <form onSubmit> without the IME form props 
     "    <form {...other} onSubmit={submit}><input /></form>,",
     "    <form><input /></form>,",
     "    <div onSubmit={submit} />,",
+    "    <form {...imeForm} onKeyDown={keys} onSubmit={submit}><input /></form>,",
+    "    <form onKeyDown={keys} {...imeForm} onSubmit={submit}><input /></form>,",
     "  ];",
     "}",
   ].join("\n");
-  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", source), [7, 11, 12]);
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", source), [7, 10, 11, 12, 15]);
   const lookalike = source.replace('"../ui-state/imeForm.ts"', '"./myImeForm"');
-  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", lookalike), [7, 8, 9, 11, 12], "the props must come from the IME form module");
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", lookalike), [7, 8, 9, 10, 11, 12, 15, 16], "the props must come from the IME form module");
   assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/mobile/src/Box.tsx", source), []);
   assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.test.tsx", source), []);
 });

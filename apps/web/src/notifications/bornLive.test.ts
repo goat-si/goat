@@ -4,6 +4,7 @@
 // watcher wake, counts as new: remote machines' cards, older threads, copied completions, snapshot-wide looks and
 // outages keep the old first-sighting silence (notifications.test.ts covers the rest of the coordinator).
 import { describe, expect, it } from "vitest";
+import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client";
 import { blankCard } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -24,6 +25,10 @@ const fast = (id: string, patch: Partial<ThreadCard> = {}) =>
   card(id, { createdAt: iso(1_000), latestRunCompletedAt: iso(2_200), latestRunOutcome: "completed", ...patch } as Partial<ThreadCard>);
 
 function coordinator(opts: { readonly watchCards: boolean }) {
+  return coordinatorWith(opts, "unfocused");
+}
+
+function coordinatorWith(opts: { readonly watchCards: boolean }, turnCompleteMode: "unfocused" | "long_only") {
   type Changes = { readonly all: boolean; readonly ids: ReadonlySet<string> };
   let snapshot = { connection: "open", fromCache: false, state: { cards: {} as Record<string, ThreadCard>, bots: {}, cardsCaughtUp: true } };
   const listeners = new Set<() => void>();
@@ -61,6 +66,7 @@ function coordinator(opts: { readonly watchCards: boolean }) {
     },
     threadAlerts: () => "needs_you_and_results",
     botAlerts: () => "needs_you",
+    hostNotifications: () => ({ ...DEFAULT_HOST_NOTIFICATION_SETTINGS, turnCompleteMode }),
     soundPresets: () => ({ completed: "none", needsInput: "none" }),
     openThreadIds: () => [],
     open: () => {},
@@ -119,6 +125,15 @@ describe("a thread created and finished between two looks (#5671)", () => {
     h.push(card("old"));
     h.push(fast("new"));
     expect(h.shown).toEqual([]);
+    h.stop();
+  });
+
+  it("with long turns only, times the run from the card: a long one notifies, a short one stays quiet", () => {
+    const h = coordinatorWith({ watchCards: true }, "long_only");
+    h.push(card("old"));
+    h.push(fast("short"));
+    h.push(fast("long", { latestRunCompletedAt: iso(1_000 + 61_000) }));
+    expect(h.shown.map((n) => n.body)).toEqual(["Thread long"]);
     h.stop();
   });
 });

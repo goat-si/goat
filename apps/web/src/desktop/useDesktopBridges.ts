@@ -110,12 +110,23 @@ export function sanitizeDeepLinkThreadId(rawThreadId: unknown): string | null {
   return trimmed;
 }
 
-/** #5665: the cards key of a linked thread, its id and machine each checked as a deep-link id; null when either is off. */
-export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown): string | null {
-  const threadId = sanitizeDeepLinkThreadId(rawThreadId);
+/** An id a link already percent-decoded (a channel or app-route link's thread, any link's machine): checked as written. */
+function sanitizeDecodedDeepLinkId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  return id.length === 0 || id.length > MAX_THREAD_ID_LENGTH || id === "." || id === ".." || /[/\\?#]/.test(id) || CONTROL_OR_WHITESPACE_RE.test(id) ? null : id;
+}
+
+/**
+ * #5665: the cards key of a linked thread, its id and machine each checked as a deep-link id; null when either is off.
+ * A goat-thread id comes as written in the link (sanitizeDeepLinkThreadId checks its encoded form); the channel and
+ * app-route links' ids, and every machine id, are already decoded and must not be decoded again.
+ */
+export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown, decoded = true): string | null {
+  const threadId = decoded ? sanitizeDecodedDeepLinkId(rawThreadId) : sanitizeDeepLinkThreadId(rawThreadId);
   if (threadId === null) return null;
   if (rawMachineId === undefined || rawMachineId === null) return threadId;
-  const nodeId = sanitizeDeepLinkThreadId(rawMachineId);
+  const nodeId = sanitizeDecodedDeepLinkId(rawMachineId);
   return nodeId === null ? null : threadKey(threadId, { nodeId });
 }
 
@@ -468,7 +479,8 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
         if (event.kind !== "thread") return;
-        const threadId = deepLinkThreadKey(event.threadId, event.machineId);
+        const asWritten = /^(?:goat|t3)-thread:/i.test(event.url);
+        const threadId = deepLinkThreadKey(event.threadId, event.machineId, !asWritten);
         if (threadId === null) return;
         receive({ kind: "deep-link", threadId });
       });

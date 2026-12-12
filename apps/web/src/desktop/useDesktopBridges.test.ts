@@ -152,6 +152,13 @@ describe("useDesktopBridges", () => {
     act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "a/b", url: "goat2-nightly://threads/x" }));
     act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "", url: "goat2-nightly://threads/x" }));
     expect(setUi).toHaveBeenCalledTimes(1);
+    // A channel link's id is already decoded: a literal percent is part of the id, never decoded a second time.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "x%2Fy", url: "goat2-nightly://threads/x%252Fy" }));
+    act(() => deepLinkListener!({ kind: "thread", threadId: "100%done", url: "goat2-nightly://threads/100%25done" }));
+    expect(setUi.mock.calls.slice(1)).toEqual([[{ mode: "threads", threadId: "x%2Fy" }], [{ mode: "threads", threadId: "100%done" }]]);
+    // A goat-thread link keeps its id as written and its encoded-traversal check.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "a%2Fb", url: "goat-thread://v1/a%2Fb" }));
+    expect(setUi).toHaveBeenCalledTimes(3);
   });
 
   // #5665: a page opened at /threads/<id> (a thread link copied in a browser, or the desktop's app-route form) opens that

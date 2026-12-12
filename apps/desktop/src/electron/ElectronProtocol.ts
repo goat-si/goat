@@ -127,14 +127,18 @@ const CONTENT_TYPES: Record<string, string> = {
 /**
  * The packaged renderer is built with `--base=./` (scripts/build-dev-app.sh, goat2-release.yml), so a page at a nested
  * route (`/threads/<id>` from a thread link, `/popout/thread/<id>`) asks for `./assets/...`, `./theme-boot.js` under that
- * route (#5665: the window stayed white). A missing non-HTML file is served from the shortest existing suffix of its path
- * inside the web root (`/threads/assets/x.js` -> `/assets/x.js`). Every module of one page resolves against that page's
- * base, so no module loads under two URLs; HTML is never resolved this way, so a shell page keeps its own path and CSP.
+ * route (#5665: the window stayed white). Under those two routes a missing non-HTML file is served from the shortest
+ * existing suffix of its path inside the web root (`/threads/assets/x.js` -> `/assets/x.js`). Every module of one page
+ * resolves against that page's base, so no module loads under two URLs; HTML is never resolved this way, so a shell page
+ * keeps its own path and CSP; any other missing file stays missing.
  */
+const NESTED_APP_ROUTES = [["threads"], ["popout", "thread"]] as const;
+
 async function nestedRouteAsset(root: string, assetPath: string): Promise<string | null> {
   const ext = extname(assetPath).toLowerCase();
   if (ext === "" || ext === ".html" || ext === ".htm") return null;
   const parts = relative(root, assetPath).split(sep);
+  if (!NESTED_APP_ROUTES.some((route) => route.every((segment, index) => parts[index] === segment))) return null;
   for (let start = 1; start < parts.length; start++) {
     const candidate = join(root, ...parts.slice(start));
     if ((await stat(candidate).catch(() => null))?.isFile()) return candidate;

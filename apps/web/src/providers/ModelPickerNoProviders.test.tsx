@@ -24,12 +24,12 @@ afterEach(() => {
 const disabled: ServerProviderEntry[] = demoProviderEntries("2026-12-13T00:00:00.000Z").map((e) => ({ ...e, enabled: false }));
 const port = { subscribe: (listener: (list: ReadonlyArray<ServerProviderEntry>) => void) => { listener(disabled); return () => {}; }, onRefused: () => () => {}, watchState: () => () => {}, call: vi.fn() } as unknown as HostProviderPort;
 
-function renderPicker(props: { readonly onClose: () => void; readonly remote?: boolean }) {
+function renderPicker(props: { readonly onClose: () => void; readonly remote?: boolean; readonly loaded?: boolean }) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   const picker = createElement(ModelPicker, {
-    entries: disabled, selection: { instanceId: "codex", model: "gpt-6.1-sol" }, width: 406, onPick: vi.fn(), onClose: props.onClose, remote: props.remote ?? false,
+    entries: disabled, selection: { instanceId: "codex", model: "gpt-6.1-sol" }, width: 406, onPick: vi.fn(), onClose: props.onClose, remote: props.remote ?? false, loaded: props.loaded ?? true,
   });
   act(() => root.render(createElement(ProvidersProvider, { port, children: picker })));
   cleanup = () => { act(() => root.unmount()); host.remove(); };
@@ -58,4 +58,11 @@ it("tells another machine's picker where to set a provider up, with no Add actio
   const panel = host.querySelector<HTMLElement>("[data-no-providers]");
   expect(panel?.textContent).toContain("That machine has no AI provider yet. Set one up there, then choose a model.");
   expect(panel?.querySelector("button")).toBeNull();
+});
+
+// C-gate P2: a list that has not arrived (still loading, or another machine's read failed) is not "no provider".
+it("says the models are loading, not that a provider is missing, before the list arrives", () => {
+  const host = renderPicker({ onClose: vi.fn(), remote: true, loaded: false });
+  expect(host.querySelector("[data-no-providers]")).toBeNull();
+  expect(host.querySelector("[data-providers-loading]")?.textContent).toBe("Models are still loading. Try again in a moment.");
 });

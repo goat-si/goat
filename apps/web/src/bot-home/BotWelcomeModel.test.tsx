@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { ProvidersProvider } from "../providers/context.tsx";
+import { ProvidersProvider, ScopedProviderEntries } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotChat } from "../app/BotChat.tsx";
@@ -41,7 +41,8 @@ describe("fresh main bot with no chosen model", () => {
     const restore = installTimelineDomShims();
     const card = makeBotCard("welcome-draft");
     const { client, transport } = connectedClient(card);
-    const view = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    // A fresh host with no provider on sends an empty provider list (#5664).
+    const view = mountWithHost(client, createElement(ScopedProviderEntries, { entries: [], children: createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }) }));
     await act(async () => {
       transport.emit({ type: "thread_caught_up", subId: threadSubId(transport), threadId: card.id, cursor: { epoch: "e1", seq: 0 } });
       await Promise.resolve();

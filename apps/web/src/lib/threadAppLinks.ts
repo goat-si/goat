@@ -57,7 +57,9 @@ function decodedPart(part: string | undefined): string | null {
   if (part === undefined) return null;
   try {
     const decoded = decodeURIComponent(part);
-    return decoded.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(decoded) ? decoded : null;
+    // The desktop's rule for a linked id (apps/desktop/src/app/deepLinks.ts): no separators, whitespace or controls.
+    const ok = decoded.length > 0 && decoded.length <= 256 && decoded !== "." && decoded !== ".." && !/[/\\?#\s\u0000-\u001f\u007f]/.test(decoded);
+    return ok ? decoded : null;
   } catch {
     return null;
   }

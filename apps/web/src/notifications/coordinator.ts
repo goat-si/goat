@@ -778,6 +778,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       const state: State = { ...seen.observation, key, card, route, status: seen.status };
       // #5671: a thread born while watching whose first card already finished (or asks) is one whose run we missed.
       const born = prior === undefined && !recreated && namedLive !== null && namedLive.has(key) && bornWhileWatching(card, liveSince);
+      // Its run was never seen running: "long turns only" reads the duration from the card's own times.
+      if (born && state.completedAt !== null && card.createdAt) lastRunDurationMs.set(key, Math.max(0, state.completedAt - Date.parse(card.createdAt)));
       changed.push([prior, state, recreated, born]);
       // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on
       // the thread's own memory; an unchanged card cannot announce, so it is not stepped (v1 refolded every thread).

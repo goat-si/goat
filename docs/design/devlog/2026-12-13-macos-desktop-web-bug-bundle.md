@@ -216,3 +216,33 @@ The checks live in the private goat-cloud login service; this repository only st
 show the requesting machine's `name`, repeat the user code with an out-of-context warning and offer deny on `/device`
 before any provider redirect; throttle wrong codes on `POST /v1/oauth/<provider>/start` per source with 429 and
 `Retry-After` (generic 404 before the threshold). Until goat-cloud ships them, both issues stay open (the PR says Refs).
+
+## Check (C, 2026-12-13)
+
+### C-gate round 1 on `1134562eef` (xai/grok-4.7 xhigh, anthropic/claude-opus-5-5 xhigh): both NEAR-PASS, 0 P0/P1
+
+Folded (P2/P3):
+- Picker said "no provider" while a list was loading or another machine's read failed (opus P2): `ModelPicker` gets
+  `loaded`; an unloaded list shows the existing "Models are still loading" text. Test in `ModelPickerNoProviders.test.tsx`;
+  `BotWelcomeModel.test.tsx` now renders with an empty (loaded) provider list, as a fresh host sends.
+- Ids decoded twice (grok P2): ids from channel and app-route links (and machine ids) are already decoded;
+  `deepLinkThreadKey` checks them as written and keeps the encoded check only for goat-thread ids (`x%2Fy`, `100%done` test).
+- Ratchet too lenient (both): a form counts as guarded only with the IME form props spread and not overridden after the
+  spread; an IME-guarded `onKeyDown` misses Chrome's second Enter. Ceiling 37 (adds the artifact workspace-save form).
+- `long_only` for a born-live completion reads createdAt to completion (grok P3); malformed `<scheme>://app/threads/...`
+  links are refused, not loaded (grok P3); in-message link ids follow the desktop id rule (grok P3); nested-asset fallback
+  only under `/threads/` and `/popout/thread/` (opus P3); no hex fallback in `ModelPickerNoProviders.tsx` (opus P3);
+  Russian remote copy says "that machine" (grok P3).
+
+Open, recorded (P2/P3, not folded): a copied link for this machine's thread carries no machine, so opening it on another
+machine lands on a missing thread (same as the old goat-thread link; follow-up: write this host's node id and map it back);
+the mobile Markdown renderer (`crates/goat2-client-markdown`) does not yet render channel links in messages; a card
+forgotten and re-added could alert an old completion again; a second launch with two thread URLs opens the first.
+
+### Local proofs
+
+- Playwright `providers.spec.ts` + `composer-enter.spec.ts`: 23 failed / 19 passed on this branch and the same 23 on
+  `origin/goat2` sources (868bcae59b), no failure only here: pre-existing, outside this diff. `no-provider-picker.spec.ts`
+  2/2 (Light, Dark).
+- Desktop full `node --test`: 1784/1792 with 2 load-sensitive failures (`DesktopShellEnvironment` real login shell,
+  `updaterHardening` relaunch helper) that pass alone (40/40); not touched by this diff.

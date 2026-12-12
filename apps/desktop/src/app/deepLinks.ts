@@ -255,6 +255,8 @@ export function classifyIncomingDeepLink(
     return oauthCallback;
   }
   if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: rawUrl })) {
+    // An app-route thread link the thread parser refused (extra parameters, more segments) opens nothing.
+    if (/^\/threads(?:\/|$)/i.test(new URL(rawUrl).pathname)) return null;
     return { kind: "app", url: rawUrl };
   }
   return null;

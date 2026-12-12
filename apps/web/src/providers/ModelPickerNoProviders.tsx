@@ -15,7 +15,7 @@ export function NoProvidersPanel({ remote, onClose }: { readonly remote: boolean
         <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
           <button type="button" data-no-providers-add="" onClick={() => { onClose(); openProviders({ view: "add" }); }}
             style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: 8, cursor: "pointer", display: "flex", height: 28, paddingInline: 12 }}>
-            <span style={text(12, "var(--goat2-primary-ink, #FFFFFF)", 600)}>{t("providers.addProvider")}</span>
+            <span style={text(12, "var(--goat2-primary-ink)", 600)}>{t("providers.addProvider")}</span>
           </button>
         </div>
       )}

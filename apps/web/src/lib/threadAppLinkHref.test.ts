@@ -14,7 +14,7 @@ describe("copied thread links in messages (#5665)", () => {
   it("reads the desktop channel and this origin's thread links, and nothing else", () => {
     const origin = { origin: "https://app.trygoat.ai" };
     expect(parseThreadAppLinkHref("goat2-nightly://threads/thr_1", origin)).toEqual({ threadId: "thr_1", machineId: null });
-    expect(parseThreadAppLinkHref("goat2://threads/env-1/a%2Fb?machine=node%3Ab", origin)).toEqual({ threadId: "a/b", machineId: "node:b" });
+    expect(parseThreadAppLinkHref("goat2://threads/env-1/a%25b?machine=node%3Ab", origin)).toEqual({ threadId: "a%b", machineId: "node:b" });
     expect(parseThreadAppLinkHref("https://app.trygoat.ai/threads/thr_2?machine=n", origin)).toEqual({ threadId: "thr_2", machineId: "n" });
     for (const href of [
       "https://evil.example/threads/thr_2",
@@ -24,6 +24,7 @@ describe("copied thread links in messages (#5665)", () => {
       "goat2-nightly://threads/thr_1?machine=a&x=1",
       "goat2-nightly://threads/%ZZ",
       "goat2-nightly://threads/%0A",
+      "goat2://threads/env-1/a%2Fb",
     ]) {
       expect(parseThreadAppLinkHref(href, origin), href).toBeNull();
     }

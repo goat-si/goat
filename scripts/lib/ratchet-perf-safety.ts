@@ -33,7 +33,7 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
   "ime-enter-guard-missing":
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
   "form-ime-submit-guard-missing":
-    "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm) or an onKeyDown holding an IME guard: a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)",
+    "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)",
   "mobile-unsafe-dynamic-imports":
     "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package",
 };
@@ -378,11 +378,14 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
 // form-ime-submit-guard-missing ------------------------------------------------------------------------------------
 const IME_FORM_MODULE = /(?:^|\/)ui-state\/imeForm(?:\.[cm]?[jt]sx?)?$/u;
 
-/** <form onSubmit> elements with neither the IME form props spread on them nor an onKeyDown that checks IME composition. */
+/**
+ * <form onSubmit> elements without the IME form props spread on them, or whose spread a later key, composition, blur or
+ * pointer handler overrides. An onKeyDown that checks isImeComposingEvent is not enough: Chrome on macOS sends the
+ * Korean commit Enter again as a plain keydown after compositionend (ui-state/imeForm.ts).
+ */
 function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.Node) => number): RatchetFinding[] {
   const makers = importedNames(source, IME_FORM_MODULE, "useImeSafeFormProps");
   for (const name of importedNames(source, IME_FORM_MODULE, "createImeSafeFormProps")) makers.add(name);
-  const guardNames = imeGuardNames(source);
   const isMaker = (node: ts.Expression) => {
     const call = unwrap(node);
     return ts.isCallExpression(call) && makers.has(calleeName(call) ?? "");
@@ -393,16 +396,18 @@ function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.
     ts.forEachChild(node, collect);
   };
   collect(source);
-  const holdsImeGuard = (node: ts.Node): boolean => imeGuardEvent(node, guardNames) !== null || (ts.forEachChild(node, holdsImeGuard) ?? false);
+  const overrides = new Set(["onKeyDown", "onKeyUp", "onCompositionEnd", "onBlur", "onPointerDown", "onKeyDownCapture"]);
   const findings: RatchetFinding[] = [];
   const visit = (node: ts.Node): void => {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && node.tagName.text === "form") {
       const attributes = node.attributes.properties;
       const named = (attribute: ts.JsxAttributeLike, name: string) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === name;
-      const guarded = attributes.some((attribute) =>
-        ts.isJsxSpreadAttribute(attribute)
-          ? isMaker(attribute.expression) || (ts.isIdentifier(unwrap(attribute.expression)) && holders.has((unwrap(attribute.expression) as ts.Identifier).text))
-          : named(attribute, "onKeyDown") && ts.isJsxAttribute(attribute) && attribute.initializer !== undefined && holdsImeGuard(attribute.initializer));
+      const spreadAt = attributes.findLastIndex((attribute) => {
+        if (!ts.isJsxSpreadAttribute(attribute)) return false;
+        const spread = unwrap(attribute.expression);
+        return isMaker(spread) || (ts.isIdentifier(spread) && holders.has(spread.text));
+      });
+      const guarded = spreadAt >= 0 && !attributes.slice(spreadAt + 1).some((attribute) => ts.isJsxAttribute(attribute) && overrides.has(attribute.name.getText(source)));
       if (attributes.some((attribute) => named(attribute, "onSubmit")) && !guarded) {
         findings.push({ ratchet: "form-ime-submit-guard-missing", file, line: lineOf(node), detail: "<form onSubmit> without useImeSafeFormProps: an IME Enter submits it" });
       }

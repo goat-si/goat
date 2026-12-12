@@ -97,6 +97,10 @@ describe("deepLinks", () => {
     assert.equal(parseAppThreadLink("http://127.0.0.1:5733/threads/thr_1", "http://127.0.0.1:5733/"), null);
     // Other app pages still open as pages.
     assert.deepEqual(thread("goat2-nightly://app/settings/providers"), { kind: "app", url: "goat2-nightly://app/settings/providers" });
+    // An app-route thread link the thread parser refused is refused, never loaded as a page.
+    for (const refused of ["goat2-nightly://app/threads/thr_1?x=1", "goat2-nightly://app/threads/a/b", "goat2-nightly://app/threads", "goat2-nightly://app/THREADS/thr_1#x"]) {
+      assert.equal(thread(refused), null, refused);
+    }
   });
 
   it("describes each received link by scheme, host and decision, never its path or query", () => {
