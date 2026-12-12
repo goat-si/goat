@@ -150,6 +150,17 @@ before. `cd apps/web && pnpm test`: 7,884 passed, 2 failed in `timeline/minimapL
 `timeline/timelineWorkEntryRowAdaptation.test.ts`, which hash `components/chat/TimelineMinimap.tsx` and
 `TimelineWorkEntryRow.tsx`; those files and tests are identical to `ddd2e4384429`'s, so they fail on `goat2` itself.
 
+2026-12-13, after #5556 (ci:full fixes, timeline test pins) and #5565 (opt-in jobs on lidge) landed: merged
+`origin/goat2` `c7b8b1fd6d42` once (`2a0d253c2c`, no conflicts; the merge touches no file of this slice). On
+`2a0d253c2c`: ratchets (0 regressions), discipline (0 findings), check:frontend --changed (ok), check:i18n (10,279 keys,
+0 problems), `pnpm --filter @goat2/web typecheck` (ok), entry check (passed; entry 8,063,634 B raw / 2,443,225 B gzip);
+unit projects over `src/composer`, `src/threads`, the upload hook and the two timeline tests: 117 files, 795 passed,
+1 skipped (both timeline tests now pass); browser `src/composer` (with `composerUploads`): 47/47 in three runs
+after one run with 46/47, where `composerUploads.browser.test.tsx:41` (`expect.poll`, default 1 s) timed out while
+the 117-file unit run shared the CPU; that file alone 15/15. 5 MB gates: open median 16.7 ms (max 17.5), first match
+median 17.9 ms, 60.00 fps, 0 long frames, 31 rows max; one-line open 13.6 ms / first match 17.9 ms on row 5,242.
+Affected opt-in CI: `ci:web` on the PR head (run linked in PR #5562).
+
 ## Open Gaps
 1. Revision undo history lives with the open viewer; closing it ends the history (the chip keeps its latest revision).
    Next step if wanted: keep the last revisions per chip in memory for the page's lifetime.
