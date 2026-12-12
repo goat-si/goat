@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   acquireLock,
+  adoptFetchedEntry,
   ANDROID_GENERATED_IGNORES,
   androidBuildCommand,
   assertCacheRoot,
@@ -26,14 +27,17 @@ import {
   devClientUrl,
   type Exec,
   expoFingerprint,
+  fetchEntryCommand,
   iosBuildCommand,
   isBuildHost,
   manifestProjectRoot,
   metroCommand,
   metroStopDecision,
+  ownerGone,
   PEN_MARKER_SCHEMA,
   pairedHarnessCommand,
   parseArgs,
+  parseBuildHost,
   parsePmPath,
   penBindCommand,
   penFrameworkState,
@@ -43,13 +47,17 @@ import {
   pickSimulator,
   planEnsure,
   prebuildCommand,
+  preflightCommand,
   prebuildNeeded,
   PREBUILD_MARKER_SCHEMA,
   type Probe,
   processInfo,
   pruneCache,
   readState,
+  remoteEnsureCommand,
+  remoteEntryDir,
   reverseListed,
+  reverseState,
   routeLink,
   scrubEnv,
   shellJoin,
@@ -58,6 +66,7 @@ import {
   treeHashOfFileDigest,
   validateRoute,
   verifyCacheEntry,
+  withMetro,
   writeJsonAtomic,
 } from "./mobile-dev-client.ts";
 import { SIMULATOR_SIGNING_SETTINGS } from "./mobile-testflight.ts";
@@ -116,6 +125,50 @@ test("parseArgs reads the documented flags and refuses the rest", () => {
   assert.throws(() => parseArgs(["--platform", "ios", "--port", "80"], HOME), /port/);
   assert.throws(() => parseArgs(["--platform", "ios", "--udid"], HOME), /needs a value/);
   assert.throws(() => parseArgs(["--platform", "ios", "--bogus"], HOME), /unknown option/);
+  assert.deepEqual(parseArgs(["--platform", "android", "--build-host", "lidge:~/goat2_lane"], HOME).buildHost, { host: "lidge", path: "~/goat2_lane" });
+  assert.throws(() => parseArgs(["--platform", "ios", "--build-host", "lidge:~/x"], HOME), /--build-host is for --platform android/);
+});
+
+test("a build host is a plain ssh host and worktree path, and runs this tool itself", () => {
+  assert.deepEqual(parseBuildHost("dev@lidge.local:/home/dev/goat2_lane"), { host: "dev@lidge.local", path: "/home/dev/goat2_lane" });
+  for (const bad of ["lidge", "lidge:", ":~/x", "-oProxyCommand=x:~/x", "lidge:~/x;rm -rf ~", "lidge:~/x y", "lidge:~/a/../b", "lidge:$(id)"]) {
+    assert.throws(() => parseBuildHost(bad), /--build-host/, bad);
+  }
+  const build = parseBuildHost("lidge:~/goat2_lane");
+  assert.deepEqual(remoteEnsureCommand(build), ["ssh", "-o", "BatchMode=yes", "lidge", "cd ~/goat2_lane && node scripts/mobile-dev-client.ts --platform android --ensure"]);
+  assert.deepEqual(fetchEntryCommand(build, "/home/dev/.cache/goat2/mobile-dev-client/android-0123456789abcdef", "/local/tmp"), ["scp", "-q", "-r", "-o", "BatchMode=yes", "lidge:/home/dev/.cache/goat2/mobile-dev-client/android-0123456789abcdef", "/local/tmp"]);
+});
+
+test("a fetched Android entry is accepted only for this machine's fingerprint and an APK that matches its meta", () => {
+  const fingerprint = "0123456789abcdef" + "a".repeat(48);
+  const dir = "/home/dev/.cache/goat2/mobile-dev-client/android-0123456789abcdef";
+  const report = (over: Record<string, unknown>) => JSON.stringify({ ok: true, fingerprint, cache: { dir, present: true }, ...over });
+  assert.equal(remoteEntryDir("building...\n" + report({}), fingerprint), dir);
+  assert.throws(() => remoteEntryDir(report({ fingerprint: "f".repeat(64) }), fingerprint), /fingerprint differs/);
+  assert.throws(() => remoteEntryDir(report({ ok: false }), fingerprint), /did not report/);
+  assert.throws(() => remoteEntryDir(report({ cache: { dir, present: false } }), fingerprint), /did not report/);
+  assert.throws(() => remoteEntryDir(report({ cache: { dir: "/etc", present: true } }), fingerprint), /did not report/);
+  assert.throws(() => remoteEntryDir(report({ cache: { dir: dir + "; rm -rf ~", present: true } }), fingerprint), /did not report/);
+  assert.throws(() => remoteEntryDir("not json", fingerprint), /no mobile-dev-client report/);
+
+  const root = tempDir();
+  const final = path.join(root, "android-0123456789abcdef");
+  const fetched = (apk: string, meta: Record<string, unknown> = {}) => {
+    const tmp = path.join(root, "fetched-" + Math.random().toString(16).slice(2));
+    write(tmp, "app-debug.apk", apk);
+    write(tmp, "meta.json", JSON.stringify({ schema: CACHE_SCHEMA, platform: "android", variant: "development", fingerprint, commit: "abc", artifactSha256: treeHash(path.join(tmp, "app-debug.apk")), builder: "scripts/android-build.sh assembleDebug", ...meta }));
+    return tmp;
+  };
+  const relabeled = fetched("apk");
+  write(relabeled, "app-debug.apk", "another apk"); // bytes no longer match the meta's checksum
+  assert.throws(() => adoptFetchedEntry(relabeled, final, "android", fingerprint, "app-debug.apk"), /not stored/);
+  assert.equal(fs.existsSync(relabeled), false);
+  assert.throws(() => adoptFetchedEntry(fetched("apk", { fingerprint: "f".repeat(64) }), final, "android", fingerprint, "app-debug.apk"), /not stored/);
+  assert.throws(() => adoptFetchedEntry(fetched("apk", { variant: "production" }), final, "android", fingerprint, "app-debug.apk"), /not stored/);
+  assert.equal(fs.existsSync(final), false);
+  const meta = adoptFetchedEntry(fetched("apk"), final, "android", fingerprint, "app-debug.apk");
+  assert.equal(meta.fingerprint, fingerprint);
+  assert.equal(fs.readFileSync(path.join(final, "app-debug.apk"), "utf8"), "apk");
 });
 
 test("routes are plain app paths, never shell text or traversal", () => {
@@ -145,6 +198,11 @@ test("spawned tools never inherit the GOAT host's identity, and all build steps 
   assert.equal(env.EXPO_NO_GIT_STATUS, "1");
   assert.equal(env.GOAT2_HOST_TOKEN, undefined);
   assert.equal(env.CI, undefined); // CI=1 turns Metro's watcher (Fast Refresh) off
+  const preflight = preflightCommand("/repo", { ...parent, GOAT2_MIN_FREE_GB: "60" });
+  assert.deepEqual(preflight.argv, ["bash", "/repo/scripts/disk-preflight.sh"]);
+  assert.equal(preflight.env.GOAT2_MIN_FREE_GB, "60");
+  assert.equal(preflight.env.GOAT2_HOST_TOKEN, undefined);
+  assert.equal(preflight.env.GOAT2_DATA_DIR, undefined);
 });
 
 test("cache, state and DerivedData live under ~/.cache/goat2; live data homes are refused", () => {
@@ -298,18 +356,35 @@ test("pruning keeps the newest entries per platform and the one in use", () => {
 test("one mutating run at a time; a lock is taken over only from an owner that is gone", () => {
   const lock = path.join(tempDir(), ".lock");
   const alive = { alive: true, lstart: "Sat Dec 12 10:00:00 2026", comm: "node" };
+  const dead = { alive: false, lstart: null, comm: null };
   const owner = () => JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")).pid;
   acquireLock(lock, { pid: 11, lstart: alive.lstart }, () => alive);
   assert.equal(owner(), 11);
   assert.throws(() => acquireLock(lock, { pid: 12, lstart: "x" }, () => alive), /holds the lock \(pid 11\)/);
   // The owner's pid now belongs to a process started at another time: the owner is gone.
-  acquireLock(lock, { pid: 13, lstart: "y" }, () => ({ ...alive, lstart: "Sun Dec 13 09:00:00 2026" }));
+  acquireLock(lock, { pid: 13, lstart: alive.lstart }, () => ({ ...alive, lstart: "Sun Dec 13 09:00:00 2026" }));
   assert.equal(owner(), 13);
-  // The owner's pid is dead.
-  const release = acquireLock(lock, { pid: 15, lstart: "w" }, () => ({ alive: false, lstart: null, comm: null }));
+  // A second run that also saw pid 11 dead reads the owner again under the takeover mutex and finds 13 alive.
+  assert.throws(() => acquireLock(lock, { pid: 14, lstart: "z" }, (pid) => (pid === 11 ? dead : alive)), /holds the lock \(pid 13\)/);
+  assert.equal(owner(), 13);
+  // While another run holds the takeover mutex, nobody removes the lock; a mutex left by a run that died is cleared.
+  fs.mkdirSync(lock + ".takeover");
+  assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead), /taking the lock/);
+  assert.equal(owner(), 13);
+  const release = acquireLock(lock, { pid: 15, lstart: "w" }, () => dead, () => Date.now() + 120_000);
   assert.equal(owner(), 15);
+  assert.equal(fs.existsSync(lock + ".takeover"), false);
   release();
   assert.equal(fs.existsSync(lock), false);
+});
+
+test("an owner is gone only when provably gone: a live pid whose start time cannot be read stays an owner", () => {
+  const owner = { pid: 11, lstart: "Sat Dec 12 10:00:00 2026" };
+  assert.equal(ownerGone(owner, { alive: false, lstart: null, comm: null }), true);
+  assert.equal(ownerGone(owner, { alive: true, lstart: "Sun Dec 13 09:00:00 2026", comm: "node" }), true);
+  assert.equal(ownerGone(owner, { alive: true, lstart: owner.lstart, comm: "node" }), false);
+  assert.equal(ownerGone(owner, { alive: true, lstart: null, comm: null }), false);
+  assert.equal(ownerGone({ pid: 11, lstart: null }, { alive: true, lstart: "x", comm: "node" }), false);
 });
 
 test("--stop signals Metro only while the recorded pid is still that node process", () => {
@@ -318,6 +393,7 @@ test("--stop signals Metro only while the recorded pid is still that node proces
   assert.equal(metroStopDecision(record, { alive: false, lstart: null, comm: null }), "gone");
   assert.equal(metroStopDecision(record, { alive: true, lstart: "Sun Dec 13 01:00:00 2026", comm: "node" }), "gone");
   assert.equal(metroStopDecision(record, { alive: true, lstart: record.lstart, comm: "Xcode" }), "refuse");
+  assert.equal(metroStopDecision(record, { alive: true, lstart: null, comm: null }), "refuse");
 });
 
 test("processInfo reads start time and executable name, never arguments", () => {
@@ -365,6 +441,10 @@ test("device output parsing picks the shared device and reads the installed app 
   assert.equal(parsePmPath(""), null);
   assert.equal(reverseListed("UsbFfs tcp:8081 tcp:8081\n", 8081), true);
   assert.equal(reverseListed("UsbFfs tcp:18081 tcp:18081\n", 8081), false);
+  assert.equal(reverseState("UsbFfs tcp:8081 tcp:8081\n", 8081), "present");
+  assert.equal(reverseState("UsbFfs tcp:18081 tcp:8081\n", 8081), "absent"); // another device port to our host port
+  assert.equal(reverseState("UsbFfs tcp:8081 tcp:9090\n", 8081), "conflict"); // our device port taken by another session
+  assert.equal(reverseState("", 8081), "absent");
 });
 
 const ready: Probe = {
@@ -378,6 +458,7 @@ const ready: Probe = {
   installed: "match",
   metro: "ours",
   reverse: null,
+  remoteBuild: false,
 };
 
 test("decideNext names the first thing between this machine and Fast Refresh", () => {
@@ -397,8 +478,10 @@ test("decideNext names the first thing between this machine and Fast Refresh", (
     [{ metro: "unknown" }, "port-busy"],
     [{ metro: "absent" }, "start-metro"],
     [{ platform: "android", pen: null, cachePresent: false }, "build-on-lidge"],
+    [{ platform: "android", pen: null, cachePresent: false, remoteBuild: true }, "fetch"],
     [{ platform: "android", pen: null, cachePresent: false, buildHost: true }, "build"],
-    [{ platform: "android", pen: null, reverse: false }, "reverse-port"],
+    [{ platform: "android", pen: null, reverse: "absent" }, "reverse-port"],
+    [{ platform: "android", pen: null, reverse: "conflict" }, "port-busy"],
   ];
   for (const [change, next] of table) {
     const d = decideNext({ ...ready, ...change });
@@ -407,19 +490,25 @@ test("decideNext names the first thing between this machine and Fast Refresh", (
   }
 });
 
-test("planEnsure builds only on a miss and never past a step this machine cannot take", () => {
+test("planEnsure builds only on a miss, preflights every build and never passes a step this machine cannot take", () => {
   assert.deepEqual(planEnsure(ready, false), []);
   const cold: Probe = { ...ready, pen: "missing", cachePresent: false, deviceBooted: false, installed: "unknown", metro: "absent" };
-  assert.deepEqual(planEnsure(cold, true), ["bind-pen", "prebuild", "build", "cache", "boot-device", "install", "start-metro"]);
-  // A Swift edit: new fingerprint, same generated project, so an incremental build without prebuild.
-  assert.deepEqual(planEnsure({ ...ready, cachePresent: false, installed: "unknown" }, false), ["build", "cache", "install"]);
+  assert.deepEqual(planEnsure(cold, true), ["preflight", "bind-pen", "prebuild", "build", "cache", "boot-device", "install", "start-metro"]);
+  // A Swift edit: new fingerprint, same generated project marker check decides about prebuild.
+  assert.deepEqual(planEnsure({ ...ready, cachePresent: false, installed: "unknown" }, false), ["preflight", "build", "cache", "install"]);
   assert.deepEqual(planEnsure({ ...ready, installed: "mismatch" }, false), ["install"]);
   assert.deepEqual(planEnsure({ ...ready, metro: "foreign" }, false), ["port-busy"]);
   assert.deepEqual(planEnsure({ ...ready, missingTools: ["simctl"], cachePresent: false }, true), ["tool-missing"]);
-  const android: Probe = { ...ready, platform: "android", pen: null, reverse: false };
+  const android: Probe = { ...ready, platform: "android", pen: null, reverse: "absent" };
   assert.deepEqual(planEnsure({ ...android, cachePresent: false }, false), ["build-on-lidge"]);
-  assert.deepEqual(planEnsure({ ...android, cachePresent: false, buildHost: true, deviceId: null, deviceBooted: false }, false), ["build", "cache"]);
+  assert.deepEqual(planEnsure({ ...android, cachePresent: false, remoteBuild: true, installed: "unknown", metro: "absent" }, false), ["fetch", "install", "reverse-port", "start-metro"]);
+  assert.deepEqual(planEnsure({ ...android, cachePresent: false, buildHost: true, deviceId: null, deviceBooted: false }, false), ["preflight", "build", "cache"]);
   assert.deepEqual(planEnsure({ ...android, installed: "absent", metro: "absent" }, false), ["install", "reverse-port", "start-metro"]);
+  assert.deepEqual(planEnsure({ ...android, reverse: "conflict", metro: "absent" }, false), ["port-busy"]);
+  for (const plan of [planEnsure(cold, true), planEnsure({ ...android, cachePresent: false, buildHost: true, deviceId: null }, false)]) {
+    const firstBuild = plan.findIndex((s) => s === "bind-pen" || s === "prebuild" || s === "build");
+    assert.ok(firstBuild > plan.indexOf("preflight") && plan.indexOf("preflight") >= 0, plan.join(","));
+  }
 });
 
 test("build, bind and Metro commands: Debug simulator build with ad hoc signing, dev Pen channel, no shell, watcher on", () => {
@@ -443,15 +532,21 @@ test("build, bind and Metro commands: Debug simulator build with ad hoc signing,
   }
 });
 
-test("state is written atomically and an unreadable state starts empty", () => {
+test("state keeps one Metro per port and is written atomically; an unreadable state starts empty", () => {
   const dir = tempDir();
   const file = path.join(dir, "state.json");
-  assert.deepEqual(readState(file), { schema: "goat.mobile-dev-client.state.v1", reverses: [] });
-  writeJsonAtomic(file, { schema: "goat.mobile-dev-client.state.v1", reverses: [{ serial: "emulator-5554", port: 8081 }] });
+  assert.deepEqual(readState(file), { schema: "goat.mobile-dev-client.state.v1", metros: [], reverses: [] });
+  const m8081 = { pid: 1, lstart: "a", port: 8081, projectRoot: "/r" };
+  const m8082 = { pid: 2, lstart: "b", port: 8082, projectRoot: "/r" };
+  let state = withMetro(withMetro(readState(file), m8081), m8082);
+  state = withMetro(state, { ...m8081, pid: 3 });
+  assert.deepEqual(state.metros.map((m) => [m.port, m.pid]), [[8082, 2], [8081, 3]]);
+  writeJsonAtomic(file, { ...state, reverses: [{ serial: "emulator-5554", port: 8081 }] });
   assert.deepEqual(fs.readdirSync(dir), ["state.json"]);
+  assert.deepEqual(readState(file).metros.length, 2);
   assert.deepEqual(readState(file).reverses, [{ serial: "emulator-5554", port: 8081 }]);
   fs.writeFileSync(file, "{");
-  assert.deepEqual(readState(file).reverses, []);
+  assert.deepEqual(readState(file), { schema: "goat.mobile-dev-client.state.v1", metros: [], reverses: [] });
 });
 
 const expoResolvable = (() => {

@@ -16,6 +16,7 @@
 //   --port <n>                    Metro port (default 8081)
 //   --route catalog|<path>        screen for the paired harness to open (catalog = dev/components, Debug builds only)
 //   --keep-device                 passed to the paired harness so it leaves the simulator booted
+//   --build-host <host>:<path>  Android: build on lidge (that worktree, same commit) over ssh and fetch the entry
 //
 // The native fingerprint is Expo's own (@expo/fingerprint with apps/mobile/fingerprint.config.js: every resolved
 // autolinked module, config plugins, the evaluated app config, local modules including the bound GoatPen.xcframework),
@@ -30,7 +31,6 @@
 // Use; at the end of a task still run "xcrun simctl shutdown all" / quit the emulator (AGENTS.md section 8). Tier 1 is
 // for iterating: PR evidence stays the Tier 4 Release Hermes build (.agents/skills/test-goat-mobile/SKILL.md).
 import * as cp from "node:child_process";
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as net from "node:net";
@@ -39,247 +39,82 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-// Relative paths: the Node-only CI step runs this with bare Node and no node_modules.
-import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
-import { SIMULATOR_SIGNING_SETTINGS } from "./mobile-testflight.ts";
+// Relative path: the Node-only CI step runs this with bare Node and no node_modules.
+import {
+  STATUS_SCHEMA,
+  CACHE_SCHEMA,
+  PREBUILD_MARKER_SCHEMA,
+  STATE_SCHEMA,
+  REPO,
+  DEV,
+  DEFAULT_PORT,
+  ANDROID_AVD,
+  VARIANT,
+  PEN_VENDOR,
+  ANDROID_GENERATED_IGNORES,
+  type Platform,
+  type Options,
+  parseArgs,
+  routeLink,
+  shellJoin,
+  devClientUrl,
+  pairedHarnessCommand,
+  scrubEnv,
+  buildEnv,
+  preflightCommand,
+  cachePaths,
+  treeHash,
+  type Exec,
+  realExec,
+  penSourceHash,
+  type FingerprintInputs,
+  composeFingerprint,
+  penFrameworkState,
+  penMarker,
+  prebuildNeeded,
+  type CacheMeta,
+  verifyCacheEntry,
+  storeCacheEntry,
+  pruneCache,
+  type MetroRecord,
+  type ReverseRecord,
+  readState,
+  withMetro,
+  writeJsonAtomic,
+  processInfo,
+  acquireLock,
+  metroStopDecision,
+  type MetroState,
+  classifyMetro,
+  manifestProjectRoot,
+  pickSimulator,
+  pickAdbSerial,
+  parsePmPath,
+  reverseListed,
+  type ReverseState,
+  reverseState,
+  type Installed,
+  type Probe,
+  type Next,
+  decideNext,
+  type Step,
+  planEnsure,
+  expoCli,
+  prebuildCommand,
+  iosBuildCommand,
+  penBindCommand,
+  androidBuildCommand,
+  isBuildHost,
+  remoteEnsureCommand,
+  remoteEntryDir,
+  fetchEntryCommand,
+  adoptFetchedEntry,
+  metroCommand,
+  lastLines,
+  treeHashOfFileDigest,
+} from "./lib/mobile-dev-client.ts";
 
-export const STATUS_SCHEMA = "goat.mobile-dev-client.v1";
-export const FINGERPRINT_SCHEMA = "goat.mobile-dev-client.fingerprint.v1";
-export const CACHE_SCHEMA = "goat.mobile-dev-client.cache.v1";
-export const PEN_MARKER_SCHEMA = "goat.mobile-dev-client.pen.v1";
-export const PREBUILD_MARKER_SCHEMA = "goat.mobile-dev-client.prebuild.v1";
-const STATE_SCHEMA = "goat.mobile-dev-client.state.v1";
-
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEV = MOBILE_APP_IDENTITY.development;
-export const DEFAULT_PORT = 8081;
-export const DEFAULT_DEVICE = "GOAT Dev iPhone";
-export const ANDROID_AVD = "goat-dev";
-export const KEEP_CACHE_ENTRIES = 3;
-const VARIANT = "development";
-const PEN_VENDOR = "apps/mobile/modules/goat-pen/ios/Vendor";
-const PEN_BIND_SCRIPT = "apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh";
-/** What the Pen bind compiles: the pen module (replace ../pen) and the gomobile wrapper module, embeds included. */
-export const PEN_SOURCE_PATHS = ["pen", "apps/mobile/modules/goat-pen/go", PEN_BIND_SCRIPT] as const;
-/** The AAR the lidge build generates from the Pen sources; hashed through penSourceHash instead, so lidge and a Mac agree. */
-export const ANDROID_GENERATED_IGNORES = ["modules/goat-pen/android/libs/**/*", "modules/goat-pen/android/.gomobile-tmp/**/*"];
-const HOST_ENV_PREFIXES = ["GOAT2_", "GOAT_", "T3CODE_", "T3_ACP_MCP_"];
-const HOST_ENV_KEYS = ["ELECTRON_RUN_AS_NODE"];
-
-export type Platform = "ios" | "android";
-export type Mode = "check" | "ensure" | "stop";
-
-export interface Options {
-  readonly platform: Platform;
-  readonly mode: Mode;
-  readonly dryRun: boolean;
-  readonly device: string;
-  readonly udid: string | undefined;
-  readonly serial: string | undefined;
-  readonly port: number;
-  readonly route: string | undefined;
-  readonly keepDevice: boolean;
-  readonly home: string;
-}
-
-export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir()): Options {
-  let platform: Platform | undefined;
-  const modes: Mode[] = [];
-  let dryRun = false;
-  let device = DEFAULT_DEVICE;
-  let udid: string | undefined;
-  let serial: string | undefined;
-  let port = DEFAULT_PORT;
-  let route: string | undefined;
-  let keepDevice = false;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const value = () => {
-      const next = argv[++i];
-      if (next === undefined || next.startsWith("--")) throw new Error(arg + " needs a value");
-      return next;
-    };
-    switch (arg) {
-      case "--platform": {
-        const p = value();
-        if (p !== "ios" && p !== "android") throw new Error("--platform must be ios or android");
-        platform = p;
-        break;
-      }
-      case "--check": modes.push("check"); break;
-      case "--ensure": modes.push("ensure"); break;
-      case "--stop": modes.push("stop"); break;
-      case "--dry-run": dryRun = true; break;
-      case "--device": device = value(); break;
-      case "--udid": udid = value(); break;
-      case "--serial": serial = value(); break;
-      case "--port": {
-        port = Number(value());
-        if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("--port needs a port number from 1024 to 65535");
-        break;
-      }
-      case "--route": route = validateRoute(value()); break;
-      case "--keep-device": keepDevice = true; break;
-      default: throw new Error("unknown option " + arg);
-    }
-  }
-  if (platform === undefined) throw new Error("--platform ios|android is required");
-  if (modes.length > 1) throw new Error("pick one of --check, --ensure, --stop");
-  const mode = modes[0] ?? "check";
-  if (dryRun && mode !== "ensure") throw new Error("--dry-run goes with --ensure");
-  return { platform, mode, dryRun, device, udid, serial, port, route, keepDevice, home };
-}
-
-/** An app path for the paired harness (apps/mobile/src/Stack.tsx linking): letters, digits, - and _ segments only. */
-export function validateRoute(route: string): string {
-  if (route === "catalog") return "dev/components";
-  const trimmed = route.replace(/^\/+/, "");
-  if (trimmed.length === 0 || trimmed.length > 128 || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(trimmed)) {
-    throw new Error("--route must be catalog or an app path like settings/about (letters, digits, -, _ and /)");
-  }
-  return trimmed;
-}
-
-export const routeLink = (route: string) => DEV.scheme + "://" + route;
-
-/** argv as one line a POSIX shell reads back as the same argv. */
-export const shellJoin = (argv: ReadonlyArray<string>) =>
-  argv.map((a) => (/^[A-Za-z0-9_./:=@%+-]+$/.test(a) ? a : "'" + a.replaceAll("'", "'\\''") + "'")).join(" ");
-export const devClientUrl = (port: number) =>
-  DEV.scheme + "://expo-development-client/?url=" + encodeURIComponent("http://localhost:" + port);
-
-/** The paired harness run that pairs the device to an isolated GOAT Dev host and opens the route (AGENTS.md section 8). */
-export function pairedHarnessCommand(opts: Pick<Options, "platform" | "device" | "udid" | "serial" | "route" | "keepDevice">): string[] {
-  const argv = ["node", "scripts/mobile-paired-e2e.ts", "--platform", opts.platform];
-  if (opts.platform === "ios") argv.push(...(opts.udid ? ["--udid", opts.udid] : ["--device", opts.device]));
-  if (opts.platform === "android" && opts.serial) argv.push("--serial", opts.serial);
-  if (opts.route) argv.push("--route", opts.route);
-  if (opts.keepDevice) argv.push("--keep-device");
-  return argv;
-}
-
-/** A child never inherits the parent GOAT host's identity (AGENTS.md self-hosting isolation). */
-export function scrubEnv(parent: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parent)) {
-    if (value === undefined) continue;
-    if (HOST_ENV_KEYS.includes(key) || HOST_ENV_PREFIXES.some((p) => key.startsWith(p))) continue;
-    out[key] = value;
-  }
-  return out;
-}
-
-/** The one environment for the fingerprint, prebuild, xcodebuild and Metro: Xcode build phases read app.config.ts again. */
-export function buildEnv(parent: NodeJS.ProcessEnv): Record<string, string> {
-  return { ...scrubEnv(parent), APP_VARIANT: VARIANT, EXPO_NO_GIT_STATUS: "1" };
-}
-
-export function assertCacheRoot(dir: string, home: string): string {
-  const resolved = path.resolve(dir);
-  const allowed = path.join(home, ".cache", "goat2") + path.sep;
-  if (!resolved.startsWith(allowed)) throw new Error("refusing cache folder outside ~/.cache/goat2: " + resolved);
-  return resolved;
-}
-
-export const worktreeKey = (repo: string) => sha256(path.resolve(repo)).slice(0, 12);
-
-export function cachePaths(home: string, platform: Platform, fingerprint: string, repo: string = REPO) {
-  const root = assertCacheRoot(path.join(home, ".cache", "goat2", "mobile-dev-client"), home);
-  const dir = path.join(root, platform + "-" + fingerprint.slice(0, 16));
-  const key = worktreeKey(repo);
-  return {
-    root,
-    dir,
-    artifact: path.join(dir, platform === "ios" ? DEV.xcodeName + ".app" : "app-debug.apk"),
-    meta: path.join(dir, "meta.json"),
-    state: path.join(root, "state-" + key + ".json"),
-    lock: path.join(root, ".lock"),
-    metroLog: path.join(root, "metro-" + key + ".log"),
-    emulatorLog: path.join(root, "emulator.log"),
-    derivedData: assertCacheRoot(path.join(home, ".cache", "goat2", "derived", "mobile-dev-client-" + key), home),
-  };
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Hashing
-
-export function sha256(data: string | Buffer): string {
-  return crypto.createHash("sha256").update(data).digest("hex");
-}
-
-/** Content hash of a file tree: sorted relative paths, file bytes, symlink targets. null when the path is missing. */
-export function treeHash(root: string): string | null {
-  if (!fs.existsSync(root)) return null;
-  const lines: string[] = [];
-  const walk = (dir: string, rel: string) => {
-    for (const name of fs.readdirSync(dir).sort()) {
-      const abs = path.join(dir, name);
-      const r = rel ? rel + "/" + name : name;
-      const st = fs.lstatSync(abs);
-      if (st.isSymbolicLink()) lines.push("l " + r + " " + fs.readlinkSync(abs));
-      else if (st.isDirectory()) walk(abs, r);
-      else lines.push("f " + r + " " + sha256(fs.readFileSync(abs)));
-    }
-  };
-  const st = fs.lstatSync(root);
-  if (st.isDirectory()) walk(root, "");
-  else lines.push("f . " + sha256(fs.readFileSync(root)));
-  return sha256(lines.join("\n"));
-}
-
-export type Exec = (
-  argv: ReadonlyArray<string>,
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; stream?: boolean },
-) => { status: number | null; stdout: string; stderr: string };
-
-export const realExec: Exec = (argv, opts = {}) => {
-  const r = cp.spawnSync(argv[0], argv.slice(1), {
-    cwd: opts.cwd,
-    env: opts.env,
-    encoding: "utf8",
-    timeout: opts.timeoutMs,
-    maxBuffer: 256 * 1024 * 1024,
-    // A streamed build writes to our stderr so stdout stays the one JSON line.
-    stdio: opts.stream ? ["ignore", 2, 2] : ["ignore", "pipe", "pipe"],
-  });
-  return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? r.error?.message ?? "" };
-};
-
-/** Pen Go inputs the bind compiles (tracked and untracked, ignored files excluded); tests and testdata do not count. */
-export function penSourceHash(repo: string, exec: Exec = realExec): { hash: string; files: number } {
-  const r = exec(["git", "-C", repo, "ls-files", "-z", "-co", "--exclude-standard", "--", ...PEN_SOURCE_PATHS]);
-  if (r.status !== 0) throw new Error("git ls-files failed for the Pen sources: " + r.stderr.trim());
-  const files = [...new Set(r.stdout.split("\0").filter(Boolean))]
-    .filter((f) => !/_test\.go$/.test(f) && !/(^|\/)testdata\//.test(f))
-    .filter((f) => fs.existsSync(path.join(repo, f)))
-    .sort();
-  const lines = files.map((f) => f + " " + sha256(fs.readFileSync(path.join(repo, f))));
-  return { hash: sha256(lines.join("\n")), files: files.length };
-}
-
-export interface FingerprintInputs {
-  readonly platform: Platform;
-  readonly expoHash: string;
-  readonly penSourceHash: string;
-  readonly xcodeVersion: string | null;
-}
-
-/**
- * iOS: Expo already hashes the bound GoatPen.xcframework bytes (modules/goat-pen/ios/Vendor), and the Xcode that builds
- * the app is part of the key. Android: the AAR is generated during the lidge build, so the Pen sources stand in for it
- * and no local toolchain is part of the key (a Mac and lidge must agree).
- */
-export function composeFingerprint(inputs: FingerprintInputs): string {
-  const key = {
-    schema: FINGERPRINT_SCHEMA,
-    platform: inputs.platform,
-    variant: VARIANT,
-    expo: inputs.expoHash,
-    pen: inputs.platform === "android" ? inputs.penSourceHash : null,
-    xcode: inputs.platform === "ios" ? inputs.xcodeVersion : null,
-  };
-  return sha256(JSON.stringify(key));
-}
+export * from "./lib/mobile-dev-client.ts";
 
 /** Expo's fingerprint, computed in a child with exactly the build environment (app.config.ts reads env and .env files). */
 export function expoFingerprint(repo: string, platform: Platform, parentEnv: NodeJS.ProcessEnv, exec: Exec = realExec): string {
@@ -314,194 +149,6 @@ async function internalExpoFingerprint(platform: Platform): Promise<void> {
   process.stdout.write(JSON.stringify({ hash: result.hash, sources: result.sources.length }) + "\n");
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Pen framework (iOS) and prebuild markers
-
-export type PenStatus = "ok" | "missing" | "wrong-channel" | "unknown" | "stale";
-
-/**
- * The bound framework counts as current only with this tool's marker: the Pen sources it was bound from, the dev
- * channel, and the framework bytes as written. A framework bound by hand (no marker) or edited since is unknown.
- */
-export function penFrameworkState(repo: string, currentPenSourceHash: string): { status: PenStatus; frameworkSha256: string | null } {
-  const vendor = path.join(repo, PEN_VENDOR);
-  const frameworkSha256 = treeHash(path.join(vendor, "GoatPen.xcframework"));
-  if (frameworkSha256 === null) return { status: "missing", frameworkSha256 };
-  const channel = readText(path.join(vendor, "GoatPen.channel"))?.trim();
-  if (channel !== "dev") return { status: "wrong-channel", frameworkSha256 };
-  const marker = readJson(path.join(vendor, "GoatPen.source.json"));
-  if (!marker || marker.schema !== PEN_MARKER_SCHEMA || marker.frameworkSha256 !== frameworkSha256 || marker.channel !== "dev") {
-    return { status: "unknown", frameworkSha256 };
-  }
-  return { status: marker.penSourceHash === currentPenSourceHash ? "ok" : "stale", frameworkSha256 };
-}
-
-export function penMarker(penSource: string, frameworkSha256: string) {
-  return { schema: PEN_MARKER_SCHEMA, penSourceHash: penSource, channel: "dev", frameworkSha256 };
-}
-
-/** The worktree's own generated ios/ matches only when its marker names this variant and fingerprint. */
-export function prebuildNeeded(repo: string, fingerprint: string): boolean {
-  const ios = path.join(repo, "apps", "mobile", "ios");
-  if (!fs.existsSync(path.join(ios, DEV.xcodeName + ".xcworkspace"))) return true;
-  const marker = readJson(path.join(ios, ".goat-dev-client.json"));
-  return !marker || marker.schema !== PREBUILD_MARKER_SCHEMA || marker.variant !== VARIANT || marker.fingerprint !== fingerprint;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Cache entries
-
-export interface CacheMeta {
-  readonly schema: string;
-  readonly platform: Platform;
-  readonly variant: string;
-  readonly fingerprint: string;
-  readonly commit: string;
-  readonly artifactSha256: string;
-  readonly builder: string;
-}
-
-/** An entry is usable only when its meta names this platform, variant and fingerprint and the artifact still matches. */
-export function verifyCacheEntry(paths: { artifact: string; meta: string }, platform: Platform, fingerprint: string): CacheMeta | null {
-  const meta = readJson(paths.meta) as CacheMeta | undefined;
-  if (!meta || meta.schema !== CACHE_SCHEMA || meta.platform !== platform || meta.variant !== VARIANT || meta.fingerprint !== fingerprint) {
-    return null;
-  }
-  return treeHash(paths.artifact) === meta.artifactSha256 ? meta : null;
-}
-
-/** Write an entry into a temp folder beside it and rename it into place (no half-written entry is ever visible). */
-export function storeCacheEntry(dir: string, artifactSource: string, artifactName: string, meta: CacheMeta, exec: Exec = realExec): void {
-  const tmp = dir + ".tmp-" + process.pid;
-  fs.rmSync(tmp, { recursive: true, force: true });
-  fs.mkdirSync(tmp, { recursive: true });
-  const target = path.join(tmp, artifactName);
-  // APFS clone on macOS (cp -c); a plain recursive copy elsewhere.
-  const cloned = process.platform === "darwin" && exec(["cp", "-cR", artifactSource, target]).status === 0;
-  if (!cloned) fs.cpSync(artifactSource, target, { recursive: true, verbatimSymlinks: true });
-  if (treeHash(target) !== meta.artifactSha256) {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    throw new Error("the copied artifact does not match the build output; cache entry not stored");
-  }
-  fs.writeFileSync(path.join(tmp, "meta.json"), JSON.stringify(meta, null, 2) + "\n");
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.renameSync(tmp, dir);
-}
-
-/** Keep the newest entries per platform (by mtime) and always the one in use. */
-export function pruneCache(root: string, platform: Platform, keepDir: string, keep: number = KEEP_CACHE_ENTRIES): string[] {
-  if (!fs.existsSync(root)) return [];
-  const entries = fs.readdirSync(root)
-    .filter((n) => n.startsWith(platform + "-") && !n.includes(".tmp-"))
-    .map((n) => path.join(root, n))
-    .filter((p) => fs.statSync(p).isDirectory() && p !== keepDir)
-    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  const removed = entries.slice(Math.max(0, keep - 1));
-  for (const p of removed) fs.rmSync(p, { recursive: true, force: true });
-  return removed;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// State, lock, process identity
-
-export interface MetroRecord {
-  readonly pid: number;
-  readonly lstart: string;
-  readonly port: number;
-  readonly projectRoot: string;
-}
-export interface ReverseRecord {
-  readonly serial: string;
-  readonly port: number;
-}
-export interface State {
-  readonly schema: string;
-  readonly metro?: MetroRecord;
-  readonly reverses: ReadonlyArray<ReverseRecord>;
-}
-
-export function readState(file: string): State {
-  const raw = readJson(file);
-  if (!raw || raw.schema !== STATE_SCHEMA) return { schema: STATE_SCHEMA, reverses: [] };
-  return { schema: STATE_SCHEMA, metro: raw.metro, reverses: Array.isArray(raw.reverses) ? raw.reverses : [] };
-}
-
-export function writeJsonAtomic(file: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp-" + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  fs.renameSync(tmp, file);
-}
-
-export interface ProcessInfo {
-  readonly alive: boolean;
-  readonly lstart: string | null;
-  readonly comm: string | null;
-}
-
-/** Liveness, start time and executable name of a pid (never its arguments or environment). */
-export function processInfo(pid: number, exec: Exec = realExec): ProcessInfo {
-  const r = exec(["ps", "-o", "lstart=,comm=", "-p", String(pid)]);
-  const line = r.stdout.trim();
-  if (r.status !== 0 || line === "") return { alive: false, lstart: null, comm: null };
-  // lstart is a fixed 24-character date ("Sat Dec 12 17:37:11 2026"); comm follows.
-  const m = /^(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/.exec(line);
-  if (!m) return { alive: true, lstart: null, comm: null };
-  return { alive: true, lstart: m[1].replace(/\s+/g, " "), comm: path.basename(m[2].trim()) };
-}
-
-export type Owner = { readonly pid: number; readonly lstart: string | null };
-
-/**
- * One mutating run at a time per machine (devices and the cache are shared). A lock is taken over only when its owner
- * is gone: the pid is dead, or it now belongs to a process started at another time.
- */
-export function acquireLock(lockDir: string, self: Owner, info: (pid: number) => ProcessInfo): () => void {
-  fs.mkdirSync(path.dirname(lockDir), { recursive: true });
-  const ownerFile = path.join(lockDir, "owner.json");
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.mkdirSync(lockDir);
-      fs.writeFileSync(ownerFile, JSON.stringify(self) + "\n");
-      return () => fs.rmSync(lockDir, { recursive: true, force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const owner = readJson(ownerFile) as Owner | undefined;
-      if (owner && typeof owner.pid === "number") {
-        const live = info(owner.pid);
-        if (live.alive && (owner.lstart === null || live.lstart === owner.lstart)) {
-          throw new Error("another mobile-dev-client run holds the lock (pid " + owner.pid + "); wait for it to finish");
-        }
-      } else if (Date.now() - fs.statSync(lockDir).mtimeMs < 10_000) {
-        throw new Error("another mobile-dev-client run is taking the lock; try again");
-      }
-      fs.rmSync(lockDir, { recursive: true, force: true });
-    }
-  }
-  throw new Error("could not take the mobile-dev-client lock");
-}
-
-export type MetroStopDecision = "signal" | "gone" | "refuse";
-
-/** Signal the recorded Metro only while the pid is still that process: same start time, still node. */
-export function metroStopDecision(record: MetroRecord, live: ProcessInfo): MetroStopDecision {
-  if (!live.alive) return "gone";
-  if (live.lstart !== record.lstart) return "gone"; // the pid was reused: our Metro already exited
-  return live.comm === "node" ? "signal" : "refuse";
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Probes
-
-export type MetroState = "ours" | "absent" | "foreign" | "unknown";
-
-export function classifyMetro(p: { statusText: string | null; portInUse: boolean; projectRoot: string | null; expectedRoot: string }): MetroState {
-  if (p.statusText === null) return p.portInUse ? "foreign" : "absent";
-  if (!p.statusText.includes("packager-status:running")) return "foreign";
-  if (p.projectRoot === null) return "unknown";
-  return samePath(p.projectRoot, p.expectedRoot) ? "ours" : "foreign";
-}
-
 export async function probeMetro(port: number, expectedRoot: string): Promise<{ state: MetroState; projectRoot: string | null }> {
   const base = "http://127.0.0.1:" + port;
   const statusText = await fetchText(base + "/status", {}, 2_000);
@@ -512,183 +159,6 @@ export async function probeMetro(port: number, expectedRoot: string): Promise<{ 
   }
   const portInUse = statusText === null ? await isPortInUse(port) : true;
   return { state: classifyMetro({ statusText, portInUse, projectRoot, expectedRoot }), projectRoot };
-}
-
-/** The checkout an Expo dev server serves: extra.expoClient._internal.projectRoot of its dev manifest. */
-export function manifestProjectRoot(manifest: string | null): string | null {
-  if (!manifest) return null;
-  try {
-    const root = (JSON.parse(manifest) as { extra?: { expoClient?: { _internal?: { projectRoot?: unknown } } } }).extra?.expoClient?._internal?.projectRoot;
-    return typeof root === "string" ? root : null;
-  } catch {
-    return null;
-  }
-}
-
-export interface SimDevice {
-  readonly udid: string;
-  readonly name: string;
-  readonly state: string;
-}
-
-/** The named (or given) Simulator from simctl list devices --json; an unavailable one does not count. */
-export function pickSimulator(json: string, opts: { udid?: string; device: string }): SimDevice | null {
-  const parsed = JSON.parse(json) as { devices?: Record<string, Array<SimDevice & { isAvailable?: boolean }>> };
-  const all = Object.values(parsed.devices ?? {}).flat().filter((d) => d.isAvailable !== false);
-  const match = all.filter((d) => (opts.udid ? d.udid === opts.udid : d.name === opts.device));
-  return match.find((d) => d.state === "Booted") ?? match[0] ?? null;
-}
-
-/** Serials adb lists as ready ("device"); the chosen one must be unambiguous. */
-export function pickAdbSerial(devicesOutput: string, serial: string | undefined): { serial: string | null; error?: string } {
-  const ready = devicesOutput.split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c[1] === "device").map((c) => c[0]);
-  if (serial) return ready.includes(serial) ? { serial } : { serial: null };
-  if (ready.length > 1) return { serial: null, error: "adb lists " + ready.length + " devices: pass --serial" };
-  return { serial: ready[0] ?? null };
-}
-
-/** pm path output to the single base APK path (a split install or none is not comparable). */
-export function parsePmPath(output: string): string | null {
-  const paths = output.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("package:")).map((l) => l.slice(8));
-  return paths.length === 1 && paths[0].endsWith(".apk") ? paths[0] : null;
-}
-
-export const reverseListed = (listOutput: string, port: number) =>
-  listOutput.split("\n").some((l) => l.includes("tcp:" + port + " tcp:" + port));
-
-export type Installed = "match" | "mismatch" | "absent" | "unknown";
-
-export interface Probe {
-  readonly platform: Platform;
-  readonly missingTools: ReadonlyArray<string>;
-  readonly pen: PenStatus | null;
-  readonly cachePresent: boolean;
-  readonly buildHost: boolean;
-  readonly deviceId: string | null;
-  readonly deviceBooted: boolean;
-  readonly installed: Installed;
-  readonly metro: MetroState;
-  readonly reverse: boolean | null;
-}
-
-export type Next =
-  | "ready" | "tool-missing" | "bind-pen" | "build" | "build-on-lidge" | "boot-device"
-  | "install" | "start-metro" | "port-busy" | "reverse-port";
-
-/** The first thing between this machine and Fast Refresh. */
-export function decideNext(p: Probe): { next: Next; tier1Ready: boolean } {
-  const next = ((): Next => {
-    if (p.missingTools.length > 0) return "tool-missing";
-    if (p.platform === "ios" && p.pen !== "ok") return "bind-pen";
-    if (!p.cachePresent) return p.platform === "ios" || p.buildHost ? "build" : "build-on-lidge";
-    if (!p.deviceId || !p.deviceBooted) return "boot-device";
-    if (p.installed !== "match") return "install";
-    if (p.metro === "foreign" || p.metro === "unknown") return "port-busy";
-    if (p.metro === "absent") return "start-metro";
-    if (p.platform === "android" && p.reverse === false) return "reverse-port";
-    return "ready";
-  })();
-  return { next, tier1Ready: next === "ready" };
-}
-
-export type Step =
-  | "bind-pen" | "prebuild" | "build" | "cache" | "build-on-lidge" | "boot-device" | "install"
-  | "reverse-port" | "start-metro" | "port-busy" | "tool-missing";
-
-/** What --ensure does from a probe, in order. A step that cannot run here ends the plan. */
-export function planEnsure(p: Probe, prebuild: boolean): Step[] {
-  if (p.missingTools.length > 0) return ["tool-missing"];
-  const steps: Step[] = [];
-  if (p.platform === "ios" && p.pen !== "ok") steps.push("bind-pen");
-  const rebuild = !p.cachePresent || steps.includes("bind-pen");
-  if (rebuild) {
-    if (p.platform === "android" && !p.buildHost) return [...steps, "build-on-lidge"];
-    if (p.platform === "ios" && (prebuild || steps.includes("bind-pen"))) steps.push("prebuild");
-    steps.push("build", "cache");
-  }
-  if (p.platform === "android" && p.buildHost && p.deviceId === null) return steps; // lidge builds; devices live on Macs
-  if (!p.deviceId || !p.deviceBooted) steps.push("boot-device");
-  if (rebuild || p.installed !== "match") steps.push("install");
-  if (p.platform === "android" && p.reverse !== true) steps.push("reverse-port");
-  if (p.metro === "foreign" || p.metro === "unknown") steps.push("port-busy");
-  else if (p.metro === "absent") steps.push("start-metro");
-  return steps;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Commands (argv arrays, never a shell)
-
-export function expoCli(repo: string): string {
-  return createRequire(path.join(repo, "apps", "mobile", "package.json")).resolve("expo/bin/cli");
-}
-
-export function prebuildCommand(repo: string, cli: string) {
-  return { argv: [process.execPath, cli, "prebuild", "--clean", "--platform", "ios"], cwd: path.join(repo, "apps", "mobile") };
-}
-
-export function iosBuildCommand(repo: string, derivedData: string, arch: string = os.arch()) {
-  return {
-    argv: [
-      "xcodebuild", "-workspace", "ios/" + DEV.xcodeName + ".xcworkspace", "-scheme", DEV.xcodeName,
-      "-configuration", "Debug", "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator",
-      "-derivedDataPath", derivedData, "ARCHS=" + (arch === "arm64" ? "arm64" : "x86_64"),
-      // Ad hoc simulator signing so Keychain pairing works (#4772).
-      ...SIMULATOR_SIGNING_SETTINGS, "build",
-    ],
-    cwd: path.join(repo, "apps", "mobile"),
-    product: path.join(derivedData, "Build", "Products", "Debug-iphonesimulator", DEV.xcodeName + ".app"),
-  };
-}
-
-export function penBindCommand(repo: string) {
-  return { argv: ["sh", path.join(repo, PEN_BIND_SCRIPT), "ios"], env: { PEN_CHANNEL: "dev" } };
-}
-
-/** lidge only (scripts/android-build.sh refuses elsewhere): the Dev APK on the dev Pen channel. */
-export function androidBuildCommand(repo: string) {
-  return { argv: ["bash", path.join(repo, "scripts", "android-build.sh"), "assembleDebug"], env: { PEN_CHANNEL: "dev", APP_VARIANT: VARIANT } };
-}
-
-export const isBuildHost = (hostname: string) => /^(lidge|lidgeai.*|lidge-.*)$/.test(hostname.split(".")[0]);
-
-export function metroCommand(repo: string, cli: string, port: number) {
-  return { argv: [process.execPath, cli, "start", "--dev-client", "--port", String(port)], cwd: path.join(repo, "apps", "mobile") };
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Small helpers
-
-function readText(file: string): string | undefined {
-  try {
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
-function readJson(file: string): Record<string, any> | undefined {
-  const text = readText(file);
-  if (text === undefined) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function samePath(a: string, b: string): boolean {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  return real(a) === real(b);
-}
-
-function lastLines(text: string, n: number): string {
-  return text.trim().split("\n").slice(-n).join(" | ");
 }
 
 async function fetchText(url: string, headers: Record<string, string>, timeoutMs: number): Promise<string | null> {
@@ -763,7 +233,7 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
   let device: { id: string | null; name: string | null } = { id: null, name: null };
   let booted = false;
   let installed: Installed = "unknown";
-  let reverse: boolean | null = null;
+  let reverse: ReverseState | null = null;
   let error: string | undefined;
   if (tools.length === 0 && opts.platform === "ios") {
     const sim = pickSimulator(exec(["xcrun", "simctl", "list", "devices", "--json"]).stdout || "{}", { udid: opts.udid, device: opts.device });
@@ -780,7 +250,7 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
       booted = exec(["adb", "-s", picked.serial, "shell", "getprop", "sys.boot_completed"]).stdout.trim() === "1";
       if (booted) {
         installed = androidInstalled(exec, picked.serial, meta);
-        reverse = reverseListed(exec(["adb", "-s", picked.serial, "reverse", "--list"]).stdout, opts.port);
+        reverse = reverseState(exec(["adb", "-s", picked.serial, "reverse", "--list"]).stdout, opts.port);
       }
     }
   }
@@ -796,6 +266,7 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
     installed,
     metro: metro.state,
     reverse,
+    remoteBuild: opts.buildHost !== undefined,
   };
   return {
     probe, fingerprint, inputs, paths, meta, device, metroRoot: metro.projectRoot, frameworkSha256: penState.frameworkSha256,
@@ -822,8 +293,6 @@ function androidInstalled(exec: Exec, serial: string, meta: CacheMeta | null): I
   return treeHashOfFileDigest(sum) === meta.artifactSha256 ? "match" : "mismatch";
 }
 
-/** treeHash() of a single file, from its sha256 (what adb can report without pulling the APK). */
-export const treeHashOfFileDigest = (fileSha256: string) => sha256("f . " + fileSha256);
 
 function report(ctx: Context, snap: Snapshot, extra: Record<string, unknown> = {}) {
   const { opts } = ctx;
@@ -842,7 +311,7 @@ function report(ctx: Context, snap: Snapshot, extra: Record<string, unknown> = {
     metro: {
       port: opts.port,
       state: snap.probe.metro,
-      pid: state.metro && state.metro.port === opts.port ? state.metro.pid : null,
+      pid: state.metros.find((m) => m.port === opts.port)?.pid ?? null,
       log: snap.paths.metroLog,
     },
     reverse: snap.probe.reverse,
@@ -865,7 +334,7 @@ function hint(next: Next, opts: Options): string {
     case "tool-missing":
       return opts.platform === "ios" ? "Install Xcode and select it (xcode-select); this machine cannot build or run the iOS dev client." : "Install the Android platform tools (adb).";
     case "build-on-lidge":
-      return "Android builds run only on lidge: on lidge, in this branch's worktree, run node scripts/mobile-dev-client.ts --platform android --ensure. Use an emulator on a machine that holds the entry.";
+      return "Android builds run only on lidge: pass --build-host <ssh-host>:<worktree> (a checkout of this commit there) and --ensure builds it there and fetches it.";
     case "port-busy":
       return "Another process (or another checkout's Metro) holds port " + opts.port + ": stop it or pass --port.";
     default:
@@ -886,6 +355,7 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
     if (r.status !== 0) throw new Error(path.basename(argv[0]) + " " + (argv[1] ? path.basename(argv[1]) : "") + " exited " + r.status);
   };
   const fail = (message: string) => report(ctx, snap, { ok: false, error: message, plan, done });
+  let preflighted = false;
   for (const step of plan) {
     switch (step) {
       case "tool-missing":
@@ -893,8 +363,36 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
       case "port-busy":
         return fail("port " + opts.port + " is held by another process or another checkout's Metro");
       case "build-on-lidge":
-        return fail("no cached Android dev client for this fingerprint; Android builds run only on lidge");
+        return fail("no cached Android dev client for this fingerprint; Android builds run only on lidge (pass --build-host)");
+      case "preflight": {
+        const cmd = preflightCommand(repo, ctx.env);
+        const r = exec(cmd.argv, { cwd: repo, env: cmd.env, stream: true });
+        if (r.status !== 0) return fail("disk-preflight.sh refused the build (free space below the floor); see its message above");
+        preflighted = true;
+        break;
+      }
+      case "fetch": {
+        const build = opts.buildHost;
+        if (!build) return fail("no --build-host to fetch from");
+        log("building on " + build.host + " (it preflights and builds only on a miss) ...");
+        const remote = exec(remoteEnsureCommand(build), { cwd: repo, env: scrubEnv(ctx.env), timeoutMs: 3_600_000 });
+        if (remote.status !== 0) return fail("the build host's --ensure failed (exit " + remote.status + "): " + lastLines(remote.stderr, 3));
+        const remoteDir = remoteEntryDir(remote.stdout, snap.fingerprint);
+        const fetched = snap.paths.dir + ".tmp-" + process.pid;
+        fs.rmSync(fetched, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(fetched), { recursive: true });
+        const copy = exec(fetchEntryCommand(build, remoteDir, fetched), { cwd: repo, env: scrubEnv(ctx.env), timeoutMs: 1_800_000 });
+        if (copy.status !== 0) {
+          fs.rmSync(fetched, { recursive: true, force: true });
+          return fail("copying the entry from the build host failed: " + lastLines(copy.stderr, 3));
+        }
+        adoptFetchedEntry(fetched, snap.paths.dir, "android", snap.fingerprint, path.basename(snap.paths.artifact));
+        pruneCache(snap.paths.root, opts.platform, snap.paths.dir);
+        snap = await snapshot(ctx);
+        break;
+      }
       case "bind-pen": {
+        if (!preflighted) return fail("a build step was planned without the disk preflight");
         if (!toolPresent(exec, ["go", "version"]) || !toolPresent(exec, ["gomobile", "version"])) return fail("binding GoatPen.xcframework needs go and gomobile");
         const bind = penBindCommand(repo);
         run(bind.argv, { env: bind.env, timeoutMs: 1_800_000 });
@@ -906,6 +404,7 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
         break;
       }
       case "prebuild": {
+        if (!preflighted) return fail("a build step was planned without the disk preflight");
         if (!prebuildNeeded(repo, snap.fingerprint)) break;
         const cmd = prebuildCommand(repo, expoCli(repo));
         run(cmd.argv, { cwd: cmd.cwd, timeoutMs: 1_800_000 });
@@ -913,6 +412,7 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
         break;
       }
       case "build": {
+        if (!preflighted) return fail("a build step was planned without the disk preflight");
         if (snap.meta) break; // a rebind can land on an entry that already exists
         if (opts.platform === "ios") {
           const cmd = iosBuildCommand(repo, snap.paths.derivedData);
@@ -955,8 +455,9 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
         break;
       case "reverse-port": {
         if (!snap.device.id) break;
-        const listed = reverseListed(exec(["adb", "-s", snap.device.id, "reverse", "--list"]).stdout, opts.port);
-        if (!listed) {
+        const current = reverseState(exec(["adb", "-s", snap.device.id, "reverse", "--list"]).stdout, opts.port);
+        if (current === "conflict") return fail("device port " + opts.port + " already forwards to another host port; pass --port");
+        if (current === "absent") {
           run(["adb", "-s", snap.device.id, "reverse", "tcp:" + opts.port, "tcp:" + opts.port]);
           const state = readState(snap.paths.state);
           writeJsonAtomic(snap.paths.state, { ...state, reverses: [...state.reverses, { serial: snap.device.id, port: opts.port }] });
@@ -1028,8 +529,7 @@ export async function startMetro(ctx: Context, paths: ReturnType<typeof cachePat
   child.unref();
   const info = processInfo(pid, ctx.exec);
   const record: MetroRecord = { pid, lstart: info.lstart ?? "", port: opts.port, projectRoot: path.join(repo, "apps", "mobile") };
-  const state = readState(paths.state);
-  writeJsonAtomic(paths.state, { ...state, metro: record });
+  writeJsonAtomic(paths.state, withMetro(readState(paths.state), record));
   for (let i = 0; i < 90; i++) {
     if (exited) return "Metro exited while starting (log: " + paths.metroLog + ")";
     const probe = await probeMetro(opts.port, record.projectRoot);
@@ -1044,21 +544,20 @@ async function stop(ctx: Context): Promise<Record<string, unknown>> {
   const { opts, exec } = ctx;
   const paths = cachePaths(opts.home, opts.platform, "0".repeat(16), ctx.repo);
   const state = readState(paths.state);
-  const result: Record<string, unknown> = { schema: STATUS_SCHEMA, platform: opts.platform, mode: "stop" };
-  let metro: MetroRecord | undefined = state.metro;
-  if (metro) {
+  const keptMetros: MetroRecord[] = [];
+  const metros: Array<{ pid: number; port: number; decision: string }> = [];
+  for (const metro of state.metros) {
     const decision = metroStopDecision(metro, processInfo(metro.pid, exec));
-    result.metro = { pid: metro.pid, port: metro.port, decision };
+    metros.push({ pid: metro.pid, port: metro.port, decision });
+    if (decision === "refuse") {
+      keptMetros.push(metro);
+      continue;
+    }
     if (decision === "signal") {
       process.kill(-metro.pid, "SIGTERM");
       for (let i = 0; i < 20 && processInfo(metro.pid, exec).alive; i++) await delay(500);
       if (processInfo(metro.pid, exec).alive) process.kill(-metro.pid, "SIGKILL");
-      metro = undefined;
-    } else if (decision === "gone") {
-      metro = undefined;
     }
-  } else {
-    result.metro = { decision: "none" };
   }
   const kept: ReverseRecord[] = [];
   const removed: ReverseRecord[] = [];
@@ -1070,11 +569,16 @@ async function stop(ctx: Context): Promise<Record<string, unknown>> {
       else kept.push(rev);
     }
   }
-  result.reversesRemoved = removed;
-  writeJsonAtomic(paths.state, { schema: STATE_SCHEMA, ...(metro ? { metro } : {}), reverses: kept });
-  result.devices = "left running: at the end of the task run xcrun simctl shutdown all / quit the emulator (AGENTS.md section 8)";
-  result.ok = result.metro && (result.metro as { decision: string }).decision !== "refuse";
-  return result;
+  writeJsonAtomic(paths.state, { schema: STATE_SCHEMA, metros: keptMetros, reverses: kept });
+  return {
+    schema: STATUS_SCHEMA,
+    platform: opts.platform,
+    mode: "stop",
+    metros,
+    reversesRemoved: removed,
+    devices: "left running: at the end of the task run xcrun simctl shutdown all / quit the emulator (AGENTS.md section 8)",
+    ok: keptMetros.length === 0,
+  };
 }
 
 async function main(argv: ReadonlyArray<string>): Promise<number> {
@@ -1114,4 +618,3 @@ if (isMain) {
     },
   );
 }
-

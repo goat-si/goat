@@ -46,17 +46,28 @@ Audit A (Codex `gpt-6.1-terra`, xhigh), two rounds, both NO-GO; the second round
   temporary folder and renamed, newest three per platform kept): iOS from its own `xcodebuild` (Debug, simulator,
   ad hoc `SIMULATOR_SIGNING_SETTINGS` from `scripts/mobile-testflight.ts`), Android only on lidge from
   `scripts/android-build.sh` with `PEN_CHANNEL=dev`. The fingerprint is taken again after a build and the entry
-  dropped if it moved. There is no APK import (audit round 2: metadata next to an APK proves nothing). What a device
+  dropped if it moved. There is no APK import from a path (audit round 2: metadata next to an APK proves nothing).
+  A Mac gets an Android entry with `--build-host <ssh-host>:<worktree>`. The tool runs itself on the build host over ssh
+  (`--ensure`, which preflights and builds only on a miss) and accepts the report only if that host computed this
+  machine's fingerprint. It then copies that host's entry and stores it only if the meta names this fingerprint and
+  variant and the APK bytes match the meta's checksum. What a device
   holds is read back from it on every run (the tree hash of the installed app bundle; `sha256sum` of the installed
   `base.apk`), never taken from a local map.
 - **Metro**: ours only when `/status` runs and the manifest names this checkout; another checkout or process on the
   port is `port-busy`. A started Metro gets its own session and process group; state records pid, start time and
-  port per worktree, and `--stop` signals the group only while that pid is still that `node` process.
+  port, one record per port per worktree. `--stop` signals each group only while that pid is still that `node`
+  process, and refuses when the pid is alive but its start time cannot be read.
 - **Devices and UI**: the tool boots the shared device when none is booted and never shuts one down, never sends UI
   input or opens a URL. Device runs pair to an isolated GOAT Dev host through `scripts/mobile-paired-e2e.ts`, printed
   as `pairedHarness` with `--route` and `--keep-device`. It is not spawned, so that harness's own URL opening and
-  `adb reverse` teardown stay its own (audit round 2). `adb reverse` is added only when absent and removed by
-  `--stop` only when this tool added it. Mutating modes take one lock per machine, taken over only from a dead owner.
+  `adb reverse` teardown stay its own (audit round 2). `adb reverse` is added only when the device port is free. If
+  that port already forwards to another host port, the tool reports `port-busy` instead of overwriting it. `--stop`
+  removes a reverse only when this tool added it. Mutating modes take one lock per machine. A stale lock is taken over
+  only under a short takeover mutex, after the owner is read again, and only from an owner that is provably gone.
+- **Disk**: every build (Pen bind, prebuild, `xcodebuild`, `android-build.sh` with its `pnpm install`) runs after
+  `scripts/disk-preflight.sh` passes (AGENTS.md section 4).
+- **Size**: the pure parts live in `scripts/lib/mobile-dev-client.ts` so each file stays under the 1000-line ratchet;
+  the entry script re-exports them.
 - Tier 1 output is for iterating. PR evidence stays the Tier 4 Release Hermes build
   (`.agents/skills/test-goat-mobile/SKILL.md`).
 
@@ -69,18 +80,24 @@ Audit A (Codex `gpt-6.1-terra`, xhigh), two rounds, both NO-GO; the second round
 ## Verification Proofs
 
 - `node --test scripts/mobile-dev-client.test.ts`: RED with the implementation moved aside (`ERR_MODULE_NOT_FOUND`),
-  GREEN with it: 22 tests, 0 failures, 0 skipped. The last test runs the real Expo fingerprint on `apps/mobile`. It
+  GREEN with it: 25 tests, 0 failures, 0 skipped. The last test runs the real Expo fingerprint on `apps/mobile`. It
   is stable, iOS and Android differ, `modules/goat-pen`, plugins, resolved native dependencies and the evaluated
   config are hashed, and no tracked `apps/mobile/src/**/*.tsx` file is inside a hashed source. In the Node-only CI step
   (no `node_modules`) that test reports skipped with its reason.
 - Live, on a Mac without Xcode or adb: `--check` for both platforms prints the documented JSON with
   `next: tool-missing`; `--ensure --dry-run` plans nothing past it; a bad `--route` exits 1.
-- Live Metro lifecycle (port 8097): the exported `startMetro` came up in 4.4 s and outlived its parent. A separate
-  `--check` reported it as `ours` with the recorded pid. `--stop` signaled it, the port closed, and no process was
-  left in its group. The first run found a real bug, a missing cache folder on a fresh machine, now fixed.
+- Live Metro lifecycle: the exported `startMetro` came up in 4.4 s and outlived its parent. A separate `--check`
+  reported it as `ours` with the recorded pid. `--stop` signaled it, the port closed, and no process was left in its
+  group. After the per-port state change, two Metros on two ports were both `ours`; one `--stop` stopped both, left
+  no group member, and emptied the state. The first run found a real bug, a missing cache folder on a fresh machine,
+  now fixed.
+- Post-build C gate (Codex `gpt-6.1-terra`, xhigh) round 1 on `04fcc5301e`: REQUEST_CHANGES with four P1s: no Android
+  path to a Mac device, a stale-lock takeover race, `adb reverse` overwrite, and no disk preflight. The P2 was one
+  Metro record per worktree. All are fixed above and covered by tests.
 
 NOT RUN: Pen bind, `expo prebuild`, `xcodebuild`, `simctl` boot and install, and Fast Refresh on a device, on a
-machine with Xcode. NOT RUN: the Android build on lidge and emulator install, reverse, and Metro. Neither tool chain is
+machine with Xcode. NOT RUN: the Android build on lidge, the `--build-host` ssh/scp fetch (lidge was offline from this machine), and
+emulator install, reverse, and Metro. Neither tool chain is
 on the machine that built this.
 
 ## Open Gaps
@@ -88,5 +105,4 @@ on the machine that built this.
 1. A first live `--ensure` on a Mac with Xcode: confirm the installed bundle's tree hash equals the cached one. If
    `simctl install` rewrites the bundle, every run reinstalls: still correct, but slower.
 2. Confirm on lidge that the Android fingerprint matches the one a Mac computes for the same commit.
-3. Android Tier 1 on a Mac needs a trusted way to bring a lidge-built entry over. Today a miss stops at
-   `build-on-lidge`.
+3. Run `--build-host` once against lidge to confirm the ssh run and scp fetch end to end.
