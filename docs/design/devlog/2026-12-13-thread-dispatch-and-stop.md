@@ -15,7 +15,9 @@ from `65621485a32b`.
   thread composer uses the same Stop action as its visible button, so it can
   stop a run even when the sidebar card has not caught up with the run feed.
 - The main composer's `/side` draft can show Send while the main turn is
-  running. Stop availability follows the run, so Escape still stops it.
+running. Stop availability follows the run, so Escape still stops it.
+- Fast CI found the host-core line count was already 119811 against a 119810
+  limit on `12a55f7e54`. The Stop admission comment now takes one fewer line.
 
 ## Verification
 
