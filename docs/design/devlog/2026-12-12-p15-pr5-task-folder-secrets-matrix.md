@@ -51,13 +51,48 @@ Baseline: `origin/goat2` at `de9d57ba47c` (2026-12-12). Observed by reading code
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/e9f3d5c8 | P15-PR5 lane | this entry | pending |
+| goat2_p15_pr5_task_folder_secrets | P15-PR5 lane | this entry | `40aa95b617` pushed for review (2026-12-12), rebased on `origin/goat2` `d85132c38a` |
 
 ## Verification Proofs
 
-Pending.
+All observed on this lane's Linux machine at `40aa95b617` unless noted (later fix-forward commits are re-run below).
+
+- `cargo test -p goat2-host-secrets` -> 180 unit tests and the `value_cache_zeroize` canary pass.
+- `cargo test -p goat2-host-projects` -> 141 pass, 1 ignored (pre-existing).
+- `cargo test -p goat2-secret-redaction` -> 8 pass. `cargo test -p goat2-contracts` -> all pass, generated
+  TypeScript and schemas current (`GOAT2_CONTRACTS_BLESS=1 ... --test generated` regenerated them).
+- `cargo test -p goat2-host-core projects` / `remote_projects`, `-p goat2-host-ws phone` -> pass, including
+  `run_project_script_injects_project_secrets_in_memory_and_refuses_unready_ones` (env injection, live redaction while
+  the script runs, no file under the data dir, repository or worktree holds the value, a failed key refuses the start).
+- `cargo test -p goat2-host --test mcp_project_write --test dev_import --test mcp_projects --test mcp_client_tokens
+  --test worktree_restore --test secret_answer --test secrets_canary --test projects_lifecycle` -> all pass.
+- RED -> GREEN, observed: the zeroize canary fails with 2 unzeroed frees when a cache insert leaks a plain copy and
+  passes without it; the live-redaction test fails with the `redact_with` hook removed; `mcp_project_write` fails
+  (an agent stored `secrets`) with the `person_only` refusal disabled. The other new tests cover code that did not
+  exist at the baseline (the AWS reader, `read_with`, member roots), so they could not pass before it.
+- Fake-child deadline proof (AGENTS.md): 50 sequential runs of the AWS fake-CLI tests, the fake-CLI check test and the
+  1Password process-containment tests (15 tests per run) with `RUST_TEST_THREADS=4` and a busy loop on every core:
+  50/50 passed in 354 s, load average 24 on 16 cores at the end; the busy loops were reaped.
+- `cargo fmt --all --check` clean; `cargo clippy -p goat2-host-secrets -p goat2-host-projects --all-targets -- -D warnings`
+  clean, also clean for goat2-secret-redaction, goat2-contracts, goat2-host-ws and goat2-host-core.
+- `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` -> ok, 0 violations.
+- `pnpm check:ratchets` -> pass (host-core production lines 119766 of 119810; files over 1000 lines 134 of 134;
+  unwrap/expect 1943 of 1943). `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `cargo clippy -p goat2-host-mcp-dispatch` fails on `mcp_ops/repo_map.rs`, a file this slice does not touch (it
+  arrived with #5504 on `origin/goat2`). `cargo test -p goat2-host-mcp-dispatch` on the first base (`de9d57ba47c`) had 3
+  failures this slice does not touch (a settings count fixed upstream by #5507, two headless-browser tests).
+- NOT RUN: `cargo test --workspace` (targeted suites above instead), macOS and Windows runs, a real `aws` or `op` CLI
+  against a live account (fake CLIs only), `pnpm -r typecheck` beyond `@goat2/contracts-rs` generation.
 
 ## Open Gaps
 
-Pending.
-
+1. CheckProjectSecrets is a host-side service (`task_folder::check_secrets` over `check_project_secrets`) with no client
+   RPC yet: a client frame or MCP tool needs host-core and MCP layers outside this slice's crates and line budget.
+   Next: one `project.secrets_check` path routed per host like `project.read`.
+2. Injection reaches the person-started project script path (`Host::run_project_script`). Settle/check scripts
+   (`run_shell_script`), worktree setup scripts, terminals and agents do not inject yet; each is a call site in
+   host-core, host-worktree or the engines.
+3. No host-wide lock signal exists, so the 1Password cache is cleared by checks (and expires after 60 s); a lock
+   event can call `ReferenceReader::forget_cached_values` when one exists.
+4. AWS JSON answers with escapes are unescaped in serde_json's scratch buffer, which GOAT does not zero.
+5. No settings UI for member roots or secrets (desktop and mobile were out of scope).
