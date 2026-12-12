@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+thread_local! {
+    /// Test seam: makes [super::write_new] fail, as a full disk or a refused create would.
+    pub(super) static FAIL_WRITE_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// [super::apply] without the settled list, for tests that only count.
 fn apply(dir: &Path, files: &[FileUndo], dry_run: bool) -> RollbackSummary {
     super::apply(dir, files, dry_run).0
@@ -450,6 +455,33 @@ fn an_undo_never_destroys_a_write_that_lands_after_the_decision() {
         .collect();
     left.sort();
     assert_eq!(left, vec!["free.md", "mine.md", "shared.md"]);
+}
+
+/// Review round 2: when the replacement cannot be written, the file moved aside goes back, so the
+/// path keeps what it held and a later rewind can try again (it is never left empty).
+#[test]
+fn a_failed_restore_puts_the_moved_file_back() {
+    let s = Scratch::new();
+    let real = std::fs::canonicalize(s.dir()).unwrap();
+    std::fs::write(s.file("mine.md"), "mine\n").unwrap();
+    FAIL_WRITE_NEW.with(|fail| fail.set(true));
+    let settled = settle(&real, Path::new("mine.md"), "mine\n", Some("before\n"));
+    FAIL_WRITE_NEW.with(|fail| fail.set(false));
+    assert!(!settled);
+    assert_eq!(s.read("mine.md").as_deref(), Some("mine\n"));
+    let left: Vec<String> = std::fs::read_dir(s.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, vec!["mine.md"]);
+    // Tried again, it settles.
+    assert!(settle(
+        &real,
+        Path::new("mine.md"),
+        "mine\n",
+        Some("before\n")
+    ));
+    assert_eq!(s.read("mine.md").as_deref(), Some("before\n"));
 }
 
 /// Review round 1 (wakes): writes with no prompt of their own (a background wake, or a wake that ran

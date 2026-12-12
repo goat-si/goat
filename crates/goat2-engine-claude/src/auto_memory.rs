@@ -652,7 +652,7 @@ fn settle(real_dir: &Path, relative: &Path, after: &str, before: Option<&str>) -
         }
         return false;
     }
-    let done = match before {
+    let replaced = match before {
         None => true,
         Some(text) => write_new(parent, text).is_some_and(|temp| {
             let placed = place(&temp, &target).is_ok();
@@ -662,28 +662,50 @@ fn settle(real_dir: &Path, relative: &Path, after: &str, before: Option<&str>) -
             placed
         }),
     };
-    // The file moved aside held exactly what the undone writes left.
-    let _ = std::fs::remove_file(&aside);
-    done
+    if replaced {
+        // The file moved aside held exactly what the undone writes left.
+        let _ = std::fs::remove_file(&aside);
+    } else if place(&aside, &target).is_err() {
+        // The replacement could not be written: the moved file goes back, so the path holds what
+        // it held and a later rewind can try again. A file that took the path keeps it.
+        let kept = target.with_extension(format!("conflict-{}.md", crate::util::uuid()));
+        let _ = std::fs::rename(&aside, kept);
+    }
+    replaced
 }
 
 /// Puts `from` at `to` only while nothing is there: a hard link (refused when `to` exists), then
-/// `from` goes; a volume without hard links falls back to a rename once `to` is seen free.
+/// `from` goes. A volume without hard links gets a copy into a file created only if none is there
+/// (never a rename, which would replace a file that appeared in between).
 fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::Write;
     match std::fs::hard_link(from, to) {
         Ok(()) => {
             let _ = std::fs::remove_file(from);
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if std::fs::symlink_metadata(to).is_err() => std::fs::rename(from, to),
-        Err(e) => Err(e),
+        Err(_) => {
+            let bytes = std::fs::read(from)?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(to)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
     }
 }
 
 /// A new temporary file in `parent` holding `text`, synced to disk.
 fn write_new(parent: &Path, text: &str) -> Option<PathBuf> {
     use std::io::Write;
+    #[cfg(test)]
+    if tests::FAIL_WRITE_NEW.with(std::cell::Cell::get) {
+        return None;
+    }
     let temp = parent.join(format!(".goat-memory-restore-{}.tmp", crate::util::uuid()));
     let written = std::fs::OpenOptions::new()
         .write(true)
