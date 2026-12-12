@@ -99,6 +99,26 @@ TypeScript API and emit literals; reuse `deferredSurface` and `LazyRouteBoundary
 `apps/web/v1-lift-manifest.json` when McpAppFrame moves. Also noted: the entry check is an absolute budget, so the
 delta is computed against the baseline above.
 
+## Build notes (B, 2026-12-13)
+
+- Moved with `git mv` (history kept): Bot Inspector and its ten inspector-only modules plus `visibleSpin.css` to
+  `apps/web/src/features/bot-inspector/`; Media Studio and its six studio-only modules to `features/media-studio/`;
+  `McpAppFrame.tsx` to `features/mcp-app/`, with their tests. Each folder has `manifest.ts` and `feature.tsx`
+  (the module load() resolves). Shared modules stay where they are and are listed in `scripts/lib/ratchet-features.ts`
+  (36 files, each also imported by the shell; the ratchet flags a listed file only features import).
+- Shell: `app/Workspace.tsx` renders `<FeatureSlot slot="thread.sidePanel">` and `<FeatureSlot slot="thread.stage">` (995 -> 989
+  lines); `components/chat/TimelineAssistantRows.tsx` renders `timeline.itemRenderer` for MCP app rows with a 320px skeleton
+  in the frame's own look; `surfaces.ts` adds the slot host to the idle preload list.
+- Media Studio gets the frame insets as `layout` and opens Settings > Secrets with `openSettings(SETTINGS_SECRETS_PATH)`.
+- `budget.idleTimers: 0` made true: the codegen refuses a bare `setInterval` in a feature; the routines poll and the gallery's
+  elapsed label kept ticking while the page was hidden and now use `lib/visibleInterval.ts` (the tasks ticker already stopped
+  while hidden and uses it too). `BotOverviewRoutines.test.tsx` now fires the visibilitychange a browser fires on hide; its
+  counts are unchanged (2 while hidden, 3 after showing).
+- The gate test found a render loop in the first `useHostHello` (a fresh subscribe and hello object each render while the feed
+  replays its status on subscribe); fixed with one subscribe per client and one hello per status frame.
+- Baseline fact, not this slice: `node apps/web/scripts/check-web-flat.mjs` reports Tailwind classes never generated in four untouched
+  files (NewFolderField, ComposerSuggestionGhost, FleetMachineSshRecovery, ForgeListViewSwitch) on origin/goat2 7b0ec1c730 too.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -107,7 +127,27 @@ delta is computed against the baseline above.
 
 ## Verification Proofs
 
-NOT RUN: everything (plan phase).
+On the working tree after 82ea431179 (2026-12-13):
+
+- `node apps/web/scripts/check-entry-bundle.mjs`: entry JS 9,519,112 B raw / 2,888,105 B gzip, baseline 9,537,479 / 2,895,154
+  (delta -18,367 raw, -7,049 gzip); first frame (threads) 9,929,249 vs 9,947,542. Feature chunks (gzip / budget): bot-inspector
+  23,554 / 26,000, mcp-app 7,598 / 8,500, media-studio 16,615 / 18,500. Passed.
+- RED -> GREEN (`apps/web/src/feature-slots/`): with the gate bypassed in FeatureSlotHost, 4 of 8 FeatureSlot.test.tsx cases
+  failed (pending, missing capability, older host, follow host); with a static index import added to FeatureSlot.tsx, the
+  registration test failed (an index module in the entry closure). Restored: 10/10 pass. The registration test measures the
+  entry closure without and with a sample feature at 1,463,980 / 1,463,980 B raw (gzip 411,977 / 411,979: the index chunk's
+  hashed name) and with a static index import 1,464,915 -> 1,465,212 B.
+- `pnpm check:ratchets` exit 0 (core-imports-feature 0/0, feature-imports-core-internal 0/0, scripts/lib tests, codegen
+  --check); `pnpm check:frontend --changed origin/goat2` exit 0; `node scripts/check-discipline.ts` 0 findings;
+  `node scripts/check-surface-parity.ts` 0 findings; `pnpm check:i18n` 9 languages, 0 missing, 0 new hard-coded.
+- `pnpm --filter @goat2/web typecheck` exit 0; `pnpm --filter @goat2/features test` 13/13; vitest unit + unit-compiled on
+  src/features, bot-home, media-gen, feature-slots: 366/366.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` 6/6; `cargo test -p goat2-contracts`, host-ws
+  feeds_status and `host_status_sends_a_lan_connections_change_on_its_own_watch` (contractsVersion), host admission: pass.
+- Evidence: `apps/web/e2e/feature-slots.spec.ts` 4/4 (bot inspector and Media Studio, light and dark, fetched through the slot host
+  and each feature's module); `McpAppSlot.browser.test.tsx` 2/2 (MCP app through the slot, light and dark).
+
+NOT RUN yet: pnpm -r typecheck, the full web unit and browser suites, pnpm --filter @goat2/web build, cargo check --workspace.
 
 ## Open Gaps
 
