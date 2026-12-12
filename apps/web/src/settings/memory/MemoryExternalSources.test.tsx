@@ -15,7 +15,7 @@ vi.mock("../../host/memory.ts", async (importOriginal) => ({
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const client = {} as Parameters<typeof memoryExternalSources>[0];
 const skipped = { tooLarge: 0, secret: 0, denied: 0, symlink: 0, unreadable: 0, forgotten: 0, truncated: false };
-const sources = (["ready", "indexing", "error", "missing"] as const).map((state) => ({ id: state, label: state, path: "/folder", addedAt: "2026-01-01", state, fileCount: 2, indexedBytes: 1, skipped }));
+const sources = (["ready", "indexing", "error", "missing"] as const).map((state) => ({ id: state, label: state, path: "/folder", addedAt: "2026-01-01", state, fileCount: 2, indexedBytes: 1, skipped, ...(state === "missing" ? { error: "external_source_missing" } : {}) }));
 let cleanup = () => {};
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 async function render() {
@@ -31,6 +31,8 @@ describe("external sources", () => {
     vi.mocked(memoryExternalSourceRemove).mockResolvedValue({ ok: true, value: { supported: true, sources: sources.slice(1) } });
     const node = await render();
     for (const state of ["Ready", "Indexing", "Error", "Missing"]) expect(node.textContent).toContain(state);
+    expect(node.textContent).toContain("The folder was not found.");
+    expect(node.textContent).not.toContain("The external folder operation failed.");
     const row = node.querySelector('[data-memory-external-source="ready"]')!;
     const remove = Array.from(row.querySelectorAll("button")).find((b) => b.textContent === "Remove")!;
     act(() => remove.click());

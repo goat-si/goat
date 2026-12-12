@@ -61,8 +61,30 @@ pub(super) fn classify_scp_failure(exit_code: i32, stderr: &str) -> SshTransport
     })
 }
 
-pub(super) fn build_probe_command(data_dir: &str, port: u16) -> String {
+/// The probe. With a port, whether /health answers there; with none (#5677), whether the installed launcher's
+/// `status` finds the data folder's host answering as itself: the host then listens on a port the OS picked, and a
+/// fixed port could only reach nothing or another server.
+pub(super) fn build_probe_command(data_dir: &str, port: Option<u16>) -> String {
     let data_dir_expr = shell_quote_remote_path(data_dir);
+    let health_probe = match port {
+        Some(port) => format!(
+            "if command -v curl >/dev/null 2>&1; then\n\
+  CODE=$(curl -sS -o /dev/null -w '%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
+  [ \"$CODE\" = \"200\" ] && HEALTH=\"yes\"\n\
+elif command -v wget >/dev/null 2>&1; then\n\
+  wget -q -T 3 -O /dev/null \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
+elif command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); sys.exit(0 if r.status==200 else 1)' \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
+elif [ -n \"$BIN\" ]; then\n\
+  \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1 && HEALTH=\"yes\" || true\n\
+fi\n"
+        ),
+        None => format!(
+            "if [ -n \"$BIN\" ] && \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1; then\n\
+  HEALTH=\"yes\"\n\
+fi\n"
+        ),
+    };
     format!(
         "OS=$(uname -s 2>/dev/null || printf unknown)\n\
 ARCH=$(uname -m 2>/dev/null || printf unknown)\n\
@@ -77,17 +99,7 @@ if [ -n \"$BIN\" ]; then\n\
   VER=$(\"$BIN\" version 2>/dev/null | head -n 1 | tr -d '\\r') || VER=\"\"\n\
 fi\n\
 HEALTH=\"no\"\n\
-if command -v curl >/dev/null 2>&1; then\n\
-  CODE=$(curl -sS -o /dev/null -w '%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
-  [ \"$CODE\" = \"200\" ] && HEALTH=\"yes\"\n\
-elif command -v wget >/dev/null 2>&1; then\n\
-  wget -q -T 3 -O /dev/null \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
-elif command -v python3 >/dev/null 2>&1; then\n\
-  python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); sys.exit(0 if r.status==200 else 1)' \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
-elif [ -n \"$BIN\" ]; then\n\
-  \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1 && HEALTH=\"yes\" || true\n\
-fi\n\
-WRITABLE=\"no\"\n\
+{health_probe}WRITABLE=\"no\"\n\
 if mkdir -p \"$HOME/.local/share/goat2-host\" \"$HOME/.local/bin\" 2>/dev/null && [ -w \"$HOME/.local/share/goat2-host\" ] && [ -w \"$HOME/.local/bin\" ]; then\n\
   WRITABLE=\"yes\"\n\
 fi\n\
@@ -395,8 +407,39 @@ fi"
     )
 }
 
+/// The health check with no port (#5677): the host listens on a port the OS picked, so the installed launcher's
+/// `status --data-dir` answers (host_process.rs `status`: exit 0 and `running` only when the server its host.json
+/// names answers /health as itself, same pid and instance). Its exit code and one-line JSON go to
+/// [parse_health_output], which reads only `running`, `version` and `reason`; VERSION is the launcher's.
+pub(super) fn build_host_status_health_command(data_dir: &str) -> String {
+    let data_dir_expr = shell_quote_remote_path(data_dir);
+    format!(
+        "BIN=\"\"\n\
+if [ -x \"$HOME/.local/bin/goat2-host\" ]; then\n\
+  BIN=\"$HOME/.local/bin/goat2-host\"\n\
+elif command -v goat2-host >/dev/null 2>&1; then\n\
+  BIN=$(command -v goat2-host)\n\
+fi\n\
+if [ -z \"$BIN\" ]; then\n\
+  printf 'HOST_STATUS_EXIT=127\\nINSTALLED=no\\n'\n\
+  exit 0\n\
+fi\n\
+CODE=0\n\
+OUT=$(\"$BIN\" status --data-dir {data_dir_expr} 2>/dev/null) || CODE=$?\n\
+printf 'HOST_STATUS_EXIT=%s\\n' \"$CODE\"\n\
+printf 'HOST_STATUS_JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\r\\n')\"\n\
+VER=$(\"$BIN\" version 2>/dev/null | head -n 1 | tr -d '\\r') || VER=\"\"\n\
+printf 'VERSION=%s\\n' \"$VER\""
+    )
+}
+
+/// Most bytes of the reason `goat2-host status` gives for a host that does not answer.
+const MAX_STATUS_REASON_BYTES: usize = 256;
+
 pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> HealthReading {
     let mut reading = HealthReading::default();
+    let mut status_exit: Option<i64> = None;
+    let mut status: Option<serde_json::Value> = None;
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed == "200" {
@@ -409,6 +452,8 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
                 "INSTALLED" if v.trim() == "no" => {
                     reading.missing = true;
                 }
+                "HOST_STATUS_EXIT" => status_exit = v.trim().parse().ok(),
+                "HOST_STATUS_JSON" => status = serde_json::from_str(v.trim()).ok(),
                 "VERSION" => {
                     reading.installed = parse_host_version(v, join_code);
                 }
@@ -422,6 +467,22 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
                 }
                 _ => {}
             }
+        }
+    }
+    if let Some(code) = status_exit {
+        let status = status.unwrap_or_default();
+        let text = |key: &str| status.get(key).and_then(serde_json::Value::as_str);
+        reading.healthy =
+            code == 0 && status.get("running") == Some(&serde_json::Value::Bool(true));
+        if reading.healthy {
+            // host.json's version: the binary that runs. A legacy record without one names none.
+            reading.running = text("version").and_then(|v| parse_host_version(v, join_code));
+        } else if !reading.missing {
+            reading.not_ready = Some(match text("reason").filter(|r| !r.trim().is_empty()) {
+                Some(reason) => command_output_text(reason, join_code, MAX_STATUS_REASON_BYTES),
+                None if code == 0 => "goat2-host status did not report a running host".to_owned(),
+                None => format!("goat2-host status exited {code}"),
+            });
         }
     }
     reading
@@ -470,9 +531,7 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
                         "the host still runs {running}, not the installed {installed}"
                     )),
                     (Some(_), Some(_)) => None,
-                    (None, _) => {
-                        Some("the host does not report the version it runs in /health".to_owned())
-                    }
+                    (None, _) => Some("the host does not report the version it runs".to_owned()),
                     (Some(_), None) => {
                         Some("the installed goat2-host does not report its version".to_owned())
                     }
@@ -483,6 +542,9 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
                 let trimmed = out.stdout.trim();
                 if let Some(stale) = stale.filter(|_| reading.healthy) {
                     last_reason = stale;
+                } else if let Some(why) = reading.not_ready {
+                    // Only the status reason: the status record also names the host's pid, port and folder.
+                    last_reason = format!("no host answers for the data folder yet ({why})");
                 } else if !trimmed.is_empty() {
                     last_reason = format!(
                         "health endpoint not ready ({})",

@@ -5,7 +5,6 @@ import type { MessageId, OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRe
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { useNavigation } from "@react-navigation/native";
-import { requireOptionalNativeModule } from "expo";
 import {
   memo,
   useCallback,
@@ -43,7 +42,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { messageFoldRunId, threadFeedRunIsUnsettled, type ThreadFeedActivity } from "../../lib/threadActivity";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { part12Flags } from "../../perf/part12Flags";
 import { useAssistantMessageText } from "../../state/entities";
 import { useQueuedMessageConflict } from "../../state/threadOutboxConflicts";
 import { useQueuedMessageDeliveryUncertain } from "../../state/threadOutboxUncertain";
@@ -66,22 +64,11 @@ import {
   mapThreadFeedRows,
   nativeThreadFeedBlocker,
   overlayLiveTexts,
-  shouldUseNativeThreadFeed,
   type NativeFeedSender,
 } from "./threadFeedNativeRowMapper";
 import { useWorkflowOpening } from "./thread-workflow-opening";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-
-let nativeModuleLinked: boolean | null = null;
-
-/** Flag "mobile.feedThread" is "native" and the native feed is linked into this build (checked once). */
-export function nativeThreadFeedEnabled(): boolean {
-  const flag = part12Flags()["mobile.feedThread"];
-  if (flag !== "native") return false;
-  nativeModuleLinked ??= requireOptionalNativeModule("GoatThreadFeed") !== null;
-  return shouldUseNativeThreadFeed(flag, nativeModuleLinked);
-}
 
 type MessageEntry = Extract<ThreadFeedRow, { type: "message" }>;
 

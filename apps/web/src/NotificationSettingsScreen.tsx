@@ -25,6 +25,7 @@ import {
 } from "./threadNotifications";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
 import {
+  getClientSettings,
   updateClientSettings,
   useClientSettings,
 } from "./hooks/useSettings";
@@ -322,7 +323,8 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
   const t = useWebT();
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   // With banners on, the Allow notifications row above already asks for the same permission.
-  const bannersOn = hasDesktopNotifications(useClientSettings((settings) => settings.notificationMode));
+  const mode = useClientSettings((settings) => settings.notificationMode);
+  const bannersOn = hasDesktopNotifications(mode);
   const permission = useNotificationPermission();
 
   const botAlertChoices: ReadonlyArray<{ readonly value: BotAlerts; readonly label: string }> = [
@@ -345,6 +347,9 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
               onClick={() => {
                 void Notification.requestPermission().then(
                   (next) => {
+                    if (next === "granted") {
+                      notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
+                    }
                     setPermissionMessage(
                       next === "granted"
                         ? t("settings.notifications.permissionGranted")
@@ -404,6 +409,9 @@ function AllowNotificationsRow() {
           onClick={() => {
             void Notification.requestPermission().then(
               (next) => {
+                if (next === "granted") {
+                  notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
+                }
                 setMessage(
                   next === "granted"
                     ? t("settings.notifications.permissionGranted")
@@ -458,6 +466,7 @@ function TestNotificationRow() {
       // Some browsers expose Notification but refuse to construct one outside a service worker.
       try {
         next = show();
+        notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
       } catch {
         next = t("settings.notifications.permissionUnavailable");
       }

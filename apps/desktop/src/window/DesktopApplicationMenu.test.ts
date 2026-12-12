@@ -238,3 +238,24 @@ describe("Reset Appearance to Default (appearance recovery, Layer 3)", () => {
     }
   });
 });
+
+describe("Help menu: logs, crash reports and diagnostics (#5631)", () => {
+  const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+  for (const platform of ["darwin", "win32", "linux"] as const) {
+    it("is the last menu on " + platform + " and runs each action", () => {
+      const ran: string[] = [];
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+        showLogs: () => void ran.push("logs"),
+        showCrashReports: () => void ran.push("crashes"),
+        copyDiagnostics: () => void ran.push("diagnostics"),
+      }) as ReadonlyArray<MenuItemLike & { readonly role?: string }>;
+      const help = template.at(-1)!;
+      assert.equal(help.role, "help");
+      assert.equal(help.label, "help");
+      assert.deepEqual(Array.from(help.submenu ?? [], (item) => item.label), ["showLogs", "showCrashReports", "copyDiagnostics"]);
+      for (const item of help.submenu ?? []) item.click?.();
+      assert.deepEqual(ran, ["logs", "crashes", "diagnostics"]);
+    });
+  }
+});

@@ -327,6 +327,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "dev_import_status",
         "dev_import_section_status",
         "dev_import_report",
+        "goat1_import_problem",
+        "goat1_import_report",
         "git_pull_request",
         "git_pull_result",
         "mcp_oauth_status_response",

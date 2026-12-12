@@ -377,6 +377,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::FleetUpdateApply { .. } => "FleetUpdateApply",
         crate::api::Command::OpencodexSync { .. } => "OpencodexSync",
         crate::api::Command::ImportFromDev { .. } => "ImportFromDev",
+        crate::api::Command::ImportGoat1Threads { .. } => "ImportGoat1Threads",
         crate::api::Command::DismissDevImportOffer { .. } => "DismissDevImportOffer",
         crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
         crate::api::Command::ClearSession { .. } => "ClearSession",

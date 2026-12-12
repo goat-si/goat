@@ -591,7 +591,6 @@ export function buildNewPageTemplate(path: string, title: string, nowIso: string
     `# ${cleanTitle}`,
     "",
     "## Current",
-    "- ",
     "",
     "## History",
     `- [${datePart}] Page created.`,

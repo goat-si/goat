@@ -17,6 +17,7 @@ import {
 
 export interface AddMachineTailscaleTabProps {
   readonly tailscaleState: TailscaleState | null;
+  readonly needsLogin: boolean;
   readonly tailscaleOff: TailscaleOffKey | null;
   readonly tailnetError?: string | null;
   readonly loading: boolean;
@@ -181,7 +182,9 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
     (props.tailscaleState === null && props.tailscaleOff !== null)
   ) {
     const key =
-      props.tailscaleState === "missing"
+      props.needsLogin
+        ? "fleet.add.tailscaleSignIn"
+        : props.tailscaleState === "missing"
         ? "fleet.add.tailscaleMissing"
         : props.tailscaleState === "stopped"
           ? "fleet.add.tailscaleOff"
@@ -198,7 +201,7 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
                   className="add-machine-help-link"
                   href={isWindowsPlatform(navigator.platform) ? "https://tailscale.com/download/windows" : "https://tailscale.com/download"}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                 >
                   {webT("fleet.add.tailscaleDownload")}
                 </a>

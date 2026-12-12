@@ -155,7 +155,6 @@ export function fleetMachineStatusSummary(environmentId: string, isPrimary: bool
   if (!row) return null;
   if (row.reconnecting) return webT("fleet.status.reconnecting");
   if (row.linkConnecting) return webT("fleet.add.connectingShort");
-  if (row.lastKnown && row.state === "online") return webT("fleet.status.lastKnown");
   switch (row.state) {
     case "online": {
       const parts = [

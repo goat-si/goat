@@ -461,7 +461,7 @@ export function CloudAuthGate({
             const safeLaunchUrl = sanitizeExternalUrl(browserLaunchUrl);
             const isDirectFlow = Boolean(pending.directOAuthUrl);
             const providerLabel = pending.provider === "github" ? "GitHub" : "Google";
-            // The desktop app opens the OS browser over IPC; when the OS refuses, the person copies the link instead.
+            // A successful desktop IPC response does not tell us whether the browser actually opened.
             const onDesktop = onOpenExternalUrl === undefined && hasDesktopOpener();
             // A real link: a browser that blocks scripted tabs still opens one the person taps; the desktop app's opener.
             const openLaunchUrl = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -568,13 +568,6 @@ export function CloudAuthGate({
                   </div>
                 ) : null}
 
-                {tabBlocked && onDesktop && !snap.loginExpired && safeLaunchUrl !== null ? (
-                  <button type="button" className="goat2-onb-btn-secondary" data-auth-gate-copy-link="" onClick={() => void handleCopy(safeLaunchUrl)} style={SECONDARY_BTN}>
-                    {copiedCode === safeLaunchUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    <span>{copiedCode === safeLaunchUrl ? tr("settings.account.copiedAction") : tr("providers.auth.copyLink")}</span>
-                  </button>
-                ) : null}
-
                 {loginError ? (
                   <div role="alert" className="goat2-onb-copy" style={ALERT_BOX}>
                     {loginError}
@@ -610,6 +603,13 @@ export function CloudAuthGate({
                           : tr("authGate.openBrowserHost", { host: loginHostLabel })}
                     </span>
                   </a>
+                ) : null}
+
+                {onDesktop && !snap.loginExpired && safeLaunchUrl !== null ? (
+                  <button type="button" className="goat2-onb-btn-secondary" data-auth-gate-copy-link="" onClick={() => void handleCopy(safeLaunchUrl)} style={SECONDARY_BTN}>
+                    {copiedCode === safeLaunchUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    <span>{copiedCode === safeLaunchUrl ? tr("settings.account.copiedAction") : tr("providers.auth.copyLink")}</span>
+                  </button>
                 ) : null}
 
                 <button

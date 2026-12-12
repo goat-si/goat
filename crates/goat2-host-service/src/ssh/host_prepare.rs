@@ -4,8 +4,9 @@
 //! (`BatchMode=yes`, key-based auth only): validates inputs, probes OS/arch/existing installation,
 //! stages and SHA-256-verifies the release artifact or delegates to a validated release base URL,
 //! runs `install-goat2-server.sh` (`install-goat2-server.ps1` on Windows, see [windows]), ensures
-//! the host service is running, waits for HTTP 200 on `/health`, and diagnoses installed provider
-//! CLIs.
+//! the host service is running, waits for it to answer (HTTP 200 on `/health` at a given port; with no port on
+//! macOS and Linux, the installed launcher's `status` for the data folder, #5677), and diagnoses installed
+//! provider CLIs.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -30,7 +31,8 @@ use uuid::Uuid;
 /// Default remote data directory when not specified in [`SshHostPrepareRequest`].
 pub const DEFAULT_DATA_DIR: &str = "~/.goat2";
 
-/// Default local health-check port on the remote host when not specified.
+/// The local health-check port a native Windows host is asked on when none is given. A macOS or Linux host started
+/// without `--port` listens on a port the OS picks, so there the data folder's host is asked instead (#5677).
 pub const DEFAULT_PORT: u16 = 3773;
 
 /// Embedded fallback copy of `scripts/install-goat2-server.sh`.
@@ -417,7 +419,9 @@ struct ValidatedRequest {
     version_feed: Option<url::Url>,
     data_dir: String,
     join_code: Option<String>,
-    port: u16,
+    /// `None` when the caller left it unset: the host then picks its own port, so readiness is keyed on the
+    /// data folder's host record instead of a fixed port (#5677).
+    port: Option<u16>,
     force_upgrade: bool,
 }
 
@@ -507,8 +511,9 @@ impl Drop for LocalTempFile {
     }
 }
 
-/// One health check: whether /health answered 200, the version the running server reports in its
-/// /health body, the installed launcher's version, and whether no goat2-host is installed at all.
+/// One health check: whether /health answered 200 (or, with no port, whether `goat2-host status` found the data
+/// folder's host answering as itself), the version the running server reports, the installed launcher's version,
+/// and whether no goat2-host is installed at all.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct HealthReading {
     healthy: bool,
@@ -516,6 +521,8 @@ struct HealthReading {
     installed: Option<String>,
     /// `INSTALLED=no`: neither ~/.local/bin/goat2-host nor a goat2-host on PATH exists.
     missing: bool,
+    /// Why `goat2-host status` found no host answering for the data folder (its `reason`, bounded and redacted).
+    not_ready: Option<String>,
 }
 
 /// A timeout as a person reads it: whole seconds, or milliseconds under one second (#5517: a 100 ms

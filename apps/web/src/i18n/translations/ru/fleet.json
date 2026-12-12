@@ -101,6 +101,7 @@
   "fleet.add.tailscaleDownload": "Скачать Tailscale",
   "fleet.add.tailscaleMissing": "На этом компьютере не установлен Tailscale. Установите его, чтобы соединять компьютеры через ваш tailnet.",
   "fleet.add.tailscaleOff": "На этом компьютере Tailscale выключен. Включите его, чтобы соединять компьютеры через ваш tailnet.",
+  "fleet.add.tailscaleSignIn": "Войдите в Tailscale, чтобы подключить свои устройства.",
   "fleet.add.title": "Добавить машину",
   "fleet.add.trustBody": "{host} предъявил этот ключ. GOAT сохранит его и подключится как {alias}.",
   "fleet.add.trustCheck": "Если ваш хостинг-провайдер показывает ключ хоста, сверьте его с этим.",

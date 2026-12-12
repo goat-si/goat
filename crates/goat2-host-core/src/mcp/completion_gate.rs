@@ -15,6 +15,7 @@
 //! (`apps/server/src/remoteReports/RemoteDispatchCoordinator.ts:566-585` @ 98ff572b9c).
 
 use super::*;
+use goat2_engine_api::time::now_ms;
 
 /// How long a launch or dispatch keeps the thread that waits on it busy without a result: as long
 /// as a remote machine keeps trying to deliver one ([COMPLETION_WAKE_DEADLINE]). A worker that
@@ -157,12 +158,6 @@ pub(super) fn wakes_without_delivery(
             status,
             OriginReportStatus::Failed | OriginReportStatus::NeedsInput
         )
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 impl RemoteDispatchService {

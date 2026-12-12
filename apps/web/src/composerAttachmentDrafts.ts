@@ -29,7 +29,18 @@ const EMPTY: ReadonlyArray<ComposerAttachmentDraftEntry> = Object.freeze([]);
  * still uploads; without it the upload failed with "Not connected" while the person was on another screen.
  */
 const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void }>();
+/**
+ * goat-si/goat#5628: the drafts with a send in flight, per host client. A waiting send (the dock declining an approval,
+ * a thread starting) may already name the draft's staged uploads and outlives the composer that started it, so a
+ * composer mounted on the draft meanwhile (another chat opened and this one again) finds the hold: it lets none of those
+ * uploads go and starts no second send until the first one settles.
+ */
+const sendingByClient = new Map<HostClient, Set<string>>();
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
 
 /** One draft per composer draft key and thread (with the machine a remote thread runs on): a bot's draft (`bot:<id>`)
  * keeps its uploads apart per thread, as the uploads are minted for that thread. */
@@ -62,7 +73,28 @@ export function writeComposerAttachmentDraft(
   } else {
     drafts.set(key, entries);
   }
-  for (const listener of listeners) listener();
+  notify();
+}
+
+/** Starts a send from this draft: the function that ends it (once), or null while another send from it is in flight. */
+export function beginComposerAttachmentSend(client: HostClient, key: string): (() => void) | null {
+  const sending = sendingByClient.get(client) ?? new Set<string>();
+  if (sending.has(key)) return null;
+  sending.add(key);
+  sendingByClient.set(client, sending);
+  notify();
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    sending.delete(key);
+    if (sending.size === 0 && sendingByClient.get(client) === sending) sendingByClient.delete(client);
+    notify();
+  };
+}
+
+export function composerAttachmentSendInFlight(client: HostClient, key: string): boolean {
+  return sendingByClient.get(client)?.has(key) ?? false;
 }
 
 export function subscribeComposerAttachmentDrafts(listener: () => void): () => void {
@@ -85,5 +117,6 @@ export function __releaseComposerAttachmentDraftsForTests(): void {
     }
   }
   draftsByClient.clear();
-  for (const listener of listeners) listener();
+  sendingByClient.clear();
+  notify();
 }

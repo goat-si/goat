@@ -23,6 +23,15 @@ export interface DesktopThreadDeepLink {
   readonly url: string;
 }
 
+/** #5621: `goat2://settings[/<page>]` (the app's own scheme): Settings at `path` ("/settings" or "/settings/<page>..."). */
+export interface DesktopSettingsDeepLink {
+  readonly kind: "settings";
+  readonly path: string;
+  readonly url: string;
+}
+
+export type DesktopDeepLink = DesktopThreadDeepLink | DesktopSettingsDeepLink;
+
 /** P15: a thread the desktop app can show in its own window (apps/desktop/src/window/threadPopoutWindow.ts). */
 export interface DesktopThreadPopoutRef {
   readonly threadId: string;
@@ -409,7 +418,7 @@ export interface Goat2DesktopBridge {
   getPathForFile?(file: File): string;
   startFileDrag?(path: string): Promise<boolean>;
   setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;
-  onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
+  onDeepLink?(listener: (event: DesktopDeepLink) => void): () => void;
   onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
   onTrackpadScrollEnd?(listener: () => void): () => void;
   onOpenFile?(listener: (filePath: string) => void): () => void;

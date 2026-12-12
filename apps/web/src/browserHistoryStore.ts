@@ -10,6 +10,8 @@ import { useShallow } from "zustand/react/shallow";
 
 import { resolveStorage } from "./lib/storage";
 
+export { stripPreviewUrlUserinfo } from "@goat2/shared/preview";
+
 export type BrowserHistoryEntry = {
   readonly url: string;
   readonly lastVisitedAt: number;
@@ -37,8 +39,6 @@ export function normalizeHistoryUrl(raw: string): string | null {
   } catch {
     return null;
   }
-  parsed.username = "";
-  parsed.password = "";
   return parsed.href.length > BROWSER_HISTORY_MAX_URL_LENGTH ? null : parsed.href;
 }
 

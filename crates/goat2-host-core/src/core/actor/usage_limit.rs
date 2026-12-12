@@ -91,16 +91,16 @@ impl Actor {
         };
         let request = active_usage_limit_request(&fold.open_requests);
         if !matches!(self.phase, Phase::Idle) {
-            if request.is_some_and(|r| parse_usage_limit_run_id(&r.request_id).is_none()) {
+            if request.is_some() {
                 return Err(Refusal::new(
                     Reason::NotAllowed,
-                    "A session usage limit can be retried only when the thread is idle and its latest run failed.",
+                    "Wait for the active run to finish before retrying the usage limit.",
                 ));
             }
             return Ok(None);
         }
         if let Some(run) = request.and_then(|r| parse_usage_limit_run_id(&r.request_id)) {
-            return Ok(Some(run));
+            return Ok(Some(run).filter(|run| expected.is_none_or(|expected| expected == run)));
         }
         if request.is_none()
             && (expected.is_none()
@@ -116,15 +116,20 @@ impl Actor {
             .read_after(&self.id, 0)
             .map_err(|_| Refusal::new(Reason::Internal, "could not read the thread's log"))?;
         let latest = latest_failed_run(&lines);
-        if request.is_some() && latest.is_none() {
-            return Err(Refusal::new(
+        if request.is_some() {
+            let run = latest.ok_or_else(|| Refusal::new(
                 Reason::NotAllowed,
                 "The usage limit has no latest failed run to retry; send a new message instead.",
-            ));
+            ))?;
+            if expected.is_some_and(|expected| expected != &run) {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "The usage-limit retry is for a different run. Refresh the thread before retrying.",
+                ));
+            }
+            return Ok(Some(run));
         }
-        Ok(latest.filter(|run| {
-            request.is_some() || (expected == Some(run) && recorded_usage_limit_for(&lines, run))
-        }))
+        Ok(latest.filter(|run| expected == Some(run) && recorded_usage_limit_for(&lines, run)))
     }
 
     /// Resolve a normalized RFC 3339 reset time from an explicit provider timestamp, falling back

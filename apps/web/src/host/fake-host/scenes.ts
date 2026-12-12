@@ -268,6 +268,12 @@ export abstract class FakeHostScenes extends FakeHostState {
   scanPhoneInvitesAutomatically(phone: { readonly name: string; readonly platform: string; readonly code: string }) {
     this.phoneAutoScan = phone;
   }
+  /** `goat2 connect invite` on this machine made a new invite: the live one ends as replaced (#5642), as goat2-host says. */
+  replacePhoneInviteElsewhere() {
+    const replaced = this.phoneInvite;
+    this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo-cli", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+    if (replaced !== null) this.endPhoneInvite(replaced.inviteId, "replaced");
+  }
   /** e2e: replace the served projects and push them to open subscribe_projects feeds, as goat2-host does on a change. */
   replaceProjects(projects: NonNullable<FakeWorld["projects"]>) {
     this.world.projects = projects;
@@ -284,6 +290,10 @@ export abstract class FakeHostScenes extends FakeHostState {
   protected endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
+  }
+  /** The live invite stopped pairing (phone_invite_ended). */
+  protected endPhoneInvite(inviteId: string, reason: "replaced" | "expired" | "cancelled" | "used" | "ended") {
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_invite_ended", subId, inviteId, reason });
   }
   enableMemoryScene(kind: MemorySceneKind = "memory"): FakeMemory {
     this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f), now: this.opts.now });
