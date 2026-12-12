@@ -28,6 +28,7 @@ const COMPILED_UNIT_TESTS = [
   "src/providers/ModelChip.deferred.test.tsx",
   "src/providers/ModelChip.resets.test.tsx",
   "src/settings/ActiveWebSessionsCard.test.tsx",
+  "src/settings/ComputerUseCursorSettingsCard.locale.test.tsx",
   "src/settings/StorageSettingsPage.test.tsx",
   "src/settings/pairPhoneOutcome.test.tsx",
   "src/threads/useSidebarCards.test.tsx",
