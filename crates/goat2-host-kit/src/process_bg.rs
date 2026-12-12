@@ -301,17 +301,33 @@ impl MonitorMatcher {
     }
 }
 
+/// A background process that finished or timed out, as its completion wake reports it.
+#[derive(Debug, Clone, Copy)]
+pub struct CompletionWake<'a> {
+    pub process_id: &'a str,
+    pub label: &'a str,
+    pub status: BgProcessStatus,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    /// The output excerpt, already redacted.
+    pub redacted_output: &'a str,
+    /// Output bytes left out of the excerpt (`process.read` returns them).
+    pub omitted_bytes: u64,
+    pub log_path: Option<&'a str>,
+}
+
 /// Format a terminal completion/timeout wake delivered to the owning thread.
-pub fn format_completion_wake(
-    process_id: &str,
-    label: &str,
-    status: BgProcessStatus,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-    redacted_output: &str,
-    omitted_bytes: u64,
-    log_path: Option<&str>,
-) -> String {
+pub fn format_completion_wake(wake: &CompletionWake<'_>) -> String {
+    let CompletionWake {
+        process_id,
+        label,
+        status,
+        exit_code,
+        duration_ms,
+        redacted_output,
+        omitted_bytes,
+        log_path,
+    } = *wake;
     let exit_str = match exit_code {
         Some(code) => code.to_string(),
         None => "none".to_owned(),
@@ -439,16 +455,16 @@ mod tests {
 
     #[test]
     fn completion_and_monitor_wake_formatting() {
-        let done = format_completion_wake(
-            "proc_1",
-            "Run aside exec",
-            BgProcessStatus::Completed,
-            Some(0),
-            12_340,
-            "all good",
-            0,
-            Some("/tmp/proc_1.log"),
-        );
+        let done = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "Run aside exec",
+            status: BgProcessStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: 12_340,
+            redacted_output: "all good",
+            omitted_bytes: 0,
+            log_path: Some("/tmp/proc_1.log"),
+        });
         assert!(done.contains("[Background process completed] Run aside exec"));
         assert!(done.contains("exitCode: 0"));
         assert!(done.contains("all good"));

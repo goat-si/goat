@@ -18,9 +18,12 @@ afterEach(async () => {
   harness?.dispose(); vi.useRealTimers();
 });
 
-// The background restore loads the memory client with import() before it runs; flush (bounded) until it has acted.
+// The background restore loads the memory client with import() before it runs; flush until it has acted. The bound is
+// real time: vi.dynamicImportSettled() does not wait for a vi.doMock factory, so on a loaded CI worker a fixed number of
+// flushes ran out before the module loaded (ci:full 48986820367).
 async function settleBackgroundRestore(done: () => boolean) {
-  for (let flush = 0; flush < 50 && !done(); flush++) {
+  const deadline = vi.getRealSystemTime() + 10_000;
+  while (!done() && vi.getRealSystemTime() < deadline) {
     await act(async () => { await vi.dynamicImportSettled(); });
   }
 }
