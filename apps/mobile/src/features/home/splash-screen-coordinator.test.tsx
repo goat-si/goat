@@ -187,6 +187,9 @@ vi.mock("../threads/new-task-flow-state", () => ({
 vi.mock("../threads/new-task-branch-checkout-store", () => ({
   pruneNewTaskBranchCheckouts: vi.fn(),
 }));
+vi.mock("../../perf/perfHarness", () => ({
+  installMobilePerfHarness: vi.fn(),
+}));
 
 import { SplashScreenCoordinator } from "../../App";
 import { hotShellSnapshotAtom as mockedHotShellSnapshotAtom } from "../../state/shell";
