@@ -16,7 +16,7 @@
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
-import type { DesktopThreadDeepLink } from "./app/deepLinks.ts";
+import type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
 import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
 import type {
   AvailableEditorsSnapshot,
@@ -875,12 +875,16 @@ const trustedDesktopApi = Object.freeze({
       const wrapped = (_event: Electron.IpcRendererEvent, ref: ThreadPopoutRef) => listener(ref); ipcRenderer.on("goat2:thread-popout-closed", wrapped);
       return () => ipcRenderer.removeListener("goat2:thread-popout-closed", wrapped); },
   }),
-  onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
+  onDeepLink: (listener: (event: DesktopRendererDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
-      const { kind, threadId, url } = payload as Record<string, unknown>;
-      if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string") return;
-      listener({ kind, threadId, url });
+      const { kind, threadId, path, url } = payload as Record<string, unknown>;
+      if (typeof url !== "string") return;
+      if (kind === "thread" && typeof threadId === "string") listener({ kind, threadId, url });
+      // #5621: a settings page, the shape deepLinks.ts parseSettingsDeepLink builds (the sandboxed preload checks it again).
+      else if (kind === "settings" && typeof path === "string" && /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/.test(path)) {
+        listener({ kind, path, url });
+      }
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);
     ipcRenderer.send("goat2:deep-link-ready");

@@ -49,6 +49,7 @@ import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
   classifyIncomingDeepLink,
+  describeIncomingLink,
   registerDefaultProtocolClients,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
@@ -825,7 +826,14 @@ function installSubsystems(m: Subsystems): void {
 }
 
 const pendingOpenUrls: string[] = [];
-let handleOpenUrl = (u: string) => classifyIncomingDeepLink(u, applicationUrl) !== null && (pendingOpenUrls.push(u), true);
+let handleOpenUrl = (u: string): boolean => {
+  if (classifyIncomingDeepLink(u, applicationUrl) === null) {
+    log("deep link ignored: " + describeIncomingLink(u) + " is not a link this app opens");
+    return false;
+  }
+  pendingOpenUrls.push(u);
+  return true;
+};
 let handleOpenFile = (p: string) => validateOpenFilePath(p, process.platform) !== null && mainIpc.queueOpenFileBeforeReady(p);
 app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
