@@ -17,6 +17,7 @@ import {
   toAccountSessionState,
   toEarlyAccessSummary,
   useCloudAccountStore,
+  type CloudAuthProvider,
 } from "../auth/cloudAccountClient.ts";
 import {
   clearCloudAccountDeletedNotice,
@@ -244,6 +245,8 @@ export function AccountSettingsMain({
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [scopedActionError, setScopedActionError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const [scopedInlineFlow, setScopedInlineFlow] = useState<{ readonly scope: string; readonly flow: AccountSignInFlow } | null>(null);
+  // The browser (or the desktop app's opener) did not open the sign-in page; the code sheet says so.
+  const [signInTabBlocked, setSignInTabBlocked] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [localDeleteBusy, setLocalDeleteBusy] = useState(false);
   const [localDeleteError, setLocalDeleteError] = useState<string | null>(null);
@@ -321,6 +324,16 @@ export function AccountSettingsMain({
         ? (cloudAccount.data?.activeRunsCount ?? null)
         : null;
 
+  // Same path as the sign-in gate: a plain browser's tab is reserved inside the tap (phones drop a later window.open),
+  // the desktop app opens the system browser; the account store's pending login then draws the code sheet and its
+  // Open sign-in page button. Call from the tap itself.
+  const startLiveSignIn = async (provider: CloudAuthProvider) => {
+    setSignInTabBlocked(false);
+    const started = await startSignInFromTap(provider, onOpenExternalUrl);
+    if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
+    if (started === "failed") throw new SignInStartReported();
+    if (started === "blocked" && mountedRef.current) setSignInTabBlocked(true);
+  };
   const effectiveOnStartSignIn =
     onStartSignIn ??
     (useHostedAccount
@@ -328,13 +341,7 @@ export function AccountSettingsMain({
           startHostedProviderSignIn("google");
         }
       : useLiveCloudAccount
-        ? // Same path as the sign-in gate: a plain browser's tab is reserved inside the tap (phones drop a later
-          // window.open); the account store's pending login then draws the code sheet and its Open browser button.
-          async () => {
-            const started = await startSignInFromTap("google", onOpenExternalUrl);
-            if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
-            if (started === "failed") throw new SignInStartReported();
-          }
+        ? () => startLiveSignIn("google")
         : undefined);
   const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
   const effectiveOnSignOut =
@@ -445,14 +452,13 @@ export function AccountSettingsMain({
     });
   };
 
-  const handleStartSignIn = () => {
-    if (!effectiveOnStartSignIn) return;
+  const runSignIn = (start: NonNullable<typeof effectiveOnStartSignIn>) => {
     const scopeAtStart = baseScope;
     void runAction("sign_in", async () => {
       clearCloudAccountDeletedNotice();
-      let flow: Awaited<ReturnType<typeof effectiveOnStartSignIn>>;
+      let flow: Awaited<ReturnType<typeof start>>;
       try {
-        flow = await effectiveOnStartSignIn();
+        flow = await start();
       } catch (error) {
         // Nothing started, so the local-only choice stays; the session already shows why.
         if (error instanceof SignInStartReported) return;
@@ -461,6 +467,9 @@ export function AccountSettingsMain({
       writeLocalOnlyPreference(false);
       if (mountedRef.current && isAccountSignInFlow(flow)) setScopedInlineFlow({ scope: scopeAtStart, flow });
     });
+  };
+  const handleStartSignIn = () => {
+    if (effectiveOnStartSignIn) runSignIn(effectiveOnStartSignIn);
   };
   const handleCancelSignIn = () => {
     void runAction("cancel_sign_in", async () => {
@@ -730,7 +739,10 @@ export function AccountSettingsMain({
             busy={busyAction !== null || dangerBusyAction !== null}
             signingIn={busyAction === "sign_in"}
             signingOut={busyAction === "sign_out"}
-            actionError={actionError}
+            actionError={
+              actionError ??
+              (signInTabBlocked && effectiveSession.status === "signing_in" ? webT("authGate.popupBlocked") : null)
+            }
             onDismissActionError={() => setScopedActionError(null)}
             hasLocalOnlyControl={hasLocalOnlyControl}
             canCancelSignIn={effectiveOnCancelSignIn !== undefined || inlineFlow !== null}
@@ -752,7 +764,7 @@ export function AccountSettingsMain({
             nowMs={cloudAccount.nowMs}
             onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
             onRefreshQr={() => void refreshCloudMeshJoinQr()}
-            onRetrySignIn={(provider) => void startSignInFromTap(provider, onOpenExternalUrl)}
+            onRetrySignIn={(provider) => runSignIn(() => startLiveSignIn(provider))}
             onCancel={() => void cancelCloudMeshJoin()}
           />
         ) : null}
