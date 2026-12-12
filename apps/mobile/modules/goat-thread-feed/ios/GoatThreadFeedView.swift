@@ -221,8 +221,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let context = UICollectionViewLayoutInvalidationContext()
     var invalidated: [IndexPath] = []
     for key in keys {
-      let parts = key.split(separator: ":", maxSplits: 1)
-      guard parts.count == 2, let lane = FeedLaneName(rawValue: String(parts[1])), let row = model.row(id: String(parts[0])),
+      // "id:lane": the lane is after the last colon (row ids may hold colons themselves).
+      guard let colon = key.lastIndex(of: ":"), let lane = FeedLaneName(rawValue: String(key[key.index(after: colon)...])),
+            let row = model.row(id: String(key[..<colon])),
             let indexPath = dataSource.indexPath(for: row.id) else { continue }
       if let cell = collectionView.cellForItem(at: indexPath) as? FeedCell {
         cell.updateText(row, lane: lane)
