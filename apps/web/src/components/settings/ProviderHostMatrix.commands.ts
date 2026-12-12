@@ -4,7 +4,7 @@
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import type { EnvironmentAtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { EnvironmentAtomCommand } from "~/lib/atomCommands.ts";
 import { webT } from "../../i18n/index.ts";
 
 const never = Atom.make(false);

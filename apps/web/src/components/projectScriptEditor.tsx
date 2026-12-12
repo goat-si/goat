@@ -11,7 +11,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import {
   BugIcon,
   FlaskConicalIcon,

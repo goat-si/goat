@@ -3,8 +3,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AttachmentCreateUploadUrlInput, EnvironmentId } from "@goat2/contracts";
 import type { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
-import type { ComposerThreadTarget } from "../../../composerDraftStore";
-import { executeAtomQuery, squashAtomCommandFailure } from "./runtime";
+import { executeAtomQuery, squashAtomCommandFailure } from "./atomCommands";
 
 export type PersistedAttachmentVerification = { status: "verified" } | { status: "missing" } | { status: "failed"; error: unknown };
 
@@ -24,10 +23,11 @@ export async function deletePendingAttachmentUpload(input: { registry: AtomRegis
   catch (error) { return { ok: false as const, error }; }
 }
 
-export async function runAttachmentUploadCycle(input: {
+// The draft target is the caller's type (the composer's ComposerThreadTarget), so this kit module needs no composer import.
+export async function runAttachmentUploadCycle<Target>(input: {
   registry: AtomRegistry.AtomRegistry;
-  createUploadUrl: (environmentId: EnvironmentId, target: ComposerThreadTarget | undefined, upload: AttachmentCreateUploadUrlInput) => Promise<{ attachmentId: string; relativeUrl: string }>;
-  draftTarget: ComposerThreadTarget | undefined;
+  createUploadUrl: (environmentId: EnvironmentId, target: Target | undefined, upload: AttachmentCreateUploadUrlInput) => Promise<{ attachmentId: string; relativeUrl: string }>;
+  draftTarget: Target | undefined;
   remove: () => Promise<void>; environmentId: EnvironmentId; upload: AttachmentCreateUploadUrlInput;
   resolveUploadUrl: (url: string) => string | null;
   transport: (url: string) => { done: Promise<void>; abort: () => void };

@@ -10,13 +10,13 @@
 // is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat2/contracts";
-import { createDecisionInboxAtoms } from "../runtime-overrides/client-runtime/state/decisionInbox";
+import { createDecisionInboxAtoms } from "../lib/decisionInboxAtoms";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import type { PendingThreadRequests } from "~/runtime-overrides/client-runtime/state/threadRequests.ts";
-import type { EnvironmentThreadStatus } from "~/runtime-overrides/client-runtime/state/threads.ts";
-import type { EnvironmentCatalogState } from "../runtime-overrides/client-runtime/state/connections.ts";
-import type { EnvironmentPresentation } from "../runtime-overrides/client-runtime/connection/presentation.ts";
-import type { ConnectionCatalogEntry } from "../runtime-overrides/client-runtime/connection/index.ts";
+import type { PendingThreadRequests } from "~/lib/threadRequests.ts";
+import type { EnvironmentThreadStatus } from "~/lib/threadState.ts";
+import type { EnvironmentCatalogState } from "../lib/environmentCatalog.ts";
+import type { EnvironmentPresentation } from "../lib/environmentPresentation.ts";
+import type { ConnectionCatalogEntry } from "../lib/environmentConnection.ts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";

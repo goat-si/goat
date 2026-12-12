@@ -44,8 +44,8 @@ export function isWebCode(filePath: string): boolean {
 export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
   "apps/web/src/runtime-overrides/client-runtime/device/frame.ts",
   "apps/web/src/runtime-overrides/client-runtime/device/stream.ts",
-  "apps/web/src/runtime-overrides/client-runtime/providerSkills.ts",
-  "apps/web/src/runtime-overrides/client-runtime/state/decisionInbox.ts",
+  "apps/web/src/lib/providerSkills.ts",
+  "apps/web/src/lib/decisionInboxAtoms.ts",
   // The three.js phone viewer; Part 13 P13-2 moved it unchanged (imports aside) to the web's phone feature.
   "apps/web/src/features/phone/viewer/phoneViewer.ts",
   // Web-only GOAT 1 modules moved unchanged (relative imports aside) out of the lifted packages, which sit outside the

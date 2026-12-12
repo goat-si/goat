@@ -16,7 +16,7 @@ import type { Transport } from "../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../host/wire.ts";
 import { setGoat2Navigator } from "../../npm-shims/tanstack-react-router.tsx";
 import { toastManager } from "../ui/toast.tsx";
-import { parseThreadLinkHref } from "~/runtime-overrides/shared/threadLinks.ts";
+import { parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { threadLinkMarkdown } from "../../sidebar/threadMenu.ts";
 import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
 

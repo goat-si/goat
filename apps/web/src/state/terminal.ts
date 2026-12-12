@@ -3,7 +3,7 @@
 import type {
   EnvironmentId, TerminalAttachInput, TerminalResizeInput, TerminalSummary, TerminalWriteInput,
 } from "@goat2/contracts";
-import type { AtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand } from "~/lib/atomCommands.ts";
 import {
   applyTerminalAttachStreamEvent, nextTerminalAttachSeedState, type TerminalBufferState,
 } from "../../../../packages/client-runtime/src/state/terminalSession";

@@ -9,7 +9,7 @@ import type {
   ReviewDiffPreviewResult,
   ReviewDiffPreviewSource,
 } from "@goat2/contracts";
-import type { AtomCommand, AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand, AtomCommandResult } from "~/lib/atomCommands.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";

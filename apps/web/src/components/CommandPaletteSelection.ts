@@ -1,4 +1,4 @@
-import { getFilesystemBrowsePath } from "~/runtime-overrides/client-runtime/state/filesystem.ts";
+import { getFilesystemBrowsePath } from "~/lib/filesystemBrowse.ts";
 import type { RefObject } from "react";
 
 export interface PendingInputSelection {

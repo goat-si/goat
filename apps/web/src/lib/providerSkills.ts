@@ -1,8 +1,8 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/providerSkills.ts,
-// moved unchanged from the former web copy of packages/client-runtime (src/providerSkills.ts) except its relative imports,
-// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// moved unchanged from the former web copy of packages/client-runtime (src/providerSkills.ts) except its imports, which
+// name @goat2/client (the clock and the workspace refresh key live there) or a sibling kit module.
 // Web only until the phone takes it: app/plugin skill scopes read as apps, and a provider refresh can retry without a catalog digest.
-// Lifted files import this file by path (~/runtime-overrides/client-runtime/...); files inside packages/client-runtime keep
+// Part 13 P13-3 moved it to the web kit: web files import ~/lib/providerSkills.ts; files inside packages/client-runtime keep
 // the package's own module (Stage 3 PR-5 retired the package bridges).
 import {
   BUILTIN_SKILL_PROVIDER_DRIVERS,
@@ -27,9 +27,9 @@ import {
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
-import { deadlineStore } from "../../../../../packages/client-runtime/src/clock.ts";
-import { providerWorkspaceRefreshKey } from "../../../../../packages/client-runtime/src/providerWorkspaceRefreshKey.ts";
-import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
+import { deadlineStore } from "@goat2/client/clock";
+import { providerWorkspaceRefreshKey } from "@goat2/client/provider-workspace-refresh-key";
+import { type AtomCommand, runAtomCommand } from "./atomCommands.ts";
 
 export type ProviderSkillSourceKind =
   | "builtin"

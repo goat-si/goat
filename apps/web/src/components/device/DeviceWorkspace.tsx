@@ -16,7 +16,7 @@ import {
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceLiveView } from "~/device/DeviceLiveView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";

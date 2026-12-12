@@ -5,9 +5,9 @@
 // through GOAT 2's MarkdownThreadLink seam without stripping them or handing them to the OS browser.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { ThreadId } from "@goat2/contracts";
-import * as v1 from "../../../../../packages/shared/src/threadLinks.ts";
+import * as v1 from "@goat2/shared/threadLinks";
 
-export * from "../../../../../packages/shared/src/threadLinks.ts";
+export * from "@goat2/shared/threadLinks";
 
 export const CONVERSATION_LINK_PROTOCOL = "conversation";
 export const CONVERSATION_LINK_HREF_PREFIX = `${CONVERSATION_LINK_PROTOCOL}://`;

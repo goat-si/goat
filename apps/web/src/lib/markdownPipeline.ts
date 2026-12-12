@@ -26,7 +26,7 @@ import {
   CONVERSATION_LINK_PROTOCOL,
   parseComposerThreadLinkHref,
   parseConversationLinkHref,
-} from "./runtime-overrides/shared/threadLinks.ts";
+} from "./threadLinks.ts";
 
 export * from "@goat2/shared/markdownPipeline";
 

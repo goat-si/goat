@@ -4,7 +4,7 @@
 import type { ScopedThreadRef, Handoff } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 import type { PendingThreadRequests } from "./threadRequests.ts";
-import type { EnvironmentThreadStatus } from "./threads.ts";
+import type { EnvironmentThreadStatus } from "./threadState.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- keep Atom namespace import referenced for declaration parity
 type _AtomNs = typeof Atom;
