@@ -144,7 +144,39 @@ goat-cloud (separate PR in `goat-si/goat-cloud`): `apps/goat-cloud/src/oauth.ts`
 
 ## Verification Proofs
 
-NOT RUN: all checks (plan stage).
+RED (observed on the baseline behavior, before each fix):
+
+- #5538: `ComposerVoiceButton.test.tsx` (status + transcribe) and `VoiceSettingsPage.test.tsx`: 3 failed,
+  `expected undefined to be 'Bearer frag-tok'`.
+- #5539: `AccountSettingsPage.test.tsx -t 5539`: 2 failed, the page still contains "Your browser didn't open the
+  sign-in page" after the retry opened the tab (plain browser and desktop opener); the refused-retry case passes.
+- #5552: `DiscordSettingsPage.test.tsx -t 5552`: `expected undefined to be 'manual'`; host table under the RED probe:
+  `input="https://nightly.app.trygoat.ai" produced wrong callbackTarget`.
+- #5554: bridge `oauth.test.ts`: `expected 'oauth_denied' to be 'invalid_state'` (Slack and Discord); goat-cloud
+  `oauth.test.ts -t 5554`: wrong-state error page did not contain "State mismatch"; host route under the RED probe:
+  unknown-state error rendered "Connection canceled".
+- #5583: under the RED probe (stored reference and `state_ref` parsing removed, early `error` branch restored), the
+  route returned 400 instead of 200 for `handoff+platform+state_ref`, a duplicate `state_ref` was accepted, and the
+  manager lookup failed with `Err(InvalidState)`; 4 manager tests and 3 route tests failed. The probe was reverted
+  (`git checkout`) before any commit.
+
+GREEN on `df904ac238` (goat) and `3fdf247` (goat-cloud):
+
+- `cargo test -p goat2-host-channels -p goat2-host-ws`: 236 + 393 passed (plus integration binaries), 0 failed.
+- `cargo fmt --check`: exit 0. `cargo clippy -p goat2-host-channels -p goat2-host-ws -p goat2-host-ports -p goat2-host-core --all-targets -- -D warnings`: no findings.
+- `pnpm --filter @goat2/channels-bridge test`: 39 passed; its `tsc`: exit 0.
+- `cd apps/web && pnpm exec vitest run --project unit`: 1108 files, 7482 passed, 1 skipped.
+- `cd apps/web && pnpm exec vitest run --project browser src/AccountPopupRetry.browser.test.tsx`: 2 passed in headless
+  Chromium (light and dark captures, uploaded with the PR).
+- `pnpm typecheck`: exit 0. `pnpm check:ratchets`: exit 0. `pnpm check:frontend --changed origin/goat2`: ok, 0 new.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:parity`: 0 findings.
+  `pnpm check:i18n`: 9 languages, 0 problems. oxlint on the touched folders: exit 0.
+- goat-cloud `apps/goat-cloud`: `npm run typecheck` exit 0, `npx vitest run` 58 passed, `wrangler deploy --dry-run` exit 0.
+
+NOT RUN: a real Slack/Discord/Google consent (no provider credentials in this lane); a live cross-device hosted-web
+session against a real host; `cargo test --workspace` and the `goat2-host-core` test suite (its change is the
+callback adapter, covered by `cargo check`/Clippy and the route and manager tests; CI `ci:rust-test`/`ci:rust-full`
+cover the rest); the goat-cloud production deploy (owner-only).
 
 ## Open Gaps
 
