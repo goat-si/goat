@@ -200,7 +200,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             let content =
                 blocking(move || store.read(&artifact_id, version).map_err(store_refusal));
             CommandValue {
-                artifact_text: Some(content.await.map_err(convert)?.into()),
+                artifact_text: Some(Box::new(content.await.map_err(convert)?.into())),
                 ..Default::default()
             }
         }

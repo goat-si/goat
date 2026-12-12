@@ -1017,7 +1017,7 @@ pub async fn execute_read_scoped(
                 .await
                 .map_err(map_forge_error)?;
             Ok(CommandValue {
-                pull_request: Some(summary),
+                pull_request: Some(Box::new(summary)),
                 pull_request_detail: detail.map(Box::new),
                 ..Default::default()
             })

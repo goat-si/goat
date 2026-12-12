@@ -72,7 +72,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 30] = [
+const PERSON_ONLY_SETTINGS: [&str; 32] = [
     "githubAccountChoices",
     "pullRequestWatchPolicy",
     "mcpServers",
@@ -97,6 +97,8 @@ const PERSON_ONLY_SETTINGS: [&str; 30] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamModel",
+    "memoryDreamAuthorizedProviders",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
     "cliProxyEnabled",
@@ -631,11 +633,12 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885)
     // + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (person only)
-    // + promptSuggestions (agent writable)
-    // = 51 total (21 agent-writable, 30 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 51);
+    // + promptSuggestions (agent writable) + memoryDreamAuthorizedProviders (#5494, person only)
+    // + memoryDreamModel (#5506, person only)
+    // = 53 total (21 agent-writable, 32 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 53);
     assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 30);
+    assert_eq!(all["value"]["personOnlyCount"], 32);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -687,7 +690,8 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    // Every person-only key above (finalConfirm made 29, #5290; proactiveBot made 30, #5428), and nothing else.
+    // Every person-only key above (finalConfirm made 29, #5290; proactiveBot made 30, #5428;
+    // memoryDreamAuthorizedProviders made 31, #5494; memoryDreamModel made 32, #5506), and nothing else.
     assert_eq!(person_only["value"]["total"], PERSON_ONLY_SETTINGS.len());
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
     assert_eq!(
