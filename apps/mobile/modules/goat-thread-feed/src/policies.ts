@@ -171,3 +171,99 @@ export class PinnedTailAnchor {
     return this.#emitted;
   }
 }
+
+export type FeedLinkTarget =
+  | { readonly kind: "web" | "file" | "media" | "thread" | "goat"; readonly value: string }
+  | { readonly kind: "blocked"; readonly value: null };
+
+const isDigits = (value: string) => /^[0-9]+$/.test(value);
+
+/** `42`, `42:7` or `42-64`: the position part of `main.rs:42`, not a URL scheme's rest. */
+function isPositionOnly(rest: string): boolean {
+  const colon = rest.indexOf(":");
+  if (colon >= 0) return isDigits(rest.slice(0, colon)) && isDigits(rest.slice(colon + 1));
+  const dash = rest.indexOf("-");
+  if (dash >= 0) return isDigits(rest.slice(0, dash)) && isDigits(rest.slice(dash + 1));
+  return isDigits(rest);
+}
+
+function isWindowsAbsolute(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+function schemeOf(href: string): { readonly scheme: string; readonly rest: string } | null {
+  const colon = href.indexOf(":");
+  if (colon <= 0 || isWindowsAbsolute(href)) return null;
+  const scheme = href.slice(0, colon);
+  return /^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme) ? { scheme, rest: href.slice(colon + 1) } : null;
+}
+
+function percentDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+const BLOCKED: FeedLinkTarget = { kind: "blocked", value: null };
+
+/**
+ * Where a tapped link in a native feed row goes. The same rules as the shared markdown link classifier
+ * (`crates/goat2-client-markdown/src/links.rs`): http(s) and mailto open as web links, GOAT thread links open
+ * the thread, citation and context links go to the app, file paths (with `:line` positions) open as files,
+ * and every other scheme (`javascript:`, `data:`, ...) is blocked. File values are passed on as written
+ * (except a `file://` prefix) so the app's own file-link parser reads the position.
+ */
+export function classifyFeedLink(raw: string, image: boolean): FeedLinkTarget {
+  // Browsers drop tab and newline anywhere and C0 controls / spaces at both ends.
+  let cleaned = raw.replace(/[\t\n\r]/g, "");
+  let start = 0;
+  let end = cleaned.length;
+  while (start < end && cleaned.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && cleaned.charCodeAt(end - 1) <= 0x20) end -= 1;
+  cleaned = cleaned.slice(start, end);
+  if (cleaned.length === 0) return BLOCKED;
+  const parts = schemeOf(cleaned);
+  const lower = parts?.scheme.toLowerCase() ?? null;
+  if (image) return lower === "http" || lower === "https" ? { kind: "media", value: cleaned } : BLOCKED;
+  if (parts !== null && lower !== null) {
+    if (lower === "javascript" || lower === "vbscript" || lower === "data") return BLOCKED;
+    // `main.rs:42` is a file position; `tel:123` is a scheme (a file name has an extension).
+    if (parts.scheme.includes(".") && !parts.rest.startsWith("//") && isPositionOnly(parts.rest)) {
+      return { kind: "file", value: cleaned };
+    }
+    switch (lower) {
+      case "http":
+      case "https":
+      case "mailto":
+        return { kind: "web", value: cleaned };
+      case "goat-thread":
+      case "t3-thread": {
+        const id = parts.rest.startsWith("//v1/") ? parts.rest.slice("//v1/".length) : "";
+        const decoded = percentDecode(id);
+        const bad =
+          id.length === 0 ||
+          /[/?#\\\s\u0000-\u001f\u007f]/.test(id) ||
+          decoded === "." ||
+          decoded === ".." ||
+          /[/\\]/.test(decoded);
+        return bad ? BLOCKED : { kind: "thread", value: id };
+      }
+      case "goat-citation":
+      case "t3-citation":
+      case "goat-context":
+      case "t3-context":
+        return parts.rest.startsWith("//v1/") ? { kind: "goat", value: cleaned } : BLOCKED;
+      case "file": {
+        const path = parts.rest.startsWith("//") ? parts.rest.slice(2) : parts.rest;
+        return path.length === 0 ? BLOCKED : { kind: "file", value: path };
+      }
+      default:
+        return BLOCKED;
+    }
+  }
+  // An in-document anchor has nowhere to go in a feed; a protocol-relative link leaves for an unknown origin.
+  if (cleaned.startsWith("#") || cleaned.startsWith("//")) return BLOCKED;
+  return { kind: "file", value: cleaned };
+}

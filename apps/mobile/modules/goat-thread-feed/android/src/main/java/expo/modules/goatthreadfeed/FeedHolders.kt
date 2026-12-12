@@ -227,13 +227,11 @@ abstract class FeedHolder(val root: ViewGroup, protected val host: FeedHolderHos
   }
 
   protected fun linkHandler(): (String, Boolean) -> Unit = { url, image ->
-    val lower = url.lowercase()
-    when {
-      image -> emit("onOpenLink", mapOf("url" to url))
-      lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") -> emit("onOpenLink", mapOf("url" to url))
-      lower.startsWith("file://") -> emit("onOpenFileLink", mapOf("path" to url.substring(7)))
-      lower.contains(":") && !lower.startsWith("/") && !lower.startsWith(".") -> emit("onOpenLink", mapOf("url" to url))
-      else -> emit("onOpenFileLink", mapOf("path" to url))
+    val target = FeedLinkTarget.classify(url, image)
+    when (target.kind) {
+      "web", "media", "goat" -> emit("onOpenLink", mapOf("url" to target.value))
+      "file" -> emit("onOpenFileLink", mapOf("path" to target.value))
+      "thread" -> emit("onOpenThread", mapOf("threadId" to target.value))
     }
   }
 

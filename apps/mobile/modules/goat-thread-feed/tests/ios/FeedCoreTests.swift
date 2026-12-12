@@ -161,6 +161,9 @@ extension FeedLinkTarget {
     case .web(let url): return .object(["kind": .string("web"), "value": .string(url)])
     case .file(let path): return .object(["kind": .string("file"), "value": .string(path)])
     case .media(let url): return .object(["kind": .string("media"), "value": .string(url)])
+    case .thread(let id): return .object(["kind": .string("thread"), "value": .string(id)])
+    case .goat(let url): return .object(["kind": .string("goat"), "value": .string(url)])
+    case .blocked: return .object(["kind": .string("blocked"), "value": .null])
     }
   }
 }

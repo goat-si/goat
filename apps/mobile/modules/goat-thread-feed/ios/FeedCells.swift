@@ -74,6 +74,9 @@ class FeedCell: UICollectionViewCell {
       case .web(let url): self?.emit("onOpenLink", ["url": url])
       case .file(let path): self?.emit("onOpenFileLink", ["path": path])
       case .media(let url): self?.emit("onOpenLink", ["url": url])
+      case .thread(let threadId): self?.emit("onOpenThread", ["threadId": threadId])
+      case .goat(let url): self?.emit("onOpenLink", ["url": url])
+      case .blocked: break
       }
     }
   }
