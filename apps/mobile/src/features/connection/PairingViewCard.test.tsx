@@ -243,7 +243,7 @@ describe("PairingViewCard", () => {
       ],
       [{ tag: "not-confirmed" }, "Pairing was not confirmed in time.", true],
       [{ tag: "connect-once" }, "Open a connection to this machine once before pairing again.", false],
-      [{ tag: "pending-unresolved" }, "An earlier pairing attempt is still pending for this machine.", false],
+      [{ tag: "pending-unresolved", nodeId: "test-node" }, "An earlier pairing attempt is still pending for this machine.", false],
       [{ tag: "replacement-pending" }, "Connect once with your new phone key before replacing it again.", false],
       [{ tag: "discarded" }, "Pairing attempt was cancelled.", true],
     ];
@@ -312,7 +312,7 @@ describe("PairingViewCard", () => {
 
     using pendingView = render(
       <PairingViewCard
-        view={{ tag: "pending-unresolved" }}
+        view={{ tag: "pending-unresolved", nodeId: "test-node" }}
         error={null}
         onDiscardPending={onDiscard}
       />,

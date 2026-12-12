@@ -203,9 +203,9 @@ export function ConnectionsNewRouteScreen({
     mountedRef,
     gt,
   });
-  const pendingPenNodeId = pendingPenNodeIds[0];
+  const pendingPenNodeId = penPairingView?.tag === "pending-unresolved" ? penPairingView.nodeId : pendingPenNodeIds[0];
   const displayedPenView =
-    penPairingView ?? (pendingPenNodeId && !penPairingError ? { tag: "pending-unresolved" } as const : null);
+    penPairingView ?? (pendingPenNodeId && !penPairingError ? { tag: "pending-unresolved", nodeId: pendingPenNodeId } as const : null);
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
   const cameraPermissionState = deriveCameraPermissionState(cameraPermission);
@@ -885,7 +885,7 @@ export function ConnectionsNewRouteScreen({
                 onScanAgain={handlePenScanAgain}
                 onCancelPairing={handlePenCancel}
                 onDiscardPending={handlePenDiscardPending}
-                onResume={pendingPenNodeId && penPairingView === null
+                onResume={pendingPenNodeId && displayedPenView?.tag === "pending-unresolved"
                   ? () => void startPenPairing({ resumeNodeId: pendingPenNodeId }) : undefined}
                 onOpenSettings={() => void Linking.openSettings()}
                 onEnableNotifications={() => void handleEnableNotifications()}

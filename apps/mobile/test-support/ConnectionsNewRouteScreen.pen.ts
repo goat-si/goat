@@ -215,6 +215,28 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     expect(screen.container.textContent).toContain("Paired ·");
   });
 
+  it("can resume the scanned machine when another machine also has a saved attempt", async () => {
+    const screen = setup();
+    const nodeId = "eeeeeeeeeeeeeeeeeeeeeeeeee";
+    harness.getMobilePenMachines.mockResolvedValue({
+      list: harness.penMachinesList,
+      listPendingNodeIds: async () => ["aaaaaaaaaaaaaaaaaaaaaaaaaa", nodeId],
+    });
+    const resume = vi.fn(async (): Promise<PairingView> => ({ tag: "paired", deviceId: "phone" }));
+    harness.createMobilePenPairing
+      .mockResolvedValueOnce({ pair: async () => ({ tag: "pending-unresolved", nodeId }) })
+      .mockResolvedValueOnce({ resume, identified: async () => "completed" });
+    await act(async () => screen.rerender({ intent: "add-server" }));
+    await act(async () => {
+      screen.edit("Pen link", "goat2://pair?pen=fixtureInvite");
+      await Promise.resolve();
+    });
+    await act(async () =>
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="Resume pairing"]')?.click(),
+    );
+    expect(resume).toHaveBeenCalledExactlyOnceWith(nodeId);
+  });
+
   it("discards a stored pending attempt without dialing", async () => {
     const screen = setup();
     const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
