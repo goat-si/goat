@@ -127,8 +127,9 @@ long open paragraph drains less often.
 
 ## Verification (head of this branch)
 
-- `cargo test -p goat2-client-markdown`: 43 tests (unit 9, blocks 11, inlines 9, streaming 8, utf16 2,
-  pathological 4), all green.
+- `cargo test -p goat2-client-markdown`: 45 tests (unit 9, blocks 11, inlines 9, streaming 10, utf16 2,
+  pathological 4), all green. A temporary release-mode sweep (not committed) streamed 50 000 random
+  documents like one-shot parses and parsed 200 000 random punctuation/control/CJK strings without a panic.
 - 28 KB replay (4 seeds, 1-12 byte chunks, drain per chunk): mirror rebuilt from patches equals `blocks()`
   after every drain; closed blocks never change and are never named again; `bytes_fed == len`;
   `closed_renders == blocks`; final result equals one-shot `parse`.
@@ -136,3 +137,17 @@ long open paragraph drains less often.
   autolink storms, deep quotes/lists, wide tables; release build 0.67 s for all of them.
 - `cargo fmt --all --check`, `cargo clippy -p goat2-client-markdown --all-targets --no-deps -- -D warnings`,
   `python3 scripts/check-layers.py --manifests` (0 violations): green.
+
+## C gate (post-build review)
+
+| round | reviewer | result |
+|---|---|---|
+| 1 | Grok 4.7 (continued from the A audit) | P0: `finish()` after text pushed onto a finished message dropped the reset's `ResetBlocks` (feed rewrote a closed block, or `apply_patches` panicked). Fixed: the reset leads the batch, then the closes; regression test failed before the fix. P1 "table continues on a pipe-less line" rejected: the GFM table example renders that line as a row. P2 "image cannot contain a link" rejected: CommonMark `![foo [bar](/url)](/url2)` is one image with alt `foo bar`. Both pinned by tests. P3 (C0 controls inside a scheme, double-encoded entities): no bypass, no change. |
+| 2 | Grok 4.7 | NOT RUN: provider returned 402 (usage balance exhausted). |
+| 2 | Codex gpt-6.1-terra xhigh (fallback for the round above) | No blocking findings; 45 tests green. Fix-forward done: one revision per combined reset+close batch; table-row doc says rows are not padded. |
+
+Follow-ups for the native renderer (outside this Layer-0 parser): GitHub alerts (`> [!NOTE]` is recoverable from
+the quote's first paragraph), Codex directives, math and Mermaid / chart-json / live-html fences (available as
+fence `info` / `language`), syntax highlighting (defer until `fence_closed`), media and file-chip interactions,
+inline-code file candidates (`src/a.ts:42` in a code run). Reference links, footnotes and raw HTML stay
+unsupported by design.

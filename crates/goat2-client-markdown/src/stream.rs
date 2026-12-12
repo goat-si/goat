@@ -165,6 +165,7 @@ impl MarkdownStream {
     pub fn finish(&mut self) -> PatchBatch {
         // Text pushed after an earlier finish: the feed must first replace its list, then see the closes.
         let mut patches = Vec::new();
+        let revision = self.revision;
         if self.reset_pending {
             let text = std::mem::take(&mut self.source);
             patches = self.reset(&text).patches;
@@ -182,6 +183,11 @@ impl MarkdownStream {
         self.dirty = true;
         let mut batch = self.drain();
         patches.append(&mut batch.patches);
+        if !patches.is_empty() {
+            // One batch, one revision, even when it holds the reset and the closes.
+            self.revision = revision + 1;
+        }
+        batch.revision = self.revision;
         batch.patches = patches;
         batch
     }

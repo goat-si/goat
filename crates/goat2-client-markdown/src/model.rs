@@ -83,7 +83,8 @@ pub enum NodeKind {
     Table {
         alignments: Vec<Alignment>,
         header: Vec<TableCell>,
-        /// Every row has exactly `header.len()` cells.
+        /// At most `header.len()` cells per row; a shorter row's missing cells are empty (not padded,
+        /// so a wide header over many short rows costs no memory).
         rows: Vec<Vec<TableCell>>,
     },
     ThematicBreak,

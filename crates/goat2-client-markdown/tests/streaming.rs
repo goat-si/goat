@@ -392,12 +392,14 @@ fn finish_after_text_pushed_onto_a_finished_message_resets_first() {
         ledger.apply(&stream, &b);
         let b = stream.finish();
         ledger.apply(&stream, &b);
+        let before = b.revision;
         stream.push(more);
         let b = stream.finish();
         assert!(
             matches!(b.patches.first(), Some(BlockPatch::ResetBlocks { .. })),
             "{b:?}"
         );
+        assert_eq!(b.revision, before + 1, "one revision per batch");
         ledger.apply(&stream, &b);
         assert!(stream.blocks().iter().all(|b| b.closed));
         assert_eq!(
