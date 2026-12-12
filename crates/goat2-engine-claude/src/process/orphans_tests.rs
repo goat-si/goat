@@ -185,11 +185,31 @@ fn the_prefix_runs_the_script_with_the_shell_claude_chose() {
             output(claude_runs(&prefix, &zsh, &[("SHELL", "/bin/bash")])).1,
             "zsh"
         );
-        // A hook or MCP command has no snapshot: the person's bash or zsh.
+        // A Bash tool command whose snapshot is missing still tracks its working folder: the person's shell.
+        let tracked = format!("{probe} && pwd -P >| /tmp/claude-a81d-cwd");
         assert_eq!(
+            output(claude_runs(&prefix, &tracked, &[("SHELL", "/bin/zsh")])).1,
+            "zsh"
+        );
+        // A hook or a stdio MCP server's command line runs in /bin/sh, as Claude runs it without a prefix: no zsh
+        // globbing errors, and nothing a ~/.zshenv prints ahead of a hook's JSON or a server's JSON-RPC.
+        assert_ne!(
             output(claude_runs(&prefix, probe, &[("SHELL", "/bin/zsh")])).1,
             "zsh"
         );
+        std::fs::write(scratch.dir.join(".zshenv"), "echo zshenv-ran\n").unwrap();
+        let home = scratch.dir.to_string_lossy().into_owned();
+        let hook = "rm -f /tmp/goat2-no-such-*.lock; echo hook-ok";
+        let (status, out) = output(claude_runs(
+            &prefix,
+            hook,
+            &[
+                ("SHELL", "/bin/zsh"),
+                ("HOME", home.as_str()),
+                ("ZDOTDIR", home.as_str()),
+            ],
+        ));
+        assert_eq!((status, out.as_str()), (0, "hook-ok\n"));
     }
 }
 

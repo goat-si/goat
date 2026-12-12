@@ -225,3 +225,22 @@ it("still closes a background agent tab when its thread is archived", async () =
   await archive();
   expect(surfaceIds()).not.toContain("browser:tab-1");
 });
+
+it("a handed-over tab is no longer an agent browser of the thread, and is not recorded as closed", async () => {
+  await setCard("running", "run-1");
+  await desktopState();
+  expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeDefined();
+  await setCard("idle", null);
+  expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeUndefined();
+  expect(Object.keys(useAgentBrowserSessions.getState().closedTabs)).toEqual([]);
+});
+
+it("keeps an older agent tab that is busy when the run finishes, as before", async () => {
+  await setCard("running", "run-1");
+  await agentTab({ action: "open", threadKey, tabId: "tab-2", url: "https://example.com/page2" });
+  await desktopStateOf(goat2RuntimeTabId(threadRef, "tab-2"), "https://example.com/page2");
+  await desktopState({ audible: true });
+  await setCard("idle", null);
+  expect(surfaceIds()).toContain("browser:tab-1");
+  expect(surfaceIds()).toContain("browser:tab-2");
+});

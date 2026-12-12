@@ -66,15 +66,17 @@ below with new measurements (real Claude Code 2.1.346 CLI, scratch mock API, bas
   person's rc (via Claude's snapshot) still works; the shell leads its own process group.
 
 1. **#5684: an engine's tool commands never see the credentials that engine signs in with.** GOAT writes
-   `<data dir>/claude-processes/shell-prefix.sh` (0700, rewritten at each host start) and puts
-   `CLAUDE_CODE_SHELL_PREFIX=<it>` in the `env` of the launch's `--settings` (normal and strict launches, Unix).
+   one prefix per launch record, `<data dir>/claude-processes/live/<marker>/shell-prefix.sh` (0700, deleted with the
+   record), and puts `CLAUDE_CODE_SHELL_PREFIX=<it>` and the launch's marker in the `env` of the launch's `--settings`
+   (normal and strict launches, macOS and Linux).
    The wrapper unsets `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`,
    `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `CLAUDE_CODE_OAUTH_TOKEN`,
    `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`, `CLAUDE_CODE_CLIENT_KEY_PASSPHRASE` (Claude Code env reference, every
    Claude-specific credential) and `CLAUDE_CODE_MESSAGING_TOKEN` (Claude checks a poster on macOS and Linux by
    process evidence; the token covers a poster that already exited and native Windows, per Claude's messaging docs),
-   then runs the script with the shell Claude chose (snapshot kind in `$1`, else `CLAUDE_CODE_SHELL`/`SHELL` when
-   bash or zsh, else zsh or bash on `PATH`, else `/bin/sh`) with the marker comment line first. A person's own
+   then runs a Bash tool script (it sources Claude's shell snapshot or tracks the working folder after it) with the
+   shell Claude chose (snapshot kind, else `CLAUDE_CODE_SHELL`/`SHELL` when bash or zsh, else zsh or bash on `PATH`) and
+   a hook or stdio MCP command line with `/bin/sh`, as Claude runs those without a prefix with the marker comment line first. A person's own
    prefix (launch-argument `--settings` env, else instance env, else inherited env) is chained through
    `GOAT2_CLAUDE_SHELL_PREFIX_NEXT` and gets the same scrubbed, marked script. Same in every runtime mode.
    Stated limits: general cloud identities Claude can also use (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/
@@ -168,3 +170,41 @@ Built (commits on branch `goat/7f43e778`):
   `crates/goat2-host/src/mcp.rs`.
 - NOT RUN: Linux and Windows builds (no cross targets on this Mac; the PR's Fast Rust check compiles the Linux paths);
   a real signed-in Claude turn (the mock covers the CLI's own handling); a packaged-app run.
+
+## C-gate (dual review) and what changed after it
+
+Both reviewers ran on `dc12d0820d`: `xai/grok-4.7` xhigh APPROVE, `anthropic/claude-opus-5-5` xhigh APPROVE, no P0/P1.
+Their P2s and the cheap P3s were fixed on the same branch before the PR:
+
+- Matching is anchored (both): an argument counts only when it starts with `# GOAT2_CLAUDE_CLI_MARKER=<uuid>\n`, is the
+  record's `shell-prefix.sh`, or starts with that path as a whole word (bare, `'...'` or `"..."`); the environment
+  entry stays exact. A `grep`, `tail` or editor that merely names the launch is no match (test
+  `look_alikes_of_a_launch_do_not_match`).
+- Records are removed only after two complete passes 250 ms apart find nothing (grok). A pass is incomplete when the
+  pid list may be cut short or a live, non-zombie process of this user cannot be read; then every record stays.
+  Other Unix systems (no reader) never install a registry and never remove one.
+- Hooks and stdio MCP command lines run in `/bin/sh`, only Bash tool scripts in the person's bash or zsh (opus): a
+  printing `.zshenv` or zsh globbing can no longer change a hook's output or status (test
+  `the_prefix_runs_the_script_with_the_shell_claude_chose`, real CLI re-run).
+- A handed-over tab also leaves `useAgentBrowserSessions` through a new `release` (both), without being recorded as
+  closed (web test).
+- The prefix exits 127 if an `exec` fails (grok); `enable_reaper_command` is set-once (opus); the launch's marker is
+  pinned in `--settings` too (opus); the reaper closes descriptors from `/dev/fd` or `/proc/self/fd` with no cap
+  (grok); the start error no longer names the data dir (opus); the crash harness kills only on a failing test,
+  through the production identity-checked sweep, and its host child is killed on drop (opus); a live `scan` test
+  finds exactly the marked children (grok).
+
+Kept as is, deliberately: the handoff picks the agent's most recently opened or woken tab among all of the thread's
+agent tabs. When that one is busy or visible it stays agent-owned and older idle tabs close as before, which retains
+the fewest pages. One handed-over tab per finished run can accumulate; it hibernates when idle and the person closes it.
+
+Stated limits (in addition to decision 1): `record_launches` fails open (logged) when the records folder cannot be
+made, so Claude still starts; a spawn site outside `spawn_guard` could inherit the reaper's pipe and delay its sweep
+until that process exits (the next host start still sweeps); the interactive Claude terminal (`terminal_resume_args`)
+does not use the prefix yet; a wrapper may pick another bash than Claude when `CLAUDE_CODE_SHELL` names none and
+`PATH` holds two.
+
+Fresh receipts after the fold (macOS arm64): `cargo test -p goat2-engine-claude` all suites pass (lib 151);
+`cargo test -p goat2-host-engines --test claude_host_crash --test claude_host_crash_reaper` 6 passed;
+`cargo clippy -p goat2-engine-claude -p goat2-host-engines --all-targets -- -D warnings` clean; `cargo fmt --all --check`
+clean; `vitest` agentTabs + host 17 passed; real Claude 2.1.346 probe as above under bash and zsh.

@@ -20,35 +20,42 @@ use std::path::Path;
 pub(crate) struct Needle {
     /// `GOAT2_CLAUDE_CLI_MARKER=<uuid>`.
     entry: Vec<u8>,
-    /// `<registry root>/live/<uuid>/`: the folder of the launch's shell prefix, when it has one.
-    prefix_dir: Option<Vec<u8>>,
+    /// `# GOAT2_CLAUDE_CLI_MARKER=<uuid>` and a newline: the first line the shell prefix writes into the script it
+    /// hands the shell.
+    marker_line: Vec<u8>,
+    /// `<registry root>/live/<uuid>/shell-prefix.sh`: the launch's shell prefix, when it has one.
+    prefix: Option<Vec<u8>>,
 }
 
 impl Needle {
     pub(crate) fn new(marker: &str, prefix_dir: Option<&Path>) -> Self {
+        let entry = format!("{}={marker}", super::CLAUDE_CLI_MARKER_ENV);
         Self {
-            entry: format!("{}={marker}", super::CLAUDE_CLI_MARKER_ENV).into_bytes(),
-            prefix_dir: prefix_dir.map(|dir| {
-                let mut bytes = dir.as_os_str().as_encoded_bytes().to_vec();
-                if bytes.last() != Some(&b'/') {
-                    bytes.push(b'/');
-                }
-                bytes
+            marker_line: format!("# {entry}\n").into_bytes(),
+            entry: entry.into_bytes(),
+            prefix: prefix_dir.map(|dir| {
+                dir.join(super::orphans::SHELL_PREFIX_FILE)
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .to_vec()
             }),
         }
     }
 
-    /// Whether a process with these arguments and environment belongs to the launch.
+    /// Whether a process with these arguments and environment belongs to the launch: its environment holds the exact
+    /// marker entry, or an argument is one of the three forms a launch's command takes on its way to its shell: Claude's
+    /// `bash -c "'<prefix>' '<script>'"` (the argument starts with the quoted prefix path), the prefix itself
+    /// (`sh <prefix> <script>`) and the shell it starts (`<shell> -c "# GOAT2_CLAUDE_CLI_MARKER=<uuid>\n<script>"`).
     pub(crate) fn matches<A: AsRef<[u8]>, E: AsRef<[u8]>>(&self, argv: &[A], env: &[E]) -> bool {
         env.iter()
             .any(|entry| entry.as_ref() == self.entry.as_slice())
             || argv.iter().any(|arg| {
                 let arg = arg.as_ref();
-                contains(arg, &self.entry)
+                arg.starts_with(&self.marker_line)
                     || self
-                        .prefix_dir
+                        .prefix
                         .as_deref()
-                        .is_some_and(|dir| contains(arg, dir))
+                        .is_some_and(|prefix| names_prefix(arg, prefix))
             })
     }
 }
@@ -56,11 +63,22 @@ impl Needle {
 /// A process's arguments and environment entries, as the kernel holds them.
 pub(crate) type ArgsAndEnv = (Vec<Vec<u8>>, Vec<Vec<u8>>);
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+/// `arg` is the prefix path, or starts with it as a whole word, bare or in single or double quotes.
+fn names_prefix(arg: &[u8], prefix: &[u8]) -> bool {
+    if arg == prefix {
+        return true;
+    }
+    let (quote, rest) = match arg.first() {
+        Some(&q @ (b'\'' | b'"')) => (Some(q), &arg[1..]),
+        _ => (None, arg),
+    };
+    let Some(after) = rest.strip_prefix(prefix) else {
+        return false;
+    };
+    match quote {
+        Some(q) => after.first() == Some(&q),
+        None => after.first() == Some(&b' '),
+    }
 }
 
 /// One process of a launch, as a scan found it.
@@ -79,32 +97,56 @@ struct Info {
     uid: u32,
     pgid: i32,
     id: u64,
+    /// Exited and not yet reaped: it runs nothing and has no arguments to read.
+    zombie: bool,
+}
+
+/// What one pass over the process table found.
+#[derive(Debug, Default)]
+pub(crate) struct Scan {
+    pub(crate) found: Vec<Found>,
+    /// False when the pass may have missed a process of this user: the process list did not fit, or a live process's
+    /// arguments could not be read. A record is never removed on an incomplete pass.
+    pub(crate) complete: bool,
 }
 
 /// Every process of the current user whose arguments or environment match one of `needles`, never pid 0 or 1, this
 /// process or its parent.
-pub(crate) fn scan(needles: &[Needle]) -> Vec<Found> {
+pub(crate) fn scan(needles: &[Needle]) -> Scan {
     if needles.is_empty() {
-        return Vec::new();
+        return Scan {
+            found: Vec::new(),
+            complete: true,
+        };
     }
     let me = std::process::id() as i32;
     // SAFETY: getppid and geteuid have no preconditions.
     let (parent, uid) = unsafe { (libc::getppid(), libc::geteuid()) };
     let mut reader = os::ArgsReader::new();
-    let mut found = Vec::new();
-    for pid in os::all_pids() {
+    let Some(pids) = os::all_pids() else {
+        return Scan::default();
+    };
+    let mut scan = Scan {
+        found: Vec::new(),
+        complete: true,
+    };
+    for pid in pids {
         if pid <= 1 || pid == me || pid == parent {
             continue;
         }
         let Some(info) = os::info(pid) else { continue };
-        if info.uid != uid {
+        if info.uid != uid || info.zombie {
             continue;
         }
         let Some((argv, env)) = reader.read(pid) else {
+            // Gone meanwhile is fine; still there and unreadable is a process this pass cannot vouch for.
+            if os::info(pid).is_some_and(|now| now.id == info.id && !now.zombie) {
+                scan.complete = false;
+            }
             continue;
         };
         if let Some(needle) = needles.iter().position(|n| n.matches(&argv, &env)) {
-            found.push(Found {
+            scan.found.push(Found {
                 pid,
                 pgid: info.pgid,
                 needle,
@@ -112,7 +154,7 @@ pub(crate) fn scan(needles: &[Needle]) -> Vec<Found> {
             });
         }
     }
-    found
+    scan
 }
 
 /// Sends `signal` to a found process: to its whole group when it leads one that is not protected, else to it alone.
@@ -151,18 +193,25 @@ mod os {
         reserved2: [u64; 2],
     }
 
-    pub(super) fn all_pids() -> Vec<i32> {
-        // SAFETY: a null buffer asks for the number of pids.
-        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-        if count <= 0 {
-            return Vec::new();
+    /// Every pid, or None when the list could not be read whole (a full buffer may have cut it short).
+    pub(super) fn all_pids() -> Option<Vec<i32>> {
+        for _ in 0..4 {
+            // SAFETY: a null buffer asks for the number of pids.
+            let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+            if count <= 0 {
+                return None;
+            }
+            let mut pids = vec![0 as libc::pid_t; count as usize * 2 + 256];
+            let bytes =
+                libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).ok()?;
+            // SAFETY: the buffer holds `bytes` bytes of pid_t.
+            let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+            if filled > 0 && (filled as usize) < pids.len() {
+                pids.truncate(filled as usize);
+                return Some(pids);
+            }
         }
-        let mut pids = vec![0 as libc::pid_t; count as usize + 64];
-        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-        // SAFETY: the buffer holds `bytes` bytes of pid_t.
-        let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-        pids.truncate(filled.max(0) as usize);
-        pids
+        None
     }
 
     fn pid_info<T>(pid: i32, flavor: libc::c_int) -> Option<T> {
@@ -176,11 +225,22 @@ mod os {
 
     pub(super) fn info(pid: i32) -> Option<Info> {
         let bsd: libc::proc_bsdinfo = pid_info(pid, libc::PROC_PIDTBSDINFO)?;
+        // `SZOMB` (xnu sys/proc.h).
+        let zombie = bsd.pbi_status == 5;
+        if zombie {
+            return Some(Info {
+                uid: bsd.pbi_uid,
+                pgid: i32::try_from(bsd.pbi_pgid).ok()?,
+                id: 0,
+                zombie,
+            });
+        }
         let unique: UniqueIdentifierInfo = pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
         Some(Info {
             uid: bsd.pbi_uid,
             pgid: i32::try_from(bsd.pbi_pgid).ok()?,
             id: unique.unique_id,
+            zombie,
         })
     }
 
@@ -279,30 +339,45 @@ mod os {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
 
-    pub(super) fn all_pids() -> Vec<i32> {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
-            .collect()
+    pub(super) fn all_pids() -> Option<Vec<i32>> {
+        let entries = std::fs::read_dir("/proc").ok()?;
+        let mut pids = Vec::new();
+        for entry in entries {
+            let entry = entry.ok()?;
+            if let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<i32>().ok())
+            {
+                pids.push(pid);
+            }
+        }
+        Some(pids)
     }
 
-    /// `/proc/<pid>/stat`: the process group (field 5) and the start time since boot (field 22).
-    fn stat(pid: i32) -> Option<(i32, u64)> {
+    /// `/proc/<pid>/stat`: the state (field 3), the process group (field 5) and the start time since boot (field 22).
+    fn stat(pid: i32) -> Option<(u8, i32, u64)> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let fields: Vec<&str> = text
             .get(text.rfind(')')? + 1..)?
             .split_whitespace()
             .collect();
-        Some((fields.get(2)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+        Some((
+            *fields.first()?.as_bytes().first()?,
+            fields.get(2)?.parse().ok()?,
+            fields.get(19)?.parse().ok()?,
+        ))
     }
 
     pub(super) fn info(pid: i32) -> Option<Info> {
         let uid = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
-        let (pgid, id) = stat(pid)?;
-        Some(Info { uid, pgid, id })
+        let (state, pgid, id) = stat(pid)?;
+        Some(Info {
+            uid,
+            pgid,
+            id,
+            zombie: matches!(state, b'Z' | b'X'),
+        })
     }
 
     fn pidfd_open(pid: i32) -> std::io::Result<OwnedFd> {
@@ -319,7 +394,7 @@ mod os {
         // The pidfd pins the process the pid named when it was opened; the start time read after it proves that
         // process is the one the scan found (a reused pid starts later).
         let pidfd = pidfd_open(found.pid);
-        if stat(found.pid).map(|(_, start)| start) != Some(found.id) {
+        if stat(found.pid).map(|(_, _, start)| start) != Some(found.id) {
             return false;
         }
         match pidfd {
@@ -388,8 +463,9 @@ mod os {
 mod os {
     use super::{Found, Info};
 
-    pub(super) fn all_pids() -> Vec<i32> {
-        Vec::new()
+    /// Other Unix systems: no process table reader, so no pass is complete and no record is ever removed.
+    pub(super) fn all_pids() -> Option<Vec<i32>> {
+        None
     }
 
     pub(super) fn info(_pid: i32) -> Option<Info> {
@@ -434,6 +510,61 @@ mod tests {
             needle: 0,
             id: info.id,
         }
+    }
+
+    /// A pass over the real process table finds a launch's processes by their environment entry or their marker line,
+    /// and nothing else.
+    #[test]
+    fn a_scan_finds_the_launchs_processes_and_nothing_else() {
+        let marker = crate::util::uuid();
+        let entry = format!("GOAT2_CLAUDE_CLI_MARKER={marker}");
+        let quiet = |command: &mut Command| {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        // python3, not sleep: macOS hides the environment of SIP binaries such as /bin/sleep.
+        let mut by_env = quiet(
+            Command::new("/usr/bin/env")
+                .args(["python3", "-c", "import time; time.sleep(60)"]) // discipline-allow: test-fixed-sleep the marked child idles until the test kills it
+                .env("GOAT2_CLAUDE_CLI_MARKER", &marker),
+        );
+        let mut by_line = quiet(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("# {entry}\nsleep 60; exit 0")),
+        );
+        let mut mention = quiet(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("sleep 60; exit 0 # {entry}")),
+        );
+        // Let the children exec (bounded): their arguments are read once they run their own image.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let needles = [Needle::new(&marker, None)];
+        let mut pids = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let pass = super::scan(&needles);
+            pids = pass.found.iter().map(|found| found.pid).collect::<Vec<_>>();
+            pids.sort_unstable();
+            if pids.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
+        }
+        let mut expected = vec![by_env.id() as i32, by_line.id() as i32];
+        expected.sort_unstable();
+        for child in [&mut by_env, &mut by_line, &mut mention] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(
+            pids, expected,
+            "the scan must find exactly the two marked children"
+        );
     }
 
     /// A pid that now names another process (another unique id or start time) gets no signal.
@@ -538,6 +669,16 @@ mod tests {
         let elsewhere =
             "/elsewhere/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
         assert!(!needle.matches(&["/bin/sh", elsewhere], &[] as &[&str]));
+        // A command that only mentions the launch (a grep, a log line, an editor) is not one of its processes.
+        let mention = format!("grep -r 'GOAT2_CLAUDE_CLI_MARKER={MARKER}' .");
+        assert!(!needle.matches(&["/bin/sh", "-c", mention.as_str()], &[] as &[&str]));
+        let quoted_line = format!("echo '# GOAT2_CLAUDE_CLI_MARKER={MARKER}\n'");
+        assert!(!needle.matches(&["/bin/sh", "-c", quoted_line.as_str()], &[] as &[&str]));
+        let tail = "tail -f /data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
+        assert!(!needle.matches(&["/bin/sh", "-c", tail], &[] as &[&str]));
+        let longer =
+            "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh.bak";
+        assert!(!needle.matches(&["/bin/cat", longer], &[] as &[&str]));
         // Without a registry only the marker entry names the launch.
         let bare = Needle::new(MARKER, None);
         let wrapper =

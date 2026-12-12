@@ -304,6 +304,8 @@ function closeFinishedAgentBrowserTabs(
     if (!archived && lastAgentTabByThread.get(entry.threadRef.threadId) === entry.runtimeTabId) {
       agentOwnedTabs.delete(entry.runtimeTabId);
       agentTabTouches.delete(entry.runtimeTabId);
+      // No longer an agent browser of the thread (a later run's live views list only agent sessions); the tab stays.
+      useAgentBrowserSessions.getState().release(entry.runtimeTabId);
       continue;
     }
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);

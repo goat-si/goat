@@ -65,14 +65,16 @@ impl Crash {
     }
 
     /// Starts this test binary as the host child, running `test` (a test that calls [host_child]).
-    pub fn start_host(&self, test: &str, extra_env: &[(&str, &str)]) -> Child {
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture", "--test-threads=1"])
-            .env(HOST_CHILD_ENV, &self.dir)
-            .envs(extra_env.iter().copied())
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .unwrap()
+    pub fn start_host(&self, test: &str, extra_env: &[(&str, &str)]) -> Host {
+        Host(Some(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .env(HOST_CHILD_ENV, &self.dir)
+                .envs(extra_env.iter().copied())
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        ))
     }
 
     /// Waits (bounded) until the command and the CLI wrote their pids: the host is up and Claude's command runs.
@@ -104,22 +106,14 @@ impl Crash {
 
 impl Drop for Crash {
     fn drop(&mut self) {
-        // Whatever a failed run left: the CLI's group, the command's group, the command.
-        for (name, group) in [
-            ("cli.pid", true),
-            ("shell.pid", true),
-            ("command.pid", false),
-        ] {
-            if let Some(pid) = std::fs::read_to_string(self.out(name))
-                .ok()
-                .and_then(|text| text.trim().parse::<i32>().ok())
-                .filter(|pid| *pid > 1)
-            {
-                // SAFETY: processes this test started (their pids were written by them).
-                unsafe {
-                    libc::kill(if group { -pid } else { pid }, libc::SIGKILL);
-                }
-            }
+        // A failed run may leave the dead host's Claude processes behind: the production sweep ends exactly those
+        // (identity-checked), never a pid the test already saw exit. A passing run has nothing left to sweep.
+        if std::thread::panicking()
+            && let Ok(registry) = goat2_engine_claude::process::orphans::ProcessRegistry::install(
+                self.data().join("claude-processes"),
+            )
+        {
+            registry.sweep_others_now();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -195,13 +189,24 @@ pub fn gone_within(pid: i32, limit: Duration) -> bool {
     !alive(pid)
 }
 
-/// SIGKILL, the way the issue's host died, and reap it.
-pub fn sigkill(mut host: Child) {
-    // SAFETY: the host child this test started.
-    unsafe {
-        libc::kill(host.id() as i32, libc::SIGKILL);
+/// The host child; SIGKILLed and reaped when the test drops it early (a failed wait), so it never outlives the test.
+pub struct Host(Option<Child>);
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            // SAFETY: the host child this test started and has not reaped, so its pid is still its own.
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGKILL);
+            }
+            let _ = child.wait();
+        }
     }
-    let _ = host.wait();
+}
+
+/// SIGKILL, the way the issue's host died, and reap it.
+pub fn sigkill(host: Host) {
+    drop(host);
 }
 
 /// The host child: GOAT's Claude driver, as the host builds it, starts a session whose CLI starts one long command;

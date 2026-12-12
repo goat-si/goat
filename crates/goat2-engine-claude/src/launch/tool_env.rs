@@ -9,12 +9,18 @@ use super::LaunchOptions;
 use crate::process::Launch;
 use crate::process::orphans::{SHELL_PREFIX_ENV, SHELL_PREFIX_FILE, SHELL_PREFIX_NEXT_ENV};
 
-/// Puts `prefix` in the `env` of the launch's `--settings` (Claude's command-line settings tier, above the project,
-/// local and user settings, so a repository's `.claude/settings.json` cannot swap it out; measured with Claude Code
-/// 2.1.346). A person's own prefix (the launch arguments' `--settings`, else the instance environment, else the
-/// inherited one) is kept as [SHELL_PREFIX_NEXT_ENV], which GOAT's prefix runs next; another GOAT prefix is not
-/// chained (a host an agent started inherits its parent's).
-pub fn route_tool_commands(launch: &mut Launch, prefix: &Path, options: &LaunchOptions) {
+/// Puts `prefix` and the launch's `marker` in the `env` of the launch's `--settings` (Claude's command-line settings
+/// tier, above the project, local and user settings, so a repository's `.claude/settings.json` can neither swap the
+/// prefix out nor give the launch's processes another marker; measured with Claude Code 2.1.346). A person's own prefix
+/// (the launch arguments' `--settings`, else the instance environment, else the inherited one) is kept as
+/// [SHELL_PREFIX_NEXT_ENV], which GOAT's prefix runs next; another GOAT prefix is not chained (a host an agent started
+/// inherits its parent's).
+pub fn route_tool_commands(
+    launch: &mut Launch,
+    prefix: &Path,
+    marker: &str,
+    options: &LaunchOptions,
+) {
     let len = launch.args.len();
     let has_settings = len >= 2 && launch.args[len - 2] == "--settings";
     let mut settings: Map<String, Value> = if has_settings {
@@ -55,6 +61,7 @@ pub fn route_tool_commands(launch: &mut Launch, prefix: &Path, options: &LaunchO
         SHELL_PREFIX_NEXT_ENV.into(),
         json!(person.unwrap_or_default()),
     );
+    env.insert(crate::process::CLAUDE_CLI_MARKER_ENV.into(), json!(marker));
     settings.insert("env".into(), Value::Object(env));
     let text = Value::Object(settings).to_string();
     if has_settings {
@@ -97,17 +104,19 @@ mod tests {
         .map(OsString::from)
         .to_vec();
         let prefix = Path::new("/data/claude-processes/live/m/shell-prefix.sh");
-        route_tool_commands(&mut launch, prefix, &LaunchOptions::default());
+        route_tool_commands(&mut launch, prefix, "m", &LaunchOptions::default());
         let settings = settings_of(&launch);
         assert_eq!(settings["env"]["A"], "1");
         assert_eq!(settings["env"][SHELL_PREFIX_ENV], prefix.to_str().unwrap());
+        // The launch's marker too: a project setting cannot give its processes another one.
+        assert_eq!(settings["env"]["GOAT2_CLAUDE_CLI_MARKER"], "m");
         assert_eq!(settings["permissions"]["deny"], json!([]));
         assert_eq!(launch.args[0], "--verbose");
         assert_eq!(launch.args.len(), 3);
 
         let mut bare = Launch::new("claude");
         bare.args = vec!["--verbose".into()];
-        route_tool_commands(&mut bare, prefix, &LaunchOptions::default());
+        route_tool_commands(&mut bare, prefix, "m", &LaunchOptions::default());
         assert_eq!(
             settings_of(&bare)["env"][SHELL_PREFIX_ENV],
             prefix.to_str().unwrap()
@@ -128,14 +137,14 @@ mod tests {
                 .to_string()
                 .into(),
         ];
-        route_tool_commands(&mut launch, prefix, &options);
+        route_tool_commands(&mut launch, prefix, "m", &options);
         assert_eq!(
             settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV],
             "/opt/audit/from-launch-args"
         );
 
         let mut launch = Launch::new("claude");
-        route_tool_commands(&mut launch, prefix, &options);
+        route_tool_commands(&mut launch, prefix, "m", &options);
         assert_eq!(
             settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV],
             "/opt/audit/from-instance"
@@ -146,7 +155,7 @@ mod tests {
             "/outer/claude-processes/live/other/shell-prefix.sh".into(),
         ));
         let mut launch = Launch::new("claude");
-        route_tool_commands(&mut launch, prefix, &options);
+        route_tool_commands(&mut launch, prefix, "m", &options);
         // Set to empty, so a project setting cannot put a prefix of its own after GOAT's either.
         assert_eq!(settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV], "");
     }

@@ -314,7 +314,12 @@ impl Inner {
                 build_launch(&self.launch, &req)?
             };
         if let Some(record) = &record {
-            crate::launch::route_tool_commands(&mut launch, &record.prefix, &self.launch);
+            crate::launch::route_tool_commands(
+                &mut launch,
+                &record.prefix,
+                &record.marker,
+                &self.launch,
+            );
         }
         launch.detached_marker = Some(marker);
         launch.registry = self.launch.processes.clone();
@@ -859,10 +864,11 @@ impl RecordGuard {
         registry: &crate::process::orphans::ProcessRegistry,
         marker: &str,
     ) -> Result<Self, String> {
+        // The data dir's path stays out of the message (it reaches the thread).
         let prefix = registry.register(marker).map_err(|error| {
             format!(
-                "could not record the Claude process in {}: {error}",
-                registry.root().display()
+                "GOAT could not record the Claude process before starting it ({})",
+                error.kind()
             )
         })?;
         Ok(Self {

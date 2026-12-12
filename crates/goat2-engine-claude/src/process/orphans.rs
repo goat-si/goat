@@ -67,7 +67,8 @@ pub fn shell_prefix_script() -> String {
 # Claude Code runs every Bash command, hook and stdio MCP server through this file (CLAUDE_CODE_SHELL_PREFIX). It
 # drops the credentials Claude itself signs in with, names the launch on the first line of the script so GOAT can
 # find the command after a crash (macOS hides a system shell's environment, not its arguments), and runs the script
-# with the shell Claude chose for it.
+# with the shell Claude would have used: a Bash tool command (it sources Claude's shell snapshot, or tracks the working
+# folder after it) in the bash or zsh Claude chose, a hook or a stdio MCP server's command line in /bin/sh.
 unset @CREDENTIALS@
 launch=${0%/*}
 script="# @MARKER_ENV@=${launch##*/}
@@ -76,32 +77,37 @@ next=${@NEXT_ENV@-}
 unset @NEXT_ENV@
 if [ -n "$next" ]; then
   exec "$next" "$script"
+  exit 127
 fi
 want=
 case $1 in
   *"/shell-snapshots/snapshot-zsh-"*) want=zsh ;;
   *"/shell-snapshots/snapshot-bash-"*) want=bash ;;
+  *"pwd -P >| "*"/claude-"*"-cwd"*) want="zsh bash" ;;
 esac
 shell=
-for candidate in "${CLAUDE_CODE_SHELL-}" "${SHELL-}"; do
-  case ${candidate##*/} in
-    bash | zsh)
-      if [ -x "$candidate" ] && { [ -z "$want" ] || [ "${candidate##*/}" = "$want" ]; }; then
-        shell=$candidate
+if [ -n "$want" ]; then
+  for candidate in "${CLAUDE_CODE_SHELL-}" "${SHELL-}"; do
+    case " $want " in
+      *" ${candidate##*/} "*)
+        if [ -x "$candidate" ]; then
+          shell=$candidate
+          break
+        fi
+        ;;
+    esac
+  done
+  if [ -z "$shell" ]; then
+    for name in $want; do
+      if found=$(command -v "$name" 2>/dev/null) && [ -x "$found" ]; then
+        shell=$found
         break
       fi
-      ;;
-  esac
-done
-if [ -z "$shell" ]; then
-  for name in $want zsh bash; do
-    if found=$(command -v "$name" 2>/dev/null) && [ -x "$found" ]; then
-      shell=$found
-      break
-    fi
-  done
+    done
+  fi
 fi
 exec "${shell:-/bin/sh}" -c "$script"
+exit 127
 "##;
     SCRIPT
         .replace("@CREDENTIALS@", &CLAUDE_CREDENTIAL_ENV.join(" "))
@@ -320,8 +326,14 @@ impl LaunchRecord {
     }
 }
 
-/// TERM what the scan finds, wait up to `term_grace` for it to go, KILL what a fresh scan still finds, and repeat until
-/// a scan finds nothing or `budget` is spent. Returns how many signals went out and the needles with processes left.
+/// How long a pass that finds nothing must stay that way before a record is removed: a command whose shell was still
+/// starting, or a pass that missed a process, gets a second look.
+#[cfg(unix)]
+const QUIET: Duration = Duration::from_millis(250);
+
+/// TERM what the scan finds, wait up to \`term_grace\` for it to go, KILL what a fresh scan still finds, and repeat until
+/// two complete passes \`QUIET\` apart find nothing, or \`budget\` is spent. Returns how many signals went out and the
+/// needles whose records must stay: those with processes left, or all of them when the last passes were incomplete.
 #[cfg(unix)]
 pub(crate) fn sweep(
     needles: &[super::scan::Needle],
@@ -332,28 +344,44 @@ pub(crate) fn sweep(
     use super::scan;
     let started = std::time::Instant::now();
     let mut signalled = 0;
+    let every = || (0..needles.len()).collect::<Vec<_>>();
     loop {
-        let found = scan::scan(needles);
-        if found.is_empty() {
-            return (signalled, Vec::new());
+        let pass = scan::scan(needles);
+        if pass.found.is_empty() {
+            if !pass.complete {
+                if started.elapsed() >= budget {
+                    return (signalled, every());
+                }
+                std::thread::sleep(QUIET);
+                continue;
+            }
+            std::thread::sleep(QUIET);
+            let again = scan::scan(needles);
+            if again.found.is_empty() && again.complete {
+                return (signalled, Vec::new());
+            }
+            if started.elapsed() >= budget {
+                return (signalled, every());
+            }
+            continue;
         }
         if started.elapsed() >= budget {
-            let mut left: Vec<usize> = found.iter().map(|f| f.needle).collect();
+            let mut left: Vec<usize> = pass.found.iter().map(|f| f.needle).collect();
             left.sort_unstable();
             left.dedup();
             return (signalled, left);
         }
-        for each in &found {
+        for each in &pass.found {
             if scan::signal(each, libc::SIGTERM, protected) {
                 signalled += 1;
             }
         }
         let grace_end = std::time::Instant::now() + term_grace;
-        while std::time::Instant::now() < grace_end && found.iter().any(scan::still_running) {
+        while std::time::Instant::now() < grace_end && pass.found.iter().any(scan::still_running) {
             std::thread::sleep(Duration::from_millis(20));
         }
         // A fresh scan: a pid that ended during the grace may name another process by now.
-        for each in &scan::scan(needles) {
+        for each in &scan::scan(needles).found {
             if scan::signal(each, libc::SIGKILL, protected) {
                 signalled += 1;
             }
@@ -362,21 +390,26 @@ pub(crate) fn sweep(
     }
 }
 
-/// KILL what the scan finds, a few times over; true when the last scan found nothing.
+/// KILL what the scan finds, a few times over; true when two complete passes \`QUIET\` apart then find nothing.
 #[cfg(unix)]
 fn kill_now(needles: &[super::scan::Needle], protected: &[i32]) -> bool {
     use super::scan;
     for _ in 0..5 {
-        let found = scan::scan(needles);
-        if found.is_empty() {
-            return true;
+        let pass = scan::scan(needles);
+        if pass.found.is_empty() && pass.complete {
+            std::thread::sleep(QUIET);
+            let again = scan::scan(needles);
+            if again.found.is_empty() && again.complete {
+                return true;
+            }
+            continue;
         }
-        for each in &found {
+        for each in &pass.found {
             scan::signal(each, libc::SIGKILL, protected);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    scan::scan(needles).is_empty()
+    false
 }
 
 /// A crash sweep of `markers`: one second of TERM grace, ten seconds in all. Records whose processes are all gone are
@@ -470,10 +503,13 @@ pub fn enable_reaper() {
     }
 }
 
-/// [enable_reaper] with another program and leading arguments (tests run their own binary).
+/// [enable_reaper] with another program and leading arguments (tests run their own binary). Only the first call counts:
+/// replacing a running reaper would drop its pipe and make it sweep this host's live launches.
 #[doc(hidden)]
 pub fn enable_reaper_command(program: PathBuf, args: Vec<OsString>) {
-    if let Ok(mut reapers) = REAPERS.lock() {
+    if let Ok(mut reapers) = REAPERS.lock()
+        && reapers.is_none()
+    {
         *reapers = Some(Reapers {
             program,
             args,
@@ -587,13 +623,34 @@ pub fn run_reaper(root: PathBuf, owner: &str, host_group: i32) -> i32 {
 
 #[cfg(unix)]
 fn close_inherited_descriptors() {
+    // The open descriptors as the kernel lists them (no upper bound to guess); the listing's own descriptor is among
+    // them and already closed when the loop below runs, which only costs an EBADF.
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let open: Vec<libc::c_int> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .filter(|fd| *fd > 2)
+            .collect();
+        for fd in open {
+            // SAFETY: nothing in this fresh process owns a descriptor above stdio yet.
+            unsafe {
+                libc::close(fd);
+            }
+        }
+        return;
+    }
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
     // SAFETY: getrlimit fills the struct it is given.
     let max = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
-        limit.rlim_cur.min(65_536) as libc::c_int
+        libc::c_int::try_from(limit.rlim_cur).unwrap_or(libc::c_int::MAX)
     } else {
         1024
     };

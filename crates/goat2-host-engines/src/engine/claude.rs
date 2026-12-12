@@ -191,7 +191,8 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
 /// are crash leftovers: their processes are swept on a background thread. Windows keeps its Job Object, which ends a
 /// Claude tree with the host.
 pub fn record_launches(factory: &mut ClaudeEngineFactory, data_dir: &Path) {
-    #[cfg(unix)]
+    // macOS and Linux: the systems whose process table the sweep can read (goat2-engine-claude process/scan.rs).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     match goat2_engine_claude::process::orphans::ProcessRegistry::install(processes_dir(data_dir)) {
         Ok(registry) => {
             registry.sweep_others_in_background();
@@ -203,7 +204,7 @@ pub fn record_launches(factory: &mut ClaudeEngineFactory, data_dir: &Path) {
             "Claude launch records unavailable: tool commands keep Claude's credentials and a crash leaves them running"
         ),
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (factory, data_dir);
 }
 
