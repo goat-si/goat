@@ -341,6 +341,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
                 scripts: Option<Vec<crate::ProjectScript>>,
+                /// The task folder's members ([crate::ProjectUpdateInput::member_roots]).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::TaskFolderMemberInput>")]
+                member_roots: Option<Vec<crate::TaskFolderMemberInput>>,
+                /// The project's secrets, references only ([crate::ProjectUpdateInput::secrets]); null removes them.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "Option<crate::ProjectSecrets>")]
+                secrets: Option<Option<crate::ProjectSecrets>>,
                 /// Pinned projects lead project pickers.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]

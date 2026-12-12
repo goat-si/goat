@@ -135,17 +135,29 @@ impl Projects {
         {
             return replayed.map(|project| (project, true));
         }
-        if self.get(&patch.project_id, false).is_none() {
+        let Some(current) = self.get(&patch.project_id, false) else {
             return Err(ProjectsError::NotFound {
                 project_id: patch.project_id,
             });
-        }
+        };
         if let Some(raw) = patch.workspace_root.take() {
             let raw = ProjectText::parse(&raw).map_err(|_| ProjectsError::Invalid {
                 project_id: patch.project_id.clone(),
                 detail: "Workspace roots must not be empty.".to_owned(),
             })?;
             patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
+        }
+        // P15-PR5: members resolve against the row under this lock and the root it will have.
+        if let Some(inputs) = patch.member_roots.take() {
+            let root = (patch.workspace_root.clone())
+                .unwrap_or_else(|| current.workspace_root.as_str().to_owned());
+            patch.resolved_member_roots = Some(super::super::task_folder::resolve_members(
+                &patch.project_id,
+                &inputs,
+                &current.member_roots,
+                &root,
+                |raw| self.normalize(raw.trim(), false),
+            )?);
         }
         self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())
             .map(|project| (project, false))

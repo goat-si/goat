@@ -244,9 +244,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
         // GOAT 1 gates script settings (`requiredScopesForServerSettingsPatch`, contracts auth.ts).
-        // Edits that leave scripts alone stay in the operate group below.
+        // Task folder members (their own scripts) and project secrets (what scripts get read into their
+        // environment, P15-PR5) are the same kind of edit. Edits that leave all three alone stay in the
+        // operate group below.
         ClientFrame::UpdateProject {
             scripts: Some(_), ..
+        }
+        | ClientFrame::UpdateProject {
+            member_roots: Some(_),
+            ..
+        }
+        | ClientFrame::UpdateProject {
+            secrets: Some(_), ..
         } => PhoneFramePolicy::Scopes(PROJECT_SCRIPT_EDIT_SCOPES),
 
         // orchestration:operate (includes remote-thread writes routed to bound peers)

@@ -15,15 +15,24 @@
 
 pub mod approval_values;
 pub mod authenticator;
+/// AWS Secrets Manager `aws://` references through the local AWS CLI (P15-PR5).
+pub mod aws_secrets_manager;
 pub mod blocked_hosts;
+/// The host's reader: `op://` to 1Password, `aws://` to AWS Secrets Manager.
+pub mod host_reader;
 pub mod mcp_oauth_store;
 pub mod one_password;
 pub mod passkeys;
+/// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
+pub mod project_env;
 mod public_suffix;
+/// Reads with options (budget, profile, account, vault) and value-free reasons.
+pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub mod redact;
 pub mod requests;
 pub mod store;
+mod value_cache;
 pub mod vault;
 
 // Moved out of goat2-host (PART_HOT Wave 1a): the old in-crate paths `crate::secrets::...` and
@@ -36,12 +45,14 @@ use goat2_host_testkit::test_self_exe;
 #[cfg(test)]
 mod tests;
 
+pub use aws_secrets_manager::{AWS_READ_TIMEOUT, AwsSecretsManagerReader, parse_aws_reference};
 pub use blocked_hosts::{
     BLOCKED_HOST_CODE, BlockedActionKind, BlockedHostCategory, BlockedHostRule, HostAccessDecision,
     HostMatchScope, HumanHandoffSignal, IDENTITY_PROVIDER_HOSTS, NEEDS_HUMAN_STATUS,
     PAYMENT_CHECKOUT_HOSTS, PAYMENT_HOST_COUNT, enforce_url_allowed, evaluate_passkey_rp_id,
     evaluate_url, is_blocked_host,
 };
+pub use host_reader::{HostReferenceReader, SecretSource};
 pub use one_password::OnePasswordReader;
 #[cfg(unix)]
 pub use passkeys::UnixSocketMacPasskeyBridge;
@@ -55,6 +66,14 @@ pub use passkeys::{
     UnsupportedPasskeyBackend, UserVerificationRequirement, default_passkey_backend,
     validate_assertion_request, validate_assertion_response, validate_registration_request,
     validate_registration_response,
+};
+pub use project_env::{
+    LiveSecrets, ProjectSecretCheck, ProjectSecretEnv, ProjectSecretsNotReady, SecretCheckStatus,
+    check_project_secrets, resolve_project_env, validate_project_secrets,
+};
+pub use read_options::{
+    GatedReader, PROCESS_START_BUDGET, ReadBudget, ReadFailure, ReadFailureCode, ReadOptions,
+    read_reference_with,
 };
 pub use requests::{
     AppLoginSecret, Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem,

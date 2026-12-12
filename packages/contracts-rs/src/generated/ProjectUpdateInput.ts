@@ -3,6 +3,8 @@ import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { KnownProjectIcon } from "./KnownProjectIcon.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
+import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { TaskFolderMemberInput } from "./TaskFolderMemberInput.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 
 /**
@@ -14,6 +16,16 @@ export type ProjectUpdateInput = { projectId: ProjectId, title?: string, workspa
  * v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
  */
 projectIcon?: KnownProjectIcon | null, faviconPath?: string | null, defaultThreadEnvMode?: ThreadEnvModeKnown | null, scripts?: Array<ProjectScript>,
+/**
+ * The task folder's members (P15-PR5, [crate::TaskFolderMemberInput]); the list replaces the
+ * current one, and an empty list makes the project a single folder again.
+ */
+memberRoots?: Array<TaskFolderMemberInput>,
+/**
+ * The project's secrets ([crate::ProjectSecrets]); null removes them. Set by a person in GOAT:
+ * an agent's `project.update` that sets them (or a member's) is refused.
+ */
+secrets?: ProjectSecrets | null,
 /**
  * Pinned projects lead project pickers.
  */
