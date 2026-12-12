@@ -34,7 +34,6 @@ import {
 } from "./toast.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
-import { isImeComposingEvent } from "~/ui-state/ime";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
@@ -241,7 +240,9 @@ function ToastDescriptionAndExpandable({
 
   const toggle = () => setOpen((v) => !v);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isImeComposingEvent(event) && (event.key === "Enter" || event.key === " ")) {
+    // Kit code cannot import ui-state/ime (shell); this is isImeComposingEvent's check for a React keydown.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       toggle();
     }
