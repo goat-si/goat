@@ -265,5 +265,35 @@ describe("GOAT Bot timeline hold", () => {
     ]);
     expect(moved).toEqual([true, false, true, false, false, true, false]);
   });
+
+  it("rebuilds when the bot's artifact write finishes, so its chip shows while its reply still streams", () => {
+    const user = userJson(true);
+    const keyed = { ...meta, kind: "receipt", inReplyToInputId: "in-1" };
+    const reply = (text: string) => replyJson("reply", 2, text, true, { channel: keyed });
+    const write = (finished: boolean) => ({
+      ...base("write", 1),
+      status: finished ? "completed" : "running",
+      completedAt: finished ? at : null,
+      type: "dynamic_tool",
+      toolName: "goat.goat_call",
+      input: { path: "artifact.create", args: { title: "Release notes", kind: "markdown" } },
+      ...(finished
+        ? { output: { artifact: { artifactId: "art_notes1", version: 1, title: "Release notes" } } }
+        : {}),
+    });
+    const moved = play([
+      [user, write(false), reply("Writ")],
+      [user, write(false), reply("Writing")],
+      [user, write(true), reply("Writing")],
+      [user, write(true), reply("Writing it")],
+    ]);
+    expect(moved).toEqual([true, false, true, false]);
+    const hold = createGoatBotTimelineHold();
+    hold(projected([user, write(false), reply("Writing")]));
+    const held = hold(projected([user, write(true), reply("Writing")]));
+    expect(
+      timeline(held).flatMap((row) => (row.kind === "artifact" ? [row.artifact] : [])),
+    ).toEqual([{ artifactId: "art_notes1", title: "Release notes", version: 1 }]);
+  });
 });
 
