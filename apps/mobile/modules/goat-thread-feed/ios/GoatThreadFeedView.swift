@@ -36,6 +36,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   /// Side padding of the content column; each cell keeps its own gutter inside it.
   private let sideInsets = FeedSideInsets()
   private var lastVisibleRange: (String?, String?)?
+  private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
   required init(appContext: AppContext? = nil) {
@@ -96,7 +97,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   // MARK: Props
 
   func setThemeJson(_ json: String) {
-    guard let next = FeedTheme.decode(json) else { return }
+    // Parent re-renders pass the same theme again; only a real change reconfigures every cell.
+    guard json != lastThemeJson, let next = FeedTheme.decode(json) else { return }
+    lastThemeJson = json
     theme = next
     webViews.theme = next
     backgroundColor = next.color("canvas")

@@ -1,5 +1,5 @@
 import { requireNativeView } from "expo";
-import { forwardRef, useImperativeHandle, useRef, type ComponentType, type Ref } from "react";
+import { forwardRef, useImperativeHandle, useMemo, useRef, type ComponentType, type Ref } from "react";
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
 
 import type {
@@ -90,6 +90,8 @@ export const GoatThreadFeedView = forwardRef<GoatThreadFeedHandle, GoatThreadFee
       [],
     );
     const Native = resolveNativeView();
-    return <Native ref={native} themeJson={JSON.stringify(theme)} {...props} />;
+    // A new string per render would send the prop again; the native side also ignores an unchanged theme.
+    const themeJson = useMemo(() => JSON.stringify(theme), [theme]);
+    return <Native ref={native} themeJson={themeJson} {...props} />;
   },
 );

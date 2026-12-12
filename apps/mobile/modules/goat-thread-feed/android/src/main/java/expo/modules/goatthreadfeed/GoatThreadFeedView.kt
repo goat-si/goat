@@ -59,6 +59,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private var paddingLeftPx = 0
   private var paddingRightPx = 0
   private var lastVisibleRange: Pair<String?, String?>? = null
+  private var lastThemeJson: String? = null
 
   private val layout = LinearLayoutManager(context).apply { stackFromEnd = true }
   private val adapter = FeedAdapter()
@@ -147,7 +148,10 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   // Props
 
   fun setThemeJson(json: String) {
+    // Parent re-renders pass the same theme again; only a real change rebinds every row.
+    if (json == lastThemeJson) return
     theme = FeedTheme.decode(json) ?: return
+    lastThemeJson = json
     setBackgroundColor(theme.color("canvas"))
     adapter.notifyItemRangeChanged(0, model.rows.size)
   }
