@@ -198,55 +198,185 @@ function constBracketKey(tokens: ReadonlyArray<EvalTok>, open: number): string |
   return end === open + 3 && inner?.kind === "str" ? inner.value : null;
 }
 
+/** Stores read through a member or a constant key on any value the analysis cannot prove is a plain local object. */
+const STORE_MEMBERS: ReadonlySet<string> = new Set([
+  "cookie",
+  "cookieStore",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "caches",
+]);
+/** Timers that run a string as code when they are given one. */
+const TEXT_TIMERS: ReadonlySet<string> = new Set(["setTimeout", "setInterval", "execScript"]);
+
+function identAt(tokens: ReadonlyArray<EvalTok>, pos: number): string | null {
+  const tok = tokens[pos];
+  return tok?.kind === "ident" ? tok.value : null;
+}
+
 /**
- * Rules that need no alias analysis (P15-1 probe, 2026-12-12; mirrors cookie_guard.rs
- * `blocks_without_aliases`). In code: a member named `cookie` on any value (`this.cookie`,
- * `opener.document.cookie`, `arguments[0].cookie`, `o['d']['cookie']`), and code run from a value the
- * analysis cannot read (a bare `eval` value, `Function` as a value or through a member, a code-running
- * global by constant key, `import(...)`, `setTimeout` / `setInterval` given a string or a call's result).
- * Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, and every string literal that
+ * Identifiers bound once by `const NAME = {` and never re-bound, assigned, passed, destructured or taken as a
+ * parameter: plain local objects, whose `cfg.localStorage` field reads nothing (R1 P2-1). Mirrors cookie_guard.rs.
+ */
+function plainConstObjects(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
+  const declared = new Map<string, number>();
+  const tainted = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const name = identAt(tokens, i);
+    if (name === null) continue;
+    const prev = tokens[i - 1];
+    if (isDot(prev)) continue;
+    const prevWord = identAt(tokens, i - 1);
+    if (prevWord === "const" && tokens[i + 1]?.kind === "eq" && tokens[i + 2]?.kind === "lBrace") {
+      declared.set(name, (declared.get(name) ?? 0) + 1);
+      continue;
+    }
+    const next = tokens[i + 1]?.kind;
+    const rebinds =
+      prev?.kind === "lParen" ||
+      prev?.kind === "comma" ||
+      prev?.kind === "lBracket" ||
+      prev?.kind === "lBrace" ||
+      (prevWord !== null && ["let", "var", "const", "function", "class", "catch", "of", "in"].includes(prevWord)) ||
+      next === "eq" ||
+      next === "arrow" ||
+      next === "colon";
+    if (rebinds) tainted.add(name);
+  }
+  return new Set([...declared].filter(([name, count]) => count === 1 && !tainted.has(name)).map(([name]) => name));
+}
+
+/**
+ * Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor and names declared
+ * by `function NAME(`, when nothing assigns or declares them otherwise.
+ */
+function timerCallbacks(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const declaredName = identAt(tokens, i + 1);
+    if (identAt(tokens, i) === "function" && declaredName !== null && tokens[i + 2]?.kind === "lParen") {
+      names.add(declaredName);
+    }
+    if (identAt(tokens, i) !== "new" || identAt(tokens, i + 1) !== "Promise" || tokens[i + 2]?.kind !== "lParen") continue;
+    const start = i + 3;
+    const first = identAt(tokens, start);
+    let paramsOpen = -1;
+    if (first !== null && tokens[start + 1]?.kind === "arrow") {
+      names.add(first);
+      continue;
+    } else if (tokens[start]?.kind === "lParen") {
+      paramsOpen = start;
+    } else if ((first === "function" || first === "async") && tokens[start + 1]?.kind === "lParen") {
+      paramsOpen = start + 1;
+    } else {
+      continue;
+    }
+    for (const arg of splitTopLevelArgs(tokens, paramsOpen) ?? []) {
+      const param = identAt(tokens, arg.start);
+      if (arg.end === arg.start + 1 && param !== null) names.add(param);
+    }
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const name = identAt(tokens, i);
+    if (name === null) continue;
+    const prevWord = identAt(tokens, i - 1);
+    if (tokens[i + 1]?.kind === "eq" || (prevWord !== null && ["let", "var", "const", "class"].includes(prevWord))) {
+      names.delete(name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether a timer named at `at` may run text: used as a value (`(0, setTimeout)`, `const t = setTimeout`), or called
+ * with a first argument other than a function literal or a known callback.
+ */
+function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: ReadonlySet<string>, inString: boolean): boolean {
+  if (tokens[at + 1]?.kind !== "lParen") {
+    return !inString && tokens[at + 1]?.kind !== "colon" && identAt(tokens, at - 1) !== "typeof";
+  }
+  const args = splitTopLevelArgs(tokens, at + 1);
+  if (args === null) return true;
+  const first = args[0];
+  if (first === undefined) return false;
+  const head = tokens[first.start];
+  let functionLiteral = false;
+  if (head?.kind === "ident") {
+    functionLiteral = head.value === "function" || head.value === "async" || tokens[first.start + 1]?.kind === "arrow";
+  } else if (head?.kind === "lParen") {
+    const after = findMatchingParenEnd(tokens, first.start);
+    functionLiteral = after !== -1 && tokens[after]?.kind === "arrow";
+  }
+  const name = identAt(tokens, first.start);
+  const knownCallback = first.end === first.start + 1 && name !== null && callbacks.has(name);
+  return !(functionLiteral || knownCallback);
+}
+
+/**
+ * Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12; mirrors cookie_guard.rs
+ * `blocks_without_aliases`). In code: a blocked store read through a member or a constant key on any value but a
+ * plain local object, `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
+ * windows for the alias analysis), a bare `eval`, `Function` as a value or member, a code-running global by constant
+ * key, `import(...)`, a `javascript:` URL, and timers used as values or given anything but a function. Everywhere:
+ * `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with text, and every string literal that
  * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
  */
 function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): boolean {
   const inString = depth > 0;
+  const plain = plainConstObjects(tokens);
+  const callbacks = timerCallbacks(tokens);
+  const baseIsPlain = (access: number): boolean => {
+    const base = access - 1;
+    const name = identAt(tokens, base);
+    return name !== null && plain.has(name) && !(base > 0 && isDot(tokens[base - 1]));
+  };
+  const memberOf = (access: number, host: string): boolean =>
+    access >= 2 && identAt(tokens, access - 1) === host && isDot(tokens[access - 2]);
   let lookup = false;
   let reflectName = false;
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] as EvalTok;
     const precededByDot = i > 0 && isDot(tokens[i - 1]);
     if (tok.kind === "ident") {
-      if (!inString && tok.value === "cookie" && precededByDot && endsValue(tokens, i - 1)) return true;
+      if (
+        !inString &&
+        precededByDot &&
+        endsValue(tokens, i - 1) &&
+        ((STORE_MEMBERS.has(tok.value) && !baseIsPlain(i - 1)) ||
+          (tok.value === "credentials" && memberOf(i - 1, "navigator")) ||
+          (BLOCKED_PERF_METHODS.has(tok.value) && memberOf(i - 1, "performance")))
+      ) {
+        return true;
+      }
       if (!inString && tok.value === "eval" && tokens[i + 1]?.kind !== "colon") return true;
       if (
         !inString &&
         tok.value === "Function" &&
         tokens[i + 1]?.kind !== "colon" &&
-        (precededByDot || (!isDot(tokens[i + 1]) && !isIdent(tokens[i - 1], "instanceof")))
+        (precededByDot || (!isDot(tokens[i + 1]) && identAt(tokens, i - 1) !== "instanceof"))
       ) {
         return true;
       }
       if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
-      if (
-        (tok.value === "setTimeout" || tok.value === "setInterval" || tok.value === "execScript") &&
-        tokens[i + 1]?.kind === "lParen"
-      ) {
-        const first = tokens[i + 2];
-        const runsText =
-          first?.kind === "str" ||
-          first?.kind === "tmplStart" ||
-          (first?.kind === "ident" &&
-            first.value !== "function" &&
-            first.value !== "async" &&
-            tokens[i + 3]?.kind === "lParen");
-        if (runsText) return true;
-      }
+      if (TEXT_TIMERS.has(tok.value) && timerRunsText(tokens, i, callbacks, inString)) return true;
       if (tok.value === "__lookupGetter__" || tok.value === "__lookupSetter__") lookup = true;
     } else if (tok.kind === "lBracket" && !inString) {
-      const indexes = endsValue(tokens, i) || (tokens[i - 1]?.kind === "optDot" && endsValue(tokens, i - 1));
-      const key = indexes ? constBracketKey(tokens, i) : null;
-      if (key !== null && (key === "cookie" || CODE_SINK_KEYS.has(key))) return true;
+      const access = tokens[i - 1]?.kind === "optDot" ? i - 1 : i;
+      if (!endsValue(tokens, access)) continue;
+      const key = constBracketKey(tokens, i);
+      if (
+        key !== null &&
+        (CODE_SINK_KEYS.has(key) ||
+          (STORE_MEMBERS.has(key) && !baseIsPlain(access)) ||
+          (key === "credentials" && memberOf(access, "navigator")) ||
+          (BLOCKED_PERF_METHODS.has(key) && memberOf(access, "performance")))
+      ) {
+        return true;
+      }
     } else if (tok.kind === "str") {
       if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
+      if (!inString && tok.value.trimStart().slice(0, 11).toLowerCase() === "javascript:") return true;
       if (
         depth < MAX_STRING_DEPTH &&
         STRING_CODE_HINTS.some((hint) => tok.value.includes(hint)) &&

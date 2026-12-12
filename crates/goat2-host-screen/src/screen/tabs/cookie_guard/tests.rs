@@ -231,3 +231,63 @@ fn prose_selectors_and_timers_with_functions_stay_allowed() {
         .collect();
     assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
+
+/// P15-1 review round 1: every blocked store, not only `cookie`, on a value the analysis cannot
+/// classify (`this` and `opener` are windows), and timers used as values or given text.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R1_BLOCKED: &[&str] = &[
+    "this.localStorage.getItem('t')",
+    "this.sessionStorage",
+    "this.indexedDB.databases()",
+    "this.caches.keys()",
+    "this.cookieStore.getAll()",
+    "this.navigator.credentials.get({})",
+    "this.performance.getEntries()",
+    "opener.localStorage",
+    "opener.cookieStore.getAll()",
+    "(function(){return arguments[0].localStorage})(window)",
+    "const o = {d: window}; o['d']['localStorage']",
+    "const o = {d: window}; o.d.localStorage.getItem('t')",
+    "arguments[0].navigator.credentials.get({})",
+    "x.y.performance.getEntriesByType('resource')",
+    "const n = this.navigator; n.credentials.get({})",
+    "let cfg = {}; cfg = window; cfg.localStorage",
+    "const cfg = {}; (function (cfg) { return cfg.localStorage })(window)",
+    "setTimeout((atob('ZG9jdW1lbnQuY29va2ll')))",
+    "(0, setTimeout)(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "const t = setTimeout; t(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "const code = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(code, 1)",
+    "setTimeout(this.code, 1)",
+    "Reflect.apply(setInterval, window, [atob('eA==')])",
+    "location.href = 'javascript:' + atob('ZmV0Y2goZG9jdW1lbnQuY29va2llKQ==')",
+];
+
+const P15_R1_ALLOWED: &[&str] = &[
+    "const cfg = { localStorage: false, caches: [] }; cfg.localStorage || cfg.caches.length",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "window.navigator.userAgent",
+    "this.document.title",
+    "this.location.href",
+    "new Promise((resolve) => setTimeout(resolve, 300))",
+    "new Promise(r => setTimeout(r, 300))",
+    "function tick() { return 1 } setTimeout(tick, 10)",
+    "setTimeout(async () => { document.title }, 5)",
+    "document.querySelector('a[href^=\"javascript:\"]')",
+    "typeof setTimeout",
+];
+
+#[test]
+fn every_store_on_an_unclassified_value_and_timers_running_text_are_blocked() {
+    let missed: Vec<&str> = P15_R1_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+    let refused: Vec<&str> = P15_R1_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
+}

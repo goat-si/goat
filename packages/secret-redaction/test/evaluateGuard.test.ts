@@ -294,4 +294,51 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     const refused = P15_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked);
     expect(refused).toEqual([]);
   });
+
+  // P15-1 review round 1: every blocked store on a value the analysis cannot classify, and timers used as
+  // values or given text. Mirrors cookie_guard/tests.rs P15_R1_BLOCKED / P15_R1_ALLOWED.
+  const P15_R1_BLOCKED = [
+    "this.localStorage.getItem('t')",
+    "this.sessionStorage",
+    "this.indexedDB.databases()",
+    "this.caches.keys()",
+    "this.cookieStore.getAll()",
+    "this.navigator.credentials.get({})",
+    "this.performance.getEntries()",
+    "opener.localStorage",
+    "opener.cookieStore.getAll()",
+    "(function(){return arguments[0].localStorage})(window)",
+    "const o = {d: window}; o['d']['localStorage']",
+    "const o = {d: window}; o.d.localStorage.getItem('t')",
+    "arguments[0].navigator.credentials.get({})",
+    "x.y.performance.getEntriesByType('resource')",
+    "const n = this.navigator; n.credentials.get({})",
+    "let cfg = {}; cfg = window; cfg.localStorage",
+    "const cfg = {}; (function (cfg) { return cfg.localStorage })(window)",
+    "setTimeout((atob('ZG9jdW1lbnQuY29va2ll')))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "(0, setTimeout)(atob('ZG9jdW1lbnQuY29va2ll'))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const t = setTimeout; t(atob('ZG9jdW1lbnQuY29va2ll'))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const code = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(code, 1)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "setTimeout(this.code, 1)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "Reflect.apply(setInterval, window, [atob('eA==')])", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "location.href = 'javascript:' + atob('ZmV0Y2goZG9jdW1lbnQuY29va2llKQ==')",
+  ];
+  const P15_R1_ALLOWED = [
+    "const cfg = { localStorage: false, caches: [] }; cfg.localStorage || cfg.caches.length",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "window.navigator.userAgent",
+    "this.document.title",
+    "this.location.href",
+    "new Promise((resolve) => setTimeout(resolve, 300))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "new Promise(r => setTimeout(r, 300))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "function tick() { return 1 } setTimeout(tick, 10)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "setTimeout(async () => { document.title }, 5)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "document.querySelector('a[href^=\"javascript:\"]')",
+    "typeof setTimeout", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+  ];
+
+  it("blocks every store on an unclassified value and timers that run text", () => {
+    expect(P15_R1_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+    expect(P15_R1_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
 });

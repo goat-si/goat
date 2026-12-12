@@ -16,6 +16,7 @@ use self::aliases::{
     slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
+use std::collections::{HashMap, HashSet};
 
 const BLOCKED_GLOBALS: &[&str] = &[
     "cookieStore",
@@ -173,38 +174,210 @@ fn const_bracket_key(tokens: &Toks, open: usize) -> Option<&str> {
     }
 }
 
-/// Rules that need no alias analysis (P15-1 probe, 2026-12-12). In code (`in_string` false):
-/// - a member named `cookie` on any value (`this.cookie`, `opener.document.cookie`,
-///   `arguments[0].cookie`, `o['d']['cookie']`): the analysis cannot prove the value is not a
-///   Document, and pages rarely name their own fields `cookie`;
-/// - code run from a value the analysis cannot read: a bare `eval` value (`(0, eval)(...)`), a
-///   `Function` reached as a value or through a member (`new (win.Function)(...)`), a code-running
-///   global by constant key (`window['ev'+'al']`), `import(...)`, and `setTimeout` / `setInterval`
-///   given a string or a call's result instead of a function.
+/// Stores read through a member or a constant key on any value the analysis cannot prove is a plain
+/// local object.
+const STORE_MEMBERS: &[&str] = &[
+    "cookie",
+    "cookieStore",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "caches",
+];
+/// Timers that run a string as code when they are given one.
+const TEXT_TIMERS: &[&str] = &["setTimeout", "setInterval", "execScript"];
+
+fn ident_at<'a>(tokens: &'a Toks, pos: usize) -> Option<&'a str> {
+    match tokens.get(pos) {
+        Some(EvalTok::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Identifiers bound once by `const NAME = {` and never re-bound, assigned, passed, destructured or
+/// taken as a parameter: plain local objects, whose `cfg.localStorage` field reads nothing (R1 P2-1).
+fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
+    let mut declared: HashMap<&str, usize> = HashMap::new();
+    let mut tainted: HashSet<&str> = HashSet::new();
+    for i in 0..tokens.len() {
+        let Some(name) = ident_at(tokens, i) else {
+            continue;
+        };
+        let prev = i.checked_sub(1).and_then(|p| tokens.get(p));
+        if is_dot(prev) {
+            continue;
+        }
+        let prev_word = i.checked_sub(1).and_then(|p| ident_at(tokens, p));
+        if prev_word == Some("const")
+            && tokens.get(i + 1) == Some(&EvalTok::Eq)
+            && tokens.get(i + 2) == Some(&EvalTok::LBrace)
+        {
+            *declared.entry(name).or_default() += 1;
+            continue;
+        }
+        let rebinds = matches!(
+            prev,
+            Some(EvalTok::LParen | EvalTok::Comma | EvalTok::LBracket | EvalTok::LBrace)
+        ) || matches!(
+            prev_word,
+            Some("let" | "var" | "const" | "function" | "class" | "catch" | "of" | "in")
+        ) || matches!(
+            tokens.get(i + 1),
+            Some(EvalTok::Eq | EvalTok::Arrow | EvalTok::Colon)
+        );
+        if rebinds {
+            tainted.insert(name);
+        }
+    }
+    declared
+        .into_iter()
+        .filter(|(name, count)| *count == 1 && !tainted.contains(name))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor and
+/// names declared by `function NAME(`, when nothing assigns or declares them otherwise.
+fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
+    let mut names: HashSet<&str> = HashSet::new();
+    for i in 0..tokens.len() {
+        if ident_at(tokens, i) == Some("function")
+            && let Some(name) = ident_at(tokens, i + 1)
+            && tokens.get(i + 2) == Some(&EvalTok::LParen)
+        {
+            names.insert(name);
+        }
+        if ident_at(tokens, i) != Some("new")
+            || ident_at(tokens, i + 1) != Some("Promise")
+            || tokens.get(i + 2) != Some(&EvalTok::LParen)
+        {
+            continue;
+        }
+        let start = i + 3;
+        let params_open = match tokens.get(start) {
+            Some(EvalTok::Ident(name)) if tokens.get(start + 1) == Some(&EvalTok::Arrow) => {
+                names.insert(name.as_str());
+                continue;
+            }
+            Some(EvalTok::LParen) => start,
+            Some(EvalTok::Ident(word))
+                if (word == "function" || word == "async")
+                    && tokens.get(start + 1) == Some(&EvalTok::LParen) =>
+            {
+                start + 1
+            }
+            _ => continue,
+        };
+        if let Some(args) = split_top_level_args(tokens, params_open) {
+            for (s, e) in args {
+                if e == s + 1
+                    && let Some(name) = ident_at(tokens, s)
+                {
+                    names.insert(name);
+                }
+            }
+        }
+    }
+    for i in 0..tokens.len() {
+        let Some(name) = ident_at(tokens, i) else {
+            continue;
+        };
+        let prev_word = i.checked_sub(1).and_then(|p| ident_at(tokens, p));
+        if tokens.get(i + 1) == Some(&EvalTok::Eq)
+            || matches!(prev_word, Some("let" | "var" | "const" | "class"))
+        {
+            names.remove(name);
+        }
+    }
+    names
+}
+
+/// Whether a timer named at `at` may run text: used as a value (`(0, setTimeout)`, `const t =
+/// setTimeout`), or called with a first argument other than a function literal or a known callback.
+fn timer_runs_text(tokens: &Toks, at: usize, callbacks: &HashSet<&str>, in_string: bool) -> bool {
+    if tokens.get(at + 1) != Some(&EvalTok::LParen) {
+        let prev_word = at.checked_sub(1).and_then(|p| ident_at(tokens, p));
+        return !in_string
+            && tokens.get(at + 1) != Some(&EvalTok::Colon)
+            && prev_word != Some("typeof");
+    }
+    let Some(args) = split_top_level_args(tokens, at + 1) else {
+        return true;
+    };
+    let Some(&(s, e)) = args.first() else {
+        return false;
+    };
+    let function_literal = match tokens.get(s) {
+        Some(EvalTok::Ident(word)) if word == "function" || word == "async" => true,
+        Some(EvalTok::Ident(_)) => tokens.get(s + 1) == Some(&EvalTok::Arrow),
+        Some(EvalTok::LParen) => find_matching_paren_end(tokens, s)
+            .is_some_and(|after| tokens.get(after) == Some(&EvalTok::Arrow)),
+        _ => false,
+    };
+    let known_callback = e == s + 1 && ident_at(tokens, s).is_some_and(|n| callbacks.contains(n));
+    !(function_literal || known_callback)
+}
+
+/// Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12). In code
+/// (`depth` 0):
+/// - a blocked store (`cookie`, `cookieStore`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`)
+///   read through a member or a constant key on any value but a plain local object
+///   ([plain_const_objects]): `arguments[0].localStorage`, `o['d']['cookie']`, `getW().caches`; and
+///   `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
+///   windows for the alias analysis, [aliases::GLOBAL_HOSTS]);
+/// - code run from a value the analysis cannot read: a bare `eval`, `Function` as a value or member,
+///   a code-running global by constant key (`window['ev'+'al']`), `import(...)`, a `javascript:` URL,
+///   and timers used as values or given anything but a function ([timer_runs_text]).
 ///
-/// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name anywhere in the expression,
-/// and every string literal that names a blocked API is read as code itself
-/// ([MAX_STRING_DEPTH] levels), so `setTimeout('...document.cookie')` or a `javascript:` URL is
-/// judged by what it runs.
+/// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with
+/// text, and every string literal that names a blocked API is read as code itself
+/// ([MAX_STRING_DEPTH] levels).
 fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
     let in_string = depth > 0;
+    let plain = plain_const_objects(tokens);
+    let callbacks = timer_callbacks(tokens);
+    // The value a member access starting at `access` (a dot or a bracket) reads from is a plain local
+    // object named directly (not a member of something else).
+    let base_is_plain = |access: usize| {
+        access.checked_sub(1).is_some_and(|base| {
+            ident_at(tokens, base).is_some_and(|n| plain.contains(n))
+                && !(base > 0 && is_dot(tokens.get(base - 1)))
+        })
+    };
+    let member_of = |access: usize, host: &str| {
+        access >= 2 && ident_at(tokens, access - 1) == Some(host) && is_dot(tokens.get(access - 2))
+    };
     let (mut lookup, mut reflect_name) = (false, false);
     for i in 0..tokens.len() {
         let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
         match &tokens[i] {
             EvalTok::Ident(id)
-                if !in_string && id == "cookie" && preceded_by_dot && ends_value(tokens, i - 1) =>
+                if !in_string
+                    && preceded_by_dot
+                    && ends_value(tokens, i - 1)
+                    && ((STORE_MEMBERS.contains(&id.as_str()) && !base_is_plain(i - 1))
+                        || (id == "credentials" && member_of(i - 1, "navigator"))
+                        || (BLOCKED_PERF_METHODS.contains(&id.as_str())
+                            && member_of(i - 1, "performance"))) =>
             {
                 return true;
             }
             EvalTok::LBracket if !in_string => {
-                let indexes = ends_value(tokens, i)
-                    || (tokens.get(i.wrapping_sub(1)) == Some(&EvalTok::OptDot)
-                        && ends_value(tokens, i - 1));
-                if indexes
-                    && const_bracket_key(tokens, i)
-                        .is_some_and(|key| key == "cookie" || CODE_SINK_KEYS.contains(&key))
-                {
+                let access = if tokens.get(i.wrapping_sub(1)) == Some(&EvalTok::OptDot) {
+                    i - 1
+                } else {
+                    i
+                };
+                if !ends_value(tokens, access) {
+                    continue;
+                }
+                let blocked = const_bracket_key(tokens, i).is_some_and(|key| {
+                    CODE_SINK_KEYS.contains(&key)
+                        || (STORE_MEMBERS.contains(&key) && !base_is_plain(access))
+                        || (key == "credentials" && member_of(access, "navigator"))
+                        || (BLOCKED_PERF_METHODS.contains(&key) && member_of(access, "performance"))
+                });
+                if blocked {
                     return true;
                 }
             }
@@ -219,7 +392,8 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
                     && tokens.get(i + 1) != Some(&EvalTok::Colon)
                     && (preceded_by_dot
                         || (!is_dot(tokens.get(i + 1))
-                            && !matches!(i.checked_sub(1).and_then(|p| tokens.get(p)), Some(EvalTok::Ident(k)) if k == "instanceof"))) =>
+                            && i.checked_sub(1).and_then(|p| ident_at(tokens, p))
+                                != Some("instanceof"))) =>
             {
                 return true;
             }
@@ -232,21 +406,10 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
                 return true;
             }
             EvalTok::Ident(id)
-                if (id == "setTimeout" || id == "setInterval" || id == "execScript")
-                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+                if TEXT_TIMERS.contains(&id.as_str())
+                    && timer_runs_text(tokens, i, &callbacks, in_string) =>
             {
-                let runs_text = match tokens.get(i + 2) {
-                    Some(EvalTok::Str(_) | EvalTok::TmplStart) => true,
-                    Some(EvalTok::Ident(f)) => {
-                        f != "function"
-                            && f != "async"
-                            && tokens.get(i + 3) == Some(&EvalTok::LParen)
-                    }
-                    _ => false,
-                };
-                if runs_text {
-                    return true;
-                }
+                return true;
             }
             EvalTok::Ident(id) if id == "__lookupGetter__" || id == "__lookupSetter__" => {
                 lookup = true;
@@ -254,6 +417,14 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
             EvalTok::Str(text) => {
                 if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
                     reflect_name = true;
+                }
+                if !in_string
+                    && text
+                        .trim_start()
+                        .get(..11)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+                {
+                    return true;
                 }
                 if depth < MAX_STRING_DEPTH
                     && STRING_CODE_HINTS.iter().any(|hint| text.contains(hint))
