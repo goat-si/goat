@@ -6,7 +6,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import { layersPython } from "./layers-python.ts";
-import { importReaderMisses } from "./ratchet-lattice.ts";
+
+// Node built-ins only: Repo Hygiene runs this file without a pnpm install (no typescript).
 
 // scripts/check-frontend-layers.py on small fixture repositories: every rule fails on a tree that breaks it.
 const CHECKER = fileURLToPath(new URL("../check-frontend-layers.py", import.meta.url));
@@ -551,15 +552,6 @@ test("--changed: moving one file between two features that both stay does not le
   const out = check(root, "--changed", base);
   assert.equal(out.status, 1, out.out);
   assert.match(out.out, /ADDED barrel apps\/mobile\/src\/App\.tsx -> mobile:features\/chat \(1 import sites, base allows 0\)/u);
-});
-
-test("the TypeScript backstop reports a workspace import the Python reader missed, and nothing when they agree", () => {
-  const text = 'import { a } from "./a";\nexport * as B from "./b";\nimport React from "react";\n';
-  const read = () => text;
-  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./a", "./b", "react"] }, read), []);
-  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./b"] }, read).map((f) => [f.file, f.detail]), [
-    ["apps/web/src/x.ts", "scripts/check-frontend-layers.py read_imports missed ./a, which TypeScript reads"],
-  ]);
 });
 
 test("--changed: splitting a feature folder in two lends neither half the old feature's allowlist budget", () => {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { liftedPerfSafetyFindings, mobileLazyImportStaleFindings, perfSafetyFindings, type MobileLazyImportEntry } from "./ratchet-perf-safety.ts";
-import { deepRelativePackageFindings, isReexportShim, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
+import { deepRelativePackageFindings, importReaderMisses, isReexportShim, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
 import { analyzeSource, type RatchetId } from "./ratchets.ts";
 import { isBudgetedFile } from "./ratchet-source.ts";
 
@@ -252,4 +252,13 @@ test("the perf and safety scanners also read the lifted v1 package files the cod
     (file) => files[file],
   );
   assert.deepEqual(found.map((f) => [f.ratchet, f.file, f.line]), [["loop-string-concat", "packages/client-runtime/src/state/a.ts", 3]]);
+});
+
+test("the TypeScript backstop reports a workspace import the Python reader missed, and nothing when they agree", () => {
+  const text = 'import { a } from "./a";\nexport * as B from "./b";\nimport React from "react";\n';
+  const read = () => text;
+  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./a", "./b", "react"] }, read), []);
+  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./b"] }, read).map((f) => [f.file, f.detail]), [
+    ["apps/web/src/x.ts", "scripts/check-frontend-layers.py read_imports missed ./a, which TypeScript reads"],
+  ]);
 });
