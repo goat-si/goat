@@ -1,7 +1,7 @@
 # CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
 # * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
-#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, the @goat2/client suite and the
-#   web/mobile core parity gate) and changed-crate-scoped
+#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, pnpm lint:oxlint with the
+#   @goat2/oxlint-plugin tests, the @goat2/client suite and the web/mobile core parity gate) and changed-crate-scoped
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
@@ -1093,6 +1093,15 @@ jobs:
       - name: Check static quality ratchets
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
+
+      # The seven goat2 oxlint rules (tools/oxlint-plugin-goat2 and .oxlintrc.json, P13-PR3): the plugin's RuleTester
+      # suite, then the rules over the repository. Code that broke a rule before the plugin landed is a per-file warn
+      # override in .oxlintrc.json that only shrinks; any new finding is an error and fails the step (~4 s together).
+      - name: Test @goat2/oxlint-plugin and run pnpm lint:oxlint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          pnpm --filter @goat2/oxlint-plugin test
+          pnpm lint:oxlint
 
       # @goat2/client's own suite (no other job runs it), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's and the phone's own folds, so a
