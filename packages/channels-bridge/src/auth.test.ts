@@ -25,7 +25,7 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
     let publishSecondary = false;
     ctx.setFetchMock(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "https://auth.trygoat.ai/v1/keys") {
+      if (url === "https://auth.trygoat.ai/.well-known/jwks.json") {
         jwksCalls += 1;
         const keys = publishSecondary
           ? [ctx.primaryKey.jwk, ctx.secondaryKey.jwk]

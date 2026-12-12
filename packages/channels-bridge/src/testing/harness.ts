@@ -292,7 +292,7 @@ export async function createBridgeTestContext(
         return resp;
       }
     }
-    if (urlStr === "https://auth.trygoat.ai/v1/keys") {
+    if (urlStr === "https://auth.trygoat.ai/.well-known/jwks.json") {
       return new Response(JSON.stringify({ keys: [primaryKey.jwk] }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -314,7 +314,7 @@ export async function createBridgeTestContext(
     HOST_HUB: hubs,
     BRIDGE_PUBLIC_ORIGIN: "https://channels.trygoat.ai",
     ENTITLEMENT_ISSUER: "https://auth.trygoat.ai",
-    ENTITLEMENT_JWKS_URL: "https://auth.trygoat.ai/v1/keys",
+    ENTITLEMENT_JWKS_URL: "https://auth.trygoat.ai/.well-known/jwks.json",
     ENTITLEMENT_AUDIENCE: "goat2-pen-relay",
     MAX_REVOCATION_STALENESS_SECS: "300",
     REVOCATION_PUSH_SECRET: "push-secret-test-1234567890",

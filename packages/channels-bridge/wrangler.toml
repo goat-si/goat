@@ -25,7 +25,7 @@ crons = ["*/2 * * * *"]
 [vars]
 BRIDGE_PUBLIC_ORIGIN = "https://channels.trygoat.ai"
 ENTITLEMENT_ISSUER = "https://auth.trygoat.ai"
-ENTITLEMENT_JWKS_URL = "https://auth.trygoat.ai/v1/keys"
+ENTITLEMENT_JWKS_URL = "https://auth.trygoat.ai/.well-known/jwks.json"
 ENTITLEMENT_AUDIENCE = "goat2-pen-relay"
 MAX_REVOCATION_STALENESS_SECS = "300"
 REVOCATION_FEED_URL = "https://auth.trygoat.ai/v1/revocations/feed"

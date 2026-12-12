@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_ENTITLEMENT_AUDIENCE } from "./types.ts";
+import { DEFAULT_ENTITLEMENT_AUDIENCE, DEFAULT_ENTITLEMENT_JWKS_URL } from "./types.ts";
 
 // The package compiles with `types: []`, so Node built-ins are loaded untyped.
 interface SqliteDb {
@@ -58,6 +58,16 @@ describe("deployed bridge configuration", () => {
     // Pen relay checks too; any other value rejects every host with 401 audience_mismatch.
     expect(configured).toBe("goat2-pen-relay");
     expect(DEFAULT_ENTITLEMENT_AUDIENCE).toBe("goat2-pen-relay");
+  });
+
+  it("fetches goat-cloud's RFC 8037 JWKS, not the Go relay key list", async () => {
+    const fs = await loadFs();
+    const wrangler = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    const configured = /^ENTITLEMENT_JWKS_URL\s*=\s*"([^"]*)"/m.exec(wrangler)?.[1];
+    // auth.trygoat.ai/v1/keys serves the Go relay's {kid, pub} list, which the JWK verifier cannot
+    // read; /.well-known/jwks.json serves the same keys as OKP/Ed25519 JWKs.
+    expect(configured).toBe("https://auth.trygoat.ai/.well-known/jwks.json");
+    expect(DEFAULT_ENTITLEMENT_JWKS_URL).toBe("https://auth.trygoat.ai/.well-known/jwks.json");
   });
 
   it("refuses to drop active_host_sessions while any host session row exists", async () => {
