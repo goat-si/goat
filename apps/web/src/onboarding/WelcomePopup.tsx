@@ -1,5 +1,3 @@
-// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
-import "../i18n/groups/welcome.ts";
 import { useEffect, useRef, useState } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";

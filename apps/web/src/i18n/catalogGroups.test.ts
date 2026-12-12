@@ -148,7 +148,8 @@ for (let changed = true; changed; ) {
     const loads = (importersOf.get(root) ?? []).flatMap((importer) => rootsOf.get(importer) ?? []);
     const next = own(root);
     for (const group of allGroups) {
-      if (loads.length === 0 || loads.every((load) => available.get(load)!.has(group))) next.add(group);
+      // A root no live module import()s gets only its own groups: nothing proves what an unseen caller loaded first.
+      if (loads.length > 0 && loads.every((load) => available.get(load)!.has(group))) next.add(group);
     }
     if (next.size !== available.get(root)!.size) {
       available.set(root, next);

@@ -5,7 +5,7 @@ import "../i18n/groups/settings.ts";
 import "../i18n/groups/bot.ts";
 import "../i18n/groups/devices.ts";
 import "../i18n/groups/help.ts";
-import { Suspense, useEffect, type ComponentType, type ReactNode } from "react";
+import { Suspense, createElement, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
 import type { BotRowData } from "../host/store.ts";
@@ -51,21 +51,42 @@ import type { SecuritySystemSettingsMain as SecuritySystemPage, VaultSecretsPage
 import type { FleetSettingsMain as FleetPage } from "./FleetSettingsPage.tsx";
 import type { MachinesSettingsMain as MachinesPage } from "./MachinesSettingsPage.tsx";
 import type { DevicesSettingsMain as DevicesPage } from "./DevicesSettingsPage.tsx";
-import { deferredSurface, preloadWhenIdle, type DeferredSurface } from "../deferredSurface.ts";
+import { preloadWhenIdle, type DeferredSurface } from "../deferredSurface.ts";
 import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
 import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 
-// P14-4b: each Settings page is its own chunk (2.9 MB of pages before, parsed whichever page opened). The open page holds
-// the route placeholder while its chunk loads, as the route itself does, so opening Settings shows one loading state;
-// once Settings opened, the other pages load when the page is idle, so moving between pages finds them loaded. A page
-// whose chunk did not load throws to the route's error boundary below, as a lazy route's chunk does.
+// P14-4b: each Settings page is its own chunk (2.9 MB of pages before, parsed whichever page opened). A page whose chunk
+// has not arrived suspends (React.lazy) in the route's Suspense below, which shows the route placeholder and holds back
+// LazyRouteLoaded until the page commits, so the route's chunk reload guard stays set until then and a chunk that fails
+// reloads the page once, then shows the route's error (as a lazy route's chunk does). A page already loaded (the idle
+// preload once Settings opened) renders at once, without a placeholder frame.
 /** A page's props: none (an empty object) for a page without any, the props without undefined for optional ones. */
 type PageProps<C extends (...args: never[]) => unknown> = Parameters<C> extends [] ? object : NonNullable<Parameters<C>[0]>;
 function settingsPage<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> & DeferredSurface {
-  return deferredSurface<P>(load, { pending: () => <RouteSuspenseFallback /> });
+  let loaded: ComponentType<P> | null = null;
+  let loading: Promise<{ default: ComponentType<P> }> | null = null;
+  // A failed fetch is not kept here (the next preload fetches again); a LazyPage that rendered keeps its own failure.
+  const fetchPage = () =>
+    (loading ??= load().then(
+      (component) => {
+        loaded = component;
+        return { default: component };
+      },
+      (error: unknown) => {
+        loading = null;
+        throw error;
+      },
+    ));
+  const LazyPage = lazy(fetchPage) as unknown as ComponentType<P>;
+  function SettingsPage(props: P) {
+    // One element type for this mount's lifetime, so the page never remounts when its chunk arrives.
+    const [Page] = useState<ComponentType<P>>(() => loaded ?? LazyPage);
+    return createElement(Page, props);
+  }
+  return Object.assign(SettingsPage, { preload: () => fetchPage().then(() => undefined) });
 }
 const GeneralSettingsMain = settingsPage<PageProps<typeof GeneralPage>>(() => import("./GeneralSettingsPage.tsx").then((m) => m.GeneralSettingsMain));
 const AccountSettingsMain = settingsPage<PageProps<typeof AccountPage>>(() => import("./AccountSettingsPage.tsx").then((m) => m.AccountSettingsMain));

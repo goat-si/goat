@@ -22,8 +22,6 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/settings.bot.json",
     // groups/help.ts
     "!./translations/en/help.json",
-    // groups/welcome.ts
-    "!./translations/en/welcome.json",
   ],
   { eager: true, import: "default" },
 );

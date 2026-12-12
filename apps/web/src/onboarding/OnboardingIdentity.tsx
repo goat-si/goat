@@ -3,8 +3,6 @@
 // cloud service, which does not run yet, so the screen says what is true today: no account, Tailscale only. A machine
 // name many machines share (an image hostname like Cursor Cloud's "cursor", or another tailnet device's name) is
 // never kept by a plain Continue: the person changes it or keeps it on purpose.
-// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
-import "../i18n/groups/welcome.ts";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";

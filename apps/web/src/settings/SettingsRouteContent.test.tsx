@@ -18,7 +18,16 @@ vi.mock("./ProvidersSettingsPage.tsx", () => ({ ProvidersSettingsMain: () => <di
 vi.mock("./BotsChannelsSettingsPage.tsx", () => ({ BotsChannelsSettingsMain: () => <div>Bots & Channels pane</div> }));
 vi.mock("./ProjectsGitSettingsPage.tsx", () => ({ ProjectsGitSettingsMain: () => <div>Projects & Git pane</div> }));
 vi.mock("./MemoryStorageSettingsPage.tsx", () => ({ MemoryStorageSettingsMain: () => <div>Memory & Storage pane</div> }));
-vi.mock("./BrowserSettingsPage.tsx", () => ({ BrowserSettingsMain: () => <div>Browser pane</div> }));
+// The Browser page's chunk arrives only when a test releases it (P14-4b: each page is its own chunk).
+const browserPageChunk = vi.hoisted(() => {
+  let release!: () => void;
+  const arrived = new Promise<void>((done) => { release = done; });
+  return { arrived, release };
+});
+vi.mock("./BrowserSettingsPage.tsx", async () => {
+  await browserPageChunk.arrived;
+  return { BrowserSettingsMain: () => <div>Browser pane</div> };
+});
 vi.mock("./SecuritySystemSettingsPage.tsx", () => ({
   SecuritySystemSettingsMain: () => <div>Security & System pane</div>,
   VaultSecretsPage: () => <div>Vault & Secrets pane</div>,
@@ -205,5 +214,25 @@ it("keeps the Settings navigation node, focus, and scroll through page changes, 
   act(() => container.querySelector<HTMLButtonElement>("[data-error-boundary-retry]")!.click());
   unchanged(); expect(container.textContent).toContain("Appearance pane");
   expect(sessionStorage.getItem("goat2:chunk-reload:/settings/appearance")).toBeNull();
+  act(() => root.unmount()); container.remove();
+});
+
+it("keeps a page's chunk reload guard until that page's own chunk has loaded and the page committed", async () => {
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  const route = "/settings/browser";
+  sessionStorage.setItem("goat2:chunk-reload:" + route, "1");
+  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />));
+  // The route placeholder shows and the guard stays set: a chunk that failed now would reload once, not forever.
+  expect(container.textContent).not.toContain("Browser pane");
+  expect(container.querySelector('[data-settings-nav] ~ * [role="status"], [role="status"]')).not.toBeNull();
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
+  await act(async () => {
+    browserPageChunk.release();
+    await browserPageChunk.arrived;
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  expect(container.textContent).toContain("Browser pane");
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBeNull();
   act(() => root.unmount()); container.remove();
 });

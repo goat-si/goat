@@ -2178,6 +2178,7 @@
   "src/surfaces.composer.types.ts",
   "src/surfaces.mux.types.ts",
   "src/surfaces.screens.types.ts",
+  "src/surfaces.threads.ts",
   "src/surfaces.ts",
   "src/surfaces.types.ts",
   "src/systemNotificationsRow.test.tsx",

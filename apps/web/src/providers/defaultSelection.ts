@@ -1,7 +1,5 @@
 // What a new thread or bot runs, and whether it may start (split out of ModelChip.tsx, which renders the picker):
 // the selection type, explicit choice, and the send-time start check.
-// The welcome group holds noModelReason's sentence (P14-4b lazy English groups, src/i18n/coreCatalog.ts).
-import "../i18n/groups/welcome.ts";
 import { englishWebText, webT } from "../i18n/index.ts";
 import { title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";

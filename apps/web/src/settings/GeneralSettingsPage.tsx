@@ -1,8 +1,6 @@
 // Settings › General (App group): single-column 720px surface with segmented tabs for
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
-// The lazy English strings this page names (src/i18n/groups, P14-4b): the replay welcome row's.
-import "../i18n/groups/welcome.ts";
 import { useState, type ReactNode } from "react";
 import {
   GeneralSettingsScreen,
