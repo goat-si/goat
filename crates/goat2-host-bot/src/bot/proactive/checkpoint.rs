@@ -7,7 +7,7 @@
 //!    instead of defaulting to empty).
 //! 3. Filters out any already-claimed `firing_id` or `cause_key` within the 30-day horizon.
 //! 4. Atomically commits (`fsync` + rename) the new claim BEFORE any user-visible side effect.
-//! 5. When this machine is in a Pool (the switch on, `pool_brain::in_pool_now`), replicates the
+//! 5. When the gate of step 1 found this machine in a Pool (`pool_brain::gated`), replicates the
 //!    updated claim ledger under the live brain fence via `pool_sync` to a quorum of Pool desktops
 //!    before emitting (fail-closed if quorum is not met). A machine outside every Pool has no one
 //!    to replicate to and emits as with the switch off.
@@ -250,10 +250,13 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
     }
 
-    // Decided right after the gate above and before the claim is written, as the gate decided: a
-    // join that enrolls this machine meanwhile cannot turn a claim made outside the Pool into a
-    // failed replication that leaves the firing claimed and unsent.
-    let replicate = pool_brain::in_pool_now(host).await;
+    // The gate above decided whether this is a Pool write; replicate exactly then, decided before
+    // the claim is written. A join that enrolls this machine meanwhile cannot turn a claim made
+    // outside the Pool into a failed replication that leaves the firing claimed and unsent.
+    let replicate = match main_bot_thread {
+        Some(tid) => pool_brain::gated(host, tid),
+        None => pool_brain::in_pool_now(host).await,
+    };
 
     let data_dir = host.options().data_dir.clone();
     let path = claim_file_path(&data_dir, bot_id);

@@ -612,6 +612,19 @@ fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>
     }
 }
 
+/// Whether the last [`output_allowed`] of `thread` gated it: it recorded a brain permit, so the
+/// write it allowed is one of the Pool's main bot in a Pool.
+pub fn gated(host: &Host, thread: &ThreadId) -> bool {
+    matches!(
+        host.bot_services()
+            .brain_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(thread),
+        Some(Some(_))
+    )
+}
+
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
 pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
@@ -911,6 +924,8 @@ pub(crate) async fn keep_loop(h: Host) {
             // No control record in this process, and none can start later (the slot is set
             // once): nothing to keep, so the keeper ends and keeps no timer.
             if cp.state() == crate::control_plane::ControlPlaneState::Disabled {
+                // A stand-in an earlier run left active never answers outside a Pool.
+                super::pool_sync::retire_when_off(&h);
                 return;
             }
             continue;

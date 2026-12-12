@@ -214,6 +214,31 @@ async fn a_not_gated_decision_from_before_the_join_enrolled_does_not_outlive_it(
     d.host.shutdown().await;
 }
 
+/// Replica sync keeps one task per host: every keeper tick wakes the same worker, so a host that
+/// runs for days tracks no new task per tick.
+#[tokio::test]
+async fn keeper_ticks_reuse_one_replication_task() {
+    let shared = pool_record();
+    let a = desk("m-a", &shared).await;
+    let before = a.host.tracked_tasks();
+    for _ in 0..20 {
+        kick(&a.host);
+        eventually("the replication step ended", || {
+            !a.host
+                .bot_services()
+                .pool_sync_running
+                .load(Ordering::SeqCst)
+        })
+        .await;
+    }
+    assert_eq!(
+        a.host.tracked_tasks() - before,
+        1,
+        "twenty kicks track one replication task"
+    );
+    a.host.shutdown().await;
+}
+
 /// In a Pool the main bot's write still needs a brain check first: the fallback above is only
 /// for a machine outside every Pool.
 #[tokio::test]

@@ -227,11 +227,14 @@ pub(crate) fn remember_role_from_env(host: &Host) {
     if !switch(host) {
         return;
     }
-    let role = std::env::var(POOL_ROLE_ENV).ok();
-    if let Err(err) = remember_role(
-        &host.options().data_dir,
-        role.as_deref().and_then(parse_role),
-    ) {
+    let role = match host.bot_services().pool_role.get() {
+        Some(pinned) => *pinned,
+        None => std::env::var(POOL_ROLE_ENV)
+            .ok()
+            .as_deref()
+            .and_then(parse_role),
+    };
+    if let Err(err) = remember_role(&host.options().data_dir, role) {
         tracing::warn!(target: "goat2_host_core::bot::pool", %err, "pool role not remembered");
     }
 }

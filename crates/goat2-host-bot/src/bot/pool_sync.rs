@@ -998,26 +998,35 @@ pub(crate) async fn replicate_proactive_claims_quorum(
     Ok(())
 }
 
-/// Hook (the brain keeper, after each tick): runs [`sync_once`] in its own task unless one still
-/// runs, so a slow desktop never holds up the brain lease's renewal.
+/// Hook (the brain keeper, after each tick): wakes this host's one replication worker, which runs
+/// [`sync_once`] in its own task, so a slow desktop never holds up the brain lease's renewal. A kick
+/// while a step runs is kept (one more step follows). The worker is started and tracked once per
+/// host, so a tick adds no task however long the host runs.
 pub(crate) fn kick(host: &Host) {
     let state = host.bot_services();
-    if !state.pool_on.load(Ordering::Relaxed)
-        || state.pool_sync_running.swap(true, Ordering::AcqRel)
-    {
+    if !state.pool_on.load(Ordering::Relaxed) {
         return;
     }
-    let h = host.clone();
-    let task = tokio::spawn(async move {
-        let report = sync_once(&h, &MeshLink(h.clone())).await;
-        if !report.failed.is_empty() {
-            tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");
-        }
-        h.bot_services()
-            .pool_sync_running
-            .store(false, Ordering::Release);
-    });
-    host.track(&task);
+    if !state.pool_sync_worker.swap(true, Ordering::AcqRel) {
+        let h = host.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                h.bot_services().pool_sync_wake.notified().await;
+                h.bot_services()
+                    .pool_sync_running
+                    .store(true, Ordering::Release);
+                let report = sync_once(&h, &MeshLink(h.clone())).await;
+                if !report.failed.is_empty() {
+                    tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");
+                }
+                h.bot_services()
+                    .pool_sync_running
+                    .store(false, Ordering::Release);
+            }
+        });
+        host.track(&task);
+    }
+    state.pool_sync_wake.notify_one();
 }
 
 mod standin;

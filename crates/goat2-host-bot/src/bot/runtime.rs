@@ -44,7 +44,12 @@ impl BotService {
 
     /// A fresh runtime for one host.
     pub fn install() -> Arc<dyn BotRuntime> {
-        Arc::new(Self::default())
+        let service = Self::default();
+        // This crate's unit tests write a Pool role with pool::remember_role, never take one from
+        // the env they run in (a headless lane machine may set GOAT2_POOL_ROLE).
+        #[cfg(test)]
+        let _ = service.state.pool_role.set(None);
+        Arc::new(service)
     }
 }
 
