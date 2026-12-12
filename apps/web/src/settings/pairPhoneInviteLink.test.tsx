@@ -66,7 +66,7 @@ async function mount() {
     container.remove();
   };
   await settle();
-  return { fake, container };
+  return { fake, client, container };
 }
 
 async function click(container: HTMLElement, label: string) {
@@ -126,6 +126,28 @@ describe("a QR whose invite ended leaves the screen (#5642)", () => {
     act(() => fake.drop());
     await settle();
     act(() => fake.reconnect());
+    await settle();
+    expect(panel(container)).toBeNull();
+    expect(container.textContent).toContain("The connection to GOAT dropped, so this pairing code may no longer work.");
+  });
+
+  it("drops a QR whose create answer came back after a reconnect", async () => {
+    const { fake, client, container } = await mount();
+    const command = client.command.bind(client);
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    // the host makes the invite while connected; its answer reaches the page only after a drop and a reconnect
+    vi.spyOn(client, "command").mockImplementation((async (frame: Parameters<typeof command>[0]) => {
+      const result = await command(frame);
+      if (frame.type === "create_phone_invite") await held;
+      return result;
+    }) as typeof client.command);
+    await click(container, "Pair a device");
+    act(() => fake.drop());
+    await settle();
+    act(() => fake.reconnect());
+    await settle();
+    act(() => answer());
     await settle();
     expect(panel(container)).toBeNull();
     expect(container.textContent).toContain("The connection to GOAT dropped, so this pairing code may no longer work.");

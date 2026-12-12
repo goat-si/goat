@@ -230,6 +230,9 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   };
   // An invite made after the page went away (or the person cancelled) has no QR on screen: it is cancelled on the host.
   const createInvite = async (signal: AbortSignal): Promise<CommandResult> => {
+    // The connection the create went out on: an answer that arrives after a reconnect belongs to the older one, whose
+    // invite ends the new feed may never hear about.
+    const sentOn = connectionRef.current;
     const result = await client.command({ type: "create_phone_invite" });
     const made = result.ok ? result.value?.phoneInvite : undefined;
     if (signal.aborted) {
@@ -238,7 +241,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
     }
     if (made) {
       setNow(Date.now());
-      setInviteConnection(connectionRef.current);
+      setInviteConnection(sentOn);
       setInviteNotice(null);
       setCopied(null);
       setInvite(made);

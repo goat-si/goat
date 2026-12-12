@@ -45,13 +45,15 @@ async fn a_waiting_pairing_is_shown_on_subscribe_and_pairings_follow_live() {
     assert_eq!(ended["pairingId"], first.as_str());
     assert_eq!(ended["outcome"], "declined");
 
+    // accepting burns the invite (#5642): its end follows the pairing's, and the list (its own watch) comes in any order
     phones.answer(&second, true).await.unwrap();
-    let mut seen = [next(&mut rx).await, next(&mut rx).await];
-    seen.sort_by_key(|f| f["type"].as_str().unwrap().to_owned());
-    assert_eq!(seen[0]["type"], "phone_pairing_ended");
-    assert_eq!(seen[0]["outcome"], "accepted");
-    assert_eq!(seen[1]["type"], "phones");
-    assert_eq!(seen[1]["phones"][0]["name"], "iPad");
+    let seen = [next(&mut rx).await, next(&mut rx).await, next(&mut rx).await];
+    let at = |kind: &str| seen.iter().position(|f| f["type"] == kind).unwrap_or_else(|| panic!("no {kind} in {seen:?}"));
+    assert_eq!(seen[at("phone_pairing_ended")]["outcome"], "accepted");
+    assert_eq!(seen[at("phones")]["phones"][0]["name"], "iPad");
+    let invite_end = &seen[at("phone_invite_ended")];
+    assert_eq!((invite_end["inviteId"].as_str(), invite_end["reason"].as_str()), (Some(INVITE), Some("used")));
+    assert!(at("phone_pairing_ended") < at("phone_invite_ended"));
     feed.abort();
 }
 
