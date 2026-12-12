@@ -538,6 +538,54 @@ fn invalid_keep_on_second_key_preserves_first_key_and_leaves_no_orphans() {
 }
 
 #[test]
+fn secret_reads_wait_for_mutation_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+    store
+        .upsert(
+            &settings,
+            "linear",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "fixture".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "TOKEN".into(),
+                    McpSecretInput::Value {
+                        value: "stored-token".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+    let lock = store.secret_store().consume_lock();
+    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let secret = store
+                .read_secret("linear", McpSecretKind::Env, "TOKEN")
+                .unwrap();
+            tx.send(secret).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a secret read reached the store while the mutation lock was held"
+        );
+        drop(guard);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some(StoredMcpSecret::Value {
+                value: "stored-token".into()
+            })
+        );
+        reader.join().unwrap();
+    });
+}
+
+#[test]
 fn failing_settings_update_rolls_back_secret_writes_and_restores_previous_bytes() {
     // Case A: frozen version-2 settings.json refuses update -> newly staged secret is rolled back.
     let frozen_tmp = tempfile::tempdir().unwrap();

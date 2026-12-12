@@ -423,6 +423,10 @@ impl McpServerStore {
         entry_key: &str,
     ) -> Result<Option<StoredMcpSecret>, McpServerError> {
         let key = secret_store_key(server_name, kind, entry_key);
+        // Writers hold this same lock from staging through commit or rollback. Readers wait for
+        // that point so a failed write can never publish a staged credential to a session.
+        let lock = self.secrets.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let Some(bytes) = self.secrets.get(&key)? else {
             return Ok(None);
         };
