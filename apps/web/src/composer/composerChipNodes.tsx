@@ -62,9 +62,6 @@ export function basenameForChipPath(path: string): string {
   return sep >= 0 ? trimmed.slice(sep + 1) : trimmed;
 }
 
-
-
-
 export interface MentionChipAttrs {
   readonly path: string;
   readonly pathKind: "file" | "directory";
@@ -166,7 +163,6 @@ export function createModelChipAttrs(
     source: `model:${instanceId}/${model}`,
   };
 }
-
 
 export function createTabChipAttrs(
   tabId: string,

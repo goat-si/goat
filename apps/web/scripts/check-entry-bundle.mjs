@@ -31,8 +31,8 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-5's AFTER measurement on its PR head (devlog 2026-12-13-p14-5-web-entry-bundle-diet: entry 4,828,096 /
- * 1,413,247 B) plus about 1% (P14-4b's were 8,118,000 / 2,460,000 B). Each start state has its own first-frame ceiling,
+ * Ceilings from P14-5's AFTER measurement on its PR head (devlog 2026-12-13-p14-5-web-entry-bundle-diet: entry 4,832,843 /
+ * 1,414,589 B) plus about 1% (P14-4b's were 8,118,000 / 2,460,000 B). Each start state has its own first-frame ceiling,
  * its head plus about 1% and never above P14-4b's single one (9,636,000 / 2,960,000 B, which "threads with a terminal
  * drawer" keeps). Lower them as later slices cut more; raise them only with a reason in the devlog.
  */

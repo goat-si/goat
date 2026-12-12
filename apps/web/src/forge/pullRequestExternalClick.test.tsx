@@ -23,7 +23,6 @@ import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
 import { ThreadDetailsPrRows } from "../components/chat/ThreadDetailsPrRows.tsx";
 
 const external = vi.hoisted(() => ({ open: vi.fn(async (_url: string) => {}) }));
-vi.mock("../surfaces", () => ({ openExternalUrl: external.open }));
 vi.mock("../surfaces.shell.ts", async (importOriginal) => ({ ...(await importOriginal<typeof import("../surfaces.shell.ts")>()), openExternalUrl: external.open }));
 vi.mock("../host/HostProvider.tsx", () => ({ useOptionalHostClient: () => null }));
 
