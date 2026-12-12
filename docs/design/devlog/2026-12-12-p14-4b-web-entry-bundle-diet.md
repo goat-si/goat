@@ -81,7 +81,7 @@ entry guard's budgets to the new sizes and run the guard in Fast CI. TS-only.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `perf/p14-4b-web-entry-bundle-diet` | P14-4b lane | web entry diet PR 2, TS-only | from `81ceb9da6f`, merged `origin/goat2` @ `d85132c38a` (2026-12-12) |
+| `perf/p14-4b-web-entry-bundle-diet` | P14-4b lane | web entry diet PR 2, TS-only | from `81ceb9da6f`, merged `origin/goat2` @ `d85132c38a`, then @ `77c709d45c` (2026-12-12), PR #5520 |
 
 ## Verification Proofs
 Bundle, `node apps/web/scripts/check-entry-bundle.mjs` in this worktree (observed, same machine; before = `81ceb9da6f`,
@@ -101,6 +101,12 @@ After merging `origin/goat2` @ `d85132c38a` (10 commits, no conflicts) and the r
 8,037,456 / 2,435,221 B, first frames bots 8,346,441 / 2,540,353, worker panel 8,372,291 / 2,549,191, split thread
 9,351,604 / 2,869,532, threads 9,395,799 / 2,884,478, threads with a terminal drawer 9,540,330 / 2,929,976 B;
 Settings > General 392,803 B. Against the base that is entry -15.5% raw / -15.6% gzip.
+After merging `origin/goat2` @ `77c709d45c` (thread popouts #5512, async process runner #5511, multi-machine Add
+Project #5528 and others; one conflict in `threads/ThreadMode.tsx` imports, and the new popout route takes
+`ThreadHeaderBreadcrumb` from `surfaces.threads.ts`): entry 8,058,402 / 2,442,075 B, first frames bots 8,367,386 /
+2,547,117, worker panel 8,393,235 / 2,555,994, split thread 9,374,764 / 2,876,449, threads 9,419,586 / 2,891,725,
+threads with a terminal drawer 9,564,162 / 2,937,270 B, 0 lazy English keys in the entry. The landed features add
+20,946 B raw / 6,854 B gzip to the entry; the budgets hold, unchanged.
 The series target (6,500,000 / 2,000,000 B) is not reached: what stays in the entry is what both start modes draw
 (timeline, composer, markdown, React, Base UI, contracts, client). Moving it into a shared route chunk would lower the
 entry number without lowering any first frame, so it was not done.
