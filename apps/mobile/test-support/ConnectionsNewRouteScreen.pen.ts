@@ -215,17 +215,18 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     expect(screen.container.textContent).toContain("Paired ·");
   });
 
-  it("can resume the scanned machine when another machine also has a saved attempt", async () => {
+  it("can resume and discard the scanned machine after confirmation times out", async () => {
     const screen = setup();
     const nodeId = "eeeeeeeeeeeeeeeeeeeeeeeeee";
     harness.getMobilePenMachines.mockResolvedValue({
       list: harness.penMachinesList,
       listPendingNodeIds: async () => ["aaaaaaaaaaaaaaaaaaaaaaaaaa", nodeId],
     });
-    const resume = vi.fn(async (): Promise<PairingView> => ({ tag: "paired", deviceId: "phone" }));
+    const resume = vi.fn(async (): Promise<PairingView> => ({ tag: "not-confirmed" }));
+    const discardPending = vi.fn(async () => undefined);
     harness.createMobilePenPairing
       .mockResolvedValueOnce({ pair: async () => ({ tag: "pending-unresolved", nodeId }) })
-      .mockResolvedValueOnce({ resume, identified: async () => "completed" });
+      .mockResolvedValue({ resume, discardPending });
     await act(async () => screen.rerender({ intent: "add-server" }));
     await act(async () => {
       screen.edit("Pen link", "goat2://pair?pen=fixtureInvite");
@@ -234,7 +235,14 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     await act(async () =>
       screen.container.querySelector<HTMLButtonElement>('button[aria-label="Resume pairing"]')?.click(),
     );
-    expect(resume).toHaveBeenCalledExactlyOnceWith(nodeId);
+    await act(async () =>
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="Resume pairing"]')?.click(),
+    );
+    expect(resume.mock.calls).toEqual([[nodeId], [nodeId]]);
+    await act(async () =>
+      screen.container.querySelector<HTMLButtonElement>('button[aria-label="Discard and scan again"]')?.click(),
+    );
+    expect(discardPending).toHaveBeenCalledExactlyOnceWith(nodeId);
   });
 
   it("discards a stored pending attempt without dialing", async () => {

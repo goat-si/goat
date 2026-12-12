@@ -6,8 +6,10 @@ import type { ConnectHubIntent } from "./connectHubIntent";
 import type { CameraPermissionState } from "./PairingScanCard";
 
 /** After an inconclusive resume, show the saved attempt's actions again. */
-export function pairingViewAfterAttempt(view: PairingView, resumed: boolean): PairingView | null {
-  return resumed && view.tag === "not-confirmed" ? null : view;
+export function pairingViewAfterAttempt(view: PairingView, resumedNodeId?: string): PairingView {
+  return resumedNodeId && view.tag === "not-confirmed"
+    ? { tag: "pending-unresolved", nodeId: resumedNodeId }
+    : view;
 }
 
 export type ConnectionsNewRouteParams = {

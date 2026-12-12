@@ -426,7 +426,7 @@ export function ConnectionsNewRouteScreen({
       if (finalView.tag !== "paired") release();
       if (!isCurrent()) return;
       if (finalView.tag !== "superseded") {
-        setPenPairingView(pairingViewAfterAttempt(finalView, Boolean(resumeNodeId)));
+        setPenPairingView(pairingViewAfterAttempt(finalView, resumeNodeId));
       }
 
       if (finalView.tag === "paired") {
@@ -479,7 +479,7 @@ export function ConnectionsNewRouteScreen({
     if (options?.discardStuck) {
       pendingCancelRef.current = cancelTask.then(async () => {
         const controller = penPairingView && lastController ? lastController : await getMobilePenMachines();
-        await controller.discardPending?.(penPairingView ? undefined : pendingPenNodeId);
+        await controller.discardPending?.(displayedPenView?.tag === "pending-unresolved" ? displayedPenView.nodeId : undefined);
         await refreshPenMachines();
       }).catch(() => undefined);
     }
