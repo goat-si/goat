@@ -116,15 +116,20 @@ impl Actor {
             .read_after(&self.id, 0)
             .map_err(|_| Refusal::new(Reason::Internal, "could not read the thread's log"))?;
         let latest = latest_failed_run(&lines);
-        if request.is_some() && latest.is_none() {
-            return Err(Refusal::new(
+        if request.is_some() {
+            let run = latest.ok_or_else(|| Refusal::new(
                 Reason::NotAllowed,
                 "The usage limit has no latest failed run to retry; send a new message instead.",
-            ));
+            ))?;
+            if expected.is_some_and(|expected| expected != &run) {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "The usage-limit retry is for a different run. Refresh the thread before retrying.",
+                ));
+            }
+            return Ok(Some(run));
         }
-        Ok(latest.filter(|run| {
-            request.is_some() || (expected == Some(run) && recorded_usage_limit_for(&lines, run))
-        }))
+        Ok(latest.filter(|run| expected == Some(run) && recorded_usage_limit_for(&lines, run)))
     }
 
     /// Resolve a normalized RFC 3339 reset time from an explicit provider timestamp, falling back

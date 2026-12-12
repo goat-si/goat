@@ -146,6 +146,66 @@ async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
     .await;
 }
 
+#[tokio::test]
+async fn session_usage_limit_retry_refuses_a_stale_run_id() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "ul-session-start", Some("retry the latest run")).await;
+    eventually("run active", || running(&t, &id)).await;
+    let run_id = t.host.store().card(&id).unwrap().active_run_id.unwrap();
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::TurnFinished {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            outcome: TurnOutcome::Failed {
+                reason: "limit".into()
+            },
+        },
+    ));
+    eventually("run failed", || {
+        finished(&t, &id).iter().any(|run| run.run_id == run_id)
+    })
+    .await;
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::UsageLimited {
+            turn_id: None,
+            message: "session limit".into(),
+            reset_at: None
+        },
+    ));
+    eventually("session usage limit is open", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::UsageLimit)
+    })
+    .await;
+
+    let retry_thread = |key: &str, expected_run_id| ClientFrame::RetryThread {
+        machine: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        skip_setup: None,
+        expected_run_id: Some(expected_run_id),
+    };
+    let error = t
+        .host
+        .command(retry_thread("ul-session-stale", RunId::new("older-run")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "not_allowed");
+    assert!(error.message.contains("different run"), "{error:?}");
+    t.host
+        .command(retry_thread("ul-session-current", run_id))
+        .await
+        .unwrap();
+    eventually("current run can be retried", || running(&t, &id)).await;
+}
+
 /// The stored retry rows of a thread: (status, attempt, failure message).
 fn retry_rows(t: &T, id: &ThreadId) -> Vec<(TurnItemStatus, u32, String)> {
     events(t, id)
