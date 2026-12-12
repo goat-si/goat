@@ -9,7 +9,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
 // disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat2/contracts";
-import { formatThreadLink } from "~/lib/threadLinks.ts";
+import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
@@ -338,19 +338,6 @@ export function withoutThreadMenuIds(
     const children = withoutThreadMenuIds(item.children, hidden);
     return children.length > 0 ? [{ ...item, children }] : [];
   });
-}
-
-/**
- * Markdown for "Copy > Thread". A thread on this machine: GOAT's thread link form. A thread on another machine: the
- * machine-scoped link the composer writes for a remote thread chip (`thread:<node>:<id>`, both parts URI-encoded;
- * client-runtime commandMethod.ts renderMappedReadableReference), which MarkdownThreadLink opens on that machine
- * wherever it is pasted, so a bare id never resolves on the wrong machine.
- */
-export function threadLinkMarkdown(card: Pick<ThreadCard, "id" | "title"> & { readonly machine?: { readonly nodeId: string } | null | undefined }): string {
-  // GOAT's own formatter: brackets in a title would break the link (and the chip a paste makes of it).
-  if (!card.machine) return formatThreadLink(card.id, card.title);
-  const label = card.title.replace(/[[\]\\\r\n]/g, " ").replace(/\s+/g, " ").trim() || card.id;
-  return `[Thread: ${label}](thread:${encodeURIComponent(card.machine.nodeId)}:${encodeURIComponent(card.id)})`;
 }
 
 /** The project group a card's "Filter by project" scopes to: its own project here, or for a thread on another machine

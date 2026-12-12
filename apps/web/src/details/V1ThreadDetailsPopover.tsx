@@ -17,7 +17,7 @@ import { BranchToolbar } from "../components/BranchToolbar";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import GitActionsControl from "../components/GitActionsControl";
 import ProjectScriptsControl from "../components/ProjectScriptsControl";
-import type { ProjectScriptActionResult } from "../components/projectScriptEditor";
+import type { ProjectScriptActionResult } from "../projectScriptEditorModel";
 import { ChatCanvas } from "../components/chat/ChatCanvas";
 import { ThreadDetailsCard } from "../components/chat/ThreadDetailsCard";
 import { remainingPercent } from "./remainingPercent.ts";

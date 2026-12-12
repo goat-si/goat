@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { app, dialog, Menu, nativeImage, shell, Tray, type BrowserWindow } from "electron";
 import type { DesktopChannelIdentity } from "./app/desktopChannel.ts";
+import { registerDefaultProtocolClients } from "./app/deepLinks.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import {
@@ -50,7 +51,7 @@ export function setDesktopAboutPanel(displayName: string, versionLabel: string):
   });
 }
 
-export function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean; readonly scheme: string; readonly log: (line: string) => void }) {
+function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean; readonly scheme: string; readonly log: (line: string) => void }) {
   const { IS_DEV_CHANNEL, scheme, log } = input;
   return {
       // Dev, Nightly, and Release each register their own scheme (goat2-dev / goat2-nightly / goat2) and
@@ -67,6 +68,22 @@ export function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean;
       defaultApp: process.defaultApp,
       log,
   };
+}
+
+export function registerProtocolClients(input: Parameters<typeof protocolClientOptions>[0]): void {
+  const register = () => registerDefaultProtocolClients(app, protocolClientOptions(input));
+  if (process.platform !== "linux" || !app.isPackaged) {
+    register();
+    return;
+  }
+  void import("./app/linuxDesktopEntry.ts").then(async ({ registerLinuxTarballDesktopEntry, refreshLinuxDesktopEntries }) => {
+    if (await registerLinuxTarballDesktopEntry({ execPath: process.execPath, log: input.log })) return;
+    await refreshLinuxDesktopEntries({ execPath: process.execPath, log: input.log });
+    register();
+  }).catch((error: unknown) => {
+    input.log(`Linux desktop registration failed: ${String(error)}`);
+    register();
+  });
 }
 
 export function beginDesktopHostStart(input: {
@@ -260,4 +277,3 @@ export function installDesktopTraySafe(
     ) ?? undefined
   );
 }
-

@@ -57,3 +57,22 @@ it("aligns Linux .desktop StartupWMClass, MimeType, and notification metadata pe
   assert.match(stable, /^MimeType=x-scheme-handler\/goat2;$/m);
   assert.match(stable, /^X-GNOME-UsesNotifications=true$/m);
 });
+
+it("names missing loader libraries before attempting to launch Electron", { skip: process.platform !== "linux" }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "goat2-missing-libs-"));
+  try {
+    const wrapper = join(dir, "goat2-desktop.sh");
+    await writeFile(wrapper, buildLinuxDesktopWrapper("goat2-desktop"), { mode: 0o755 });
+    await writeFile(join(dir, "goat2-desktop"), "#!/bin/sh\nexit 17\n", { mode: 0o755 });
+    await writeFile(join(dir, "ldd"), "#!/bin/sh\necho 'libglib-2.0.so.0 => not found'\n", { mode: 0o755 });
+    const result = spawnSync(wrapper, [], {
+      env: { PATH: dir + ":/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 127, result.stderr);
+    assert.match(result.stderr, /libglib-2\.0\.so\.0/u);
+    assert.match(result.stderr, /RELEASE\.md#start-the-linux-desktop/u);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -2,6 +2,16 @@
 //! and the folder the user manager loads units from.
 use super::*;
 
+pub(super) fn unit_exec_start(body: &str) -> Option<(&str, bool)> {
+    let value = body
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    Some(match value.strip_prefix(':') {
+        Some(literal) => (literal, true),
+        None => (value, false),
+    })
+}
+
 // The only accepted grammar is our own complete rendered unit. This rejects overrides,
 // multiple ExecStart directives, foreign commands and malformed quoted words.
 pub(super) fn unquote_first(s: &str) -> Option<(String, &str)> {
@@ -41,7 +51,7 @@ pub(super) fn bus_unit_path(unit: &str) -> String {
     out
 }
 pub(super) fn validate_definition(body: &str, dir: &Path) -> bool {
-    let Some(exec) = body.lines().find_map(|s| s.strip_prefix("ExecStart=")) else {
+    let Some((exec, _)) = unit_exec_start(body) else {
         return false;
     };
     let Some((exe, _)) = unquote_first(exec) else {
