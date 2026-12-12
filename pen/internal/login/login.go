@@ -21,8 +21,9 @@ import (
 // overrides it for staging or local test harnesses.
 const DefaultURL = "https://auth.trygoat.ai"
 
-// NoServiceYet is what login says while no login service is named.
-const NoServiceYet = "No Pen 2 login service yet (Part 10)"
+// NoServiceYet is what login says when its login service URL was set to empty: DefaultURL names the service otherwise,
+// so this is a missing setting, never a missing service (goat-si/goat#5537).
+const NoServiceYet = "No login service URL is set; pass --login-url <https://...>"
 
 const (
 	// Supported identity providers.

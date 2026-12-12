@@ -10,7 +10,7 @@ import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
-import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { onlineFleetMachineForPenNode } from "../fleet/joinedMachine.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
@@ -68,16 +68,18 @@ function useCapability(client: HostClient | null, field: "codeJoin" | "tailnetPe
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
+// peerNodeId: the Pen node id code_join_start named for the machine joined through; the first-thread action follows it,
+// never the name Tailscale found the machine under (issue 5550).
 type Phase =
   | { readonly kind: "list" }
-  | { readonly kind: "code"; readonly joinId: string; readonly code: string; readonly peerName: string }
-  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string }
-  | { readonly kind: "joined"; readonly peerName: string };
+  | { readonly kind: "code"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
+  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
+  | { readonly kind: "joined"; readonly peerName: string; readonly peerNodeId: string };
 
 export function CodeJoinGate() {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  useOptionalFleetFeed();
+  const fleetFeed = useOptionalFleetFeed();
   const { state, refresh } = useMachineIdentity();
   const codeJoin = useCapability(client, "codeJoin");
   const tailnet = useCapability(client, "tailnetPeers");
@@ -166,11 +168,11 @@ export function CodeJoinGate() {
       return;
     }
     activeJoinIdRef.current = started.value.joinId;
-    setPhase({ kind: "code", joinId: started.value.joinId, code: started.value.code, peerName: peer.name });
+    setPhase({ kind: "code", joinId: started.value.joinId, code: started.value.code, peerName: peer.name, peerNodeId: started.value.nodeId });
   };
   const confirm = async () => {
     if (phase.kind !== "code") return;
-    const { joinId, peerName } = phase;
+    const { joinId, peerName, peerNodeId } = phase;
     activeJoinIdRef.current = joinId;
     setPhase({ ...phase, kind: "waiting" });
     const done = await client.codeJoinFinish(joinId, true);
@@ -178,7 +180,7 @@ export function CodeJoinGate() {
     activeJoinIdRef.current = null;
     if (done.ok && done.value.outcome === "joined") {
       setJoined(true);
-      setPhase({ kind: "joined", peerName });
+      setPhase({ kind: "joined", peerName, peerNodeId });
       void refresh();
       return;
     }
@@ -249,7 +251,7 @@ export function CodeJoinGate() {
         />
       ) : phase.kind === "joined" ? (() => {
         const joinedPeer = phase.peerName;
-        const fleetMatch = matchUniqueRemoteMachine(onlineFleetRemoteMachines(), { name: joinedPeer });
+        const fleetMatch = onlineFleetMachineForPenNode(fleetFeed, phase.peerNodeId);
         return (
           <section data-code-join-joined="" style={cardSurfaceStyle}>
             <header style={headerStackStyle}>

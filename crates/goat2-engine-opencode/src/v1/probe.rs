@@ -143,6 +143,15 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
         .clone()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
+    // #5555: a server started on a missing or stale catalog lists OpenCode's built-in model snapshot.
+    if !external {
+        super::models_cache::refresh_if_stale(
+            params.launch.as_ref(),
+            &cwd,
+            super::models_cache::REFRESH_BOUND,
+        )
+        .await;
+    }
     let server = match super::server::open(
         cwd,
         params.launch.clone(),

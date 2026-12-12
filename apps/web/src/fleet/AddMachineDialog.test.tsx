@@ -4,11 +4,20 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readLatestFleetFeed } from "./fleetFeedStore.ts";
+import { HostClient } from "../host/client.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { AddMachineDialog, LAN_LEASE_RENEW_MS, type AddMachinePort } from "./AddMachineDialog.tsx";
 
 const FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
 const TOKEN = "0123456789abcdef0123456789abcdef";
+/** Pen node ids (26 lowercase base32) as code_join_start and fleet rows carry them. */
+const OFFICE_PEN = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_PEN = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -659,7 +668,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
   });
 
   it("P0-1: completes 6-digit code join from start -> verify -> confirm -> joined without self-cancelling on busy flip, and offers 1-click dispatch", async () => {
-    const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-42", code: "482913" } });
+    const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-42", code: "482913", nodeId: OFFICE_PEN } });
     const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 2 } });
     const onJoined = vi.fn();
     const onDispatchMachine = vi.fn();
@@ -680,7 +689,7 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
       codeJoinStart,
       codeJoinFinish,
     };
-    const renderWithFleet = (machines: Array<{ readonly nodeId: string; readonly name: string; readonly online: boolean }>) =>
+    const renderWithFleet = (machines: Array<{ readonly nodeId: string; readonly name: string; readonly online: boolean; readonly penNodeId?: string }>) =>
       act(() =>
         root.render(
           <AddMachineDialog
@@ -710,12 +719,115 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     expect(codeJoinFinish).toHaveBeenCalledWith("join-42", true);
     expect(onJoined).toHaveBeenCalledTimes(1);
     // Once the fleet feed includes the newly joined peer, the 1-click dispatch CTA targets it directly.
-    renderWithFleet([{ nodeId: "office-node", name: "office-mac", online: true }]);
+    renderWithFleet([{ nodeId: "office-node", name: "office-mac", online: true, penNodeId: OFFICE_PEN }]);
     expect(container.querySelector("[data-add-machine-pen-joined]")).not.toBeNull();
     const dispatchBtn = button(container, "Start a thread on office-mac");
     await act(async () => dispatchBtn.click());
     expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "office-node", name: "office-mac" });
     act(() => root.unmount());
+  });
+
+  // #5550 (E2E-macOS): Tailscale found the machine as "studio"; its GOAT name is "creative-mac" and another member is
+  // named "studio". The first-thread action follows the Pen node code_join_start named, never the discovered name.
+  it("after a code join, offers the first thread only on the machine the join named", async () => {
+    const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-43", code: "482913", nodeId: OFFICE_PEN } });
+    const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 3 } });
+    const onDispatchMachine = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const port = {
+      listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({
+        ok: true as const,
+        value: { tailscale: "running" as const, peers: [{ name: "studio", address: "100.64.0.21", goat: true, os: "macos" as const }] },
+      }),
+      connect: async () => ({ ok: false as const, message: "unused" }),
+      codeJoinStart,
+      codeJoinFinish,
+    };
+    type Member = { readonly nodeId: string; readonly name: string; readonly online: boolean; readonly penNodeId: string };
+    const renderWithFleet = (machines: Member[]) =>
+      act(() =>
+        root.render(
+          <AddMachineDialog
+            port={port}
+            fleet={{ machines, open: vi.fn() }}
+            identity={{ machines: 1, account: "anonymous" }}
+            onDispatchMachine={onDispatchMachine}
+            onClose={() => {}}
+          />,
+        ),
+      );
+    const lookalike: Member = { nodeId: "test-other-peer", name: "studio", online: true, penNodeId: OTHER_PEN };
+    renderWithFleet([]);
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.21"]')!.click());
+    await flush();
+    await act(async () => button(container, "Codes match").click());
+    await flush();
+    renderWithFleet([lookalike]);
+    expect(container.querySelector("[data-add-machine-pen-joined]")).not.toBeNull();
+    expect(container.textContent).not.toContain("Start a thread on studio");
+    renderWithFleet([lookalike, { nodeId: "test-joined-peer", name: "creative-mac", online: true, penNodeId: OFFICE_PEN }]);
+    await act(async () => button(container, "Start a thread on creative-mac").click());
+    expect(onDispatchMachine).toHaveBeenCalledTimes(1);
+    expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "test-joined-peer", name: "creative-mac" });
+    act(() => root.unmount());
+  });
+
+  // With a live fleet feed its answer stands: a row the feed hides is no target, even when the fleet prop lists it online.
+  it("after a code join, never offers a row the live fleet hides", async () => {
+    const NOW = "2026-12-13T10:00:00.000Z";
+    const fake = new FakeHost(demoWorld(), { now: () => NOW });
+    fake.showFleetSnapshot({
+      machines: [
+        { status: { machine: { nodeId: "this-device", name: "this-mac" }, state: "online" } },
+        {
+          status: { machine: { nodeId: "test-joined-peer", name: "creative-mac" }, state: "online", path: "relay", lastSeenAt: NOW, hidden: true },
+          penNodeId: OFFICE_PEN,
+        },
+      ],
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const onDispatchMachine = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const port = {
+      listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
+      connect: async () => ({ ok: false as const, message: "unused" }),
+      codeJoinStart: vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-44", code: "482913", nodeId: OFFICE_PEN } }),
+      codeJoinFinish: vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 2 } }),
+    };
+    act(() =>
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(NOW), desktop: true, build: null }}>
+          <AddMachineDialog
+            port={port}
+            fleet={{ machines: [{ nodeId: "test-joined-peer", name: "creative-mac", online: true, penNodeId: OFFICE_PEN }], open: vi.fn() }}
+            identity={{ machines: 1, account: "anonymous" }}
+            onDispatchMachine={onDispatchMachine}
+            onClose={() => {}}
+          />
+        </HostProvider>,
+      ),
+    );
+    await act(async () => {
+      await vi.waitFor(() => expect(readLatestFleetFeed().snapshot).not.toBeNull());
+    });
+    setValue(container.querySelector<HTMLInputElement>("[data-add-machine-join-input]")!, "100.64.0.21");
+    await act(async () => button(container, "Join").click());
+    await flush();
+    await act(async () => button(container, "Codes match").click());
+    await flush();
+    expect(container.querySelector("[data-add-machine-pen-joined]")).not.toBeNull();
+    expect(container.textContent).not.toContain("Start a thread on");
+    act(() => root.unmount());
+    client.close();
   });
 
   it("cancels an unconfirmed code join exactly once when AddMachineDialog unmounts", async () => {
