@@ -624,3 +624,15 @@ async fn real_openssh_runs_a_nested_jump_route_from_a_path_with_spaces() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// OpenSSH's "no such identity" notice (a configured key file that is missing) is never the reason shown.
+#[test]
+fn an_ssh_client_notice_is_not_the_reason() {
+    assert_eq!(
+        classify_probe(&out(
+            255,
+            "no such identity: /home/dev/.ssh/id_rsa: No such file or directory\n** WARNING: connection is not using a post-quantum key exchange algorithm.\nConnection closed by 10.0.0.5 port 22\n"
+        )),
+        HostKeyState::Unreachable("Connection closed by 10.0.0.5 port 22".into())
+    );
+}

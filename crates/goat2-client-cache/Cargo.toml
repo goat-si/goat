@@ -1,0 +1,26 @@
+[package]
+name = "goat2-client-cache"
+version = "0.0.0"
+description = "GOAT 2 mobile client cache: SQLite WAL baselines and stream cursors behind a suspension lifecycle that closes every connection before iOS suspends the app (0xdead10cc)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# External lock probe in tests/suspension_50_cycles.rs (F_GETLK from a child process, fd table scan).
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
+
+# Layer 0: depends on no goat2 crate (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0

@@ -251,7 +251,7 @@ fn first_line(stderr: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|l| {
-            !l.is_empty() && !l.starts_with("Warning: Permanently added") && !l.starts_with("**")
+            !l.is_empty() && !l.starts_with("**") && !super::host_prepare::is_ssh_client_notice(l)
         })
         .unwrap_or("ssh gave no reason");
     let line = redact_sensitive(line, None);

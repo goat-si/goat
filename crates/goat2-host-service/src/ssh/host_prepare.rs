@@ -113,6 +113,35 @@ pub struct SshHostPrepareConfig {
     pub health_wait_timeout: Duration,
     pub health_poll_interval: Duration,
     pub install_script_source: Option<String>,
+    /// Reads the release a host feed names now (its tag), for an install from a feed given without a version.
+    pub release_feed_tag: ReleaseFeedTagReader,
+}
+
+/// Reads a host feed's current release tag ([`SshHostPrepareConfig::release_feed_tag`]).
+pub type ReleaseFeedTagReader =
+    fn(
+        url::Url,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>;
+
+/// A [`ReleaseFeedTagReader`] for tests: refuses, so a test that installs from a host feed without a version must
+/// give its own reader and never reaches the network.
+#[cfg(test)]
+pub(crate) fn no_release_feed_in_tests(
+    feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async move { Err(format!("this test reads no release feed ({feed})")) })
+}
+
+/// How long reading a host feed's tag may take.
+const RELEASE_FEED_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The default [`ReleaseFeedTagReader`]: the feed over HTTPS, as the fleet updater reads it.
+pub fn read_release_feed_tag(
+    feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async move {
+        crate::service::fleet_updater::current_host_feed_tag(&feed, RELEASE_FEED_TIMEOUT).await
+    })
 }
 
 /// How long [prepare_host_with_config] can take at worst to upgrade a host from a release URL (no
@@ -138,6 +167,7 @@ impl Default for SshHostPrepareConfig {
             health_wait_timeout: Duration::from_secs(60),
             health_poll_interval: Duration::from_millis(500),
             install_script_source: Some(DEFAULT_INSTALL_SCRIPT.to_owned()),
+            release_feed_tag: read_release_feed_tag,
         }
     }
 }
@@ -381,6 +411,10 @@ struct ValidatedRequest {
     sha256: Option<String>,
     base_url: Option<String>,
     version: Option<String>,
+    /// The host feed `base_url` came from, when the installer needs its tag pinned: a GitHub raw feed becomes the
+    /// repository's releases/download base (no unsigned feed URL reaches the remote), and there an installer without a
+    /// version would ask for <base>/latest, which GitHub does not serve.
+    version_feed: Option<url::Url>,
     data_dir: String,
     join_code: Option<String>,
     port: u16,
@@ -485,6 +519,7 @@ struct HealthReading {
 mod checks;
 pub(crate) use checks::command_output_detail;
 pub(crate) use checks::command_output_text;
+pub(crate) use checks::is_ssh_client_notice;
 pub use checks::redact_sensitive;
 pub use checks::shell_quote;
 pub use checks::validate_ssh_host_alias;

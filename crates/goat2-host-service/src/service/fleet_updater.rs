@@ -52,6 +52,7 @@ mod sync;
 pub use rollout::{AbortOnDrop, Rollout, RolloutChild, RolloutStep};
 mod targets;
 mod versions;
+pub(crate) use versions::current_host_feed_tag;
 
 use entries::*;
 use live_backend::*;

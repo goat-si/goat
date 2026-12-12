@@ -33,6 +33,8 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
+// The tabs people open most, mounted hidden once the app is idle so their first visit is ready.
+const PREWARM_TABS: ReadonlySet<WorkspaceTab> = new Set(["threads", "bots"]);
 
 export function WorkspaceRootScreen(props: {
   readonly route?: { readonly params?: { readonly tab?: WorkspaceTab } };
@@ -57,6 +59,7 @@ export function WorkspaceRootScreen(props: {
     });
   }, [dispatch, linkedTab, navigation]);
   const enabled = useEnabledNavigationTabs();
+  const prewarmTabs = enabled.filter((candidate) => PREWARM_TABS.has(candidate));
   const { themeAppearance, themeId, systemColorsActive } = useAppearancePreferences();
   const themeResetKey = `${themeAppearance}:${themeId}:${systemColorsActive ? "1" : "0"}`;
   const insets = useSafeAreaInsets();
@@ -87,6 +90,7 @@ export function WorkspaceRootScreen(props: {
           tabs={TABS}
           selected={tab}
           resetKey={themeResetKey}
+          prewarm={prewarmTabs}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
               <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
@@ -117,6 +121,7 @@ export function WorkspaceRootScreen(props: {
             tabs={TABS}
             selected={tab}
             resetKey={themeResetKey}
+            prewarm={prewarmTabs}
             renderTab={(currentTab) =>
               currentTab === "bots" ? (
                 <BotsTabScreen onOpenAccountMenu={openAccountMenu} />

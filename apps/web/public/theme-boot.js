@@ -37,4 +37,28 @@
       local.setItem("goat2:appearance-boot-strikes", String(strikes + 1));
     }
   } catch {}
+  // Kept palette colours (appearanceBootCache.ts): painted before the stylesheet and the app load, so a kept theme
+  // shows on the first frame. Never in safe mode; only the listed properties, only plain colour values.
+  try {
+    const root = document.documentElement;
+    const local = window.localStorage;
+    const palette = local.getItem("goat2:theme-palette");
+    if (palette && !root.hasAttribute("data-safe-appearance")) {
+      const cache = JSON.parse(local.getItem("goat2:theme-boot") || "null");
+      const half = cache && cache.palette === palette ? cache[root.classList.contains("dark") ? "dark" : "light"] : null;
+      const color = /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\([0-9a-z.,%\s/+-]*\))$/i;
+      if (half && typeof half === "object" && !Array.isArray(half)) {
+        for (const prop of [
+          "--goat2-bg", "--goat2-canvas", "--goat2-surface", "--goat2-sidebar", "--goat2-rail", "--goat2-ink",
+          "--surface-shell", "--surface-sidebar", "--surface-well", "--fg-primary",
+          "--background", "--foreground", "--sidebar", "--app-chrome-background",
+        ]) {
+          const value = half[prop];
+          if (typeof value !== "string" || value.length > 64 || !color.test(value)) continue;
+          root.style.setProperty(prop, value);
+          if (prop === "--goat2-bg") root.style.backgroundColor = value;
+        }
+      }
+    }
+  } catch {}
 })();
