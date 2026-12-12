@@ -696,7 +696,7 @@ impl Inner {
             && !matches!(outcome, TurnOutcome::Interrupted)
         {
             outcome = TurnOutcome::Failed {
-                reason: "Claude rejected the API credentials. Update the API key in the provider instance settings or the GOAT host's launch environment. If you changed the environment, restart the host before retrying.".to_owned(),
+                reason: "Claude rejected the API credentials. Update the API key in the provider instance settings or the GOAT host's launch environment, then restart the GOAT host before retrying.".to_owned(),
             };
         } else if auth_failure
             && !account_switch_refusal

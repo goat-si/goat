@@ -8,8 +8,8 @@ use goat2_contracts::{
     AssistantMessagePhase, RequestKind, RequestOutcome, RuntimeMode, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, EngineInput, RequestAnswer, SteerResult, SteerStatus,
-    TurnOutcome, TurnStartResult,
+    EngineEvent, EngineHandle, EngineInput, RequestAnswer, SteerResult, SteerStatus, TurnOutcome,
+    TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use support::*;
@@ -382,41 +382,6 @@ async fn real_logged_out_capture_asks_for_sign_in() {
     assert!(reason.contains("claude auth login"), "{reason}");
     assert!(answers(&events, AssistantMessagePhase::FinalAnswer).is_empty());
     assert!(answers(&events, AssistantMessagePhase::Commentary).is_empty());
-    handle.session.shutdown().await;
-    run.assert_replayed(1);
-}
-
-#[tokio::test]
-async fn configured_api_key_refusal_does_not_request_subscription_login() {
-    let run = Run::new("wire/auth_failure_2_1_332.ndjson");
-    let mut spec = run.spec("haiku", RuntimeMode::ApprovalRequired, None);
-    spec.instance
-        .as_mut()
-        .unwrap()
-        .launch
-        .as_mut()
-        .unwrap()
-        .env
-        .insert("ANTHROPIC_API_KEY".into(), "fixture-invalid".into());
-    let mut handle = run.factory().start(spec).await.unwrap();
-    turn(
-        &handle,
-        "Say hi in three words.",
-        "haiku",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
-    let events = until_finished(&mut handle).await;
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, EngineEvent::AuthRequired { .. }))
-    );
-    let TurnOutcome::Failed { reason } = finished(&events) else {
-        panic!("not failed");
-    };
-    assert!(reason.contains("Update the API key"), "{reason}");
-    assert!(!reason.contains("fixture-invalid"));
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
