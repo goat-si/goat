@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
 use serde_json::{Map, Value};
@@ -564,7 +563,7 @@ mod tests {
         assert!(!initial.unread);
         let mut rx = host.watch_cards();
         host.refresh_snapshot_cards(vec![id.clone()]);
-        let refreshed = tokio::time::timeout(Duration::from_secs(10), async {
+        let refreshed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Ok(CardUpdate::Refreshed(card)) = rx.recv().await
                     && card.id == id
