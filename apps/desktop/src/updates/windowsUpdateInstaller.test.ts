@@ -561,9 +561,12 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.ok(list, "the sidecars are named by their path in the install folder");
     const owned = [...(list[1] ?? "").matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
     // The layout scripts/release/package-platform-release.ts stages: herdr-core (hc.exe: its core and every holder run
-    // that file) and the console host its holders start, beside the three that ended before.
+    // that file) and the console host its holders start, beside the three that ended before and the two helpers
+    // cua-driver starts (left running, they would hold the sweep back until the update timed out).
     assert.deepEqual(owned, [
       "resources\\bin\\conpty\\x64\\OpenConsole.exe",
+      "resources\\bin\\cua-cursor-theme.exe",
+      "resources\\bin\\cua-driver-uia.exe",
       "resources\\bin\\cua-driver.exe",
       "resources\\bin\\goat2-host.exe",
       "resources\\bin\\goat2-pen.exe",

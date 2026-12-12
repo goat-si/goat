@@ -177,14 +177,15 @@ function Get-Blocker([string]$Dir) {
 
 # W4 (strictly bounded): only after appPid exited and the grace expired, end the sidecars this install ships, matched
 # by their whole path in $Dir: a same-named process of a nested install, a data dir inside the folder or the system
-# OpenConsole.exe is never touched and keeps blocking. hc.exe is herdr-core (#4766): its core and holders run that file,
+# OpenConsole.exe is never touched and keeps blocking. cua-driver starts cua-driver-uia and cua-cursor-theme beside it.
+# hc.exe is herdr-core (#4766): its core and holders run that file,
 # and its holders start conpty\x64\OpenConsole.exe. Since #4766 a core runs from the data dir; one started before that,
 # or from the bundled hc when its data-dir copy failed, would block every update. Its terminals end with it.
 # Nothing is ended while any other process runs from $Dir (it blocks the update anyway, and a GOAT started again is one):
 # the answer is $false and the caller looks again on its next turn. $true once the sidecars were ended.
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $root = $Dir.TrimEnd('\')
-  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
   $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
   $prefix = $root + '\'
   $sidecars = @()

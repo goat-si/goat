@@ -332,7 +332,12 @@ async function main(): Promise<void> {
     kill(afterFailure);
     assert.deepEqual(await listTree(installDir), v2Files);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /exit code 7/);
-    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 7, folder: installDir + ".update-old" });
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), {
+      installerExitCode: 7,
+      folder: installDir + ".update-old",
+      helperExitCode: 5,
+      reason: "installer",
+    });
     console.log("PASS 4 failed installer: install kept, previous app started again");
 
     // 6. #4262: files no uninstaller knows (left in the helper folders by an earlier in-place install) never leave a
@@ -399,7 +404,7 @@ async function main(): Promise<void> {
     assert.equal(await blocked.exit, 5, "helper exit code when the installer exits 6");
     const afterBlocked = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched, afterFailure, appRunning], 30_000);
     kill(afterBlocked);
-    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 6, folder: oldDir });
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 6, folder: oldDir, helperExitCode: 5, reason: "installer" });
     assert.deepEqual(await listTree(oldDir), ["notes.txt"]);
     await rm(oldDir, { recursive: true, force: true });
     console.log("PASS 8 unmarked folder: refused before quitting, installer exit 6, helper recorded the folder");
@@ -426,6 +431,10 @@ async function main(): Promise<void> {
     const kept = await runHelper(setups["1"] as string, [appKept], 10);
     kill(appKept);
     assert.equal(await kept.exit, 2, "another process under the install folder still blocks the update");
+    const keptResult = await readWindowsInstallResult(updatesDir);
+    assert.equal(keptResult?.helperExitCode, 2);
+    assert.equal(keptResult?.reason, "blocked");
+    assert.match(keptResult?.blocker ?? "", /^(hc|OpenConsole) \(pid \d+\)$/u, "the person is told what still runs");
     assert.ok(alive(core) && alive(consoleHost), "nothing is ended for an update that cannot run");
     assert.ok(alive(nested), "a same-named process outside the shipped paths is never ended");
     const keptRelaunch = await waitForNewMarker(markerDir, "app-v2", [...appsSoFar, appKept], 30_000);
