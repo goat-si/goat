@@ -145,6 +145,14 @@ rounds, disk preflight refusal.
   no Add action.
 - P2 ratchet: count-based like the other perf-safety ratchets, with fixture cases for spread and inline `onSubmit`.
 
+### A-gate round 2 (same reviewer, continued): NEAR-PASS
+
+All three P1s RESOLVED. Residuals carried into B and C: IPC tests at the 256-character bounds; remote machines' first
+completions stay silent and a browser clock ahead of the host only keeps today's silence (documented, tested with a card
+created before the first live pass); the 40 ms window and Safari order are checked in the unit sequences (a real-IME browser
+run is NOT RUN); the built `index.html` references are relative (`./favicon.ico`, `./theme-boot.js`, `./assets/*`, checked on
+the `--base=./` build), and a protocol test asserts a nested route resolves its module and its root files.
+
 ### File change map
 
 - `apps/desktop/src/electron/ElectronProtocol.ts` (+ test): nested-route asset suffix fallback (D2).
