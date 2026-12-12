@@ -21,6 +21,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
       </div>
     );
   }
+  const targetPath = review.proposal?.path ?? "";
   if (!review.proposal) return null;
   return (
     <section
@@ -49,6 +50,21 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
         >
           {webT("settings.memory.dreamReview.pendingBadge")}
         </span>
+        {targetPath ? (
+          <span
+            data-memory-dream-review-path=""
+            style={{
+              ...text(12, INK, 500),
+              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              borderRadius: 6,
+              padding: "2px 7px",
+            }}
+          >
+            {targetPath}
+          </span>
+        ) : null}
         <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{webT("settings.memory.dreamReview.title")}</h2>
       </div>
       <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.memory.dreamReview.description")}</p>

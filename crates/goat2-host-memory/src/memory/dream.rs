@@ -53,10 +53,13 @@ mod topic_routing;
 use page_family::PageFamily;
 use topic_routing::ConceptFactIndex;
 
+pub mod agentic;
+pub mod agentic_mcp;
 mod apply;
 mod bullets;
 mod candidates;
 mod claim_gate;
+pub mod cleanup_migration;
 mod cycle;
 mod episodic;
 mod l1_plan;
@@ -72,10 +75,13 @@ mod tokens;
 mod topics;
 mod transaction;
 
+pub use agentic::*;
+pub use agentic_mcp::*;
 use apply::*;
 use bullets::*;
 pub use candidates::*;
 pub use claim_gate::*;
+pub use cleanup_migration::*;
 use cycle::*;
 pub use episodic::*;
 use l1_plan::*;
@@ -297,6 +303,7 @@ pub struct MemoryDreamEngine {
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
     provider_pool: Mutex<Arc<dyn DreamProviderPool>>,
     semantic_consolidator: Mutex<Arc<dyn DreamSemanticConsolidator>>,
+    agentic_runner: Mutex<Arc<dyn DreamAgenticRunner>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
     pending_l1_lock: tokio::sync::Mutex<()>,
     /// Monotonic instant of the last admitted Pressure Dream in this process (wall-clock changes
@@ -327,6 +334,7 @@ impl MemoryDreamEngine {
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
             provider_pool: Mutex::new(Arc::new(EmptyDreamProviderPool)),
             semantic_consolidator: Mutex::new(Arc::new(NoopDreamSemanticConsolidator)),
+            agentic_runner: Mutex::new(Arc::new(NoopDreamAgenticRunner)),
             last_report: Mutex::new(None),
             pending_l1_lock: tokio::sync::Mutex::new(()),
             last_pressure_admit: Mutex::new(None),
@@ -360,6 +368,49 @@ impl MemoryDreamEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// Replaces the sandboxed multi-turn Agentic Dreaming runner wired by the host.
+    pub fn set_agentic_runner(&self, runner: Arc<dyn DreamAgenticRunner>) {
+        *self
+            .agentic_runner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = runner;
+    }
+
+    /// Returns the currently configured Agentic Dreaming runner.
+    pub fn agentic_runner(&self) -> Arc<dyn DreamAgenticRunner> {
+        self.agentic_runner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Resolves the live Dreaming execution mode & model for `cfg` against the current provider
+    /// pool, returning `(resolution, mode_label)` where `mode_label` is `"agentic"` or
+    /// `"deterministic"`.
+    pub fn resolve_effective_model(
+        &self,
+        cfg: &goat2_contracts::MemoryDreamModelConfig,
+    ) -> (DreamModelResolution, &'static str) {
+        let policy = DreamModelPolicy::from_contract(cfg);
+        if matches!(policy, DreamModelPolicy::DeterministicOnly) {
+            return (
+                DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("policy_deterministic_only".to_owned()),
+                },
+                "deterministic",
+            );
+        }
+        let candidates = self.provider_pool().list_candidates();
+        let resolution = resolve_agentic_dream_model(&policy, &candidates);
+        let mode = match resolution.tier {
+            DreamExecutionTier::Tier0Deterministic => "deterministic",
+            DreamExecutionTier::Tier1AutoProvider { .. }
+            | DreamExecutionTier::Tier2PinnedOverride { .. } => "agentic",
+        };
+        (resolution, mode)
     }
 
     /// Returns the persistent fail-closed memory-egress consent & model policy store.
@@ -511,6 +562,8 @@ pub struct TransactionalDreamOptions {
     /// Optional per-run override of the persistent [`DreamModelPolicy`] (default `None` → uses
     /// `.dream/model_policy.json`, which defaults to `DreamModelPolicy::Auto`).
     pub model_policy: Option<DreamModelPolicy>,
+    /// Optional provider options (reasoning effort, speed tier) when running a pinned selection.
+    pub pinned_options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
     /// Zero-LLM Pressure Dream: skips the idle cadence gate (the 1-hour pressure spacing applies
     /// instead), episodic collection and the Tier 1 / Tier 2 semantic pass; runs only Tier 0 L1
     /// dedup and pressure-mode demotion, and leaves the backlog cursor state untouched.
@@ -528,6 +581,7 @@ impl Default for TransactionalDreamOptions {
             auto_interval_secs: MEMORY_DREAM_INTERVAL_SECS,
             auto_min_sessions: MEMORY_DREAM_MIN_SESSIONS,
             model_policy: None,
+            pinned_options: None,
             pressure_only: false,
         }
     }
@@ -556,12 +610,17 @@ pub struct TransactionalDreamResult {
     pub entries_consumed: usize,
     pub pruned_episodic_shards: u32,
     pub pending_l1_approval: Option<PendingL1Approval>,
+    pub pending_l1_approvals: Vec<PendingL1Approval>,
     pub file_changes: Vec<DreamRunFileChange>,
     pub cancelled: bool,
     pub note: Option<String>,
     pub executed_tier: DreamExecutionTier,
+    pub executed_mode: String,
     pub resolved_model: Option<String>,
     pub fallback_reason: Option<String>,
+    pub agent_turns: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub usage_summary: Option<String>,
 }
 
 /// Recovery summary returned by [`MemoryDreamEngine::recover_incomplete_dreams`].

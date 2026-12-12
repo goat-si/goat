@@ -10398,6 +10398,13 @@
           "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
           "type": "boolean"
         },
+        "memoryDreamModel": {
+          "$ref": "#/$defs/MemoryDreamModelConfig",
+          "default": {
+            "mode": "auto"
+          },
+          "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
+        },
         "memoryDreamRequireL1Approval": {
           "default": true,
           "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
@@ -13694,14 +13701,61 @@
       ],
       "type": "string"
     },
+    "MemoryDreamModelConfig": {
+      "description": "Persisted Dreaming model selection preference (`HostSettings.memoryDreamModel`).",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/MemoryDreamModelMode",
+          "default": "auto"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit provider/model selection used when `mode == Pinned` (exact `ModelSelection` shape)."
+        }
+      },
+      "type": "object"
+    },
+    "MemoryDreamModelMode": {
+      "description": "Execution mode for Dreaming consolidation model selection.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "type": "string"
+        },
+        {
+          "const": "pinned",
+          "description": "Explicitly pinned provider/model chosen by the person via the Memory tab model picker.",
+          "type": "string"
+        },
+        {
+          "const": "deterministic_only",
+          "description": "Deterministic Tier 0 compaction only (zero LLM / agent calls).",
+          "type": "string"
+        }
+      ]
+    },
     "MemoryDreamPendingApproval": {
-      "description": "A staged MEMORY.md dreaming update awaiting a person's review.",
+      "description": "A staged L1 (`MEMORY.md` or `USER.md`) dreaming update awaiting a person's review.",
       "properties": {
         "at": {
           "type": "string"
         },
         "baseSha256": {
           "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "proposedContent": {
           "type": "string"
@@ -13725,6 +13779,16 @@
     "MemoryDreamReport": {
       "description": "Summary report emitted by one bounded memory consolidation (dreaming) cycle.",
       "properties": {
+        "agentTurns": {
+          "description": "Number of agent turns/steps executed during an Agentic Dreaming run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "bounded": {
           "type": "boolean"
         },
@@ -13747,6 +13811,23 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "durationMs": {
+          "description": "Total wall-clock duration of the run in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "executedTier": {
+          "description": "Execution tier that ran (`\"agentic\"`, `\"semantic\"`, or `\"deterministic\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "factsExtracted": {
           "format": "uint32",
@@ -13772,8 +13853,22 @@
           "minimum": 0,
           "type": "integer"
         },
+        "fallbackReason": {
+          "description": "Honest fallback reason when Dreaming fell back to deterministic mode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "finishedAt": {
           "type": "string"
+        },
+        "resolvedModel": {
+          "description": "Exact `providerInstanceId/model` executed, when an LLM/agent ran.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "runId": {
           "type": "string"
@@ -13801,6 +13896,13 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "usageSummary": {
+          "description": "Concise usage/telemetry summary (turns, duration, tokens when reported).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "watermarks": {
           "default": [],
@@ -14634,13 +14736,20 @@
       "type": "object"
     },
     "MemoryPendingL1Approval": {
-      "description": "Staged `MEMORY.md` update awaiting explicit user approval before committing.",
+      "description": "Staged L1 (`MEMORY.md` or `USER.md`) update awaiting explicit user approval before committing.",
       "properties": {
         "at": {
           "type": "string"
         },
         "baseSha256": {
           "type": "string"
+        },
+        "path": {
+          "description": "Target L1 file path (`\"MEMORY.md\"` or `\"USER.md\"`). Absent means `\"MEMORY.md\"` for legacy compatibility.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "proposedContent": {
           "type": "string"
@@ -14949,7 +15058,35 @@
           "default": false,
           "type": "boolean"
         },
+        "dreamFallbackReason": {
+          "description": "Honest reason when Dreaming resolves to deterministic fallback.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dreamLastRunAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamLastRunModel": {
+          "description": "Exact `providerInstanceId/model` used by the most recent Dreaming run, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamLastRunSummary": {
+          "description": "Concise telemetry summary of the most recent Dreaming run (turns, duration, usage).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamLastRunTier": {
+          "description": "Execution tier of the most recent Dreaming run (`\"agentic\"`, `\"semantic\"`, `\"deterministic\"`).",
           "type": [
             "string",
             "null"
@@ -14961,6 +15098,17 @@
             "null"
           ]
         },
+        "dreamModel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryDreamModelConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Persisted Dreaming model preference (`auto` | `pinned` | `deterministic_only`)."
+        },
         "dreamPendingSessions": {
           "default": 0,
           "format": "uint32",
@@ -14971,6 +15119,20 @@
         "dreamRequireL1Approval": {
           "default": false,
           "type": "boolean"
+        },
+        "dreamResolvedMode": {
+          "description": "Live resolved execution mode (`\"agentic\"` or `\"deterministic\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dreamResolvedModel": {
+          "description": "Live resolved `providerInstanceId/model` that Dreaming will use now (when Agentic).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "dreamStage": {
           "type": [
@@ -15016,6 +15178,13 @@
               "type": "null"
             }
           ]
+        },
+        "pendingL1Approvals": {
+          "description": "All staged L1 (`MEMORY.md`, `USER.md`) dreaming approvals awaiting review.",
+          "items": {
+            "$ref": "#/$defs/MemoryPendingL1Approval"
+          },
+          "type": "array"
         },
         "semantic": {
           "$ref": "#/$defs/MemorySemanticStatus",

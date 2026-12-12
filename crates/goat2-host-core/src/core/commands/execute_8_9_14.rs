@@ -213,6 +213,7 @@ pub(super) async fn execute_9(
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_model,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             provider_order,
@@ -268,6 +269,7 @@ pub(super) async fn execute_9(
                 return Err(command_error(Reason::InvalidRequest, err).into());
             }
             let mut next_memory_settings = None;
+            let mut next_dream_model = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
             // carry memory to finish and holds new ones until the change is stored and the
@@ -429,6 +431,9 @@ pub(super) async fn execute_9(
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
                     );
+                    if let Some(next_dream_model_cfg) = memory_dream_model {
+                        s.memory_dream_model = *next_dream_model_cfg;
+                    }
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();
                     }
@@ -443,6 +448,7 @@ pub(super) async fn execute_9(
                         s.memory_dream_require_l1_approval,
                         s.memory_semantic_enabled,
                     ));
+                    next_dream_model = Some(s.memory_dream_model.clone());
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
             if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
@@ -467,6 +473,9 @@ pub(super) async fn execute_9(
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(dream_model) = next_dream_model {
+                host.inner.secrets.memory().update_dream_model(dream_model);
             }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.host().set_automatic_git_fetch_interval(ms);

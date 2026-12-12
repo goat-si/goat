@@ -534,6 +534,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_model,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             sidebar_auto_settle_on_merge,
@@ -583,6 +584,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && memory_episodic_retention.is_none()
                 && memory_dream_enabled.is_none()
                 && memory_dream_require_l1_approval.is_none()
+                && memory_dream_model.is_none()
                 && memory_semantic_enabled.is_none()
                 && automatic_git_fetch_interval.is_none()
                 && sidebar_auto_settle_on_merge.is_none()

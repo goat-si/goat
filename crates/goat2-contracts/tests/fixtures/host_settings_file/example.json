@@ -68,6 +68,9 @@
     "memoryEpisodicRetention": "90d",
     "memoryDreamEnabled": true,
     "memoryDreamRequireL1Approval": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memorySemanticEnabled": true,
     "automaticGitFetchInterval": 30000,
     "storageCleanup": {

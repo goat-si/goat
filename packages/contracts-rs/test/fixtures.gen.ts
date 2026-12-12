@@ -8365,6 +8365,9 @@ export const host_frame__settings = {
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
@@ -9088,6 +9091,9 @@ export const host_settings_file__example = {
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
@@ -9240,6 +9246,9 @@ export const host_settings_file__future_values = {
       }
     },
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",

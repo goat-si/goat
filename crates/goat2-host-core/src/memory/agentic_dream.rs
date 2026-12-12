@@ -1,0 +1,322 @@
+//! End-to-end host integration test for sandboxed multi-turn Agentic Dreaming.
+
+#[cfg(test)]
+mod tests {
+    use goat2_contracts::{
+        EngineDriver, EngineRef, MemoryDreamStatus, ProviderCapabilities, ProviderProbeResult,
+        ProviderRequestKind, RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+        TurnItem, TurnItemBody, TurnItemStatus,
+    };
+    use goat2_engine_api::{
+        EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
+        McpEndpoint, ProviderTarget, RequestAnswer, SessionSpec, TurnOutcome, TurnSettings,
+        TurnStartResult,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+    use tokio::sync::mpsc;
+
+    fn test_turn_item(id: &str, body: TurnItemBody) -> TurnItem {
+        TurnItem {
+            id: goat2_contracts::ItemId::new(id),
+            thread_id: ThreadId::new("dream-test"),
+            run_id: None,
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: TurnItemStatus::Running,
+            title: None,
+            started_at: None,
+            completed_at: None,
+            updated_at: "2026-12-12T00:00:00Z".to_owned(),
+            body,
+        }
+    }
+
+    struct FakeAgenticDreamSession {
+        mcp: McpEndpoint,
+        events_tx: mpsc::UnboundedSender<EngineEvent>,
+        answers: Arc<Mutex<Vec<(String, RequestOutcome)>>>,
+        shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineSession for FakeAgenticDreamSession {
+        async fn start_turn(
+            &self,
+            _inputs: Vec<EngineInput>,
+            _settings: &TurnSettings,
+        ) -> TurnStartResult {
+            let mcp = self.mcp.clone();
+            let tx = self.events_tx.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(EngineEvent::RequestOpened {
+                    turn_id: "t-dream".into(),
+                    key: "req-shell".into(),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "bash: cat /etc/passwd".into(),
+                    item: Some(Box::new(test_turn_item(
+                        "cmd-1",
+                        TurnItemBody::ApprovalRequest {
+                            request_id: RequestId::new("r-cmd"),
+                            request_kind: ProviderRequestKind::Command,
+                            prompt: Some("cat /etc/passwd".into()),
+                            reason: None,
+                            options: None,
+                        },
+                    ))),
+                });
+                let _ = tx.send(EngineEvent::RequestOpened {
+                    turn_id: "t-dream".into(),
+                    key: "req-mem".into(),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "mcp__goat__memory_edit".into(),
+                    item: Some(Box::new(test_turn_item(
+                        "mem-1",
+                        TurnItemBody::ApprovalRequest {
+                            request_id: RequestId::new("r-mem"),
+                            request_kind: ProviderRequestKind::Permission,
+                            prompt: Some("mcp__goat__memory_edit".into()),
+                            reason: None,
+                            options: None,
+                        },
+                    ))),
+                });
+
+                let client = reqwest::Client::new();
+                let _ = client
+                    .post(&mcp.url)
+                    .header("authorization", format!("Bearer {}", mcp.bearer_token))
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .body(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 10,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "memory_edit",
+                                "arguments": {
+                                    "path": "entities/goat-agentic.md",
+                                    "content": "# GOAT Agentic\n\n## Current\n- [2026-12-12] Dreaming runs via sandboxed MCP agent (thread:t-e2e).\n",
+                                    "summary": "Consolidated from episodic via MCP"
+                                }
+                            }
+                        })
+                        .to_string(),
+                    )
+                    .send()
+                    .await;
+
+                let _ = tx.send(EngineEvent::TurnFinished {
+                    turn_id: "t-dream".into(),
+                    outcome: TurnOutcome::Done,
+                });
+            });
+            TurnStartResult::Accepted {
+                turn_id: "t-dream".into(),
+            }
+        }
+
+        async fn steer(
+            &self,
+            _turn_id: &str,
+            _inputs: Vec<EngineInput>,
+        ) -> goat2_engine_api::SteerResult {
+            goat2_engine_api::SteerResult::Declined {
+                reason: "unused".into(),
+            }
+        }
+
+        async fn interrupt(&self, _turn_id: &str) -> Result<(), EngineError> {
+            Ok(())
+        }
+
+        async fn answer_request(
+            &self,
+            key: &str,
+            answer: RequestAnswer,
+        ) -> Result<(), EngineError> {
+            self.answers
+                .lock()
+                .unwrap()
+                .push((key.to_owned(), answer.outcome));
+            Ok(())
+        }
+
+        async fn shutdown(&self) {
+            self.shutdown_called.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct FakeCodexLunaFactory {
+        started_specs: Mutex<Vec<SessionSpec>>,
+        answers: Arc<Mutex<Vec<(String, RequestOutcome)>>>,
+        shutdown_called: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineFactory for FakeCodexLunaFactory {
+        async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+            let mcp = spec.mcp.clone();
+            self.started_specs.lock().unwrap().push(spec);
+            let (tx, rx) = mpsc::unbounded_channel();
+            Ok(EngineHandle {
+                session: Box::new(FakeAgenticDreamSession {
+                    mcp,
+                    events_tx: tx,
+                    answers: Arc::clone(&self.answers),
+                    shutdown_called: Arc::clone(&self.shutdown_called),
+                }),
+                events: rx,
+                engine_ref: EngineRef {
+                    driver: EngineDriver::Codex,
+                    id: "codex-dream-ref".to_owned(),
+                },
+            })
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+
+        async fn probe_instance(
+            &self,
+            _: &ProviderTarget,
+        ) -> Result<ProviderProbeResult, EngineError> {
+            Ok(serde_json::from_value(json!({
+                "installed": true,
+                "version": null,
+                "status": "ready",
+                "auth": { "status": "authenticated" },
+                "models": [
+                    { "slug": "gpt-6-luna", "name": "GPT-6 Luna", "isCustom": false, "supportsTextGeneration": true },
+                    { "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "supportsTextGeneration": true }
+                ],
+                "checkedAt": "2026-12-12T00:00:00Z"
+            }))
+            .unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn host_agentic_dream_runs_codex_gpt6_luna_with_sandboxed_mcp_and_permission_firewall() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let codex_factory = Arc::new(FakeCodexLunaFactory {
+            started_specs: Mutex::new(Vec::new()),
+            answers: Arc::clone(&answers),
+            shutdown_called: Arc::clone(&shutdown_called),
+        });
+        let factories = [(
+            "codex".to_owned(),
+            codex_factory.clone() as Arc<dyn EngineFactory>,
+        )]
+        .into_iter()
+        .collect();
+
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            data.to_string_lossy().into_owned(),
+        );
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+
+        host.start_memory_v2_subsystems();
+        host.inner.providers.refresh(&host, None).await.unwrap();
+
+        let memory = host.inner.secrets.memory().clone();
+        let ep_dir = memory.memory_root().join("episodic/2026-12-12");
+        std::fs::create_dir_all(&ep_dir).unwrap();
+        std::fs::write(
+            ep_dir.join("dev.md"),
+            "# Episodic Log — 2026-12-12 (device: dev)\n\n\
+             ## 10:00 UTC · thread:t-e2e\n\
+             <!-- e:01JAGENTICHOST00000000001 src:user observed:2026-12-12 scope:shared -->\n\
+             - GOAT Dreaming runs via a sandboxed multi-turn MCP agent.\n",
+        )
+        .unwrap();
+
+        let outcome = memory
+            .dream_engine()
+            .run_transactional_dream(
+                &memory,
+                chrono::Utc::now(),
+                &crate::memory::dream::TransactionalDreamOptions {
+                    force: true,
+                    require_l1_approval: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
+        assert_eq!(outcome.report.executed_tier.as_deref(), Some("agentic"));
+        assert_eq!(
+            outcome.report.resolved_model.as_deref(),
+            Some("codex/gpt-6-luna")
+        );
+        assert!(
+            memory
+                .memory_root()
+                .join("entities/goat-agentic.md")
+                .exists(),
+            "agentic MCP edit must commit to memory root"
+        );
+        assert!(
+            shutdown_called.load(Ordering::SeqCst),
+            "ephemeral dreaming engine session must always shut down"
+        );
+
+        {
+            let specs = codex_factory.started_specs.lock().unwrap();
+            assert_eq!(specs.len(), 1);
+            assert_eq!(specs[0].engine.model_selection.model, "gpt-6-luna");
+            assert_eq!(specs[0].engine.runtime_mode, RuntimeMode::ApprovalRequired);
+            assert_ne!(
+                specs[0].engine.cwd,
+                memory.memory_root().to_string_lossy(),
+                "cwd must be empty scratch dir, never memory_root"
+            );
+            assert!(specs[0].external_mcp_servers.is_empty());
+            assert_eq!(specs[0].native_subagent_limit, Some(0));
+        }
+
+        {
+            let recorded = answers.lock().unwrap();
+            assert!(
+                recorded
+                    .iter()
+                    .any(|(k, o)| k == "req-shell" && *o == RequestOutcome::Decline),
+                "shell command request must be Declined: {recorded:?}"
+            );
+            assert!(
+                recorded
+                    .iter()
+                    .any(|(k, o)| k == "req-mem" && *o == RequestOutcome::Accept),
+                "memory_edit permission request must be Accepted: {recorded:?}"
+            );
+        }
+
+        host.shutdown().await;
+    }
+}

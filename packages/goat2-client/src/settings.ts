@@ -82,6 +82,7 @@ const defaults = {
   memoryEpisodicRetention: "90d",
   memoryDreamEnabled: true,
   memoryDreamRequireL1Approval: true,
+  memoryDreamModel: { mode: "auto" },
   memorySemanticEnabled: true,
   automaticGitFetchInterval: 30_000,
   sidebarAutoSettleOnMerge: true,

@@ -251,6 +251,7 @@ pub(super) fn update_settings_frame(
         memory_episodic_retention: None,
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
+        memory_dream_model: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,
         provider_order: None,

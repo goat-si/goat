@@ -3327,6 +3327,7 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
             authenticated: true,
             ready: true,
             supports_tool_disabled_isolation: true,
+            supports_agentic_sandbox: true,
             models: vec![
                 DreamModelDescriptor {
                     id: "large-pro".to_owned(),

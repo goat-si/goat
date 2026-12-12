@@ -635,7 +635,35 @@ pub struct MemoryEffectivePromptPreview {
     pub rendered: String,
 }
 
-/// Staged `MEMORY.md` update awaiting explicit user approval before committing.
+/// Execution mode for Dreaming consolidation model selection.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDreamModelMode {
+    /// Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`
+    /// -> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).
+    #[default]
+    Auto,
+    /// Explicitly pinned provider/model chosen by the person via the Memory tab model picker.
+    Pinned,
+    /// Deterministic Tier 0 compaction only (zero LLM / agent calls).
+    DeterministicOnly,
+}
+
+/// Persisted Dreaming model selection preference (`HostSettings.memoryDreamModel`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamModelConfig {
+    #[serde(default)]
+    pub mode: MemoryDreamModelMode,
+    /// Explicit provider/model selection used when `mode == Pinned` (exact `ModelSelection` shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub selection: Option<crate::ModelSelection>,
+}
+
+/// Staged L1 (`MEMORY.md` or `USER.md`) update awaiting explicit user approval before committing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryPendingL1Approval {
@@ -644,6 +672,10 @@ pub struct MemoryPendingL1Approval {
     pub base_sha256: String,
     pub proposed_content: String,
     pub unified_diff: String,
+    /// Target L1 file path (`"MEMORY.md"` or `"USER.md"`). Absent means `"MEMORY.md"` for legacy compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
 }
 
 /// Outcome of approving or rejecting a staged `MEMORY.md` dreaming proposal.
@@ -721,6 +753,38 @@ pub struct MemoryStatusSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending_l1_approval: Option<MemoryPendingL1Approval>,
+    /// All staged L1 (`MEMORY.md`, `USER.md`) dreaming approvals awaiting review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<MemoryPendingL1Approval>>")]
+    pub pending_l1_approvals: Vec<MemoryPendingL1Approval>,
+    /// Persisted Dreaming model preference (`auto` | `pinned` | `deterministic_only`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_model: Option<MemoryDreamModelConfig>,
+    /// Live resolved `providerInstanceId/model` that Dreaming will use now (when Agentic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_resolved_model: Option<String>,
+    /// Live resolved execution mode (`"agentic"` or `"deterministic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_resolved_mode: Option<String>,
+    /// Honest reason when Dreaming resolves to deterministic fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_fallback_reason: Option<String>,
+    /// Execution tier of the most recent Dreaming run (`"agentic"`, `"semantic"`, `"deterministic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_last_run_tier: Option<String>,
+    /// Exact `providerInstanceId/model` used by the most recent Dreaming run, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_last_run_model: Option<String>,
+    /// Concise telemetry summary of the most recent Dreaming run (turns, duration, usage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dream_last_run_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<MemoryTombstonePurgeProgress>>")]
     pub tombstone_purge_progress: Vec<MemoryTombstonePurgeProgress>,
@@ -823,9 +887,38 @@ pub struct MemoryDreamReport {
     #[serde(default)]
     pub watermarks: Vec<MemoryDreamWatermark>,
     pub bounded: bool,
+    /// Execution tier that ran (`"agentic"`, `"semantic"`, or `"deterministic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub executed_tier: Option<String>,
+    /// Exact `providerInstanceId/model` executed, when an LLM/agent ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolved_model: Option<String>,
+    /// Honest fallback reason when Dreaming fell back to deterministic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback_reason: Option<String>,
+    /// Number of agent turns/steps executed during an Agentic Dreaming run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_turns: Option<u32>,
+    /// Total wall-clock duration of the run in milliseconds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub duration_ms: Option<u64>,
+    /// Concise usage/telemetry summary (turns, duration, tokens when reported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub usage_summary: Option<String>,
 }
 
-/// A staged MEMORY.md dreaming update awaiting a person's review.
+/// A staged L1 (`MEMORY.md` or `USER.md`) dreaming update awaiting a person's review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryDreamPendingApproval {
@@ -834,6 +927,9 @@ pub struct MemoryDreamPendingApproval {
     pub base_sha256: String,
     pub proposed_content: String,
     pub unified_diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
 }
 
 /// Kind of memory interaction recorded for a turn receipt.

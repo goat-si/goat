@@ -89,6 +89,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Summary report emitted by one bounded memory consolidation (dreaming) cycle.",
   "properties": {
+    "agentTurns": {
+      "description": "Number of agent turns/steps executed during an Agentic Dreaming run.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "bounded": {
       "type": "boolean"
     },
@@ -111,6 +121,23 @@
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "durationMs": {
+      "description": "Total wall-clock duration of the run in milliseconds.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "executedTier": {
+      "description": "Execution tier that ran (`\"agentic\"`, `\"semantic\"`, or `\"deterministic\"`).",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "factsExtracted": {
       "format": "uint32",
@@ -136,8 +163,22 @@
       "minimum": 0,
       "type": "integer"
     },
+    "fallbackReason": {
+      "description": "Honest fallback reason when Dreaming fell back to deterministic mode.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "finishedAt": {
       "type": "string"
+    },
+    "resolvedModel": {
+      "description": "Exact `providerInstanceId/model` executed, when an LLM/agent ran.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "runId": {
       "type": "string"
@@ -165,6 +206,13 @@
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "usageSummary": {
+      "description": "Concise usage/telemetry summary (turns, duration, tokens when reported).",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "watermarks": {
       "default": [],

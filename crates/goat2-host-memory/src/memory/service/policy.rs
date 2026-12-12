@@ -82,6 +82,30 @@ impl MemoryService {
         }
     }
 
+    /// Current persisted Dreaming model selection preference (`Auto`, `Pinned`, or `DeterministicOnly`).
+    pub fn dream_model_config(&self) -> goat2_contracts::MemoryDreamModelConfig {
+        self.dream_model
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Updates the live Dreaming model preference from `HostSettings` and schedules a status broadcast.
+    pub fn update_dream_model(&self, next: goat2_contracts::MemoryDreamModelConfig) {
+        let changed = {
+            let mut guard = self.dream_model.lock().unwrap_or_else(|p| p.into_inner());
+            if *guard != next {
+                *guard = next;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.mark_status_dirty();
+        }
+    }
+
     /// Records a server-captured explicit memory ceiling for a thread (e.g., child/scheduled).
     /// P0-01.8: under the send fence, so writes gathered under the old ceiling finish first and
     /// none starts after; refused ([SendFenceBusy], nothing changed) when such a write does not

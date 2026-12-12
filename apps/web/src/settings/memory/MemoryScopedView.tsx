@@ -28,6 +28,7 @@ export type ScopedMemorySettingsPatch = Pick<
   | "memoryEpisodicRetention"
   | "memoryDreamEnabled"
   | "memoryDreamRequireL1Approval"
+  | "memoryDreamModel"
   | "memorySemanticEnabled"
 >;
 

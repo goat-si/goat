@@ -1,12 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A staged MEMORY.md dreaming update awaiting a person's review.",
+  "description": "A staged L1 (`MEMORY.md` or `USER.md`) dreaming update awaiting a person's review.",
   "properties": {
     "at": {
       "type": "string"
     },
     "baseSha256": {
       "type": "string"
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "proposedContent": {
       "type": "string"

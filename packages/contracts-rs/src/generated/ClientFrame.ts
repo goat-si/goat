@@ -57,6 +57,7 @@ import type { MachineInterest } from "./MachineInterest.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
 import type { McpServerInput } from "./McpServerInput.ts";
+import type { MemoryDreamModelConfig } from "./MemoryDreamModelConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { MemoryHistoryRunKind } from "./MemoryHistoryRunKind.ts";
 import type { MemoryScope } from "./MemoryScope.ts";
@@ -378,6 +379,10 @@ memoryDreamEnabled?: boolean,
  * Sets [crate::HostSettings::memory_dream_require_l1_approval]. Absent leaves it; null is invalid.
  */
 memoryDreamRequireL1Approval?: boolean,
+/**
+ * Sets [crate::HostSettings::memory_dream_model]. Absent leaves it; null is invalid.
+ */
+memoryDreamModel?: MemoryDreamModelConfig,
 /**
  * Sets [crate::HostSettings::memory_semantic_enabled]. Absent leaves it; null is invalid.
  */

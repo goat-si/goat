@@ -373,11 +373,14 @@ pub async fn external_source_remove(service: &MemoryService, source_id: String) 
 }
 
 pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> CommandReply {
+    let dream_model = service.dream_model_config();
     let opts = super::dream::TransactionalDreamOptions {
         dry_run: dry_run.unwrap_or(false),
         force: true,
         require_l1_approval: service.dream_require_l1_approval(),
         episodic_retention: service.episodic_retention(),
+        model_policy: Some(super::dream::DreamModelPolicy::from_contract(&dream_model)),
+        pinned_options: dream_model.selection.and_then(|s| s.options),
         ..super::dream::TransactionalDreamOptions::default()
     };
     let outcome = service
@@ -411,6 +414,7 @@ pub async fn dream_pending(service: &MemoryService) -> CommandReply {
                 base_sha256: pending.base_sha256,
                 proposed_content: pending.proposed_content,
                 unified_diff: pending.unified_diff,
+                path: pending.path,
             })
         }),
         ..CommandValue::default()

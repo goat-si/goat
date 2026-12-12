@@ -398,9 +398,11 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.settings = { ...this.settings, proactiveBot: frame.proactiveBot };
           this.emitProactiveChanged();
         }
+        if (frame.memoryDreamModel !== undefined) this.settings = { ...this.settings, memoryDreamModel: frame.memoryDreamModel };
         this.memory?.applySettingsPatch({
           ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
           ...(frame.memorySyncEnabled !== undefined ? { memorySyncEnabled: frame.memorySyncEnabled } : {}),
+          ...(frame.memoryDreamModel !== undefined ? { memoryDreamModel: frame.memoryDreamModel } : {}),
         });
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
