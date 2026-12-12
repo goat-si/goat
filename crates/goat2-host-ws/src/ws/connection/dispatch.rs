@@ -245,7 +245,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeThreadGroups { sub_id } => {
             subs.remove(&sub_id);
-            match super::thread_groups::store(&*app.host) {
+            match super::thread_groups::store(app.options.mcp_tools.as_deref()) {
                 Some(store) => { let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { super::thread_groups::feed(store,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
                 None => error(&tx,Some(sub_id),None,"not_available","this host keeps no thread groups"),
             }

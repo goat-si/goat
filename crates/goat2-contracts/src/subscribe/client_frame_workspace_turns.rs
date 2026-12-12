@@ -36,25 +36,6 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
-            /// Force stop a thread on this host (the person's `thread.force_stop`, host status `threadGroups`):
-            /// the active run ends at once, the queue is held and the engine process is stopped. Answered with
-            /// `value.forceStop`; a thread with nothing running answers `already_stopped`. Every call writes
-            /// one force-stop audit line.
-            #[serde(deserialize_with = "closed_force_stop_thread")]
-            #[schemars(extend("additionalProperties" = false))]
-            ForceStopThread {
-                #[serde(deserialize_with = "client_frame_id")]
-                #[schemars(length(min = 1, max = 256))]
-                req_id: String,
-                #[serde(deserialize_with = "client_frame_id")]
-                #[schemars(length(min = 1, max = 256))]
-                client_request_id: String,
-                thread_id: ThreadId,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                #[schemars(length(max = 500))]
-                reason: Option<String>,
-            },
             /// Subscribe to this host's thread groups (host status `threadGroups`): `thread_groups` with every
             /// group now, then again after each change to a group. Member progress sends nothing: a member's
             /// status is on its card.
@@ -65,19 +46,21 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
             },
-            /// Create, change or delete one of this host's thread groups as the person (host status
-            /// `threadGroups`). Answered with `value.threadGroup` (create, update) or `value.threadGroupDeleted`;
-            /// a repeat with the same `clientRequestId` answers what the first did.
-            #[serde(deserialize_with = "closed_thread_group_change")]
+            /// The person's orchestration change on this host (host status `threadGroups`): create, change or
+            /// delete a thread group (answered with `value.threadGroup` or `value.threadGroupDeleted`), or force
+            /// stop a thread (`value.forceStop`: the run ends at once, the queue is held, the engine process is
+            /// stopped, one force-stop audit line is written). A repeat with the same `clientRequestId` answers
+            /// what the first did.
+            #[serde(deserialize_with = "closed_orchestration_change")]
             #[schemars(extend("additionalProperties" = false))]
-            ThreadGroupChange {
+            OrchestrationChange {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 req_id: String,
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
-                request: crate::ThreadGroupRequest,
+                request: crate::OrchestrationRequest,
             },
             /// Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,
             /// `FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`

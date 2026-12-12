@@ -30,7 +30,7 @@ const AUDIT_FILE: &str = "force-stop-audit.jsonl";
 const AUDIT_ROTATED: &str = "force-stop-audit.1.jsonl";
 /// Size past which the force-stop audit is rotated (the previous rotation is replaced).
 pub const FORCE_STOP_AUDIT_MAX_BYTES: u64 = 1024 * 1024;
-/// Outcomes of keyed person requests kept for replay (`thread_group_change` `clientRequestId`).
+/// Outcomes of keyed person requests kept for replay (`orchestration_change` `clientRequestId`).
 const MAX_REMEMBERED_REQUESTS: usize = 256;
 
 /// Why a thread group operation was refused. `code` is the wire reason.
@@ -58,7 +58,10 @@ impl ThreadGroupError {
     }
 
     fn io(error: &std::io::Error) -> Self {
-        Self::new("internal", format!("thread groups could not be saved: {error}"))
+        Self::new(
+            "internal",
+            format!("thread groups could not be saved: {error}"),
+        )
     }
 
     /// Whether a repeat of the same call could succeed (a write that failed on disk).
@@ -82,6 +85,17 @@ struct FileState {
     groups: Vec<ThreadGroup>,
     #[serde(default)]
     requests: Vec<RememberedRequest>,
+    #[serde(default)]
+    pending_spawns: Vec<PendingSpawn>,
+}
+
+/// A spawn's group between its creation and the spawn's end: swept at the next open as the spawn's
+/// rollback would have done (a host that stopped mid-spawn leaves no empty batch behind).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingSpawn {
+    group_id: ThreadGroupId,
+    revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +109,7 @@ struct RememberedRequest {
 struct State {
     groups: BTreeMap<ThreadGroupId, ThreadGroup>,
     requests: VecDeque<RememberedRequest>,
+    pending_spawns: Vec<PendingSpawn>,
 }
 
 /// The thread groups of one data dir.
@@ -139,19 +154,37 @@ impl ThreadGroupStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => FileState::default(),
             Err(error) => return Err(ThreadGroupError::io(&error)),
         };
-        let state = State {
+        let mut state = State {
             groups: file
                 .groups
                 .into_iter()
                 .map(|g| (g.group_id.clone(), g))
                 .collect(),
             requests: file.requests.into_iter().collect(),
+            pending_spawns: Vec::new(),
         };
-        Ok(Self {
+        let store = Self {
             dir,
-            state: Mutex::new(state),
+            state: Mutex::new(State::default()),
             changes: tokio::sync::watch::channel(0).0,
-        })
+        };
+        if file.pending_spawns.is_empty() {
+            *store.lock() = state;
+        } else {
+            let mut next = clone_state(&state);
+            for pending in &file.pending_spawns {
+                if next
+                    .groups
+                    .get(&pending.group_id)
+                    .is_some_and(|g| g.revision == pending.revision && g.is_empty_batch())
+                {
+                    next.groups.remove(&pending.group_id);
+                }
+            }
+            store.commit(&mut state, next)?;
+            *store.lock() = state;
+        }
+        Ok(store)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -189,6 +222,15 @@ impl ThreadGroupStore {
         self.lock().groups.get(id).cloned()
     }
 
+    /// Keep `outcome` as the answer to a repeat of the keyed request `key` (on disk, the newest
+    /// [MAX_REMEMBERED_REQUESTS]).
+    pub fn remember_outcome(&self, key: &str, outcome: Value) -> Result<(), ThreadGroupError> {
+        let mut state = self.lock();
+        let mut next = clone_state(&state);
+        remember(&mut next, Some(key), || outcome);
+        self.commit(&mut state, next)
+    }
+
     /// The outcome a keyed request already had.
     pub fn remembered(&self, key: &str) -> Option<Value> {
         self.lock()
@@ -208,6 +250,51 @@ impl ThreadGroupStore {
         default_rollback: bool,
         now: &str,
         request_key: Option<&str>,
+    ) -> Result<ThreadGroup, ThreadGroupError> {
+        self.create_inner(
+            owner_machine,
+            created_by,
+            input,
+            default_rollback,
+            now,
+            request_key,
+            false,
+        )
+    }
+
+    /// [Self::create] for a spawn: the group is marked until [Self::finish_spawn] or
+    /// [Self::rollback_if_empty], and a store opened with the mark still there rolls it back.
+    pub fn create_spawn_group(
+        &self,
+        owner_machine: &str,
+        created_by: &str,
+        input: ThreadGroupCreateInput,
+        now: &str,
+    ) -> Result<ThreadGroup, ThreadGroupError> {
+        self.create_inner(owner_machine, created_by, input, true, now, None, true)
+    }
+
+    /// The spawn of `id` ended (its children are in, or it was kept): drop its mark.
+    pub fn finish_spawn(&self, id: &ThreadGroupId) -> Result<(), ThreadGroupError> {
+        let mut state = self.lock();
+        if !state.pending_spawns.iter().any(|p| &p.group_id == id) {
+            return Ok(());
+        }
+        let mut next = clone_state(&state);
+        next.pending_spawns.retain(|p| &p.group_id != id);
+        self.commit(&mut state, next)
+    }
+
+    #[allow(clippy::too_many_arguments)] // reason: create and create_spawn_group share every input
+    fn create_inner(
+        &self,
+        owner_machine: &str,
+        created_by: &str,
+        input: ThreadGroupCreateInput,
+        default_rollback: bool,
+        now: &str,
+        request_key: Option<&str>,
+        spawn: bool,
     ) -> Result<ThreadGroup, ThreadGroupError> {
         let title = normalize_thread_group_title(input.title.as_deref())
             .map_err(ThreadGroupError::invalid)?;
@@ -244,7 +331,17 @@ impl ThreadGroupStore {
         };
         let mut next = clone_state(&state);
         next.groups.insert(group.group_id.clone(), group.clone());
-        remember(&mut next, request_key, || serde_json::json!({ "group": group }));
+        if spawn {
+            next.pending_spawns.push(PendingSpawn {
+                group_id: group.group_id.clone(),
+                revision: group.revision,
+            });
+        }
+        remember(
+            &mut next,
+            request_key,
+            || serde_json::json!({ "group": group }),
+        );
         self.commit(&mut state, next)?;
         Ok(group)
     }
@@ -266,10 +363,12 @@ impl ThreadGroupStore {
             .map_err(ThreadGroupError::invalid)?;
         let mut state = self.lock();
         if let Some(outcome) = request_key.and_then(|k| remembered_in(&state, k)) {
-            return Ok(match serde_json::from_value::<ThreadGroup>(outcome["group"].clone()) {
-                Ok(group) => ThreadGroupUpdated::Changed(group),
-                Err(_) => ThreadGroupUpdated::RolledBack(input.group_id),
-            });
+            return Ok(
+                match serde_json::from_value::<ThreadGroup>(outcome["group"].clone()) {
+                    Ok(group) => ThreadGroupUpdated::Changed(group),
+                    Err(_) => ThreadGroupUpdated::RolledBack(input.group_id),
+                },
+            );
         }
         let Some(current) = state.groups.get(&input.group_id).cloned() else {
             return Err(ThreadGroupError::not_found(&input.group_id));
@@ -330,7 +429,11 @@ impl ThreadGroupStore {
         check_revision(current, expected_revision)?;
         let mut next = clone_state(&state);
         next.groups.remove(id);
-        remember(&mut next, request_key, || serde_json::json!({ "deleted": true }));
+        remember(
+            &mut next,
+            request_key,
+            || serde_json::json!({ "deleted": true }),
+        );
         self.commit(&mut state, next)?;
         Ok(true)
     }
@@ -343,14 +446,19 @@ impl ThreadGroupStore {
         revision: u64,
     ) -> Result<bool, ThreadGroupError> {
         let mut state = self.lock();
-        match state.groups.get(id) {
-            Some(group) if group.revision == revision && group.is_empty_batch() => {}
-            _ => return Ok(false),
+        let rolled_back = matches!(state.groups.get(id),
+            Some(group) if group.revision == revision && group.is_empty_batch());
+        let marked = state.pending_spawns.iter().any(|p| &p.group_id == id);
+        if !rolled_back && !marked {
+            return Ok(false);
         }
         let mut next = clone_state(&state);
-        next.groups.remove(id);
+        next.pending_spawns.retain(|p| &p.group_id != id);
+        if rolled_back {
+            next.groups.remove(id);
+        }
         self.commit(&mut state, next)?;
-        Ok(true)
+        Ok(rolled_back)
     }
 
     /// Write `next` to disk, then make it the state and wake subscribers. On a write error nothing changes.
@@ -361,6 +469,7 @@ impl ThreadGroupStore {
             version: 1,
             groups,
             requests: next.requests.iter().cloned().collect(),
+            pending_spawns: next.pending_spawns.clone(),
         };
         let bytes = serde_json::to_vec(&file)
             .map_err(|e| ThreadGroupError::new("internal", e.to_string()))?;
@@ -421,6 +530,7 @@ fn clone_state(state: &State) -> State {
     State {
         groups: state.groups.clone(),
         requests: state.requests.clone(),
+        pending_spawns: state.pending_spawns.clone(),
     }
 }
 
@@ -509,7 +619,8 @@ fn valid_thread_id(id: &ThreadId) -> bool {
         && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
 }
 
-/// Put `group` at `position` in the sidebar order and number every group again from 0.
+/// Put `group` at `position` in the sidebar order and number every group again from 0. Only the moved
+/// group's revision changes: the order is display state, so a neighbour's compare-and-swap still holds.
 fn move_to(
     groups: &mut BTreeMap<ThreadGroupId, ThreadGroup>,
     group: &mut ThreadGroup,
@@ -527,18 +638,18 @@ fn move_to(
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         if entry.group_id == group.group_id {
             group.position = index;
-        } else if let Some(other) = groups.get_mut(&entry.group_id)
-            && other.position != index
-        {
+        } else if let Some(other) = groups.get_mut(&entry.group_id) {
             other.position = index;
-            other.revision += 1;
         }
     }
 }
 
 fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{GROUPS_FILE}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = dir.join(format!(
+        ".{GROUPS_FILE}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let result = (|| {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(bytes)?;
@@ -555,4 +666,3 @@ fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 #[path = "thread_groups_tests.rs"]
 mod tests;
-

@@ -263,6 +263,7 @@ pub(super) async fn host_status(
     push: bool,
     local: bool,
     policy: Arc<push::PushPolicy>,
+    thread_groups: bool,
 ) {
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
@@ -382,8 +383,8 @@ pub(super) async fn host_status(
                         // A phone or the hosted web reads another machine's artifacts from that
                         // machine itself (1-hop, phone_frame_policy), never through this host.
                         remote_artifacts: local && host.watch_artifacts().is_some(),
-                        // P15-6: thread_group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
-                        thread_groups: host.mcp_tools().is_some(),
+                        // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
+                        thread_groups,
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

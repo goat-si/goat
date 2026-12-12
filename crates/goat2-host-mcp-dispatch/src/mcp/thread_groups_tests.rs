@@ -1,5 +1,5 @@
-//! `thread_group.*` and `thread.force_stop` on one host (P15-6). The three-machine spawn and the remote
-//! force stop run over Pen 2 in goat2-host `tests/remote_dispatch_pen2/thread_groups.rs`.
+//! `thread_group.*` and `thread.force_stop` on one host (P15-6). The three-machine spawn runs over Pen 2 in
+//! goat2-host `tests/remote_dispatch_pen2/thread_groups.rs`.
 
 use super::*;
 use crate::HostMcp as _;
@@ -36,12 +36,7 @@ async fn active_run(fx: &Fixture, thread: &ThreadId) -> goat2_contracts::RunId {
     let mut cards = fx.host.subscribe_card_updates();
     tokio::time::timeout(HANG_GUARD, async {
         loop {
-            if let Some(run) = fx
-                .host
-                .store()
-                .card(thread)
-                .and_then(|c| c.active_run_id)
-            {
+            if let Some(run) = fx.host.store().card(thread).and_then(|c| c.active_run_id) {
                 return run;
             }
             let _ = cards.recv().await;
@@ -85,36 +80,67 @@ async fn force_stop_ends_the_run_holds_the_queue_tears_the_engine_down_and_audit
     send_input_as(&fx.host, &fx.child, "queued-before-stop", "next step").await;
 
     let first = value(
-        call(&fx, "thread.force_stop", json!({
-            "threadId": fx.child, "reason": "wedged for 20 minutes", "clientRequestId": "fs-1"
-        }))
+        call(
+            &fx,
+            "thread.force_stop",
+            json!({
+                "threadId": fx.child, "reason": "wedged for 20 minutes", "clientRequestId": "fs-1"
+            }),
+        )
         .await,
     );
     assert_eq!(first["status"], "stopped", "{first}");
     assert_eq!(first["audit"]["stoppedRunId"], json!(run));
     assert_eq!(first["audit"]["by"], json!(fx.parent));
     assert_eq!(first["audit"]["hadRun"], true);
-    assert_eq!(force_shutdowns(&fx, &fx.child), 1, "the engine's hard teardown ran");
+    assert_eq!(
+        force_shutdowns(&fx, &fx.child),
+        1,
+        "the engine's hard teardown ran"
+    );
     let done = run_finished(&fx, &fx.child);
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].outcome, RunOutcome::Interrupted);
     assert!(
-        done[0].reason.as_deref().is_some_and(|r| r.contains("force stopped: wedged")),
+        done[0]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("force stopped: wedged")),
         "{:?}",
         done[0]
     );
-    assert!(fx.host.store().card(&fx.child).unwrap().active_run_id.is_none());
+    assert!(
+        fx.host
+            .store()
+            .card(&fx.child)
+            .unwrap()
+            .active_run_id
+            .is_none()
+    );
 
     // The queue is held: the follow-up queued before the stop waits instead of starting a run.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(fx.fake.turn_texts(&fx.child).len(), 1, "no turn starts after a force stop");
+    assert_eq!(
+        fx.fake.turn_texts(&fx.child).len(),
+        1,
+        "no turn starts after a force stop"
+    );
 
     // A repeat (new key) is a clean no-op answer, audited too.
     let again = value(
-        call(&fx, "thread.force_stop", json!({"threadId": fx.child, "clientRequestId": "fs-2"})).await,
+        call(
+            &fx,
+            "thread.force_stop",
+            json!({"threadId": fx.child, "clientRequestId": "fs-2"}),
+        )
+        .await,
     );
     assert_eq!(again["status"], "already_stopped", "{again}");
-    assert_eq!(force_shutdowns(&fx, &fx.child), 1, "nothing left to tear down");
+    assert_eq!(
+        force_shutdowns(&fx, &fx.child),
+        1,
+        "nothing left to tear down"
+    );
     let audit = store(&fx.host).unwrap().force_stop_audit(10);
     assert_eq!(
         audit.iter().map(|a| a.status.as_str()).collect::<Vec<_>>(),
@@ -132,38 +158,115 @@ async fn force_stop_answers_when_the_engine_never_stops() {
     fx.fake.hang_shutdown(&fx.child);
     let answer = tokio::time::timeout(
         HANG_GUARD,
-        call(&fx, "thread.force_stop", json!({"threadId": fx.child, "clientRequestId": "fs-hang"})),
+        call(
+            &fx,
+            "thread.force_stop",
+            json!({"threadId": fx.child, "clientRequestId": "fs-hang"}),
+        ),
     )
     .await
     .expect("a force stop never hangs");
     assert_eq!(value(answer)["status"], "stopped");
-    assert!(fx.host.store().card(&fx.child).unwrap().active_run_id.is_none());
+    assert!(
+        fx.host
+            .store()
+            .card(&fx.child)
+            .unwrap()
+            .active_run_id
+            .is_none()
+    );
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_force_stop_for_an_earlier_run_leaves_the_current_run_alone() {
+    let fx = fixture(|_| {}).await;
+    send_input(&fx.host, &fx.child).await;
+    let run = active_run(&fx, &fx.child).await;
+    let late = value(
+        call(&fx, "thread.force_stop", json!({
+            "threadId": fx.child, "runId": "run-that-already-ended", "clientRequestId": "fs-late"
+        }))
+        .await,
+    );
+    assert_eq!(late["status"], "already_stopped", "{late}");
+    assert_eq!(force_shutdowns(&fx, &fx.child), 0, "nothing was torn down");
+    assert_eq!(
+        fx.host.store().card(&fx.child).unwrap().active_run_id,
+        Some(run.clone())
+    );
+    let fenced = value(
+        call(
+            &fx,
+            "thread.force_stop",
+            json!({"threadId": fx.child, "runId": run, "clientRequestId": "fs-now"}),
+        )
+        .await,
+    );
+    assert_eq!(fenced["status"], "stopped", "{fenced}");
     fx.host.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn force_stop_reaches_only_the_callers_own_children_but_the_person_reaches_any() {
     let fx = fixture(|_| {}).await;
-    let stranger = worker_of(&fx.host, &fx.dir, &ThreadId::new("someone-else"), "Not yours");
-    let refused = call(&fx, "thread.force_stop", json!({
-        "threadId": stranger, "clientRequestId": "fs-other"
-    }))
+    let stranger = worker_of(
+        &fx.host,
+        &fx.dir,
+        &ThreadId::new("someone-else"),
+        "Not yours",
+    );
+    let refused = call(
+        &fx,
+        "thread.force_stop",
+        json!({
+            "threadId": stranger, "clientRequestId": "fs-other"
+        }),
+    )
     .await;
     assert_eq!(reason(&refused), "not_your_child");
-    assert!(store(&fx.host).unwrap().force_stop_audit(10).is_empty(), "a refusal stops nothing");
+    assert!(
+        store(&fx.host).unwrap().force_stop_audit(10).is_empty(),
+        "a refusal stops nothing"
+    );
 
+    let stop = |thread: &ThreadId| -> OrchestrationRequest {
+        serde_json::from_value(
+            json!({"op": "force_stop", "input": {"threadId": thread, "reason": "cleanup"}}),
+        )
+        .unwrap()
+    };
     let person = fx
         .host
         .mcp()
-        .person_force_stop(stranger.clone(), Some("cleanup".into()))
+        .person_orchestration("ui-stop-1", stop(&stranger))
         .await
-        .expect("the person may stop any thread");
+        .expect("the person may stop any thread")
+        .force_stop
+        .unwrap();
     assert_eq!(person.status.as_str(), "already_stopped");
     assert_eq!(person.audit.by, "person");
+    let replay = fx
+        .host
+        .mcp()
+        .person_orchestration("ui-stop-1", stop(&stranger))
+        .await
+        .unwrap()
+        .force_stop
+        .unwrap();
+    assert_eq!(
+        replay.audit.audit_id, person.audit.audit_id,
+        "a repeat of the key answers the first stop"
+    );
+    assert_eq!(
+        store(&fx.host).unwrap().force_stop_audit(10).len(),
+        1,
+        "and writes no second audit line"
+    );
     let missing = fx
         .host
         .mcp()
-        .person_force_stop(ThreadId::new("no-such-thread"), None)
+        .person_orchestration("ui-stop-2", stop(&ThreadId::new("no-such-thread")))
         .await
         .unwrap_err();
     assert_eq!(missing.reason, "thread_not_found");
@@ -174,15 +277,19 @@ async fn force_stop_reaches_only_the_callers_own_children_but_the_person_reaches
 async fn spawn_groups_the_parent_with_the_children_that_started() {
     let fx = fixture(|_| {}).await;
     let result = value(
-        call(&fx, "thread_group.spawn", json!({
-            "title": "Release",
-            "tasks": [
-                {"task": "Run the Linux tests", "title": "Linux"},
-                {"task": "Check the docs", "title": "Docs"},
-                {"task": "Build elsewhere", "target": {"host": "nowhere"}}
-            ],
-            "clientRequestId": "spawn-1"
-        }))
+        call(
+            &fx,
+            "thread_group.spawn",
+            json!({
+                "title": "Release",
+                "tasks": [
+                    {"task": "Run the Linux tests", "title": "Linux"},
+                    {"task": "Check the docs", "title": "Docs"},
+                    {"task": "Build elsewhere", "target": {"host": "nowhere"}}
+                ],
+                "clientRequestId": "spawn-1"
+            }),
+        )
         .await,
     );
     assert_eq!(result["rolledBack"], false);
@@ -196,7 +303,11 @@ async fn spawn_groups_the_parent_with_the_children_that_started() {
     let roles: Vec<_> = group.members.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, ["parent", "child", "child"]);
     for member in &group.members[1..] {
-        let card = fx.host.store().card(&member.thread_id).expect("the child exists here");
+        let card = fx
+            .host
+            .store()
+            .card(&member.thread_id)
+            .expect("the child exists here");
         assert_eq!(card.parent.map(|p| p.thread_id), Some(fx.parent.clone()));
     }
     // A task keyed as the spawn keyed its first child starts no second child.
@@ -206,44 +317,69 @@ async fn spawn_groups_the_parent_with_the_children_that_started() {
         "clientRequestId": "spawn-1b"
     }))
     .await;
-    assert_eq!(before, thread_count(&fx), "the derived child key dedupes the child");
+    assert_eq!(
+        before,
+        thread_count(&fx),
+        "the derived child key dedupes the child"
+    );
     fx.host.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_spawn_where_nothing_starts_leaves_no_group() {
     let fx = fixture(|_| {}).await;
-    let before = store(&fx.host).unwrap().list(&ThreadGroupListInput::default()).len();
+    let before = store(&fx.host)
+        .unwrap()
+        .list(&ThreadGroupListInput::default())
+        .len();
     let result = value(
-        call(&fx, "thread_group.spawn", json!({
-            "tasks": [
-                {"task": "a", "target": {"host": "nowhere"}},
-                {"task": "b", "target": {"host": "nowhere-else"}}
-            ],
-            "clientRequestId": "spawn-fail"
-        }))
+        call(
+            &fx,
+            "thread_group.spawn",
+            json!({
+                "tasks": [
+                    {"task": "a", "target": {"host": "nowhere"}},
+                    {"task": "b", "target": {"host": "nowhere-else"}}
+                ],
+                "clientRequestId": "spawn-fail"
+            }),
+        )
         .await,
     );
     assert_eq!(result["rolledBack"], true, "{result}");
     assert!(result.get("group").is_none(), "{result}");
     assert_eq!(result["failed"].as_array().unwrap().len(), 2);
-    let after = store(&fx.host).unwrap().list(&ThreadGroupListInput::default()).len();
+    let after = store(&fx.host)
+        .unwrap()
+        .list(&ThreadGroupListInput::default())
+        .len();
     assert_eq!(before, after, "zero orphan groups");
 
     let kept = value(
-        call(&fx, "thread_group.spawn", json!({
-            "rollbackOnEmpty": false,
-            "tasks": [{"task": "a", "target": {"host": "nowhere"}}],
-            "clientRequestId": "spawn-keep"
-        }))
+        call(
+            &fx,
+            "thread_group.spawn",
+            json!({
+                "rollbackOnEmpty": false,
+                "tasks": [{"task": "a", "target": {"host": "nowhere"}}],
+                "clientRequestId": "spawn-keep"
+            }),
+        )
         .await,
     );
-    assert_eq!(kept["rolledBack"], false, "rollbackOnEmpty false keeps the group");
+    assert_eq!(
+        kept["rolledBack"], false,
+        "rollbackOnEmpty false keeps the group"
+    );
     assert_eq!(kept["group"]["members"].as_array().unwrap().len(), 1);
 
-    let refused = call(&fx, "thread_group.spawn", json!({
-        "tasks": [{"task": "a", "mode": "wait"}], "clientRequestId": "spawn-wait"
-    }))
+    let refused = call(
+        &fx,
+        "thread_group.spawn",
+        json!({
+            "tasks": [{"task": "a", "mode": "wait"}], "clientRequestId": "spawn-wait"
+        }),
+    )
     .await;
     assert_eq!(reason(&refused), "invalid_params");
     fx.host.shutdown().await;
@@ -260,11 +396,19 @@ async fn only_the_maker_the_parent_or_the_person_changes_a_group() {
     );
     let id = made["groupId"].as_str().unwrap().to_owned();
     assert_eq!(made["revision"], 1);
-    let missing = call(&fx, "thread_group.create", json!({
-        "members": [{"threadId": "ghost"}], "clientRequestId": "c-2"
-    }))
+    let missing = call(
+        &fx,
+        "thread_group.create",
+        json!({
+            "members": [{"threadId": "ghost"}], "clientRequestId": "c-2"
+        }),
+    )
     .await;
-    assert_eq!(reason(&missing), "thread_not_found", "a local member must exist");
+    assert_eq!(
+        reason(&missing),
+        "thread_not_found",
+        "a local member must exist"
+    );
 
     // Another thread (the child) may read but not change it.
     let child_caller = Caller {
@@ -274,42 +418,70 @@ async fn only_the_maker_the_parent_or_the_person_changes_a_group() {
     let listed = fx
         .host
         .mcp()
-        .dispatch_extra(&child_caller, "thread_group.list", json!({"threadId": fx.child}))
+        .dispatch_extra(
+            &child_caller,
+            "thread_group.list",
+            json!({"threadId": fx.child}),
+        )
         .await
         .unwrap();
     assert_eq!(value(listed)["groups"].as_array().unwrap().len(), 1);
     let refused = fx
         .host
         .mcp()
-        .dispatch_extra(&child_caller, "thread_group.delete", json!({"groupId": id, "clientRequestId": "d-x"}))
+        .dispatch_extra(
+            &child_caller,
+            "thread_group.delete",
+            json!({"groupId": id, "clientRequestId": "d-x"}),
+        )
         .await
         .unwrap();
     assert_eq!(reason(&refused), "not_authorized");
 
-    let stale = call(&fx, "thread_group.update", json!({
-        "groupId": id, "expectedRevision": 9, "title": "Renamed", "clientRequestId": "u-1"
-    }))
+    let stale = call(
+        &fx,
+        "thread_group.update",
+        json!({
+            "groupId": id, "expectedRevision": 9, "title": "Renamed", "clientRequestId": "u-1"
+        }),
+    )
     .await;
     assert_eq!(reason(&stale), "revision_conflict");
     let renamed = value(
-        call(&fx, "thread_group.update", json!({
-            "groupId": id, "expectedRevision": 1, "title": "Renamed", "clientRequestId": "u-2"
-        }))
+        call(
+            &fx,
+            "thread_group.update",
+            json!({
+                "groupId": id, "expectedRevision": 1, "title": "Renamed", "clientRequestId": "u-2"
+            }),
+        )
         .await,
     );
     assert_eq!(renamed["group"]["title"], "Renamed");
 
     // The person deletes through the UI path, replayed by key.
-    let request: ThreadGroupRequest = serde_json::from_value(json!({
-        "op": "delete", "input": {"groupId": id}
+    let request: OrchestrationRequest = serde_json::from_value(json!({
+        "op": "delete_group", "input": {"groupId": id}
     }))
     .unwrap();
-    let first = fx.host.mcp().person_thread_group("ui-del", request.clone()).await.unwrap();
-    let again = fx.host.mcp().person_thread_group("ui-del", request).await.unwrap();
+    let first = fx
+        .host
+        .mcp()
+        .person_orchestration("ui-del", request.clone())
+        .await
+        .unwrap();
+    let again = fx
+        .host
+        .mcp()
+        .person_orchestration("ui-del", request)
+        .await
+        .unwrap();
     assert!(first.thread_group_deleted.as_ref().unwrap().deleted);
-    assert!(again.thread_group_deleted.unwrap().deleted, "a repeat answers what the first did");
+    assert!(
+        again.thread_group_deleted.unwrap().deleted,
+        "a repeat answers what the first did"
+    );
     let read = call(&fx, "thread_group.read", json!({"groupId": id})).await;
     assert_eq!(reason(&read), "not_found");
     fx.host.shutdown().await;
 }
-

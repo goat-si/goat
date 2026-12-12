@@ -422,10 +422,9 @@
   },
   {
     "path": "thread.force_stop",
-    "hostRoutable": true,
     "name": "goat_thread_force_stop",
     "summary": "Force stop a thread: end its run, hold its queue, stop its engine",
-    "description": "End a child thread's run at once, hold its queue and stop its engine process (a wedged agent included); on another machine with host. A thread with nothing running answers already_stopped.",
+    "description": "End a child thread's run at once, hold its queue and stop its engine process (a wedged agent included). A thread with nothing running answers already_stopped.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "thread",
@@ -439,8 +438,9 @@
           "type": "string",
           "minLength": 1
         },
-        "host": {
-          "type": "string"
+        "runId": {
+          "type": "string",
+          "minLength": 1
         },
         "reason": {
           "type": "string",
@@ -468,15 +468,15 @@
         }
       },
       {
-        "title": "Force stop a child on another machine",
+        "title": "Force stop only the run you saw",
         "args": {
-          "threadId": "thread-remote",
-          "host": "studio",
+          "threadId": "thread-child",
+          "runId": "run-7",
           "clientRequestId": "force-stop-2"
         }
       }
     ],
-    "guide": "The target must be a thread this thread launched (as for thread.stop). status is stopped, already_stopped (nothing ran; a repeat is safe) or pending (the thread did not answer within 15 s; the stop runs when it takes it). The engine gets its hard teardown (ACP agents: TERM, then KILL within 300 ms; others: shutdown, then the process group is killed after 3 s). Resume the held queue with queue.resume. Every call writes one audit line (audit in the result). With host, the owning machine stops the thread and holds its queue as thread.interrupt stopCascade does.",
+    "guide": "The target must be a thread this thread launched on this machine (as for thread.stop); a thread on another machine is stopped with thread.interrupt, stopCascade and host. With runId only that run is stopped: a thread already on another run is left alone and answers already_stopped. status is stopped, already_stopped (nothing ran; a repeat is safe) or pending (the thread did not take the stop within 15 s; it runs when the thread takes it). The engine gets its hard teardown (ACP agents: TERM, then KILL within 300 ms; others: shutdown, then the process group is killed after 3 s). Resume the held queue with queue.resume. Every call writes one audit line (audit in the result).",
     "annotations": {
       "title": "Force stop a thread",
       "idempotentHint": true,
@@ -484,7 +484,7 @@
     },
     "parameters": {
       "threadId": "The thread to stop.",
-      "host": "The machine the thread runs on (as given to goat_task_create); omit for this machine.",
+      "runId": "Stop only this run.",
       "reason": "Why, recorded on the run and in the audit."
     }
   }

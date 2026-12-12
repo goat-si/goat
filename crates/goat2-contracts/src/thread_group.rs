@@ -11,7 +11,7 @@ use ts_rs::TS;
 use crate::{ProjectId, ThreadId};
 
 /// Capability a host advertises (`host_status.threadGroups`) once it serves the thread group frames
-/// (`subscribe_thread_groups`, `thread_group`, `force_stop_thread`) and the `thread_group.*` agent tools.
+/// (`subscribe_thread_groups`, `orchestration_change`) and the `thread_group.*` and `thread.force_stop` agent tools.
 pub const THREAD_GROUPS_CAPABILITY: &str = "thread_groups/1";
 /// Longest group title, in characters, after trimming.
 pub const THREAD_GROUP_TITLE_MAX_CHARS: usize = 120;
@@ -340,24 +340,26 @@ pub struct ThreadGroupSpawnResult {
     pub rolled_back: bool,
 }
 
-/// A change the person's UI asks for in the `thread_group` frame.
+/// What the person's UI asks for in the `orchestration_change` frame: a thread group change or a force stop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "op", content = "input", rename_all = "snake_case")]
-pub enum ThreadGroupRequest {
-    Create(ThreadGroupCreateInput),
-    Update(ThreadGroupUpdateInput),
-    Delete(ThreadGroupDeleteInput),
+pub enum OrchestrationRequest {
+    CreateGroup(ThreadGroupCreateInput),
+    UpdateGroup(ThreadGroupUpdateInput),
+    DeleteGroup(ThreadGroupDeleteInput),
+    ForceStop(ThreadForceStopInput),
 }
 
-/// `thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process. With `host`,
-/// the thread on that machine is stopped there and its queue held (its own engine stays up).
+/// `thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this
+/// machine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`
+/// only that run is stopped: a thread already on another run answers `already_stopped`, untouched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForceStopInput {
     pub thread_id: ThreadId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub host: Option<String>,
+    pub run_id: Option<crate::RunId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     #[schemars(length(max = 500))]
@@ -387,9 +389,6 @@ pub struct ThreadForceStopAudit {
     pub thread_id: ThreadId,
     /// [THREAD_GROUP_CREATED_BY_PERSON] or the id of the calling thread.
     pub by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,
@@ -432,10 +431,7 @@ pub fn normalize_thread_group_title(title: Option<&str>) -> Result<Option<String
 pub fn is_valid_thread_group_machine_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
-        && id
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -468,11 +464,11 @@ mod tests {
             serde_json::from_value::<ThreadGroupCreateInput>(json!({"title": "x", "bogus": 1}))
                 .is_err()
         );
-        let request: ThreadGroupRequest = serde_json::from_value(json!({
-            "op": "update", "input": {"groupId": "tg_1", "expectedRevision": 2, "title": ""}
+        let request: OrchestrationRequest = serde_json::from_value(json!({
+            "op": "update_group", "input": {"groupId": "tg_1", "expectedRevision": 2, "title": ""}
         }))
         .unwrap();
-        let ThreadGroupRequest::Update(update) = request else {
+        let OrchestrationRequest::UpdateGroup(update) = request else {
             panic!("update")
         };
         assert_eq!(update.expected_revision, Some(2));
@@ -499,4 +495,3 @@ mod tests {
         assert!(!is_valid_thread_group_machine_id("a/b"));
     }
 }
-

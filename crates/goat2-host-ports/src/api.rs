@@ -121,12 +121,6 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
-    /// This host's MCP tool surface (goat2-host installs it), through which the UI's thread group and
-    /// force-stop frames ([McpHost::thread_group_store], [McpHost::person_thread_group],
-    /// [McpHost::person_force_stop]) reach the host. None: this host serves none of them.
-    fn mcp_tools(&self) -> Option<Arc<dyn McpHost>> {
-        None
-    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
@@ -1069,7 +1063,7 @@ impl StorageCleanArgs {
     }
 }
 
-/// What [McpHost::person_thread_group] and [McpHost::person_force_stop] answer on a host without thread groups.
+/// What [McpHost::person_orchestration] answers on a host without thread groups.
 pub fn thread_groups_not_served() -> goat2_contracts::CommandError {
     command_error(Reason::NotAvailable, "this host keeps no thread groups")
 }
@@ -2378,27 +2372,17 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// This host's thread groups (P15-6), the store `thread_group.*` and the UI frames share. None: this host
     /// keeps none.
-    fn thread_group_store(
-        &self,
-    ) -> Option<Arc<goat2_host_store::thread_groups::ThreadGroupStore>> {
+    fn thread_group_store(&self) -> Option<Arc<goat2_host_store::thread_groups::ThreadGroupStore>> {
         None
     }
-    /// The person's `thread_group_change`: answered with `threadGroup` or `threadGroupDeleted`.
-    async fn person_thread_group(
+    /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
+    /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
+    async fn person_orchestration(
         &self,
         client_request_id: &str,
-        request: goat2_contracts::ThreadGroupRequest,
+        request: goat2_contracts::OrchestrationRequest,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         let _ = (client_request_id, request);
-        Err(thread_groups_not_served())
-    }
-    /// The person's `force_stop_thread` (`thread.force_stop` without a caller thread).
-    async fn person_force_stop(
-        &self,
-        thread_id: goat2_contracts::ThreadId,
-        reason: Option<String>,
-    ) -> Result<goat2_contracts::ThreadForceStopResult, goat2_contracts::CommandError> {
-        let _ = (thread_id, reason);
         Err(thread_groups_not_served())
     }
     /// Runs one `discord.*` tool for `caller`, after the router checked [McpHost::discord_tool_gate].

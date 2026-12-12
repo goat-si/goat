@@ -596,7 +596,7 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::IssueWriteResult")]
             pub issue_write: Option<Box<crate::IssueWriteResult>>,
-            /// Result of `thread_group_change` create and update: the group as it is now.
+            /// Result of `orchestration_change` create_group and update_group: the group as it is now.
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -605,7 +605,7 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ThreadGroup")]
             pub thread_group: Option<Box<crate::ThreadGroup>>,
-            /// Result of `thread_group_change` delete.
+            /// Result of `orchestration_change` delete_group (or an update that left a batch empty).
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -614,7 +614,7 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ThreadGroupDeleteResult")]
             pub thread_group_deleted: Option<Box<crate::ThreadGroupDeleteResult>>,
-            /// Result of `force_stop_thread`.
+            /// Result of `orchestration_change` force_stop.
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",

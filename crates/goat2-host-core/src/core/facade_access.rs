@@ -105,6 +105,12 @@ impl Host {
         &self.inner.providers
     }
 
+    /// The thread's live engine session, which `thread.force_stop` tears down past a busy actor.
+    pub fn live_session(&self, id: &ThreadId) -> Option<Arc<dyn goat2_engine_api::EngineSession>> {
+        let sessions = self.inner.sessions.lock().expect("sessions");
+        Some(sessions.get(id)?.1.clone())
+    }
+
     /// A raw subscription to every card update this host broadcasts.
     pub fn subscribe_card_updates(&self) -> broadcast::Receiver<CardUpdate> {
         self.inner.cards_tx.subscribe()

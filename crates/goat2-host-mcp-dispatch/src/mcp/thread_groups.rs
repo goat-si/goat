@@ -1,18 +1,18 @@
 //! Thread groups and force stop (Part 15 P15-6): the `thread_group.*` tools, `thread.force_stop`, and the
-//! person's UI frames (`thread_group_change`, `force_stop_thread`), over the owner machine's store
-//! ([ThreadGroupStore], goat2-host-store). Kept out of goat2-host-core, whose only part is the actor's
-//! `Msg::ForceStop`.
+//! person's `orchestration_change` frame, over the owner machine's store ([ThreadGroupStore],
+//! goat2-host-store). Kept out of goat2-host-core, whose part is the actor's `Msg::ForceStop` and
+//! `Host::live_session`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use goat2_contracts::{
-    CommandError, CommandValue, THREAD_FORCE_STOP_REASON_MAX_CHARS, THREAD_GROUP_CREATED_BY_PERSON,
-    THREAD_GROUP_LOCAL_MACHINE, THREAD_GROUP_SPAWN_MAX_TASKS, ThreadForceStopAudit,
-    ThreadForceStopInput, ThreadForceStopResult, ThreadForceStopStatus, ThreadGroup,
-    ThreadGroupCreateInput, ThreadGroupDeleteInput, ThreadGroupDeleteResult, ThreadGroupListInput,
-    ThreadGroupListResult, ThreadGroupMemberInput, ThreadGroupReadInput, ThreadGroupRequest,
+    CommandError, CommandValue, OrchestrationRequest, THREAD_FORCE_STOP_REASON_MAX_CHARS,
+    THREAD_GROUP_CREATED_BY_PERSON, THREAD_GROUP_LOCAL_MACHINE, THREAD_GROUP_SPAWN_MAX_TASKS,
+    ThreadForceStopAudit, ThreadForceStopInput, ThreadForceStopResult, ThreadForceStopStatus,
+    ThreadGroup, ThreadGroupCreateInput, ThreadGroupDeleteInput, ThreadGroupDeleteResult,
+    ThreadGroupListInput, ThreadGroupListResult, ThreadGroupMemberInput, ThreadGroupReadInput,
     ThreadGroupRole, ThreadGroupRoleKnown, ThreadGroupSpawnFailure, ThreadGroupSpawnInput,
     ThreadGroupSpawnResult, ThreadGroupSpawned, ThreadGroupUpdateInput, ThreadId,
     is_valid_thread_group_machine_id,
@@ -29,6 +29,8 @@ use crate::core::actor::Msg;
 /// How long a force stop waits for the thread's actor before answering `pending` (the stop stays in the
 /// thread's mailbox and runs when the actor takes it).
 pub(crate) const FORCE_STOP_WAIT: Duration = Duration::from_secs(15);
+/// The bound on the engine's hard teardown run from outside the actor.
+const FORCE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
 
 const PATHS: [&str; 7] = [
     "thread_group.create",
@@ -82,7 +84,12 @@ fn now() -> String {
 
 fn decode<T: DeserializeOwned>(args: Value) -> Result<T, SurfaceResult> {
     serde_json::from_value(args).map_err(|e| {
-        SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", e.to_string(), false)
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            e.to_string(),
+            false,
+        )
     })
 }
 
@@ -351,7 +358,9 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
-                format!("tasks[{index}] asks for mode wait; a spawn starts its tasks async (wait with thread.wait)"),
+                format!(
+                    "tasks[{index}] asks for mode wait; a spawn starts its tasks async (wait with thread.wait)"
+                ),
                 false,
             );
         }
@@ -385,32 +394,34 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
         thread_id: caller.thread_id.clone(),
         role: Some(ThreadGroupRoleKnown::Parent),
     };
+    // Marked as a spawn until it ends: a host that stops in between rolls the empty group back at its
+    // next start ([ThreadGroupStore::create_spawn_group]).
     let created = {
         let _fenced = match host.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        match store.create(
-            &owner,
-            caller.thread_id.as_str(),
-            ThreadGroupCreateInput {
-                title: input.title.clone(),
-                project_id: input.project_id.clone(),
-                members: vec![parent],
-                rollback_on_empty: Some(rollback_on_empty),
-                client_request_id: None,
-            },
-            true,
-            &now(),
-            None,
-        ) {
+        let create = ThreadGroupCreateInput {
+            title: input.title.clone(),
+            project_id: input.project_id.clone(),
+            members: vec![parent],
+            rollback_on_empty: Some(rollback_on_empty),
+            client_request_id: None,
+        };
+        match store.create_spawn_group(&owner, caller.thread_id.as_str(), create, &now()) {
             Ok(group) => group,
             Err(e) => return store_err(e),
         }
     };
-    let answers = join_all(tasks.into_iter().map(|args| surface.task_create(caller, args))).await;
+    let answers = join_all(
+        tasks
+            .into_iter()
+            .map(|args| surface.task_create(caller, args)),
+    )
+    .await;
     let mut spawned = Vec::new();
     let mut failed = Vec::new();
+    let mut needs_human = false;
     for (index, answer) in answers.into_iter().enumerate() {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         match answer {
@@ -419,39 +430,49 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
                 code: error.reason,
                 message: error.message,
             }),
-            other => {
-                let value = serde_json::to_value(&other)
-                    .ok()
-                    .and_then(|v| v.get("value").cloned())
-                    .unwrap_or(Value::Null);
-                match started_child(&value, &owner) {
-                    Some((machine_id, thread_id)) => spawned.push(ThreadGroupSpawned {
-                        index,
-                        machine_id,
-                        thread_id,
-                        task: value,
-                    }),
-                    None => failed.push(ThreadGroupSpawnFailure {
-                        index,
-                        code: "no_thread".into(),
-                        message: "task.create answered without a thread id".into(),
-                    }),
-                }
+            // Waiting on a person: the child may still start after the answer, so the group stays.
+            SurfaceResult::NeedsHuman { handoff, .. } => {
+                needs_human = true;
+                failed.push(ThreadGroupSpawnFailure {
+                    index,
+                    code: "needs_human".into(),
+                    message: serde_json::to_value(&handoff)
+                        .ok()
+                        .and_then(|h| h.get("reason").and_then(Value::as_str).map(str::to_owned))
+                        .unwrap_or_else(|| "waiting on a person; add the child with thread_group.update once it starts".into()),
+                });
             }
+            SurfaceResult::Ok { value, .. } => match started_child(&value, &owner) {
+                Some((machine_id, thread_id)) => spawned.push(ThreadGroupSpawned {
+                    index,
+                    machine_id,
+                    thread_id,
+                    task: value,
+                }),
+                None => failed.push(ThreadGroupSpawnFailure {
+                    index,
+                    code: "no_thread".into(),
+                    message: "task.create answered without a thread id".into(),
+                }),
+            },
         }
     }
     if spawned.is_empty() {
         // Compare-and-swap rollback: only the revision this spawn wrote, only while it holds no child.
-        let rolled_back = rollback_on_empty
-            && match store.rollback_if_empty(&created.group_id, created.revision) {
+        let rolled_back = if rollback_on_empty && !needs_human {
+            match store.rollback_if_empty(&created.group_id, created.revision) {
                 Ok(done) => done,
                 Err(e) => return store_err(e),
-            };
-        let group = if rolled_back {
-            None
+            }
         } else {
-            store.get(&created.group_id)
+            false
         };
+        if !rolled_back && let Err(e) = store.finish_spawn(&created.group_id) {
+            return store_err(e);
+        }
+        let group = (!rolled_back)
+            .then(|| store.get(&created.group_id))
+            .flatten();
         return ok(&ThreadGroupSpawnResult {
             group,
             spawned,
@@ -477,6 +498,9 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             None
         }
     };
+    if let Err(e) = store.finish_spawn(&created.group_id) {
+        tracing::warn!(group = %created.group_id, reason = e.code, "spawn mark not cleared");
+    }
     ok(&ThreadGroupSpawnResult {
         group,
         spawned,
@@ -487,25 +511,40 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
 
 fn clamp_reason(reason: Option<String>) -> Option<String> {
     reason
-        .map(|r| r.trim().chars().take(THREAD_FORCE_STOP_REASON_MAX_CHARS).collect::<String>())
+        .map(|r| {
+            r.trim()
+                .chars()
+                .take(THREAD_FORCE_STOP_REASON_MAX_CHARS)
+                .collect::<String>()
+        })
         .filter(|r| !r.is_empty())
 }
 
 /// Write one audit line; a failed write is logged (the stop itself already happened).
 fn audit(host: &Host, entry: &ThreadForceStopAudit) {
     match store(host).and_then(|store| store.append_force_stop_audit(entry)) {
-        Ok(()) => tracing::info!(thread = %entry.thread_id, by = %entry.by, status = entry.status.as_str(), "thread force stop"),
-        Err(e) => tracing::error!(thread = %entry.thread_id, reason = e.code, "force stop audit not written"),
+        Ok(()) => {
+            tracing::info!(thread = %entry.thread_id, by = %entry.by, status = entry.status.as_str(), "thread force stop")
+        }
+        Err(e) => {
+            tracing::error!(thread = %entry.thread_id, reason = e.code, "force stop audit not written")
+        }
     }
 }
 
 /// Force stop a thread on this machine for `by` (a thread id or [THREAD_GROUP_CREATED_BY_PERSON]).
+///
+/// The stop goes into the thread's mailbox first (`Msg::ForceStop`: the run ends, the queue is held, the
+/// engine is stopped, events of the stopped process are ignored from then on); then the live engine gets
+/// its hard teardown from here (`EngineSession::force_shutdown`: ACP agents TERM then KILL within 300 ms),
+/// which also frees an actor that waits on a wedged engine. With `run_id` a thread on another run is
+/// left alone.
 pub(crate) async fn force_stop_local(
     host: &Host,
-    thread_id: ThreadId,
+    input: ThreadForceStopInput,
     by: &str,
-    reason: Option<String>,
 ) -> Result<ThreadForceStopResult, SurfaceResult> {
+    let thread_id = input.thread_id;
     let not_found = || {
         SurfaceResult::err(
             ErrorCode::NotFound,
@@ -517,41 +556,53 @@ pub(crate) async fn force_stop_local(
     let Some(before) = host.store().card(&thread_id) else {
         return Err(not_found());
     };
-    let reason = clamp_reason(reason);
-    let why = match &reason {
-        Some(reason) => format!("force stopped: {reason}"),
-        None => "force stopped".to_owned(),
-    };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if !host.send(&thread_id, Msg::ForceStop(why, tx)) {
-        return Err(not_found());
-    }
-    let (status, had_session) = match tokio::time::timeout(FORCE_STOP_WAIT, rx).await {
-        Ok(Ok(true)) => (ThreadForceStopStatus::Stopped, true),
-        Ok(Ok(false)) => (ThreadForceStopStatus::AlreadyStopped, false),
-        // The actor dropped the stop unanswered: the thread was deleted meanwhile.
-        Ok(Err(_)) => return Err(not_found()),
-        Err(_) => (ThreadForceStopStatus::Pending, false),
-    };
-    let had_run = before.active_run_id.is_some();
-    let entry = ThreadForceStopAudit {
+    let reason = clamp_reason(input.reason);
+    let mut entry = ThreadForceStopAudit {
         audit_id: goat2_host_kit::util::new_id("fs"),
         at: now(),
         thread_id: thread_id.clone(),
         by: by.to_owned(),
-        host: None,
-        reason,
-        stopped_run_id: (status == ThreadForceStopStatus::Stopped)
-            .then(|| before.active_run_id.clone())
-            .flatten(),
-        status: status.clone(),
-        had_run,
-        had_session,
+        reason: reason.clone(),
+        status: ThreadForceStopStatus::AlreadyStopped,
+        had_run: before.active_run_id.is_some(),
+        had_session: false,
+        stopped_run_id: None,
     };
+    let superseded = input
+        .run_id
+        .as_ref()
+        .is_some_and(|run| before.active_run_id.as_ref() != Some(run));
+    if !superseded {
+        let why = match &reason {
+            Some(reason) => format!("force stopped: {reason}"),
+            None => "force stopped".to_owned(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !host.send(&thread_id, Msg::ForceStop(why.clone(), tx)) {
+            return Err(not_found());
+        }
+        let live = host.live_session(&thread_id);
+        if let Some(session) = &live {
+            let _ = tokio::time::timeout(FORCE_SHUTDOWN_BUDGET, session.force_shutdown(&why)).await;
+        }
+        let (status, had_session) = match tokio::time::timeout(FORCE_STOP_WAIT, rx).await {
+            Ok(Ok(true)) => (ThreadForceStopStatus::Stopped, true),
+            Ok(Ok(false)) if live.is_some() => (ThreadForceStopStatus::Stopped, true),
+            Ok(Ok(false)) => (ThreadForceStopStatus::AlreadyStopped, false),
+            // The actor dropped the stop unanswered: the thread was deleted meanwhile.
+            Ok(Err(_)) => return Err(not_found()),
+            Err(_) => (ThreadForceStopStatus::Pending, live.is_some()),
+        };
+        entry.stopped_run_id = (status != ThreadForceStopStatus::AlreadyStopped)
+            .then(|| before.active_run_id.clone())
+            .flatten();
+        entry.status = status;
+        entry.had_session = had_session;
+    }
     audit(host, &entry);
     Ok(ThreadForceStopResult {
         thread_id,
-        status,
+        status: entry.status.clone(),
         audit: entry,
     })
 }
@@ -562,11 +613,6 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
         Err(e) => return e,
     };
     let host: &Host = surface;
-    match crate::mcp::remote_dispatch::resolve_target_host(host, input.host.as_deref()) {
-        Ok(Some(peer)) => return force_stop_remote(host, caller, peer, input).await,
-        Ok(None) => {}
-        Err(e) => return e,
-    }
     if let Err(e) = host.own_child_or_launch(caller, &input.thread_id) {
         return *e;
     }
@@ -574,90 +620,47 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    match force_stop_local(host, input.thread_id, caller.thread_id.as_str(), input.reason).await {
+    match force_stop_local(host, input, caller.thread_id.as_str()).await {
         Ok(result) => ok(&result),
         Err(e) => e,
     }
 }
 
-/// With `host`: the owning machine stops the thread and holds its queue (`thread.interrupt` stopCascade
-/// over Pen 2); the audit line is written here, on the caller's machine.
-async fn force_stop_remote(
-    host: &Host,
-    caller: &Caller,
-    peer: String,
-    input: ThreadForceStopInput,
-) -> SurfaceResult {
-    let reason = clamp_reason(input.reason);
-    let args = api::ThreadInterruptArgs {
-        thread_id: input.thread_id.clone(),
-        host: Some(peer.clone()),
-        run_id: None,
-        reason: Some(match &reason {
-            Some(reason) => format!("force stopped: {reason}"),
-            None => "force stopped".to_owned(),
-        }),
-        stop_cascade: true,
-        client_request_id: input
-            .client_request_id
-            .unwrap_or_else(|| goat2_host_kit::util::new_id("force-stop")),
-    };
-    let answer =
-        crate::mcp::remote_dispatch::thread_interrupt_remote(host, caller, &peer, args).await;
-    let SurfaceResult::Ok { value, .. } = &answer else {
-        return answer;
-    };
-    let stopped = value["status"].as_str() != Some("no_active_run");
-    let status = if stopped {
-        ThreadForceStopStatus::Stopped
-    } else {
-        ThreadForceStopStatus::AlreadyStopped
-    };
-    let entry = ThreadForceStopAudit {
-        audit_id: goat2_host_kit::util::new_id("fs"),
-        at: now(),
-        thread_id: input.thread_id.clone(),
-        by: caller.thread_id.to_string(),
-        host: Some(peer),
-        reason,
-        stopped_run_id: value["runId"].as_str().map(goat2_contracts::RunId::new),
-        status: status.clone(),
-        had_run: stopped,
-        had_session: stopped,
-    };
-    audit(host, &entry);
-    ok(&ThreadForceStopResult {
-        thread_id: input.thread_id,
-        status,
-        audit: entry,
-    })
-}
-
-/// The person's `thread_group_change` (no owner check: the person may change any group here).
-pub(crate) async fn person_thread_group(
+/// The person's `orchestration_change` (no owner check: the person may change any group and stop any
+/// thread here). A repeat with the same `client_request_id` answers what the first did.
+pub(crate) async fn person_orchestration(
     host: &Host,
     client_request_id: &str,
-    request: ThreadGroupRequest,
+    request: OrchestrationRequest,
 ) -> Result<CommandValue, CommandError> {
     let store = store(host).map_err(command_err)?;
     let owner = owner_machine(host);
-    let key = Some(format!("person:{client_request_id}"));
-    let key = key.as_deref();
+    let key = format!("person:{client_request_id}");
     match request {
-        ThreadGroupRequest::Create(input) => {
+        OrchestrationRequest::CreateGroup(input) => {
             check_local_members(host, &owner, &input.members).map_err(surface_to_command)?;
             let group = store
-                .create(&owner, THREAD_GROUP_CREATED_BY_PERSON, input, false, &now(), key)
+                .create(
+                    &owner,
+                    THREAD_GROUP_CREATED_BY_PERSON,
+                    input,
+                    false,
+                    &now(),
+                    Some(&key),
+                )
                 .map_err(command_err)?;
             Ok(CommandValue {
                 thread_group: Some(Box::new(group)),
                 ..CommandValue::default()
             })
         }
-        ThreadGroupRequest::Update(input) => {
+        OrchestrationRequest::UpdateGroup(input) => {
             check_local_members(host, &owner, &input.add_members).map_err(surface_to_command)?;
             let group_id = input.group_id.clone();
-            match store.update(&owner, input, &now(), key).map_err(command_err)? {
+            match store
+                .update(&owner, input, &now(), Some(&key))
+                .map_err(command_err)?
+            {
                 ThreadGroupUpdated::Changed(group) => Ok(CommandValue {
                     thread_group: Some(Box::new(group)),
                     ..CommandValue::default()
@@ -671,9 +674,9 @@ pub(crate) async fn person_thread_group(
                 }),
             }
         }
-        ThreadGroupRequest::Delete(input) => {
+        OrchestrationRequest::DeleteGroup(input) => {
             let deleted = store
-                .delete(&input.group_id, input.expected_revision, key)
+                .delete(&input.group_id, input.expected_revision, Some(&key))
                 .map_err(command_err)?;
             Ok(CommandValue {
                 thread_group_deleted: Some(Box::new(ThreadGroupDeleteResult {
@@ -683,21 +686,31 @@ pub(crate) async fn person_thread_group(
                 ..CommandValue::default()
             })
         }
+        OrchestrationRequest::ForceStop(input) => {
+            let result = match store
+                .remembered(&key)
+                .and_then(|v| serde_json::from_value::<ThreadForceStopResult>(v).ok())
+            {
+                Some(replayed) => replayed,
+                None => {
+                    let result = force_stop_local(host, input, THREAD_GROUP_CREATED_BY_PERSON)
+                        .await
+                        .map_err(surface_to_command)?;
+                    let value = serde_json::to_value(&result).unwrap_or(Value::Null);
+                    if let Err(e) = store.remember_outcome(&key, value) {
+                        tracing::warn!(reason = e.code, "force stop answer not kept for a repeat");
+                    }
+                    result
+                }
+            };
+            Ok(CommandValue {
+                force_stop: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
     }
-}
-
-/// The person's `force_stop_thread`.
-pub(crate) async fn person_force_stop(
-    host: &Host,
-    thread_id: ThreadId,
-    reason: Option<String>,
-) -> Result<ThreadForceStopResult, CommandError> {
-    force_stop_local(host, thread_id, THREAD_GROUP_CREATED_BY_PERSON, reason)
-        .await
-        .map_err(surface_to_command)
 }
 
 #[cfg(test)]
 #[path = "thread_groups_tests.rs"]
 mod tests;
-

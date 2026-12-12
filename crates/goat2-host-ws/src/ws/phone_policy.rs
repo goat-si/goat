@@ -263,8 +263,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
-        | ClientFrame::ForceStopThread { .. }
-        | ClientFrame::ThreadGroupChange { .. }
+        | ClientFrame::OrchestrationChange { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }

@@ -538,10 +538,10 @@ pub(super) async fn connection(
                             }
                             Err(frame) => frame,
                         };
-                        // Thread group changes and force stops of the person (P15-6): answered through the MCP
-                        // tool surface, outside the command lock.
+                        // The person's orchestration changes (P15-6: thread groups, force stop): answered through
+                        // the MCP tool surface, outside the command lock.
                         let frame = match thread_groups::take_frame(frame) {
-                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(&*host, taken).await) }); continue; }
+                            Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.mcp_tools.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
                         // Forge & Git status reads (P3-G): answered outside the command lock.

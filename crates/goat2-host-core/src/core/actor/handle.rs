@@ -281,7 +281,6 @@ impl Actor {
                 | Msg::StopForProviderAuthChange { .. }
                 | Msg::ForceStop(..)) => {
                     use goat2_host_engines::AuthStopMode;
-                    let force = matches!(msg, Msg::ForceStop(..));
                     let (reason, logout_hold, auth_hold, resume_after, reply) = match msg {
                         Msg::StopForProviderLogout(r) => {
                             ("provider signed out".into(), true, false, false, r)
@@ -314,10 +313,6 @@ impl Actor {
                             let _ = self.stop(true).await;
                         }
                         Phase::Idle => {}
-                    }
-                    if let Some(s) = self.session.as_ref().filter(|_| force) {
-                        let hard = s.session.force_shutdown(&reason);
-                        let _ = tokio::time::timeout(crate::core::ENGINE_SHUTDOWN_BUDGET, hard).await;
                     }
                     if self.session.is_some() {
                         self.stop_session(&reason).await;

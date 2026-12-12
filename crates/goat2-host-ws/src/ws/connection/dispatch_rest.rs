@@ -206,7 +206,7 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             match app.host.watch_host_status() {
                 Some(rx) => {
                     let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                    let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                    let policy=push_policy.clone(); let push=app.options.push; let local = phone.is_none(); let groups = app.options.mcp_tools.is_some(); let handle=tokio::spawn(async move { host_status(host,rx,tx,id,push,local,policy,groups).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                 }
                 None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
             }

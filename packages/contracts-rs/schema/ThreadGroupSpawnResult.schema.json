@@ -1,0 +1,216 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ThreadGroup": {
+      "description": "A thread group as its owner machine keeps it.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "createdBy": {
+          "description": "[THREAD_GROUP_CREATED_BY_PERSON] or the id of the thread that made the group.",
+          "type": "string"
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMember"
+          },
+          "type": "array"
+        },
+        "ownerMachine": {
+          "description": "Pen node id of the machine that keeps this group.",
+          "type": "string"
+        },
+        "position": {
+          "description": "Sidebar order, lower first.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project whose sidebar shows this group as a section; absent: shown under every project that holds\na member."
+        },
+        "revision": {
+          "description": "Bumped by every change; `expectedRevision` on an update or delete compares against it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rollbackOnEmpty": {
+          "description": "Delete the group as soon as it has no member besides its parent (a batch whose children all failed or\nwere removed). A person's sidebar section keeps this off, so an empty section stays.",
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId",
+        "ownerMachine",
+        "members",
+        "createdBy",
+        "rollbackOnEmpty",
+        "position",
+        "revision",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadGroupMember": {
+      "description": "One thread of a group, named by the machine it runs on and its id there.",
+      "properties": {
+        "machineId": {
+          "description": "Pen node id of the machine the thread runs on ([THREAD_GROUP_LOCAL_MACHINE] when the owner has none).",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/ThreadGroupRole"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "machineId",
+        "threadId",
+        "role"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "parent",
+            "child",
+            "member"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadGroupSpawnFailure": {
+      "description": "A task `thread_group.spawn` could not start.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "index": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupSpawned": {
+      "description": "A child `thread_group.spawn` started.",
+      "properties": {
+        "index": {
+          "description": "Index of its task in `tasks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "task": {
+          "description": "The `task.create` answer as it came."
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "index",
+        "machineId",
+        "threadId",
+        "task"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`thread_group.spawn`'s answer.",
+  "properties": {
+    "failed": {
+      "items": {
+        "$ref": "#/$defs/ThreadGroupSpawnFailure"
+      },
+      "type": "array"
+    },
+    "group": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadGroup"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The group with every child that started; absent when it was rolled back."
+    },
+    "rolledBack": {
+      "description": "True when no child started and the group was removed again.",
+      "type": "boolean"
+    },
+    "spawned": {
+      "items": {
+        "$ref": "#/$defs/ThreadGroupSpawned"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "spawned",
+    "failed",
+    "rolledBack"
+  ],
+  "title": "ThreadGroupSpawnResult",
+  "type": "object"
+}

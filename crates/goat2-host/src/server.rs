@@ -648,6 +648,7 @@ async fn start_inner(
         data_dir.clone(),
         crate::ws::WsOptions {
             phone_alerts: Some(phone_alerts.clone()),
+            mcp_tools: host.mcp_tools().ok(),
             ..crate::ws::WsOptions::default()
         },
         crate::pen_service::MeshParts {
@@ -744,10 +745,14 @@ async fn start_inner(
             ws_tickets.clone(),
             http_guard.clone(),
         ))
-        .merge(crate::ws::router_with_tickets_and_data_dir(
+        .merge(crate::ws::router_with_tickets_data_dir_and_options(
             Arc::new(host.clone()),
             ws_tickets.clone(),
             data_dir.clone(),
+            crate::ws::WsOptions {
+                mcp_tools: host.mcp_tools().ok(),
+                ..crate::ws::WsOptions::default()
+            },
         ))
         .merge(crate::speech::router_with_tickets_and_guard(
             speech.clone(),

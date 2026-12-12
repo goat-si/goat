@@ -145,6 +145,9 @@ pub struct WsOptions {
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
     /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
     pub client_ws_zstd: bool,
+    /// The host's MCP tool surface (goat2-host sets it), which answers the person's thread group frames
+    /// (`subscribe_thread_groups`, `orchestration_change`, P15-6). None: this router serves neither.
+    pub mcp_tools: Option<Arc<dyn crate::api::McpHost>>,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -162,6 +165,7 @@ impl Default for WsOptions {
             client_ws_zstd: client_ws_zstd_from_env(
                 std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
             ),
+            mcp_tools: None,
         }
     }
 }
@@ -403,14 +407,17 @@ pub fn router_with_tickets_and_data_dir(
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
 ) -> Router {
+    router_with_tickets_data_dir_and_options(host, tickets, data_dir, WsOptions::default())
+}
+/// [router_with_tickets_and_data_dir] with its [WsOptions] (the host's MCP tool surface, P15-6).
+pub fn router_with_tickets_data_dir_and_options(
+    host: Arc<dyn WsHost>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+    data_dir: std::path::PathBuf,
+    options: WsOptions,
+) -> Router {
     let sessions = crate::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
-    router_inner(
-        host,
-        WsOptions::default(),
-        Some(tickets),
-        Some(sessions),
-        None,
-    )
+    router_inner(host, options, Some(tickets), Some(sessions), None)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

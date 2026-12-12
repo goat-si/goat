@@ -774,10 +774,7 @@ impl ClientFrame {
             | Self::DismissDevImportOffer {
                 client_request_id, ..
             }
-            | Self::ForceStopThread {
-                client_request_id, ..
-            }
-            | Self::ThreadGroupChange {
+            | Self::OrchestrationChange {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,

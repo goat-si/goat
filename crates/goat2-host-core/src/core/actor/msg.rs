@@ -178,7 +178,6 @@ pub enum Msg {
     /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
     /// a provider sign-out cannot race with an in-flight token refresh.
     StopForProviderLogout(oneshot::Sender<bool>),
-    /// `thread.force_stop`: [Msg::StopForProviderLogout] with this reason and the engine's hard teardown.
     ForceStop(String, oneshot::Sender<bool>),
     StopForProviderAuthChange {
         mode: goat2_host_engines::AuthStopMode,

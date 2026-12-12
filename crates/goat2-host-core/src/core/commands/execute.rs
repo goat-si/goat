@@ -288,9 +288,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::PermissionGuideReply { .. }
         | Command::ScreenTabEvent { .. }
         | Command::ScreenTabFavicon { .. }
-        | Command::ForceStopThread { .. }
         | Command::SubscribeThreadGroups { .. }
-        | Command::ThreadGroupChange { .. } => 10,
+        | Command::OrchestrationChange { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }
