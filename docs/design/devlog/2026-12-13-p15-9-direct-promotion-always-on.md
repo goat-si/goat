@@ -186,7 +186,34 @@ RED before the fix, on this branch:
 - Same test, pinned overlap, with `seen_floor` disabled for one run: FAILED "line 7 reached the viewer twice"
   (the "During the move" line, once over the relay and once live on the promoted stream).
 
-GREEN and gates: see the final receipts below (filled in at the PR head).
+GREEN and gates, fresh on `e698af42605` (lane commits merged with `origin/goat2` `868bcae59b7`), on a macOS lane Mac:
+- `cargo fmt --all --check`: clean. `cargo clippy -p goat2-contracts -p goat2-fleet -p goat2-host-core
+  -p goat2-host-mcp-dispatch -p goat2-host-mesh -p goat2-host-peer -p goat2-host-ws --all-targets -- -D warnings`: exit 0;
+  `cargo clippy -p goat2-host --test remote_thread_promotion -- -D warnings`: exit 0.
+- `cargo test -p goat2-host --test remote_thread_promotion`: 2 passed (5 runs in a row before the merge, again at the head).
+- `cargo test -p goat2-host --test remote_thread_view`: 55 passed.
+- `cargo test -p goat2-host-ws --lib`: 415 passed, 1 ignored. `goat2-host-mesh --lib`: 289 passed, 1 ignored.
+  `goat2-host-peer`: 60 passed. `goat2-fleet`: 112 passed. `goat2-contracts` (all targets, generated files current): exit 0.
+  `goat2-host-core --lib`: 774 passed, 1 ignored (removal tests run apart, below).
+  `goat2-host-mcp-dispatch --lib`: 552 passed, 1 failed (below).
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0 missing), `pnpm check:frontend --changed
+  origin/goat2`, `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings), `node scripts/check-surface-parity.ts`
+  (0 findings): exit 0. Badge unit tests 2 passed; `e2e/machines-availability.spec.ts` Light and Dark 2 passed (captures in the PR).
+
+Failures on this Mac that this branch does not cause:
+- Tests run from inside the GOAT app inherit `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=0`; with it set,
+  `remote_approve_worktree_script_requires_trust_and_the_shown_digest` (remote_thread_view) and
+  `unapproved_setup_script_is_rejected_fail_closed_under_strict_explicit_and_initialized_store` (host-core) fail; with it unset
+  both pass. The receipts above ran with it unset.
+- `goat2-host-core` `worktree::host_tests::removal_tests`: 5 of 40 fail ("made less than an hour ago" after the test aged the
+  worktree), also with this branch's two host-core lines taken out and with a clean environment (`env -i`).
+- `goat2-host-mcp-dispatch` `force_stop_answers_when_the_engine_never_stops` (from #5674) failed once in the full run at load
+  about 85, then passed alone 3 of 3.
+- `goat2-host-mesh` `a_short_write_can_be_followed_by_shutdown_at_once` hangs (stopped at 120 s); `pen_dial.rs` and its tests
+  are identical to `origin/goat2`.
+
+NOT RUN: a live two-machine relay outage over a real Pen relay and LAN (the host-level test uses an in-process relay pipe that
+goes silent); load or flake proofs (this Mac is not a load-proof machine).
 
 ## Open Gaps
 - Compacted `host.status` tiers (Summary, Minimal) omit `capacity.availability`; the full tier and Settings carry it.
