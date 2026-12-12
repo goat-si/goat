@@ -82,3 +82,44 @@ fresh; with the index, every notification means the list changed, and the read b
 `pnpm --filter @goat2/client-runtime typecheck` and affected tests; `pnpm --filter @goat/mobile typecheck` and the
 two mobile perf tests; `pnpm check:ratchets`; `node scripts/check-discipline.ts origin/goat2 HEAD`.
 
+
+## Decisions during build (2026-12-12)
+
+- A-gate (Grok 4.7, PASS-WITH-FIXES): P1 self-exclusion narrowed to base's predicate (only the owner machine's card
+  with the launcher's id); P1 order kept by sorting members on the arrival ordinal, locked by a reparent test. P2s
+  adopted: every delegated card with a launcher environment id is indexed whether listed or not; node counts cover
+  only cards with a machine; the owner index is told about an arrival right after the map write, before any owner
+  question; an environment-id change replaces the owner index and places every delegated card again.
+- Aside advisor (Opus 5.5, via `aside exec -m opencodex/anthropic/claude-opus-5-5`): no gap in the affected set;
+  its batch and reentrancy notes became tests (listener recording a card while being told; seeded batches with
+  repeated keys).
+- The seeded differential test found lists told twice with no net change inside one batch (a card joining and leaving,
+  or a launcher arrival pulling a child in that the child's own update in the same batch pulls out again; base tells
+  these too). Each call now remembers the members of a list it first touches and tells only lists whose card
+  objects differ at the end (cost: the touched lists' members only).
+- Child-list listeners are keyed by the canonical parent key, so a reader under another encoding of a remote id is
+  told (base never told it).
+- `threadMethod.ts` unchanged: one snapshot per notification already, and its child-list read is now a cached array.
+
+## Evidence
+
+RED on base (`fb8783cac077`), new tests in `threadRegistryChildIndex.test.ts`:
+- repeated `getGoat2ChildCards` reads of an unchanged list return new arrays;
+- a delegated child moved by a `launchedBy.environmentId`-only update tells neither launcher;
+- a reader under `goat2-remote:uuid%2Dlidge:thr_lane` is never told;
+- 10 ticks of 47 children plus one unrelated arrival and removal read unrelated cards 16,338 times (after: 0);
+- mobile `long-thread-perf.test.tsx`: `coordinatorChildListReused` false on base; snapshot counts equal.
+
+After (`627d2cee4b5f`):
+- `pnpm --filter @goat2/client-runtime typecheck`: exit 0.
+- `packages/client-runtime` `vp test run`: 437 files, 4,897 tests passed.
+- seeded differential, one-off 300 seeds x 400 steps: passed (the committed test runs 4 seeds).
+- `pnpm --filter @goat/mobile typecheck`: exit 0.
+- mobile `long-thread-perf.test.tsx` + `ThreadBottomAsyncPerf.test.tsx`: 5 tests passed; with
+  `GOAT2_LONG_THREAD_PERF=1` (3 runs) passed. 47 lanes: status rounds 1 snapshot each, 5 excerpt-only rounds 0, another
+  coordinator's 47 lanes 0, same child-list array, turn-target map changes 0, bottom item and visible count unchanged.
+- `pnpm check:ratchets`: exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+Out of scope: `shellMethod.ts` still runs a full `launcherChange` per arriving card for its own sidebar dirty keys
+(outside this lane's paths).
+
