@@ -227,12 +227,12 @@ it("keeps a page's chunk reload guard until that page's own chunk has loaded and
   expect(container.textContent).not.toContain("Browser pane");
   expect(container.querySelector('[data-settings-nav] ~ * [role="status"], [role="status"]')).not.toBeNull();
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
-  await act(async () => {
-    browserPageChunk.release();
-    await browserPageChunk.arrived;
-    await new Promise((done) => setTimeout(done, 0));
+  browserPageChunk.release();
+  // Polls until the page's chunk resolved and React committed it (each attempt flushes React's work).
+  await vi.waitFor(async () => {
+    await act(async () => { await browserPageChunk.arrived; });
+    expect(container.textContent).toContain("Browser pane");
   });
-  expect(container.textContent).toContain("Browser pane");
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBeNull();
   act(() => root.unmount()); container.remove();
 });

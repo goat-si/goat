@@ -9,7 +9,7 @@ import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./deferredEx
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
-import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./components/deferredThreadTerminals.tsx";
+import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./terminal/deferredThreadTerminals.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // The surfaces barrel: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there), whose
@@ -176,7 +176,7 @@ const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
 );
 // Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
 // P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
-// P14-4b: and the terminal drawer and panel (components/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
+// P14-4b: and the terminal drawer and panel (terminal/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
 const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */

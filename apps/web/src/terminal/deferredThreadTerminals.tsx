@@ -14,9 +14,9 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { SPACES_STORAGE_KEY } from "../mux/spacesStorageKey.ts";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { UiState } from "../ui-state/uiState.ts";
-import type { PersistentThreadTerminalDrawer, PersistentThreadTerminalPanelProps } from "./PersistentThreadTerminals";
+import type { PersistentThreadTerminalDrawer, PersistentThreadTerminalPanelProps } from "../components/PersistentThreadTerminals";
 
-const loadTerminals = () => import("./PersistentThreadTerminals");
+const loadTerminals = () => import("../components/PersistentThreadTerminals");
 
 /** A thread's terminal drawer: nothing until the chunk is there, the retry notice in its place when it did not load. */
 export const DeferredPersistentThreadTerminalDrawer = deferredSurface<ComponentProps<typeof PersistentThreadTerminalDrawer>>(

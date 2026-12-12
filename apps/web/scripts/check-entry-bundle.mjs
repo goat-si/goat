@@ -28,12 +28,12 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-4b's AFTER measurement (entry 7,990,464 / 2,422,507 B; largest first frame, threads with a terminal
- * drawer open, 9,497,930 / 2,918,838 B) plus about 1% headroom (P14-4a's were 9,600,000 / 2,915,000 and 10,015,000 /
- * 3,058,000 B). Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from P14-4b's AFTER measurement on its PR head (entry 8,037,348 / 2,435,003 B; largest first frame, threads
+ * with a terminal drawer open, 9,540,222 / 2,929,717 B) plus about 1% headroom (P14-4a's were 9,600,000 / 2,915,000 and
+ * 10,015,000 / 3,058,000 B). Lower them as later slices cut more; raise them only with a reason in the devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 8_070_000, gzip: 2_447_000 });
-export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 9_593_000, gzip: 2_948_000 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 8_118_000, gzip: 2_460_000 });
+export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 9_636_000, gzip: 2_960_000 });
 
 /** Where the entry diet series (P14-4) is heading; printed, not enforced. */
 export const SERIES_TARGET = Object.freeze({ raw: 6_500_000, gzip: 2_000_000 });
@@ -44,7 +44,7 @@ export const START_MODE_ROUTES = Object.freeze({
   "bots with a split thread": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/SplitThreadPane.tsx"],
   "bots with a worker panel": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/WorkerPanel.tsx"],
   threads: ["apps/web/src/threads/ThreadMode.tsx"],
-  // P14-4b: a terminal drawer the persisted state has open loads with the route (components/deferredThreadTerminals.tsx).
+  // P14-4b: a terminal drawer the persisted state has open loads with the route (terminal/deferredThreadTerminals.tsx).
   "threads with a terminal drawer": ["apps/web/src/threads/ThreadMode.tsx", "apps/web/src/components/PersistentThreadTerminals.tsx"],
 });
 

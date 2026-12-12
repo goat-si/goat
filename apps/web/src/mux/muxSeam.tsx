@@ -14,7 +14,7 @@ import {
 import { focusTerminal } from "../lib/terminalFocus";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
-import { DeferredPersistentThreadTerminalPanel as PersistentThreadTerminalPanel } from "../components/deferredThreadTerminals";
+import { DeferredPersistentThreadTerminalPanel as PersistentThreadTerminalPanel } from "../terminal/deferredThreadTerminals";
 import { activeTerminalThreads, subscribeActiveTerminalThreads } from "../state/terminal";
 import { terminalLabelsOf, threadTerminals, type ThreadTerminalsState } from "../state/threadTerminals";
 import { useResolvedKeybindings } from "../keybindingsStore";

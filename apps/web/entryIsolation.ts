@@ -59,7 +59,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
   /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
   // P14-4b (devlog 2026-12-12-p14-4b-web-entry-bundle-diet). The terminal drawer and the panel and Space terminal view with
-  // the Ghostty surface (components/deferredThreadTerminals.tsx; main.tsx loads them before the first render only when the
+  // the Ghostty surface (terminal/deferredThreadTerminals.tsx; main.tsx loads them before the first render only when the
   // persisted state has a drawer open).
   /[\\/]src[\\/]components[\\/](PersistentThreadTerminals|ThreadTerminalDrawer)\.tsx$/,
   /[\\/]src[\\/]terminal[\\/]ghostty[\\/]/,

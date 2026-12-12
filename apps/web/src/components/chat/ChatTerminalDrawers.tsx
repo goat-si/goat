@@ -17,7 +17,7 @@ import {
   reconcileMountedTerminalThreadIds,
 } from "../ChatView.logic";
 import type { PersistentTerminalLaunchContext } from "../PersistentThreadTerminals";
-import { DeferredPersistentThreadTerminalDrawer as PersistentThreadTerminalDrawer } from "../deferredThreadTerminals";
+import { DeferredPersistentThreadTerminalDrawer as PersistentThreadTerminalDrawer } from "../../terminal/deferredThreadTerminals";
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;
