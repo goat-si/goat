@@ -28,7 +28,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      # Patch and minor in separate PRs so a red minor PR never holds back green patch releases.
+      # Patch and minor in separate PRs: a crate whose newest allowed release is a patch (every 0.x crate below, and
+      # any crate with no new minor) lands in cargo-patch even when cargo-minor is red. A crate with both a new minor
+      # and a new patch comes only in cargo-minor (Dependabot proposes the newest allowed version).
       cargo-patch:
         update-types: [patch]
       cargo-minor:
@@ -41,9 +43,17 @@ updates:
       # vendor/cua-driver-contract, which moves only with a cua::pin refresh (its README).
       - dependency-name: "uniffi"
       - dependency-name: "uniffi_*"
+      # Exact "=" pins are Cargo's overrides: openraft =0.10.1 backs measured raft timing (docs/PROVENANCE.md),
+      # agent-client-protocol =5.6.1 an unstable feature surface, rquickjs =0.15.0 the screen cell runtime. Move them by
+      # hand. Regenerate: cargo metadata --format-version 1 --no-deps | jq -r '.packages[].dependencies[] |
+      #   select(.path == null and (.req | test("^="))) | .name' | sort -u
+      - dependency-name: "agent-client-protocol"
+      - dependency-name: "openraft"
+      - dependency-name: "rquickjs"
       # Direct dependencies required at 0.x: Dependabot calls 0.12 -> 0.13 a minor update, Cargo calls it breaking.
-      # Their patch releases still come in cargo-patch. Regenerate with:
-      #   cargo metadata --format-version 1 --no-deps | <names of non-path deps whose req starts with 0.>
+      # Their patch releases still come in cargo-patch. A 0.x crate added later gets minor bumps until it is listed.
+      # Regenerate: cargo metadata --format-version 1 --no-deps | jq -r '.packages[].dependencies[] |
+      #   select(.path == null and (.req | test("^[=^~]?0\\."))) | .name' | sort -u
       - dependency-name: "async-trait"
         update-types: ["version-update:semver-minor"]
       - dependency-name: "axum"

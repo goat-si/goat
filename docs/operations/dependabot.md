@@ -19,8 +19,11 @@ until its next rebase (close it by hand if you want it gone); reopening one by h
 Dependabot security updates are turned on later, the pause closes those PRs too.
 
 After resuming, expect fresh grouped PRs from the next weekly run (closing a grouped PR adds no ignore rule). If an
-update does not come back, comment `@dependabot reopen` on its closed PR or start a run from Insights -> Dependency
+update does not come back, reopen its closed PR with GitHub's Reopen button or start a run from Insights -> Dependency
 graph -> Dependabot.
+
+The two Go modules can get separate PRs for the same update (`/pen` and the mobile bridge, which requires Pen's
+modules indirectly). Land them together so the bridge's `go.mod` never falls behind Pen.
 
 Not proposed by Dependabot, by design:
 
