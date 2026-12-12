@@ -444,10 +444,10 @@ impl Actor {
                             }));
                             events.push(LogEvent::RunAccepted(RunAccepted {
                                 run_id: run_id.clone(),
-                                engine_turn_ref: EngineTurnRef {
+                                engine_turn_ref: Some(EngineTurnRef {
                                     driver,
                                     id: turn_id.clone(),
-                                },
+                                }),
                                 actual_execution: self.actual_execution(&settings, None),
                             }));
                             let recorded = self.append(events).is_some();

@@ -122,12 +122,17 @@ pub fn resolve_source_point(
             _ => {}
         }
     }
-    let engine_turn_ref = run_lines.iter().rev().find_map(|line| match &line.event {
-        LogEvent::RunAccepted(accepted) if accepted.run_id == finished.run_id => {
-            Some(accepted.engine_turn_ref.clone())
-        }
-        _ => None,
-    });
+    // The run's own `run.accepted` decides; an engine-less one (imported history) has no turn.
+    let engine_turn_ref = run_lines
+        .iter()
+        .rev()
+        .find_map(|line| match &line.event {
+            LogEvent::RunAccepted(accepted) if accepted.run_id == finished.run_id => {
+                Some(accepted.engine_turn_ref.clone())
+            }
+            _ => None,
+        })
+        .flatten();
     let native_head = engine_ref.is_some()
         && engine_ref == card.engine_ref
         && !lines[index + 1..].iter().any(|line| {

@@ -23093,15 +23093,22 @@
           "description": "What this run's reply runs on, written by a host with the bot model policy on."
         },
         "engineTurnRef": {
-          "$ref": "#/$defs/EngineTurnRef"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineTurnRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine's own id for the turn. Absent when the run has no engine turn: history imported\nfrom GOAT 1 is engine-less (#5518). A line that spells it `null` reads as absent, the same\nas `run.started`'s `engineRef`, so one such line never makes a whole thread unreadable."
         },
         "runId": {
           "$ref": "#/$defs/RunId"
         }
       },
       "required": [
-        "runId",
-        "engineTurnRef"
+        "runId"
       ],
       "type": "object"
     },

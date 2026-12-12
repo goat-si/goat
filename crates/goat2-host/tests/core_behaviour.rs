@@ -8218,7 +8218,7 @@ async fn a_run_records_the_driver_of_its_own_session() {
     eventually("accepted with the session's driver", || {
         events(&t, &id).iter().any(|e| matches!(
             e,
-            LogEvent::RunAccepted(a) if a.engine_turn_ref.driver == goat2_contracts::EngineDriver::ClaudeAgent
+            LogEvent::RunAccepted(a) if a.engine_turn_ref.as_ref().is_some_and(|t| t.driver == goat2_contracts::EngineDriver::ClaudeAgent)
         ))
     })
     .await;
