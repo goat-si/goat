@@ -292,29 +292,40 @@ describe("MemoryDreamingBar", () => {
 });
 
 describe("MemoryDreamProviderConsent", () => {
-  it("grants and revokes provider access only on explicit action", async () => {
-    const fake = new FakeHost(demoWorld(), { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "demo" });
-    cleanups.push(() => client.close());
-    const updateSettings = vi.spyOn(client, "updateSettings");
-    const { container } = render(
-      <HostProvider value={{ client, rawTransport: fake, now: () => DEMO_NOW, desktop: false, build: null }}>
-        <MemoryDreamProviderConsent disabled={false} />
-      </HostProvider>,
-    );
-    const switchForClaude = () =>
-      container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label*="Claude"]');
-    await act(async () => { await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open")); });
-    expect(switchForClaude()?.getAttribute("aria-checked")).toBe("false");
-    expect(updateSettings).not.toHaveBeenCalled();
+  it.each([
+    { name: "Claude", id: "claudeAgent", auth: { status: "authenticated" } },
+    { name: "Codex", id: "codex", auth: { status: "unknown", endpoint: "http://127.0.0.1:10100" } },
+  ] satisfies ReadonlyArray<{ name: string; id: string; auth: ServerProviderEntry["probe"]["auth"] }>)(
+    "grants and revokes $name access only on explicit action",
+    async ({ name, id, auth }) => {
+      const fake = new FakeHost(demoWorld(), { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
+      const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "demo" });
+      cleanups.push(() => client.close());
+      const updateSettings = vi.spyOn(client, "updateSettings");
+      const port = makePort(makeProviderEntries().map((entry) =>
+        entry.instanceId === id ? { ...entry, probe: { ...entry.probe, auth } } : entry,
+      ));
+      const { container } = render(
+        <HostProvider value={{ client, rawTransport: fake, now: () => DEMO_NOW, desktop: false, build: null }}>
+          <ProvidersProvider port={port}>
+            <MemoryDreamProviderConsent disabled={false} />
+          </ProvidersProvider>
+        </HostProvider>,
+      );
+      const providerSwitch = () =>
+        container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label*="${name}"]`);
+      await act(async () => { await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open")); });
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("false");
+      expect(updateSettings).not.toHaveBeenCalled();
 
-    await act(async () => { switchForClaude()?.click(); });
-    expect(updateSettings).toHaveBeenNthCalledWith(1, { memoryDreamAuthorizedProviders: ["claudeAgent"] });
-    expect(switchForClaude()?.getAttribute("aria-checked")).toBe("true");
+      await act(async () => { providerSwitch()?.click(); });
+      expect(updateSettings).toHaveBeenNthCalledWith(1, { memoryDreamAuthorizedProviders: [id] });
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("true");
 
-    await act(async () => { switchForClaude()?.click(); });
-    expect(updateSettings).toHaveBeenNthCalledWith(2, { memoryDreamAuthorizedProviders: [] });
-    expect(updateSettings).toHaveBeenCalledTimes(2);
-    expect(switchForClaude()?.getAttribute("aria-checked")).toBe("false");
-  });
+      await act(async () => { providerSwitch()?.click(); });
+      expect(updateSettings).toHaveBeenNthCalledWith(2, { memoryDreamAuthorizedProviders: [] });
+      expect(updateSettings).toHaveBeenCalledTimes(2);
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("false");
+    },
+  );
 });

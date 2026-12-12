@@ -22,7 +22,11 @@ function ConsentControls({ disabled, localOnly }: { readonly disabled: boolean; 
   const authorized = new Set(liveSettings?.memoryDreamAuthorizedProviders);
   const visibleProviders = new Map<string, string>();
   for (const entry of entries ?? []) {
-    if (authorized.has(entry.instanceId) || (entry.probe.auth.status === "authenticated" && providerState(entry).dot === "green")) {
+    const auth = entry.probe.auth;
+    // A routed provider can be ready without a separate provider sign-in.
+    const canAuthorize = (auth.status === "authenticated" || (auth.status === "unknown" && Boolean(auth.endpoint)))
+      && providerState(entry).dot === "green";
+    if (authorized.has(entry.instanceId) || canAuthorize) {
       visibleProviders.set(entry.instanceId, title(entry));
     }
   }
