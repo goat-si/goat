@@ -1,0 +1,5 @@
+{
+  "stage.enter": "Modo escenario",
+  "stage.exit": "Salir del modo escenario",
+  "stage.paletteEnter": "Entrar en modo escenario"
+}

@@ -65,6 +65,23 @@ export function isSelectionInCodeBlock(state: EditorState): boolean {
   return false;
 }
 
+/**
+ * P14-6: `doc.textContent.length > 0` without building the document's text. It stops at the first text (the first
+ * node of a typed paragraph), so an update during IME composition costs the same on a 10-line and a 10,000-line draft.
+ * Atom chips count as no text, as in textContent (their schema has no leafText).
+ */
+export function composerNodeHasText(node: ProseMirrorNode): boolean {
+  if (node.isText) return (node.text?.length ?? 0) > 0;
+  if (node.isLeaf) {
+    const leafText = node.type.spec.leafText;
+    return leafText !== undefined && leafText(node).length > 0;
+  }
+  for (let index = 0; index < node.childCount; index += 1) {
+    if (composerNodeHasText(node.child(index))) return true;
+  }
+  return false;
+}
+
 const UNKERNED_RUNS_KEY = new PluginKey<DecorationSet>("goat2-unkerned-long-runs");
 
 function scanUnkernedText(node: ProseMirrorNode, pos: number, decorations: Decoration[]): void {

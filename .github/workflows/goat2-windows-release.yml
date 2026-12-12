@@ -1052,6 +1052,26 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # Post-sign Electron fuse audit (scripts/release/audit-electron-fuses.ts): all 7 managed fuses read straight from
+      # the desktop exe SignPath returned (the one the installer was rebuilt around). When signing is enforced (a dry run,
+      # or GOAT2_SIGNPATH_REQUIRED on) that exe must also carry a valid Authenticode signature, so the readout is of the
+      # signed bytes. It runs after the uploads so a leg that fails here keeps its evidence.
+      - name: Audit Electron fuses 7/7 on the signed desktop exe
+        if: steps.signpath_plan.outputs.mode == 'sign'
+        env:
+          GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          GOAT2_SIGNPATH_REQUIRED: ${{ vars.GOAT2_SIGNPATH_REQUIRED }}
+          SIGNPATH_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          APP_EXE: ${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
+        run: |
+          set -uo pipefail
+          status=0
+          node scripts/release/audit-electron-fuses.ts --platform windows --app "$RUNNER_TEMP/ws/app/$APP_EXE" \
+            --signing-from-env --trust "$SIGNPATH_TRUST" > "$RUNNER_TEMP/fuse-audit.txt" || status=$?
+          cat "$RUNNER_TEMP/fuse-audit.txt"
+          { echo '```'; cat "$RUNNER_TEMP/fuse-audit.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
       - name: Fail when SignPath did not sign every part
         if: steps.signpath_result.outputs.blocking == 'true'
         env:

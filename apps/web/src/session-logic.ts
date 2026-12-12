@@ -33,7 +33,7 @@ import { workEntryIndicatesToolFailure } from "@goat2/client-runtime/work-log/pr
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
-} from "~/runtime-overrides/client-runtime/state/threadRequests.ts";
+} from "~/lib/threadRequests.ts";
 import type { ThreadRunSummary, ThreadRuntimeSummary } from "@goat2/client-runtime/state/models";
 import { threadRuntimeHasInterruptibleRun } from "@goat2/client-runtime/state/thread-execution";
 import { hideTimelineItem } from "./sessionTimelineVisibility";

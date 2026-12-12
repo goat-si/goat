@@ -92,6 +92,20 @@ func asWindows(t *testing.T) {
 	t.Cleanup(func() { goos = old })
 }
 
+// asNonWindows runs a test of the macOS and Linux direct-network rules (tailnet listeners on Tailscale addresses, LAN
+// listeners, mDNS) on any machine, Windows included, where the daemon is relay only (docs/design/pen-lan-off.md rule
+// 3) and refuses them. Only for tests whose listeners are faked or on loopback and whose mDNS runs on a memory bus, so
+// a run on Windows opens no LAN socket and raises no firewall prompt.
+func asNonWindows(t *testing.T) {
+	t.Helper()
+	if goos != "windows" {
+		return
+	}
+	old := goos
+	goos = "linux"
+	t.Cleanup(func() { goos = old })
+}
+
 // windowsTailnetNode is a Windows machine on Tailscale (tailnetIfaces) whose listens are faked and whose Tailscale CLI
 // is ts; prepare runs on its state folder before it starts.
 func windowsTailnetNode(t *testing.T, ctx context.Context, rs *relaytest.Server, ts *fakeTailscale, prepare func(*state.Store), set func(*Options)) (*node, *fakeListens) {
@@ -498,6 +512,7 @@ func TestRendezvousSourceAndServeFeature(t *testing.T) {
 	if got := peerKeyOf(rendezvousConn{}); got != "rendezvous" {
 		t.Fatalf("rendezvous source %q", got)
 	}
+	asNonWindows(t)
 	if slices.Contains(statusFeatures(), DirectServeFeature) {
 		t.Fatal("direct.serve/1 listed off Windows")
 	}

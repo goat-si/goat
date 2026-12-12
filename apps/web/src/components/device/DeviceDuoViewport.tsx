@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { loadDuoViewer, type createPhoneInteraction, type DeviceModelSource, type DuoViewer } from "~/features/phone";
-import { createCanvasFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
-import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import { createCanvasFrameSink } from "~/device/frame.ts";
+import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { createDuoPinch } from "@goat2/client-runtime/device/duo-control";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 

@@ -3,7 +3,7 @@ import type { ServerProviderSkill } from "@goat2/contracts";
 import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
-} from "~/runtime-overrides/client-runtime/providerSkills.ts";
+} from "~/lib/providerSkills.ts";
 import {
   insertRankedSearchResult,
   normalizeSearchQuery,

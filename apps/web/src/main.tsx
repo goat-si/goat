@@ -5,7 +5,7 @@ import "./app.css";
 import "./index.css";
 import "./lift-entry.css";
 import "./popup/popupPolish.css";
-import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "./surfaces.ts";
+import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "./surfaces.shell.ts";
 import { App } from "./App.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";

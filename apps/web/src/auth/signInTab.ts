@@ -96,3 +96,29 @@ export function startSignInFromTap(provider: CloudAuthProvider, onOpenExternalUr
     },
   );
 }
+
+/**
+ * Opens the sign-in page again from the waiting state's Open sign-in page button and says whether it opened, so a
+ * popup-blocked notice can clear (or stay). Same openers as startSignInFromTap: an embedder's hook (taken as opened),
+ * the desktop app's OS opener (its answer), or a plain browser's tab reserved inside the tap (null: blocked again).
+ * Call from the tap handler itself.
+ */
+export function reopenSignInPageFromTap(url: string, onOpenExternalUrl?: (url: string) => void): Promise<boolean> {
+  const safeUrl = sanitizeExternalUrl(url);
+  if (safeUrl === null) return Promise.resolve(false);
+  if (onOpenExternalUrl !== undefined) {
+    onOpenExternalUrl(safeUrl);
+    return Promise.resolve(true);
+  }
+  if (hasDesktopOpener()) return openInDesktopBrowser(safeUrl);
+  const tab = reserveSignInTab();
+  if (tab === null || tab.closed) return Promise.resolve(false);
+  try {
+    tab.opener = null;
+    tab.location.replace(safeUrl);
+    return Promise.resolve(true);
+  } catch {
+    closeReservedTab(tab);
+    return Promise.resolve(false);
+  }
+}

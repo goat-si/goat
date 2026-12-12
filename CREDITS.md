@@ -593,7 +593,7 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/contracts/src/threadResultEvidence.ts` — **identical** (GOAT 1: `packages/contracts/src/threadResultEvidence.ts`); `30ac78a71e5`
 - `packages/contracts/src/turnMemory.ts` — **identical** (GOAT 1: `packages/contracts/src/turnMemory.ts`); `00a61b614bf`
 - `packages/goat2-client/src/provider-meta/localPresets.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/localPresets.ts`); `40ec5f4a05c`
-- `apps/web/src/runtime-overrides/provider-acp-registry/settings.ts` — **adapted** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
+- `apps/web/src/lib/providers/acp-registry/settings.ts` — **adapted** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
 - `packages/shared/src/quotaAccountName.ts` — **identical** (GOAT 1: `packages/shared/src/quotaAccountName.ts`); `43617bf1bae`
 
 #### Pull requests opened by renningg on goat-si/goat

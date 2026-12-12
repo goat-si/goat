@@ -382,7 +382,7 @@ export interface HelperRuntimeAuditResult {
 
 /**
  * With the RunAsNode fuse off the app's binary ignores ELECTRON_RUN_AS_NODE and starts the app instead of a helper
- * (scripts/prove-electron-fuses.ts, case run-as-node-off). So a fuse-off app passes only when every Node helper it
+ * (scripts/prove-electron-fuses.ts, case release-helper). So a fuse-off app passes only when every Node helper it
  * carries starts on the shipped Node and that Node is there.
  */
 export function verifyHelperRuntimes(

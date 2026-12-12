@@ -44,5 +44,5 @@ export function FeatureSlot<S extends HostedSlotId>(props: FeatureSlotProps<S>) 
   return <Host {...props} />;
 }
 
-/** The slot host's chunk, for the idle preload after the first frame (surfaces.ts preloadDeferredSurfaces). */
+/** The slot host's chunk, for the idle preload after the first frame (surfaces.shell.ts preloadDeferredSurfaces). */
 export const featureSlotHost: DeferredSurface = { preload: () => Host.preload() };

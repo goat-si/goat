@@ -839,3 +839,7 @@ fn collect_expired_shards_under(
 
 #[cfg(test)]
 mod watcher_sync_tests;
+
+/// The build script's static ONNX Runtime glibc check (build.rs includes the same file), compiled here for its tests.
+#[cfg(test)]
+mod static_ort_glibc;

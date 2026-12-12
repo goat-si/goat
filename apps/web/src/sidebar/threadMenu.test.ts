@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { toastManager } from "../components/ui/toast.tsx";
 import { DEFAULT_CLIENT_SETTINGS, type ContextMenuItem } from "@goat2/contracts";
 import { resolveSnoozePresets } from "@goat2/client-runtime/state/thread-settled";
-import { parseScopedThreadLinkToken, parseThreadLinkHref } from "~/runtime-overrides/shared/threadLinks.ts";
+import { parseScopedThreadLinkToken, parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { formatShortTimestamp } from "../timestampFormat.ts";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { CONTEXT_MENU_ICONS } from "../components/solar/nodes.ts";
 import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";

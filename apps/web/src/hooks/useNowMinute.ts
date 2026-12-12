@@ -1,4 +1,4 @@
-import { minuteTick } from "~/runtime-overrides/client-runtime/clock.ts";
+import { minuteTick } from "~/lib/clock.ts";
 import { useSyncExternalStore } from "react";
 
 export function useNowMinute(): string {

@@ -23,7 +23,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { use, useRef, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 
-import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { toastManager } from "../components/ui/toast";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { goat2SettingsAtom } from "../providerPort";
