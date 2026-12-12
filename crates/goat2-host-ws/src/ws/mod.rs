@@ -1,5 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+pub mod client_compression;
 mod codec;
 mod conn_support;
 mod connection;
@@ -139,6 +140,10 @@ pub struct WsOptions {
     /// Off by default until the phone's native bridge ships; \`GOAT2_SCHEMA_BINARY=1\` turns it on
     /// ([schema_binary_from_env]). Off, an offer gets an empty grant and binary frames close with 1003.
     pub schema_binary: bool,
+    /// Grant `client_ws.zstd/1` per-frame zstd compression on Browser/Phone <-> Host JSON frames
+    /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
+    /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
+    pub client_ws_zstd: bool,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -153,8 +158,20 @@ impl Default for WsOptions {
             schema_binary: schema_binary_from_env(
                 std::env::var("GOAT2_SCHEMA_BINARY").ok().as_deref(),
             ),
+            client_ws_zstd: client_ws_zstd_from_env(
+                std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
+            ),
         }
     }
+}
+/// `GOAT2_CLIENT_WS_ZSTD`: `client_ws.zstd/1` is served unless the variable says `0`, `false` or `off`.
+pub fn client_ws_zstd_from_env(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
 }
 /// `GOAT2_SCHEMA_BINARY`: SchemaBinary is granted only when the variable says `1`, `true` or `on`.
 pub fn schema_binary_from_env(value: Option<&str>) -> bool {

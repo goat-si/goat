@@ -262,6 +262,43 @@ async fn a_router_without_the_feed_neither_lists_the_capability_nor_sends_alerts
     server.abort();
 }
 
+#[tokio::test]
+async fn phone_hello_advertises_client_ws_zstd_and_dict_hash_when_enabled() {
+    let (_socket, capabilities, server, _tmp) = phone_socket(WsOptions::default()).await;
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::CLIENT_WS_ZSTD_CAP),
+        "default phone_hello must advertise client_ws.zstd/1: {capabilities:?}"
+    );
+    assert!(
+        capabilities
+            .iter()
+            .any(|c| c == goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP),
+        "default phone_hello must advertise pinned dict:<sha256-16>: {capabilities:?}"
+    );
+    server.abort();
+
+    let (_socket, off_caps, off_server, _tmp2) = phone_socket(WsOptions {
+        client_ws_zstd: false,
+        ..WsOptions::default()
+    })
+    .await;
+    assert!(
+        !off_caps
+            .iter()
+            .any(|c| c == goat2_contracts::CLIENT_WS_ZSTD_CAP),
+        "disabled client_ws_zstd must not advertise capability: {off_caps:?}"
+    );
+    assert!(
+        !off_caps
+            .iter()
+            .any(|c| c == goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP),
+        "disabled client_ws_zstd must not advertise dict token: {off_caps:?}"
+    );
+    off_server.abort();
+}
+
 async fn send_presence(socket: &mut Socket) {
     use futures_util::SinkExt as _;
     socket

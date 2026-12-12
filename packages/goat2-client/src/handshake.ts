@@ -39,6 +39,31 @@ export function parseInboundFrame(data: unknown): InboundFrameParse {
   return { ok: true, frame: raw as RawHostFrame };
 }
 
+/**
+ * Parses either a text frame or a binary `client_ws.zstd/1` frame (`ArrayBuffer` / `Uint8Array`)
+ * through an optional synchronous binary decoder. Fails closed as `"not_text"` when no binary
+ * decoder is provided or decoding fails.
+ */
+export function parseInboundWireMessage(
+  data: unknown,
+  decodeBinary?: (bytes: Uint8Array) => string | null,
+): InboundFrameParse {
+  if (typeof data === "string") return parseInboundFrame(data);
+  if (!decodeBinary) return { ok: false, reason: "not_text" };
+  let bytes: Uint8Array | null = null;
+  if (data instanceof Uint8Array) {
+    bytes = data;
+  } else if (data instanceof ArrayBuffer) {
+    bytes = new Uint8Array(data);
+  } else if (ArrayBuffer.isView(data)) {
+    bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (bytes === null) return { ok: false, reason: "not_text" };
+  const text = decodeBinary(bytes);
+  if (text === null) return { ok: false, reason: "not_text" };
+  return parseInboundFrame(text);
+}
+
 export type PhoneHelloRefusal = "not_phone_hello" | "server_too_old" | "server_too_new";
 
 export type PhoneHelloAcceptance =

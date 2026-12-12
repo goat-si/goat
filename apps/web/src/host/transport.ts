@@ -2,10 +2,21 @@
 // Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
 // GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
-import { createReconnectBackoff, createSilenceWatchdog, parseInboundFrame, type BackoffPolicy } from "@goat2/client";
+import { createReconnectBackoff, createSilenceWatchdog, parseInboundWireMessage, type BackoffPolicy } from "@goat2/client";
+import type { ClientWsZstdCodec, ClientWsZstdGrantedMode } from "@goat2/client/client-ws-zstd";
 import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import { recordSendTrace } from "./sendTrace.ts";
+
+let sharedZstdCodecPromise: Promise<ClientWsZstdCodec | null> | null = null;
+function loadSharedClientWsZstdCodec(): Promise<ClientWsZstdCodec | null> {
+  if (sharedZstdCodecPromise === null) {
+    sharedZstdCodecPromise = import("@goat2/client/client-ws-zstd")
+      .then((mod) => mod.createClientWsZstdCodec())
+      .catch(() => null);
+  }
+  return sharedZstdCodecPromise;
+}
 
 export type ConnectionState = "connecting" | "open" | "closed";
 
@@ -87,6 +98,11 @@ export class WebSocketTransport implements Transport {
   private url: string | null;
   private token: string;
   private stopEndpointUpdates: (() => void) | null = null;
+  private zstdCodec: ClientWsZstdCodec | null = null;
+  private zstdMode: ClientWsZstdGrantedMode = "off";
+  private zstdOfferedForWs: WebSocket | null = null;
+  private zstdDisabled = false;
+  private readonly loadZstdCodec: () => Promise<ClientWsZstdCodec | null>;
 
   constructor(
     url: string | null,
@@ -95,10 +111,13 @@ export class WebSocketTransport implements Transport {
       /** Without an address: whether the host is on its way ("connecting") or not coming by itself ("closed"). */
       readonly waiting?: EndpointWait;
       readonly subscribeEndpoint?: (listener: (endpoint: TransportEndpoint) => void) => () => void;
+      /** Test/override hook for loading the lazy `client_ws.zstd/1` codec (defaults to dynamic import). */
+      readonly loadZstdCodec?: () => Promise<ClientWsZstdCodec | null>;
     },
   ) {
     this.url = url;
     this.token = token ?? "";
+    this.loadZstdCodec = options?.loadZstdCodec ?? loadSharedClientWsZstdCodec;
     if (url === null) this.state = options?.waiting === "down" ? "closed" : "connecting";
     else this.open();
     if (options?.subscribeEndpoint) {
@@ -247,27 +266,82 @@ export class WebSocketTransport implements Transport {
       u.searchParams.set("token", auth.token);
     }
     const ws = new WebSocket(u.toString());
+    ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.zstdMode = "off";
+    this.zstdOfferedForWs = null;
+    if (!this.zstdDisabled && this.zstdCodec === null) {
+      void this.warmZstdCodec(ws);
+    }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.backoff.reset();
+      // If the lazy codec is already resident, negotiate ahead of initial subscriptions;
+      // otherwise open immediately in identity mode and negotiate once the chunk resolves.
+      this.maybeOfferClientWsZstd(ws);
       this.setState("open");
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
       this.stopProbe();
-      const parsed = parseInboundFrame(ev.data);
-      if (!parsed.ok) return;
+      const isBinary = typeof ev.data !== "string";
+      const parsed = parseInboundWireMessage(ev.data, (bytes) => {
+        if (this.zstdCodec === null || this.zstdMode === "off") return null;
+        const decoded = this.zstdCodec.decodeBinary(bytes, this.zstdMode);
+        return decoded.ok ? decoded.text : null;
+      });
+      if (!parsed.ok) {
+        if (isBinary) {
+          // Never silently drop a binary frame (could hang a pending command or gap offsets):
+          // fail open to identity UTF-8 JSON for this session and close with a browser-valid
+          // application close code (4007) so normal reconnect resumes all cursors cleanly.
+          this.zstdDisabled = true;
+          this.zstdMode = "off";
+          ws.close(4007, "client_ws_zstd_decode_error");
+        }
+        return;
+      }
+      if (parsed.frame.type === "transport_negotiated") {
+        if (this.zstdCodec !== null) {
+          const negotiated = this.zstdCodec.parseNegotiated(parsed.frame);
+          this.zstdMode = negotiated.mode;
+        }
+        return;
+      }
       const frame = parsed.frame as unknown as HostFrame;
       for (const cb of this.frameCbs) cb(frame);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.zstdMode = "off";
+      this.zstdOfferedForWs = null;
       this.stopProbe();
       this.setState("closed");
       this.scheduleReconnect();
     };
+  }
+
+  private async warmZstdCodec(ws: WebSocket) {
+    const codec = await this.loadZstdCodec();
+    if (codec === null) {
+      this.zstdDisabled = true;
+      return;
+    }
+    this.zstdCodec = codec;
+    if (this.closed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    this.maybeOfferClientWsZstd(ws);
+  }
+
+  private maybeOfferClientWsZstd(ws: WebSocket) {
+    if (this.zstdDisabled || this.zstdCodec === null || this.zstdOfferedForWs === ws) return;
+    if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    this.zstdOfferedForWs = ws;
+    try {
+      ws.send(this.zstdCodec.offerFrame());
+    } catch {
+      this.zstdOfferedForWs = null;
+    }
   }
 
   wake(reason: DesktopWakeup) {

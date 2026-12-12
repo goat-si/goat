@@ -587,6 +587,10 @@
     "./provider-skills": {
       "types": "./src/shared/providerSkills.ts",
       "import": "./src/shared/providerSkills.ts"
+    },
+    "./client-ws-zstd": {
+      "types": "./src/clientWsZstd.ts",
+      "import": "./src/clientWsZstd.ts"
     }
   },
   "scripts": {
