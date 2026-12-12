@@ -568,6 +568,78 @@ fn bot_private_route_stays_in_bot_dir_and_skips_shared_writes() {
     );
 }
 
+#[test]
+fn classifier_blocks_junk_playbooks_incidental_entities_and_operating_rule_tasks() {
+    let pages = [(
+        "entities/aside.md",
+        "---\nkind: service\nname: Aside\n---\n# Aside\n",
+    )];
+    let index = TaxonomyIndex::from_pages(pages.iter().map(|(p, c)| (*p, *c)), None);
+
+    // Defect B: Korean auxiliary verb phrases ("할 수 있는 방법") and long conversational ASR text
+    // must NEVER mint garbage playbook pages like `playbooks/할-수-있.md`.
+    for bad_playbook in [
+        "할 수 있는 방법",
+        "할 수 있는 거 맞지 이거 할 수 있는 방법 좀 알려줘",
+        "그냥 되는 순서대로 해보자",
+        "How to do it",
+    ] {
+        let r = route(bad_playbook, &index);
+        assert!(
+            r.as_ref()
+                .is_none_or(|(cat, _)| *cat != TaxonomyCategory::Playbook),
+            "garbage playbook must be refused for `{bad_playbook}`, got {r:?}"
+        );
+    }
+    // Legitimate playbooks still route cleanly.
+    assert_eq!(
+        route("배포 절차: 먼저 태그를 만든다", &index),
+        Some((TaxonomyCategory::Playbook, "playbooks/배포.md".to_owned()))
+    );
+
+    // Defect C: Incidental CLI invocation (`aside exec`) or late passing mention inside an
+    // unrelated note must NOT hijack the note into `entities/aside.md`.
+    for non_aside in [
+        "ECON336 economy midterm: `aside exec`로 슬라이드 받음",
+        "고려대 기말고사 메모: 인공지능경제분석은 범위가 넓고 국제무역론 드랍 검토 중이며 다음부터 aside exec 사용 예정",
+    ] {
+        let r = route(non_aside, &index);
+        assert!(
+            r.as_ref().is_none_or(|(_, p)| p != "entities/aside.md"),
+            "incidental aside mention must not route to entities/aside.md for `{non_aside}`, got {r:?}"
+        );
+    }
+    // A real fact about Aside still routes to `entities/aside.md`.
+    assert_eq!(
+        route("Aside is my authenticated browser assistant.", &index),
+        Some((TaxonomyCategory::Entity, "entities/aside.md".to_owned()))
+    );
+
+    // Defect D: Standing operating rules / multi-item rule dumps with owner date stamps or `마감`
+    // must NOT be misclassified as tasks into `tasks/open.md`.
+    for non_task in [
+        "항상 마감 전에 확인",
+        "GOAT 2 landing/review/remote rules (owner 2026-12-07): 1. Squash-merge each PR once fast CI is green; 2. Never rebase or force-push; 3. Must run local review before opening a PR; 4. Remote machines must allow provider actions.",
+        "Build failed due to transient timeout on runner.",
+    ] {
+        let r = route(non_task, &index);
+        assert!(
+            r.as_ref()
+                .is_none_or(|(cat, _)| *cat != TaxonomyCategory::Task),
+            "operating rule or causal phrase must not classify as Task for `{non_task}`, got {r:?}"
+        );
+    }
+    // Real commitments with deadlines still classify as Task.
+    assert_eq!(
+        route("Need to submit the grant report by 2026-12-20", &index),
+        Some((TaxonomyCategory::Task, "tasks/open.md".to_owned()))
+    );
+    assert_eq!(
+        route("졸업 논문 마감은 2026-12-30까지", &index),
+        Some((TaxonomyCategory::Task, "tasks/open.md".to_owned()))
+    );
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {

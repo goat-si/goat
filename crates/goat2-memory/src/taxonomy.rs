@@ -274,16 +274,31 @@ impl TaxonomyIndex {
     fn best_match(
         &self,
         text: &Normalized,
+        raw: &str,
         filter: impl Fn(TaxonomyCategory) -> bool,
     ) -> Option<&IndexEntry> {
+        let scrubbed_raw = scrub_incidental_code_and_paths(raw);
+        let scrubbed_norm = Normalized::new(&scrubbed_raw);
+        let is_long_note = raw.chars().count() > 80;
         let mut best: Option<(&IndexEntry, usize)> = None;
         for entry in self.entries.iter().filter(|e| filter(e.category)) {
+            let match_norm = if entry.category == TaxonomyCategory::Entity {
+                &scrubbed_norm
+            } else {
+                text
+            };
             for name in &entry.names {
-                if text.contains_term(name) {
-                    let len = name.chars().count();
-                    if best.is_none_or(|(_, l)| len > l) {
-                        best = Some((entry, len));
-                    }
+                if !match_norm.contains_term(name) {
+                    continue;
+                }
+                if entry.category == TaxonomyCategory::Entity
+                    && !entity_mention_is_primary(&scrubbed_norm.lower, name, is_long_note)
+                {
+                    continue;
+                }
+                let len = name.chars().count();
+                if best.is_none_or(|(_, l)| len > l) {
+                    best = Some((entry, len));
                 }
             }
         }
@@ -390,9 +405,13 @@ impl Normalized {
         }
     }
 
-    /// ASCII terms match whole words (or a phrase of whole words); other scripts match as
-    /// substrings because Korean particles attach to the word.
+    /// ASCII terms match whole words (or a phrase of whole words); non-ASCII terms require a left
+    /// token boundary so Korean particles can still attach on the right (`김민수님`, `이완우에게`)
+    /// without matching mid-word substrings (`브라우저는` matching `저는`, `안내` matching `내`).
     fn contains_term(&self, term: &str) -> bool {
+        if term.is_empty() {
+            return false;
+        }
         if term.is_ascii() {
             let words: Vec<&str> = term
                 .split(|c: char| !c.is_alphanumeric())
@@ -403,7 +422,20 @@ impl Normalized {
                     .padded_words
                     .contains(&format!(" {} ", words.join(" ")))
         } else {
-            self.lower.contains(term)
+            let mut from = 0;
+            while let Some(rel) = self.lower[from..].find(term) {
+                let start = from + rel;
+                let left_ok = self.lower[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric());
+                if left_ok {
+                    return true;
+                }
+                let step = self.lower[start..].chars().next().map_or(1, char::len_utf8);
+                from = start + step;
+            }
+            false
         }
     }
 
@@ -436,6 +468,120 @@ pub fn first_iso_date(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Strips inline backtick code spans, URLs, and Unix/tilde file paths before matching an
+/// existing entity page name so passing CLI/code/path references never hijack an unrelated note.
+fn scrub_incidental_code_and_paths(raw: &str) -> String {
+    let mut no_code = String::with_capacity(raw.len());
+    let mut in_tick = false;
+    for ch in raw.chars() {
+        if ch == '`' {
+            in_tick = !in_tick;
+            no_code.push(' ');
+            continue;
+        }
+        if !in_tick {
+            no_code.push(ch);
+        }
+    }
+    no_code
+        .split_whitespace()
+        .filter(|tok| {
+            let t = tok.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';' | ':' | '"' | '\''
+                )
+            });
+            let lower = t.to_ascii_lowercase();
+            !(lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || t.starts_with('/')
+                || t.starts_with("~/")
+                || t.starts_with("./"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Returns `true` when `name` is a real subject mention of an existing entity rather than a passing
+/// CLI invocation (e.g. `aside exec`) or a lone incidental mention late in a long unrelated note.
+fn entity_mention_is_primary(lower: &str, name: &str, is_long_note: bool) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    const CLI_SUBCOMMANDS: &[&str] = &[
+        " exec", " run", " cli", " guide", " --", " -", "/", ".md", ".json", ".rs", ".ts",
+    ];
+    const TOPIC_FOLLOWERS: &[&str] = &[
+        " is ",
+        " was ",
+        " has ",
+        " uses ",
+        " runs ",
+        " handles ",
+        "은 ",
+        "는 ",
+        "이 ",
+        "가 ",
+        "의 ",
+        "에서 ",
+        "에게 ",
+        "님",
+        "교수",
+        "대표",
+        "팀장",
+    ];
+    let single_short_token = !name.contains(' ') && name.chars().count() <= 8;
+    let total_chars = lower.chars().count().max(1);
+
+    let mut valid_positions: Vec<usize> = Vec::new();
+    let mut has_topic_follower = false;
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(name) {
+        let start = from + rel;
+        let end = start + name.len();
+        let left_ok = lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = if name.is_ascii() {
+            lower[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+        } else {
+            true
+        };
+        if left_ok && right_ok {
+            let tail = &lower[end..];
+            let is_cli = single_short_token
+                && name.is_ascii()
+                && CLI_SUBCOMMANDS.iter().any(|sub| tail.starts_with(sub));
+            if !is_cli {
+                let char_pos = lower[..start].chars().count();
+                valid_positions.push(char_pos);
+                if TOPIC_FOLLOWERS.iter().any(|f| tail.starts_with(f)) {
+                    has_topic_follower = true;
+                }
+            }
+        }
+        let step = lower[start..].chars().next().map_or(1, char::len_utf8);
+        from = start + step;
+    }
+
+    if valid_positions.is_empty() {
+        return false;
+    }
+    if !is_long_note || !single_short_token {
+        return true;
+    }
+    // For a long note mentioning a short single-word entity, require either subject position
+    // (within the first 40% of the note), repetition (>= 2 mentions), or explicit topic syntax.
+    valid_positions.len() >= 2
+        || has_topic_follower
+        || valid_positions[0].saturating_mul(100) <= total_chars.saturating_mul(40)
+}
+
 const TASK_EXPLICIT: &[&str] = &[
     "todo",
     "action item",
@@ -446,7 +592,6 @@ const TASK_EXPLICIT: &[&str] = &[
     "할일",
     "리마인드",
     "잊지 말고",
-    "마감",
 ];
 const TASK_COMMITMENT: &[&str] = &[
     "need to",
@@ -456,8 +601,6 @@ const TASK_COMMITMENT: &[&str] = &[
     "must",
     "should",
     "promised to",
-    "due",
-    "deadline",
     "해야",
     "제출",
     "납부",
@@ -475,20 +618,133 @@ const DEADLINE_WORDS: &[&str] = &[
     "by next week",
     "by the end of",
     "by end of",
-    "due",
     "deadline",
+    "마감",
     "까지",
     "내일",
     "다음 주",
     "이번 주",
 ];
+const RULE_POLICY_EXCLUSIONS: &[&str] = &[
+    "always",
+    "never",
+    "operating rule",
+    "operating rules",
+    "landing/review",
+    "rule:",
+    "policy:",
+    "invariant",
+    "convention",
+    "항상",
+    "절대",
+    "운영규칙",
+    "운영 규칙",
+    "원칙",
+    "규칙",
+    "정책",
+    "철칙",
+    "금지",
+    "리뷰 규칙",
+    "머지 규칙",
+];
+
+fn has_deadline_iso_date(raw: &str) -> bool {
+    let lower = nfc_lower(raw);
+    let is_short = raw.chars().count() <= 160;
+    for m in ISO_DATE.find_iter(&lower) {
+        let d = m.as_str();
+        if NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+            continue;
+        }
+        let prefix = &lower[..m.start()];
+        let suffix = &lower[m.end()..];
+        let trimmed_prefix = prefix.trim_end();
+        // Metadata/owner date stamps like `(owner 2026-12-07)`, `[2026-12-07]`, `observed:2026-12-07`
+        // are NOT task deadlines.
+        let is_metadata_stamp = trimmed_prefix.ends_with("owner")
+            || trimmed_prefix.ends_with("observed:")
+            || trimmed_prefix.ends_with("updated:")
+            || trimmed_prefix.ends_with("created:")
+            || trimmed_prefix.ends_with("as of")
+            || trimmed_prefix.ends_with("since")
+            || (trimmed_prefix.ends_with('[') && suffix.starts_with(']'))
+            || (trimmed_prefix.ends_with('(') && suffix.starts_with(')'));
+        if is_metadata_stamp {
+            continue;
+        }
+        let has_deadline_cue = ["due", "by", "before", "until", "on", "deadline"]
+            .iter()
+            .any(|cue| {
+                trimmed_prefix.ends_with(cue)
+                    && trimmed_prefix[..trimmed_prefix.len() - cue.len()]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !c.is_alphanumeric())
+            })
+            || suffix.trim_start().starts_with("까지")
+            || suffix.trim_start().starts_with("마감");
+        if has_deadline_cue || is_short {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_explicit_due_phrase(lower: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("due ") {
+        let start = from + rel;
+        let left_ok = lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok {
+            let rest = lower[start + 4..].trim_start();
+            // Reject causal English "due to ..." while keeping "due Friday / due 2026-12-20 / due tomorrow".
+            if !rest.starts_with("to ") && !rest.is_empty() {
+                return true;
+            }
+        }
+        from = start + 4;
+    }
+    false
+}
 
 fn is_task(text: &Normalized, raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    if trimmed.starts_with("[ ]") || trimmed.starts_with("- [ ]") {
+        return true;
+    }
     if text.contains_any(TASK_EXPLICIT) || text.lower.contains("to-do") {
         return true;
     }
-    let has_deadline = first_iso_date(raw).is_some() || text.contains_any(DEADLINE_WORDS);
-    text.contains_any(TASK_COMMITMENT) && has_deadline
+    // Standing operating rules / multi-item policy dumps are never tasks even when they contain
+    // `must`/`should` and an owner/release date stamp or `마감`.
+    if text.contains_any(RULE_POLICY_EXCLUSIONS) {
+        return false;
+    }
+    if raw.chars().count() > 260 {
+        let numbered_items = raw.matches("1.").count()
+            + raw.matches("2.").count()
+            + raw.matches("3.").count()
+            + raw.matches("항목").count();
+        if numbered_items >= 2 || raw.matches(';').count() >= 3 {
+            return false;
+        }
+    }
+    let has_deadline = has_deadline_iso_date(raw)
+        || text.contains_any(DEADLINE_WORDS)
+        || has_explicit_due_phrase(&text.lower);
+    if !has_deadline {
+        return false;
+    }
+    // Standalone Korean deadline statement ("졸업 논문 마감은 2026-12-30까지") is a real task
+    // when it carries an explicit deadline date and is not a standing rule.
+    if text.contains_term("마감") && (has_deadline_iso_date(raw) || text.contains_term("까지"))
+    {
+        return true;
+    }
+    text.contains_any(TASK_COMMITMENT) || has_explicit_due_phrase(&text.lower)
 }
 
 const PLAYBOOK_PREFIXES: &[&str] = &[
@@ -504,6 +760,39 @@ const PLAYBOOK_PREFIXES: &[&str] = &[
 const PLAYBOOK_KO: &[&str] = &["방법", "절차", "순서", "체크리스트"];
 const CLAUSE_END: &[char] = &[':', ';', ',', '.', '!', '?', '\n', '(', ')'];
 const HANGUL_PARTICLES: &[&str] = &["의", "을", "를", "은", "는", "이", "가", "에"];
+const KO_PLAYBOOK_STOPWORDS: &[&str] = &[
+    "할", "수", "있", "있는", "없", "없는", "하", "하는", "되", "되는", "될", "된", "한", "해",
+    "볼", "줄", "쓸", "그", "이", "저", "것", "거", "게", "등", "때", "좀", "더", "잘", "안", "못",
+    "다", "또", "및", "위해", "대한", "통해", "같은", "이런", "그런", "저런", "어떤", "무슨",
+    "다른", "모든", "내", "제", "우리", "여기", "거기", "어디", "지금", "나중", "그냥", "일단",
+    "먼저", "다시", "맞지", "같아", "아닌", "이거", "저거", "그거", "가장", "제일", "좋은", "빠른",
+    "쉬운",
+];
+const EN_PLAYBOOK_STOPWORDS: &[&str] = &[
+    "the",
+    "a",
+    "an",
+    "to",
+    "for",
+    "of",
+    "in",
+    "on",
+    "with",
+    "this",
+    "that",
+    "it",
+    "be",
+    "do",
+    "can",
+    "use",
+    "get",
+    "make",
+    "way",
+    "thing",
+    "stuff",
+    "something",
+    "anything",
+];
 
 fn strip_particle(token: &str) -> &str {
     for p in HANGUL_PARTICLES {
@@ -516,7 +805,33 @@ fn strip_particle(token: &str) -> &str {
     token
 }
 
+fn is_substantive_playbook_token(token: &str, is_korean: bool) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if is_korean {
+        if KO_PLAYBOOK_STOPWORDS.contains(&trimmed) {
+            return false;
+        }
+        let stem = strip_particle(trimmed);
+        if KO_PLAYBOOK_STOPWORDS.contains(&stem) {
+            return false;
+        }
+        stem.chars().filter(|c| c.is_alphabetic()).count() >= 2
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        !EN_PLAYBOOK_STOPWORDS.contains(&lower.as_str())
+            && lower.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3
+    }
+}
+
 fn playbook_subject(text: &str) -> Option<String> {
+    // Long unstructured voice transcripts / prose paragraphs without a heading or colon separator
+    // must not auto-mint new playbook pages from incidental "방법"/"how to" clauses.
+    if text.chars().count() > 220 && !text.contains(':') && !text.contains('\n') {
+        return None;
+    }
     let lower = nfc_lower(text);
     for prefix in PLAYBOOK_PREFIXES {
         if let Some(at) = lower.find(prefix) {
@@ -524,7 +839,10 @@ fn playbook_subject(text: &str) -> Option<String> {
             let clause = rest.split(CLAUSE_END).next().unwrap_or("");
             let clause = clause.split(" - ").next().unwrap_or("");
             let words: Vec<&str> = clause.split_whitespace().take(5).collect();
-            if words.iter().any(|w| w.chars().any(char::is_alphabetic)) {
+            if words
+                .iter()
+                .any(|w| is_substantive_playbook_token(w, false))
+            {
                 return Some(words.join(" "));
             }
         }
@@ -540,13 +858,23 @@ fn playbook_subject(text: &str) -> Option<String> {
         if tokens.len() > 3 {
             tokens = tokens.split_off(tokens.len() - 3);
         }
-        let tokens: Vec<&str> = tokens
+        // Strip trailing auxiliary/stopword tokens directly before `방법`/`절차` (e.g. `할 수 있는`).
+        while tokens.last().is_some_and(|t| {
+            KO_PLAYBOOK_STOPWORDS.contains(t) || KO_PLAYBOOK_STOPWORDS.contains(&strip_particle(t))
+        }) {
+            tokens.pop();
+        }
+        let cleaned: Vec<&str> = tokens
             .into_iter()
+            .filter(|t| !KO_PLAYBOOK_STOPWORDS.contains(t))
             .map(strip_particle)
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.is_empty() && !KO_PLAYBOOK_STOPWORDS.contains(t))
             .collect();
-        if !tokens.is_empty() {
-            return Some(tokens.join(" "));
+        if cleaned
+            .iter()
+            .any(|t| is_substantive_playbook_token(t, true))
+        {
+            return Some(cleaned.join(" "));
         }
     }
     None
@@ -951,7 +1279,7 @@ fn route_to_entry(entry: &IndexEntry, due: Option<String>) -> TaxonomyRoute {
 
 fn task_route(text: &Normalized, raw: &str, index: &TaxonomyIndex) -> TaxonomyRoute {
     let due = first_iso_date(raw);
-    match index.best_match(text, |c| c == TaxonomyCategory::Task) {
+    match index.best_match(text, raw, |c| c == TaxonomyCategory::Task) {
         Some(entry) => route_to_entry(entry, due),
         None => TaxonomyRoute {
             category: TaxonomyCategory::Task,
@@ -973,7 +1301,7 @@ pub fn classify(text: &str, index: &TaxonomyIndex) -> Option<TaxonomyRoute> {
     if is_task(&norm, raw) {
         return Some(task_route(&norm, raw, index));
     }
-    if let Some(entry) = index.best_match(&norm, |c| c != TaxonomyCategory::Task) {
+    if let Some(entry) = index.best_match(&norm, raw, |c| c != TaxonomyCategory::Task) {
         return Some(route_to_entry(entry, None));
     }
     if let Some(subject) = playbook_subject(raw) {

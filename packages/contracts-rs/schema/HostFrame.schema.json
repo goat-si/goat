@@ -10393,6 +10393,13 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryDreamAuthorizedProviders": {
+          "description": "Provider instance IDs explicitly authorized by a person to receive sanitized memory pages\nfor Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "memoryDreamEnabled": {
           "default": true,
           "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
@@ -13748,6 +13755,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "executedTier": {
+          "description": "Execution tier that ran for this dream cycle (`tier0_deterministic`, `tier1_auto_provider:...`,\nor `tier2_pinned_override:...`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "factsExtracted": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -13771,6 +13785,13 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "fallbackReason": {
+          "description": "Reason Tier 1 / Tier 2 semantic consolidation did not run or fell back to Tier 0.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "finishedAt": {
           "type": "string"

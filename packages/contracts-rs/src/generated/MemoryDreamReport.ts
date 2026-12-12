@@ -6,4 +6,13 @@ import type { MemoryDreamWatermark } from "./MemoryDreamWatermark.ts";
 /**
  * Summary report emitted by one bounded memory consolidation (dreaming) cycle.
  */
-export type MemoryDreamReport = { runId: string, status: MemoryDreamStatus, startedAt: string, finishedAt: string, threadsScanned: number, turnsScanned: number, factsExtracted: number, factsVerified: number, factsRejectedUnverified: number, factsWritten: number, duplicatesPruned: number, staleEntriesDecayed: number, deferredContradictions: number, conflicts: Array<MemoryDreamConflict>, watermarks: Array<MemoryDreamWatermark>, bounded: boolean, };
+export type MemoryDreamReport = { runId: string, status: MemoryDreamStatus, startedAt: string, finishedAt: string, threadsScanned: number, turnsScanned: number, factsExtracted: number, factsVerified: number, factsRejectedUnverified: number, factsWritten: number, duplicatesPruned: number, staleEntriesDecayed: number, deferredContradictions: number, conflicts: Array<MemoryDreamConflict>, watermarks: Array<MemoryDreamWatermark>, bounded: boolean,
+/**
+ * Execution tier that ran for this dream cycle (`tier0_deterministic`, `tier1_auto_provider:...`,
+ * or `tier2_pinned_override:...`).
+ */
+executedTier?: string,
+/**
+ * Reason Tier 1 / Tier 2 semantic consolidation did not run or fell back to Tier 0.
+ */
+fallbackReason?: string, };

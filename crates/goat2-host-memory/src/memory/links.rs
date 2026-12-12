@@ -166,6 +166,15 @@ where
         .iter()
         .any(|c| c == MESH_CAP_MEMORY_SYNC)
     {
+        let _ = service
+            .set_peer_state(
+                expected_device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                MemorySyncPeerState::Error,
+                Some("remote host does not advertise memory_sync/1".to_owned()),
+            )
+            .await;
         return PeerSyncOutcome::Unsupported;
     }
 
@@ -176,7 +185,17 @@ where
     let Ok((local_device_id, local_vector, local_floor, local_snapshot_needed)) =
         service.sync_hello_state().await
     else {
-        return PeerSyncOutcome::Failed("failed to read local memory sync state".to_owned());
+        let msg = "failed to read local memory sync state".to_owned();
+        let _ = service
+            .set_peer_state(
+                expected_device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                MemorySyncPeerState::Error,
+                Some(msg.clone()),
+            )
+            .await;
+        return PeerSyncOutcome::Failed(msg);
     };
 
     let mut session = MemorySyncSession::new(local_device_id, SyncRole::Initiator);
@@ -198,6 +217,15 @@ where
     )
     .await
     {
+        let _ = service
+            .set_peer_state(
+                expected_device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                MemorySyncPeerState::Error,
+                Some(err.clone()),
+            )
+            .await;
         let _ = socket.close(None).await;
         return PeerSyncOutcome::Failed(err);
     }
@@ -210,8 +238,18 @@ where
         }
         let next_msg = tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
+                let msg = "memory sync round timed out".to_owned();
+                let _ = service
+                    .set_peer_state(
+                        expected_device_id.to_owned(),
+                        Some(pen_node_id.to_owned()),
+                        Some(peer_name.to_owned()),
+                        MemorySyncPeerState::Error,
+                        Some(msg.clone()),
+                    )
+                    .await;
                 let _ = socket.close(None).await;
-                return PeerSyncOutcome::Failed("memory sync round timed out".to_owned());
+                return PeerSyncOutcome::Failed(msg);
             }
             msg = socket.next() => msg,
         };
@@ -221,11 +259,31 @@ where
         match msg {
             Message::Text(text) => {
                 let Ok(frame) = serde_json::from_str::<MemorySyncFrame>(&text) else {
+                    let msg = "unreadable memory sync frame".to_owned();
+                    let _ = service
+                        .set_peer_state(
+                            expected_device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            MemorySyncPeerState::Error,
+                            Some(msg.clone()),
+                        )
+                        .await;
                     let _ = socket.close(None).await;
-                    return PeerSyncOutcome::Failed("unreadable memory sync frame".to_owned());
+                    return PeerSyncOutcome::Failed(msg);
                 };
                 if let MemorySyncFrame::Hello { ref device_id, .. } = frame {
                     if device_id != expected_device_id {
+                        let msg = "memory sync Hello deviceId mismatch".to_owned();
+                        let _ = service
+                            .set_peer_state(
+                                expected_device_id.to_owned(),
+                                Some(pen_node_id.to_owned()),
+                                Some(peer_name.to_owned()),
+                                MemorySyncPeerState::Error,
+                                Some(msg.clone()),
+                            )
+                            .await;
                         let _ = send_client_frame(
                             &mut socket,
                             &MemorySyncFrame::SyncError {
@@ -236,9 +294,7 @@ where
                         )
                         .await;
                         let _ = socket.close(None).await;
-                        return PeerSyncOutcome::Failed(
-                            "memory sync Hello deviceId mismatch".to_owned(),
-                        );
+                        return PeerSyncOutcome::Failed(msg);
                     }
                     service.register_trusted_peer(device_id);
                 }
@@ -304,6 +360,15 @@ where
                 )
                 .await
                 {
+                    let _ = service
+                        .set_peer_state(
+                            expected_device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            MemorySyncPeerState::Error,
+                            Some(err.clone()),
+                        )
+                        .await;
                     let _ = socket.close(None).await;
                     return PeerSyncOutcome::Failed(err);
                 }
@@ -318,6 +383,19 @@ where
     }
 
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+    if session.peer_device_id().is_none() {
+        let msg = "peer closed before memory sync handshake completed".to_owned();
+        let _ = service
+            .set_peer_state(
+                expected_device_id.to_owned(),
+                Some(pen_node_id.to_owned()),
+                Some(peer_name.to_owned()),
+                MemorySyncPeerState::Error,
+                Some(msg.clone()),
+            )
+            .await;
+        return PeerSyncOutcome::Failed(msg);
+    }
     let _ = service
         .set_peer_state(
             expected_device_id.to_owned(),

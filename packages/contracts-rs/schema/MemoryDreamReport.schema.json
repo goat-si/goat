@@ -112,6 +112,13 @@
       "minimum": 0,
       "type": "integer"
     },
+    "executedTier": {
+      "description": "Execution tier that ran for this dream cycle (`tier0_deterministic`, `tier1_auto_provider:...`,\nor `tier2_pinned_override:...`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "factsExtracted": {
       "format": "uint32",
       "maximum": 4294967295,
@@ -135,6 +142,13 @@
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "fallbackReason": {
+      "description": "Reason Tier 1 / Tier 2 semantic consolidation did not run or fell back to Tier 0.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "finishedAt": {
       "type": "string"

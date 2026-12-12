@@ -21,7 +21,7 @@ pub const DREAM_SEMANTIC_MAX_INPUT_CHARS: usize = 16_000;
 /// Maximum output characters accepted from a semantic consolidator in one run.
 pub const DREAM_SEMANTIC_MAX_OUTPUT_CHARS: usize = 8_000;
 /// Default hard wall-clock timeout for one semantic consolidation proposal call.
-pub const DREAM_SEMANTIC_DEFAULT_TIMEOUT_SECS: u64 = 30;
+pub const DREAM_SEMANTIC_DEFAULT_TIMEOUT_SECS: u64 = 60;
 
 /// User/host model selection policy for Dreaming consolidation.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -190,6 +190,26 @@ impl DreamModelConsentStore {
     ) -> Result<DreamModelConsentConfig, MemoryError> {
         let mut cfg = self.load()?;
         cfg.authorized_providers.remove(provider_instance_id);
+        self.save(&cfg)?;
+        Ok(cfg)
+    }
+
+    /// Replaces the authorized provider instance set in `.dream/model_policy.json` atomically.
+    pub fn set_authorized_providers<I, S>(
+        &self,
+        providers: I,
+    ) -> Result<DreamModelConsentConfig, MemoryError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut cfg = self.load()?;
+        cfg.authorized_providers = providers
+            .into_iter()
+            .map(Into::into)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
         self.save(&cfg)?;
         Ok(cfg)
     }
@@ -635,7 +655,8 @@ pub fn build_dream_semantic_prompt(req: &DreamSemanticRequest) -> String {
          1. Only propose edits to paths listed below. Return {\"files\": []} if no improvement is needed.\n\
          2. NEVER delete pinned bullets, `<!-- mem:... -->` / `<!-- dream:... -->` markers, or `## History` lines.\n\
          3. NEVER invent facts, URLs, numbers, or `provenance:core` markers.\n\
-         4. Keep each proposed file concise and strictly within the output character limit.\n\
+         4. Condense raw conversational wording, filler, or profanity into crisp factual/rule bullets without losing concrete facts.\n\
+         5. Keep each proposed file concise and strictly within the output character limit (and L1 hard cap when specified).\n\
          Return strict JSON matching the output schema.\n\n",
     );
     prompt.push_str(&format!(
@@ -643,11 +664,78 @@ pub fn build_dream_semantic_prompt(req: &DreamSemanticRequest) -> String {
         req.bounds.max_output_chars
     ));
     for doc in &req.documents {
-        prompt.push_str(&format!("FILE PATH: {}\n", doc.path));
+        if doc.is_l1 {
+            let (l1_max, _) = l1_budget_for_path(&doc.path);
+            prompt.push_str(&format!(
+                "FILE PATH: {} (L1 hard cap: {} chars)\n",
+                doc.path, l1_max
+            ));
+        } else {
+            prompt.push_str(&format!("FILE PATH: {}\n", doc.path));
+        }
         prompt.push_str(&doc.sanitized_data_block);
         prompt.push_str("\n\n");
     }
     prompt
+}
+
+/// Executes one-shot tool-disabled text generation for Tier 1 / Tier 2 semantic consolidation
+/// inside a fresh private empty temp directory (never exposing `memory_root` or a workspace repo).
+pub async fn execute_dream_text_generation(
+    factory: &dyn goat2_engine_api::EngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    provider_instance_id: &str,
+    model_id: String,
+    req: &DreamSemanticRequest,
+    schema: serde_json::Value,
+) -> Result<serde_json::Value, DreamSemanticError> {
+    struct EmptyScratchDir(std::path::PathBuf);
+    impl Drop for EmptyScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch_path = std::env::temp_dir().join(format!(
+        "goat2-dream-scratch-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&scratch_path).map_err(|_| DreamSemanticError::ModelFailure {
+        reason: "semantic_scratch_dir_unavailable".to_owned(),
+    })?;
+    let empty_cwd = EmptyScratchDir(scratch_path);
+    let timeout = req.bounds.timeout.max(Duration::from_secs(1));
+    let text_req = goat2_engine_api::TextGenerationRequest {
+        thread_id: None,
+        model: model_id,
+        reasoning_effort: None,
+        prompt: build_dream_semantic_prompt(req),
+        output_schema: schema,
+        cwd: empty_cwd.0.clone(),
+        timeout,
+    };
+    tokio::time::timeout(timeout, factory.generate_text(target, text_req))
+        .await
+        .map_err(|_| {
+            tracing::warn!(
+                provider = provider_instance_id,
+                timeout_secs = timeout.as_secs(),
+                "memory dream semantic generation timed out"
+            );
+            DreamSemanticError::ModelFailure {
+                reason: "semantic_generation_timeout".to_owned(),
+            }
+        })?
+        .map_err(|err| {
+            tracing::warn!(
+                provider = provider_instance_id,
+                error = %err,
+                "memory dream semantic generation failed"
+            );
+            DreamSemanticError::ModelFailure {
+                reason: format!("semantic_generation_failed:{err}"),
+            }
+        })
 }
 
 /// Decodes a schema-validated JSON value from one-shot text generation into a
@@ -741,6 +829,22 @@ pub(super) fn validate_semantic_file_proposal(
         &BTreeSet::new(),
     )
     .map_err(|e| format!("claim_gate_failed:{e:?}"))
+}
+
+/// Concise report label for a [`DreamExecutionTier`] surfaced on `MemoryDreamReport`.
+pub(super) fn tier_report_label(tier: &DreamExecutionTier) -> String {
+    match tier {
+        DreamExecutionTier::Tier0Deterministic => "tier0_deterministic".to_owned(),
+        DreamExecutionTier::Tier1AutoProvider {
+            provider_instance_id,
+            model_id,
+            ..
+        } => format!("tier1_auto_provider:{provider_instance_id}/{model_id}"),
+        DreamExecutionTier::Tier2PinnedOverride {
+            provider_instance_id,
+            model_id,
+        } => format!("tier2_pinned_override:{provider_instance_id}/{model_id}"),
+    }
 }
 
 /// Extracts the model ID label from a [`DreamExecutionTier`] when Tier 1 or Tier 2 ran.

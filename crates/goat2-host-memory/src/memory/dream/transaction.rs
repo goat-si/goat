@@ -40,6 +40,11 @@ impl MemoryDreamEngine {
         // Single-leader check before acquiring dream slot.
         let leader = self.leader_status().await;
         if !leader.is_leader {
+            // Non-hub devices proactively sync with the elected Home / Pen Hub so local episodic
+            // shards reach the leader and consolidated pages flow back without manual intervention.
+            if !opts.dry_run && service.is_sync_enabled() {
+                service.request_sync_now(leader.leader_device.clone());
+            }
             let report = skipped_report(run_id, &ts_str);
             self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
@@ -277,7 +282,8 @@ impl MemoryDreamEngine {
                 }
             };
             // The gate always checks the whole family (identical to the page alone when it has no
-            // members); members commit and fail together.
+            // members); multi-file families commit and fail together while single-file topic pages
+            // keep `family: None` so Tier 1/2 semantic consolidation can refine them too.
             let is_family = family.has_members() || outputs.iter().any(|o| o.path != *path);
             let mut first = true;
             for out in outputs {
@@ -291,9 +297,9 @@ impl MemoryDreamEngine {
                     // Fact counts are reported once per family.
                     facts_added: if first { added } else { 0 },
                     facts_moved_to_history: if first { moved } else { 0 },
-                    family: Some(path.clone()),
+                    family: is_family.then(|| path.clone()),
                     family_order: out.order,
-                    gate: Some((merged_base.clone(), consolidated.clone())),
+                    gate: is_family.then(|| (merged_base.clone(), consolidated.clone())),
                     // A split shrinks single files; the family gate above already proved no loss.
                     allow_shrink: is_family,
                     archived_demoted_keys: BTreeSet::new(),
@@ -584,6 +590,8 @@ impl MemoryDreamEngine {
                 conflicts,
                 watermarks: Vec::new(),
                 bounded,
+                executed_tier: Some(tier_report_label(&executed_tier)),
+                fallback_reason: fallback_reason.clone(),
             };
             self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
@@ -956,7 +964,19 @@ impl MemoryDreamEngine {
             conflicts,
             watermarks: Vec::new(),
             bounded,
+            executed_tier: Some(tier_report_label(&executed_tier)),
+            fallback_reason: fallback_reason.clone(),
         };
+        tracing::info!(
+            run_id = %report.run_id,
+            executed_tier = ?executed_tier,
+            resolved_model = ?resolved_model,
+            fallback_reason = ?fallback_reason,
+            entries_consumed = consumed_count,
+            facts_written,
+            files_changed = file_changes.len(),
+            "transactional memory dream completed"
+        );
         self.store_last_report(report.clone());
 
         Ok(TransactionalDreamResult {
