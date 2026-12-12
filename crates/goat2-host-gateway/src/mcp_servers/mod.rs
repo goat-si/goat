@@ -835,6 +835,8 @@ impl McpServerStore {
         settings
             .update(|s| {
                 s.mcp_servers.remove(name);
+                s.mcp_eager_servers.retain(|item| item.as_str() != name);
+                s.mcp_lazy_start_servers.retain(|item| item.as_str() != name);
             })
             .map_err(|err| McpServerError::Settings(redact::redact_diagnostic(&err)))?;
 
