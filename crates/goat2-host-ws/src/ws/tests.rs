@@ -6119,13 +6119,11 @@ async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
 async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     let (_dir, _host, url) = setup().await;
     let mut ws = connect(&url).await;
-    for (frame, sub) in [(json!({"type":"subscribe_inbox","subId":"in"}), "in")] {
-        write(&mut ws, frame).await;
-        let err = read(&mut ws).await;
-        assert_eq!(err["type"], "error", "{err}");
-        assert_eq!(err["code"], "not_available", "{err}");
-        assert_eq!(err["subId"], sub, "{err}");
-    }
+    write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["type"], "error", "{err}");
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "in", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A

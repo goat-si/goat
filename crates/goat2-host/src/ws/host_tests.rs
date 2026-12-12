@@ -71,11 +71,15 @@ struct Fake {
     serves_inbox: std::sync::atomic::AtomicBool,
     /// This fake host's own overflow trigger (never shared with another test's host).
     overflow: Arc<OverflowTrigger>,
+    /// The attention log, its newest sequence and the newest sequence a page returned; served by
+    /// [WsHost::watch_attention].
     attention: std::sync::Mutex<Vec<goat2_contracts::ChannelAttentionEvent>>,
     attention_seq: tokio::sync::watch::Sender<u64>,
     attention_served: std::sync::atomic::AtomicU64,
     /// [WsHost::attention_after] fails (an unreadable event store in the real host).
     attention_fails: std::sync::atomic::AtomicBool,
+    /// Lost ranges (inclusive) the store recorded, oldest first, as P2-E's store keeps them,
+    /// and how many pages were read.
     attention_lost: std::sync::Mutex<Vec<(u64, u64)>>,
     attention_reads: std::sync::atomic::AtomicUsize,
     /// Non-zero: stop_thread answers a thread id of this many bytes starting with
@@ -1791,6 +1795,7 @@ mod peer_router {
     };
 
     type PeerSocket = WebSocketStream<tokio::io::DuplexStream>;
+
     fn members(nodes: &[&str]) -> BTreeSet<String> {
         nodes.iter().map(|n| (*n).to_owned()).collect()
     }
@@ -2077,6 +2082,7 @@ mod phone {
             Ok(format!("ok:{total_bytes}@{}", config.sample_rate_hz))
         }
     }
+
     fn make_test_wav(sample_rate_hz: u32, pcm_bytes: &[u8]) -> Vec<u8> {
         let data_len = pcm_bytes.len() as u32;
         let riff_size = 36 + data_len;
