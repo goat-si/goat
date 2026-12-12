@@ -40,6 +40,11 @@ impl MemoryDreamEngine {
         // Single-leader check before acquiring dream slot.
         let leader = self.leader_status().await;
         if !leader.is_leader {
+            // Non-hub devices proactively sync with the elected Home / Pen Hub so local episodic
+            // shards reach the leader and consolidated pages flow back without manual intervention.
+            if !opts.dry_run && service.is_sync_enabled() {
+                service.request_sync_now(leader.leader_device.clone());
+            }
             let report = skipped_report(run_id, &ts_str);
             self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
@@ -277,7 +282,8 @@ impl MemoryDreamEngine {
                 }
             };
             // The gate always checks the whole family (identical to the page alone when it has no
-            // members); members commit and fail together.
+            // members); multi-file families commit and fail together while single-file topic pages
+            // keep `family: None` so Tier 1/2 semantic consolidation can refine them too.
             let is_family = family.has_members() || outputs.iter().any(|o| o.path != *path);
             let mut first = true;
             for out in outputs {
@@ -291,9 +297,9 @@ impl MemoryDreamEngine {
                     // Fact counts are reported once per family.
                     facts_added: if first { added } else { 0 },
                     facts_moved_to_history: if first { moved } else { 0 },
-                    family: Some(path.clone()),
+                    family: is_family.then(|| path.clone()),
                     family_order: out.order,
-                    gate: Some((merged_base.clone(), consolidated.clone())),
+                    gate: is_family.then(|| (merged_base.clone(), consolidated.clone())),
                     // A split shrinks single files; the family gate above already proved no loss.
                     allow_shrink: is_family,
                     archived_demoted_keys: BTreeSet::new(),
@@ -497,11 +503,25 @@ impl MemoryDreamEngine {
         });
 
         // Also validate pending MEMORY.md approval through the same gate and optimistic SHA check.
+        // When extending a prior pending proposal, union with on-disk `<!-- demoted:... -->`
+        // archive proofs so bullets demoted in the earlier pending run remain archive-verified.
         if let Some(ref pending) = pending_l1 {
             let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
                 Ok(doc) => doc.content,
                 Err(MemoryError::NotFound { .. }) => String::new(),
                 Err(e) => return Err(e),
+            };
+            let pending_gate_archived = if prior_pending_run_id.is_some() {
+                let root = self.memory_root.clone();
+                let mut combined = tokio::task::spawn_blocking(move || {
+                    collect_archived_demoted_keys_from_disk(&root)
+                })
+                .await
+                .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+                combined.extend(pending_l1_archived_keys.iter().cloned());
+                combined
+            } else {
+                pending_l1_archived_keys.clone()
             };
             if sha256_str_hex(&base_mem) != pending.base_sha256 {
                 skipped_paths.insert("MEMORY.md".to_owned());
@@ -519,7 +539,7 @@ impl MemoryDreamEngine {
                 &base_mem,
                 &pending.proposed_content,
                 &tombstones,
-                &pending_l1_archived_keys,
+                &pending_gate_archived,
             ) {
                 facts_rejected = facts_rejected.saturating_add(1);
                 skipped_paths.insert("MEMORY.md".to_owned());
@@ -584,6 +604,8 @@ impl MemoryDreamEngine {
                 conflicts,
                 watermarks: Vec::new(),
                 bounded,
+                executed_tier: Some(tier_report_label(&executed_tier)),
+                fallback_reason: fallback_reason.clone(),
             };
             self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
@@ -956,7 +978,19 @@ impl MemoryDreamEngine {
             conflicts,
             watermarks: Vec::new(),
             bounded,
+            executed_tier: Some(tier_report_label(&executed_tier)),
+            fallback_reason: fallback_reason.clone(),
         };
+        tracing::info!(
+            run_id = %report.run_id,
+            executed_tier = ?executed_tier,
+            resolved_model = ?resolved_model,
+            fallback_reason = ?fallback_reason,
+            entries_consumed = consumed_count,
+            facts_written,
+            files_changed = file_changes.len(),
+            "transactional memory dream completed"
+        );
         self.store_last_report(report.clone());
 
         Ok(TransactionalDreamResult {

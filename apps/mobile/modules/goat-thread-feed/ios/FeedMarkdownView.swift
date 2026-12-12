@@ -34,19 +34,75 @@ struct MarkdownPalette {
   }
 }
 
-/// Where a tapped link goes.
+/// Where a tapped link goes: the shared markdown link rules (`crates/goat2-client-markdown/src/links.rs`, the TS
+/// `classifyFeedLink`). http(s) and mailto are web links, GOAT thread links open the thread, citation and context links
+/// go to the app, file paths keep their `:line` position, and every other scheme (`javascript:`, `data:`, ...) is blocked.
 enum FeedLinkTarget: Equatable {
   case web(String)
   case file(String)
   case media(String)
+  case thread(String)
+  case goat(String)
+  case blocked
 
   static func classify(_ raw: String, image: Bool) -> FeedLinkTarget {
-    if image { return .media(raw) }
-    let lower = raw.lowercased()
-    if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") { return .web(raw) }
-    if lower.hasPrefix("file://") { return .file(String(raw.dropFirst(7))) }
-    if lower.contains(":") && !lower.hasPrefix("/") && !lower.hasPrefix(".") { return .web(raw) }
-    return .file(raw)
+    // Browsers drop tab and newline anywhere and C0 controls / spaces at both ends.
+    let scalars = raw.unicodeScalars.filter { $0 != "\t" && $0 != "\n" && $0 != "\r" }
+    var trimmed = Substring.UnicodeScalarView(scalars)
+    while let first = trimmed.first, first.value <= 0x20 { trimmed.removeFirst() }
+    while let last = trimmed.last, last.value <= 0x20 { trimmed.removeLast() }
+    let cleaned = String(trimmed)
+    if cleaned.isEmpty { return .blocked }
+    let parts = scheme(of: cleaned)
+    let lower = parts?.scheme.lowercased()
+    if image { return lower == "http" || lower == "https" ? .media(cleaned) : .blocked }
+    if let parts, let lower {
+      if ["javascript", "vbscript", "data"].contains(lower) { return .blocked }
+      // `main.rs:42` is a file position; `tel:123` is a scheme (a file name has an extension).
+      if parts.scheme.contains("."), !parts.rest.hasPrefix("//"), isPositionOnly(parts.rest) { return .file(cleaned) }
+      switch lower {
+      case "http", "https", "mailto":
+        return .web(cleaned)
+      case "goat-thread", "t3-thread":
+        let id = parts.rest.hasPrefix("//v1/") ? String(parts.rest.dropFirst(5)) : ""
+        let decoded = id.removingPercentEncoding ?? id
+        let bad = id.isEmpty
+          || id.unicodeScalars.contains { "/?#\\".unicodeScalars.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0) || $0.value < 0x20 || $0.value == 0x7f }
+          || decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\")
+        return bad ? .blocked : .thread(id)
+      case "goat-citation", "t3-citation", "goat-context", "t3-context":
+        return parts.rest.hasPrefix("//v1/") ? .goat(cleaned) : .blocked
+      case "file":
+        let path = parts.rest.hasPrefix("//") ? String(parts.rest.dropFirst(2)) : parts.rest
+        return path.isEmpty ? .blocked : .file(path)
+      default:
+        return .blocked
+      }
+    }
+    // An in-document anchor has nowhere to go in a feed; a protocol-relative link leaves for an unknown origin.
+    if cleaned.hasPrefix("#") || cleaned.hasPrefix("//") { return .blocked }
+    return .file(cleaned)
+  }
+
+  private static func isDigits(_ value: Substring) -> Bool { !value.isEmpty && value.allSatisfy { $0.isASCII && $0.isNumber } }
+
+  private static func isPositionOnly(_ rest: String) -> Bool {
+    if let colon = rest.firstIndex(of: ":") { return isDigits(rest[..<colon]) && isDigits(rest[rest.index(after: colon)...]) }
+    if let dash = rest.firstIndex(of: "-") { return isDigits(rest[..<dash]) && isDigits(rest[rest.index(after: dash)...]) }
+    return isDigits(Substring(rest))
+  }
+
+  private static func scheme(of href: String) -> (scheme: String, rest: String)? {
+    guard let colon = href.firstIndex(of: ":"), colon != href.startIndex else { return nil }
+    let chars = Array(href.unicodeScalars.prefix(3))
+    let windowsAbsolute = (chars.count == 3 && chars[0].isASCII && CharacterSet.letters.contains(chars[0]) && chars[1] == ":"
+      && (chars[2] == "\\" || chars[2] == "/")) || href.hasPrefix("\\\\")
+    if windowsAbsolute { return nil }
+    let scheme = String(href[..<colon])
+    guard let first = scheme.unicodeScalars.first, first.isASCII, CharacterSet.letters.contains(first),
+          scheme.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "+.-".unicodeScalars.contains($0)) })
+    else { return nil }
+    return (scheme, String(href[href.index(after: colon)...]))
   }
 }
 

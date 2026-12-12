@@ -674,9 +674,13 @@ pub(super) fn is_cjk_char(c: char) -> bool {
 }
 
 pub(super) fn sanitize_comment_token(raw: &str) -> String {
-    raw.trim()
+    let mut out: String = raw
+        .trim()
         .chars()
         .filter(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '<' | '>'))
-        .collect::<String>()
-        .replace("--", "-")
+        .collect();
+    while out.contains("--") {
+        out = out.replace("--", "-");
+    }
+    out
 }

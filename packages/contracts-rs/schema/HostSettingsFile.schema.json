@@ -252,6 +252,13 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryDreamAuthorizedProviders": {
+          "description": "Provider instance IDs explicitly authorized by a person to receive sanitized memory pages\nfor Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "memoryDreamEnabled": {
           "default": true,
           "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
@@ -329,6 +336,11 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "promptSuggestions": {
+          "default": true,
+          "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",
+          "type": "boolean"
         },
         "providerOrder": {
           "default": [],

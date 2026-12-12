@@ -796,12 +796,17 @@ async fn start_untitled(t: &T, key: &str, text: &str) -> ThreadId {
         .unwrap()
 }
 
+/// The background-model calls for titles (a completed run's next-prompt suggestion call is not one).
 fn text_calls(t: &T) -> Vec<String> {
     t.fake
         .calls()
         .into_iter()
         .filter_map(|c| match c {
-            FakeCall::GenerateText { prompt, .. } => Some(prompt),
+            FakeCall::GenerateText { prompt, .. }
+                if !prompt.starts_with("Predict the next message a person will send") =>
+            {
+                Some(prompt)
+            }
             _ => None,
         })
         .collect()

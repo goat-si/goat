@@ -767,6 +767,7 @@ export type * from "./ProjectSearchEntriesInput.ts";
 export type * from "./ProjectSearchEntriesResult.ts";
 export type * from "./ProjectUpdateInput.ts";
 export type * from "./ProjectsFile.ts";
+export type * from "./PromptSuggestion.ts";
 export type * from "./ProviderAccount.ts";
 export type * from "./ProviderAuth.ts";
 export type * from "./ProviderAuthBrowserAction.ts";

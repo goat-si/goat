@@ -21,7 +21,7 @@ pub use dial::{
     DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,
     ServiceTarget, open_service, parse_path_line,
 };
-pub use home::{NodeError, PenChannel, PenNode};
+pub use home::{NodeError, PenChannel, PenNode, parse_founder_node_id_from_mesh_json};
 pub use invite::{
     InviteSecret, PAIR_QR_MAX_DIRECT, PAIR_QR_VERSION, PAIR_QR_VERSION_DIRECT, PairQrError,
     invite_id, invite_psk, pair_code, pair_code_from_sas, pair_link, pair_qr, pair_qr_direct,
