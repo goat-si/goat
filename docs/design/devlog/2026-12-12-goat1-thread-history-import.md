@@ -53,6 +53,30 @@ Pre-build audit was not run as a separate step; this check was done against the 
   Phones are refused (`phone_frame_policy` LocalUiOnly).
 - `CommandValue.artifact_text` is boxed (upstream did the same in #5556) so the new report field keeps
   `CommandValue` under its debug-stack size bound.
+- Review P2 declined (engine-less `run.accepted` at a new line version, so older builds read it as
+  unsupported instead of corrupt): the store reader accepts a line only at its event's exact version
+  (`crates/goat2-thread-store/src/line.rs` `decode`), so a new version would make this build reject the v1
+  `"engineTurnRef": null` lines of the hand-made imports the issue describes, unless one event took two
+  versions. An older build leaves such a thread unreadable without changing its files.
+
+## C-Gate review (2026-12-13)
+Two independent reviews of `5ce8a27847` (diff from `c7b8b1fd6d42`): Codex `xai/grok-4.7` xhigh and Codex
+`anthropic/claude-opus-5-5` xhigh. Both PASS, 0 P0/P1. Fixed before the PR opened:
+- A thread folder that fails to read (permissions, a file in use) no longer stops the store from opening; it
+  is reported in `unindexed`. A folder whose index row did not load is no longer rescanned every start
+  (that flipped `index_complete` and so stopped orphan-terminal reaping).
+- New projects are made only after the whole GOAT 1 database was read unchanged; a thread whose project was
+  not made stays out and is named in the report.
+- Rows GOAT 1 hides stay out: rolled-back runs, queued messages that never ran, `async-answer:` messages,
+  `/compact` commands (v1 `orchestrationV2Timeline.ts`, `modelSwitch.ts` @ 916b5ccc1b2).
+- GOAT 1 side chats keep `sideChatOf`; a subagent imported after its parent names the parent's real
+  subagent item; a project folder that is gone is not a thread's working folder.
+- The private copy of a database with a WAL lives in GOAT 2's `threads/.restore-staging-goat1-source-*`
+  (swept at the next start after a crash), not the system temp folder; a linked `attachments/` folder is not
+  followed.
+- The guide lists approval and question prompts as imported history rows.
+Not ported: GOAT 1 also hides a superseded stop result (`run_interrupt_result` of a superseded attempt); the
+import does not read run attempts, so such a row comes over as a notice.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -66,4 +90,6 @@ Recorded in the PR description with the exact head and commands.
 1. Context handoff for imported threads: deliver the imported conversation to the first engine turn (the provider
    handoff or portable fork context path), once goat2-host-core has room for the call site.
 2. A desktop onboarding screen that offers the import (the host command is ready for it).
+3. Superseded stop results (see C-Gate review) and an older-build fence for engine-less `run.accepted` (see
+   Decisions).
 
