@@ -18,6 +18,9 @@ branch is based on `868bcae59b7c`.
 - Review fixes at `9b845cc99b`, `a3b8f57d3d`, and `6c134a5c5a` cover an
   interruption after the approved key is promoted, forgetting a Pen connection
   before reinstall, and resuming the specific machine from a fresh scan.
+- Follow-up review fixes at `76a0813252` and `dd793d5353` keep the scanned
+  machine selected through timeouts and clear learned direct addresses before
+  deleting the secure record needed to find them.
 
 ## Verification
 
@@ -30,5 +33,7 @@ branch is based on `868bcae59b7c`.
   After review, the focused mobile suite passed 124 tests, the Pen Protocol
   suite passed 465, and the Release React Compiler project passed all 43
   Pair screen tests. Pen Protocol typecheck passed.
+- The follow-up focused suite passed 129 tests, including address cleanup
+  ordering and retry/discard with two saved attempts.
 - NOT RUN: the paired iOS Release Hermes build and GOAT Phone Use screenshot.
   The Linux VM has no Xcode simulator.
