@@ -1104,6 +1104,12 @@ jobs:
           pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts
           pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts
 
+      # @goat2/features (P15-10): the feature manifest contract's own suite (node --test, ~1 s). The feature index codegen
+      # check and the two feature boundary ratchets run inside check:ratchets above.
+      - name: Test @goat2/features
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/features test
+
   fast-rust:
     name: Fast Rust check
     needs: [changes]

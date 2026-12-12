@@ -68,6 +68,8 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "client-runtime-nonshim-prod-files": [],
     "deep-relative-package": [],
     "lifted-v1-package-stale-files": [],
+    "core-imports-feature": [],
+    "feature-imports-core-internal": [],
   };
 }
 
