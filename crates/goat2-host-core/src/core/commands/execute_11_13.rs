@@ -1,6 +1,7 @@
 //! Command parts 11 to 13 of `execute_part`, with the schedule command helpers.
 
 use super::*;
+use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as outside_model;
 use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) fn schedule_command_error(
@@ -649,15 +650,13 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             }
         },
         Command::ImportGoat1Threads { from, dry_run, .. } => {
-            let model =
-                crate::mcp::remote_dispatch::resolve_outside_client_model_selection(host, None);
             let request = goat2_host_store::goat1_import::HostImport {
                 from,
                 dry_run,
-                home: crate::dev_import::user_home_dir(),
+                home: goat2_host_service::config::home_dir(),
                 data_dir: host.inner.opts.data_dir.clone(),
                 known_instances: host.inner.providers.instance_ids(),
-                fallback_model: model,
+                fallback_model: outside_model(host, None),
             };
             let host = host.clone();
             let job = move || {

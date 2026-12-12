@@ -156,12 +156,7 @@ fn resolve_user_home(host: &crate::core::Host) -> Option<PathBuf> {
         .skills_home_dir
         .clone()
         .filter(|h| !h.as_os_str().is_empty())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(goat2_host_service::config::home_dir)
 }
 
 /// The threads bound to `path` that would make a removal unsafe now: busy (a run, a queue, an ask)
