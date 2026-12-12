@@ -40,7 +40,16 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
     };
   }
   const errors: ParseError[] = [];
-  const parsed: unknown = parse(raw, errors, { allowTrailingComma: true });
+  let parsed: unknown;
+  try {
+    parsed = parse(raw, errors, { allowTrailingComma: true });
+  } catch (error) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
+    };
+  }
   if (errors.length > 0) {
     const first = errors[0]!;
     return {

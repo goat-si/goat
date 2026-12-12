@@ -51,6 +51,19 @@ describe("theme file import keeps and checks theme CSS", () => {
     }
   });
 
+  it("keeps a deeply nested malformed file from aborting the rest of a batch", async () => {
+    const deeplyNested = "[".repeat(10_000) + "0" + "]".repeat(10_000);
+    const { themes, failures } = await importThemeFiles([
+      { name: "nested.json", text: deeplyNested },
+      { name: "good.json", text: nativeFile(undefined) },
+    ]);
+
+    expect(themes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]);
+    expect(failures.map((failure) => [failure.name, failure.errorCode])).toEqual([
+      ["nested.json", "invalid_json"],
+    ]);
+  });
+
   it("refuses a file whose CSS the strict sanitizer refuses", async () => {
     for (const raw of [goat1File(UNSUPPORTED_CSS), nativeFile(UNSUPPORTED_CSS), nativeFile("@media screen{}")]) {
       const result = await importThemeJson(raw);
