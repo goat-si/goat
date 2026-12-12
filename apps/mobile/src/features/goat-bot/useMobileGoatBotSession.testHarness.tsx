@@ -36,6 +36,8 @@ const harness = vi.hoisted(() => ({
   save: vi.fn(),
   items: [] as ReadonlyArray<unknown>,
   itemReads: [] as Array<string | null>,
+  /** The real GOAT Bot timeline hold per thread, fed the raw items as the store's atom is. */
+  holds: new Map<string | null, (next: never) => unknown>(),
   /** Where the conversation's history stands, as the thread store reports it. */
   historyStatus: "live" as string,
   /** The error the thread store keeps for the conversation's stream, or null. */
@@ -131,12 +133,24 @@ vi.mock("../../state/channels", () => ({
   },
 }));
 vi.mock("../../state/preferences", () => ({ updateMobilePreferencesAtom: {} }));
-vi.mock("../../state/use-thread-detail", () => ({
-  useThreadVisibleTurnItems: (target: { threadId: string | null }) => {
-    harness.itemReads.push(target.threadId);
-    return harness.items;
-  },
-}));
+vi.mock("../../state/use-thread-detail", async () => {
+  const { createGoatBotTimelineHold } = await import("@goat2/client-runtime/state/threads");
+  return {
+    useThreadVisibleTurnItems: (target: { threadId: string | null }) => {
+      harness.itemReads.push(target.threadId);
+      return harness.items;
+    },
+    useGoatBotTimelineVisibleTurnItems: (target: { threadId: string | null }) => {
+      harness.itemReads.push(target.threadId);
+      let hold = harness.holds.get(target.threadId);
+      if (hold === undefined) {
+        hold = createGoatBotTimelineHold() as (next: never) => unknown;
+        harness.holds.set(target.threadId, hold);
+      }
+      return hold(harness.items as never);
+    },
+  };
+});
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: { threadId: string } | null) => {
     harness.shellReads.push(ref?.threadId ?? null);
@@ -268,6 +282,7 @@ export function setupSession() {
   harness.listPending = false;
   harness.items = [];
   harness.itemReads.length = 0;
+  harness.holds.clear();
   harness.historyStatus = "live";
   harness.historyError = null;
   harness.shellReads.length = 0;

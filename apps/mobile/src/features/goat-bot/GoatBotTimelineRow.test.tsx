@@ -8,6 +8,7 @@ import {
 } from "@goat2/client-runtime/goatBot";
 import { EnvironmentId, MessageId, type OrchestrationV2TurnItem, ThreadId, TurnItemId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
+import type { Atom } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createNativeMemoryHarness,
@@ -90,8 +91,29 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({ moveTarget: null, error: null }),
 }));
-// The chat's step reader and file opener load the environment runtime.
-vi.mock("../../state/threads", () => ({ environmentThreadDetails: {} }));
+// The chat's step reader and file opener load the environment runtime. A streaming reply's live
+// text is one atom per (source thread, item), as the thread store keeps it.
+const liveText = vi.hoisted(() => ({ atoms: new Map<string, unknown>() }));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentThreadDetails: {
+      assistantMessageTextAtom: (
+        ref: { environmentId: string; threadId: string },
+        sourceThreadId: string,
+        itemId: string,
+      ) => {
+        const key = `${ref.environmentId}/${ref.threadId}/${sourceThreadId}/${itemId}`;
+        let atom = liveText.atoms.get(key);
+        if (atom === undefined) {
+          atom = Atom.make<string | null>(null).pipe(Atom.keepAlive);
+          liveText.atoms.set(key, atom);
+        }
+        return atom;
+      },
+    },
+  };
+});
 vi.mock("./openBotLibraryFile", () => ({ openBotLibraryFile: async () => null }));
 vi.mock("./useMobileGoatBotSession", () => ({ useMobileGoatBotSession: () => ({}) }));
 vi.mock("../../components/GoatWordmark", () => ({ GoatWordmark: () => null }));
@@ -439,6 +461,67 @@ it("asks a question in one card with lettered choices and sends the pick to its 
   await view.click("B. Later");
   // An older server names no question, so the pick goes to the task alone.
   expect(onSend).toHaveBeenCalledWith("Later", "task-1", undefined);
+});
+
+describe("a streaming reply's row", () => {
+  const live = (itemId: string) =>
+    liveText.atoms.get(`env/thread-bot/thread-bot/${itemId}`) as Atom.Writable<string | null>;
+  const shown = (row: GoatBotRow, liveSourceThreadId: string | null, extra = {}) => (
+    <GoatBotTimelineRow
+      {...props}
+      {...extra}
+      row={row}
+      environmentId={EnvironmentId.make("env")}
+      threadId="thread-bot"
+      liveSourceThreadId={liveSourceThreadId}
+      streaming={liveSourceThreadId !== null}
+    />
+  );
+
+  it("shows the reply's live text over the text its row was built with, and its own until there is any", async () => {
+    h = createNativeMemoryHarness();
+    view = renderNative(h, shown(bot({ id: "reply", text: "Look" }), "thread-bot"));
+    await view.render();
+    expect(view.container.textContent).toContain("Look");
+
+    await act(async () => h.registry.set(live("reply"), "Looking at **the disks**"));
+    expect(view.container.textContent).toContain("md[Looking at **the disks**]");
+
+    await act(async () => h.registry.set(live("reply"), "Looking at **the disks** now"));
+    expect(view.container.textContent).toContain("md[Looking at **the disks** now]");
+
+    // Finished: the screen stops naming its source and the rebuilt row carries the final text.
+    await view.rerender(shown(bot({ id: "reply", text: "Done: **all disks**" }), null));
+    expect(view.container.textContent).toContain("md[Done: **all disks**]");
+  });
+
+  it("hands a streaming question's live words to Something else", async () => {
+    h = createNativeMemoryHarness();
+    const onSomethingElse = vi.fn();
+    const question = bot({
+      id: "ask",
+      tone: "question",
+      text: "Deploy",
+      options: ["Yes", "Later"],
+      answerTaskId: "task-1",
+    });
+    view = renderNative(h, shown(question, "thread-bot", { onSomethingElse }));
+    await view.render();
+    await act(async () => h.registry.set(live("ask"), "Deploy now?"));
+    expect(view.container.textContent).toContain("Deploy now?");
+    await view.click("Something else");
+    expect(onSomethingElse).toHaveBeenCalledWith(
+      expect.objectContaining({ rowId: "ask", question: "Deploy now?" }),
+    );
+  });
+
+  it("never reads live text for a row whose reply is not arriving", async () => {
+    h = createNativeMemoryHarness();
+    view = renderNative(h, shown(bot({ id: "done", text: "Finished" }), null));
+    await view.render();
+    expect(liveText.atoms.has("env/thread-bot/thread-bot/done")).toBe(false);
+    expect(view.container.textContent).toContain("Finished");
+  });
 });
 
 it("ends an open question with a Something else row that hands over to the composer", async () => {

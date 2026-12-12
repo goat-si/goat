@@ -3,9 +3,11 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 
 import {
   clearGoat2ThreadCards,
+  getGoat2ChildCards,
   onGoat2ChildCardsChange,
   recordGoat2ThreadCards,
 } from "./threadRegistry.ts";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 function makeCard(id: string, parentId?: string, status: ThreadCard["status"] = "running"): ThreadCard {
   return {
@@ -76,6 +78,51 @@ describe("recordGoat2ThreadCards batching", () => {
       expect(notifications).toBe(1);
     } finally {
       stop();
+      clearGoat2ThreadCards(wire);
+    }
+  });
+
+  it("batches a remote coordinator's children the same way and leaves its child list as it was on excerpt-only ticks", () => {
+    const wire = {} as Parameters<typeof recordGoat2ThreadCards>[0];
+    const lidge = { nodeId: "uuid-lidge", name: "lidge" } as NonNullable<ThreadCard["machine"]>;
+    const remoteParent = encodeRemoteMachineThreadId("uuid-lidge", "thr_parent");
+    let remoteNotifications = 0;
+    let localNotifications = 0;
+    const stopRemote = onGoat2ChildCardsChange(wire, remoteParent, () => {
+      remoteNotifications += 1;
+    });
+    // A local thread with the same id is a different parent.
+    const stopLocal = onGoat2ChildCardsChange(wire, "thr_parent", () => {
+      localNotifications += 1;
+    });
+
+    try {
+      const batch = Array.from({ length: 47 }, (_, idx) => ({
+        ...makeCard(`thr_child_${idx}`, "thr_parent", "running"),
+        machine: lidge,
+      }));
+      recordGoat2ThreadCards(wire, batch);
+      expect(remoteNotifications).toBe(1);
+      const listed = getGoat2ChildCards(wire, remoteParent);
+      expect(listed.map((card) => card.id)).toEqual(batch.map((card) => card.id));
+      expect(getGoat2ChildCards(wire, "thr_parent")).toEqual([]);
+
+      recordGoat2ThreadCards(
+        wire,
+        batch.map((card) => ({ ...card, latestAnswerExcerpt: "streaming token update" })),
+      );
+      expect(remoteNotifications).toBe(1);
+      expect(getGoat2ChildCards(wire, remoteParent)[0]?.latestAnswerExcerpt).toBe("streaming token update");
+
+      recordGoat2ThreadCards(
+        wire,
+        batch.map((card) => ({ ...card, status: "idle", activeRunId: null }) as unknown as ThreadCard),
+      );
+      expect(remoteNotifications).toBe(2);
+      expect(localNotifications).toBe(0);
+    } finally {
+      stopRemote();
+      stopLocal();
       clearGoat2ThreadCards(wire);
     }
   });

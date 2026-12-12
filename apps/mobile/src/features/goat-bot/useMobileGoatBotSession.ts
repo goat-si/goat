@@ -69,7 +69,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
-import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
+import { useGoatBotTimelineVisibleTurnItems } from "../../state/use-thread-detail";
 import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { useEnvironmentShellReadiness } from "../../state/shell";
 import { useReplying } from "./useReplying";
@@ -753,7 +753,8 @@ export function useMobileGoatBotSession(
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
       : { ...sessionTarget, threadId: chatThreadId };
-  const visibleTurnItems = useThreadVisibleTurnItems({
+  // Held through a reply's plain streamed text: each streaming reply's row reads its own text.
+  const visibleTurnItems = useGoatBotTimelineVisibleTurnItems({
     environmentId: visible ? (target?.environmentId ?? null) : null,
     threadId: visible ? (target?.threadId ?? null) : null,
   });
@@ -846,14 +847,21 @@ export function useMobileGoatBotSession(
     () => goatBotReplyingSince({ visibleTurnItems, readers: goatBotItemReaders }),
     [visibleTurnItems],
   );
-  const streamingReplyIds = useMemo(
+  // Whether a reply streams is structure, so the held items name the replies still arriving.
+  const streamingReplySources = useMemo(
     () =>
-      new Set<string>(
-        visibleTurnItems.flatMap(({ item }) =>
-          item.type === "assistant_message" && item.streaming ? [item.id] : [],
+      new Map<string, string>(
+        visibleTurnItems.flatMap(({ item, sourceThreadId }) =>
+          item.type === "assistant_message" && item.streaming
+            ? [[item.id, sourceThreadId] as const]
+            : [],
         ),
       ),
     [visibleTurnItems],
+  );
+  const streamingReplyIds = useMemo(
+    () => new Set<string>(streamingReplySources.keys()),
+    [streamingReplySources],
   );
   const reading = useReplying(replyingSince, visible);
   const turnsWaiting = useMemo(() => goatBotTurnsWaiting(visibleTurnItems), [visibleTurnItems]);
@@ -1010,7 +1018,10 @@ export function useMobileGoatBotSession(
   return {
     rows,
     ...(resolveProposal === undefined ? {} : { resolveProposal }),
-    /** The conversation's items the rows were built from; empty while the chat is hidden. */
+    /**
+     * The conversation's items the rows were built from, held through a reply's plain streamed
+     * text (its row reads that live); empty while the chat is hidden.
+     */
     visibleTurnItems,
     /** The history's server sends a thread's newest part, so GOAT Bot's steps may be read. */
     boundedSnapshots:
@@ -1044,6 +1055,8 @@ export function useMobileGoatBotSession(
     sendThreadId: sendBot?.threadId ?? null,
     /** Bot replies still arriving, by row id. */
     streamingReplyIds,
+    /** The source thread of each reply still arriving, by row id, where its row reads its live text. */
+    streamingReplySources,
     /**
      * The conversation shows nothing yet because its history is still arriving from a connected
      * computer; the chat says it is loading instead of calling itself empty. Offline nothing more

@@ -841,6 +841,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       refusedBy: screenSession.refusedBy,
       taskChips: screenSession.taskChips,
       streamingReplyIds: new Set<string>(),
+      streamingReplySources: new Map<string, string>(),
       visibleTurnItems: screenSession.visibleTurnItems,
       boundedSnapshots: screenSession.boundedSnapshots,
       historyEnvironmentId: screenSession.environmentId,

@@ -697,6 +697,7 @@ function screenFor(threadId: string, rows: ReturnType<typeof bot>[]) {
     historyEnvironmentId: EnvironmentId.make("env"),
     threadId: ThreadId.make(threadId),
     streamingReplyIds: new Set<string>(),
+    streamingReplySources: new Map<string, string>(),
     visibleTurnItems: [],
     boundedSnapshots: false,
   };

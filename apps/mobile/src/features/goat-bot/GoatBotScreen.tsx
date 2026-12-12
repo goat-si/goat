@@ -522,6 +522,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           botEmoji={botEmoji}
           accent={accent}
           streaming={streaming.has(item.id)}
+          liveSourceThreadId={session.streamingReplySources.get(item.id) ?? null}
           executionText={modelPolicy.captions.get(item.id)}
           executionLocale={modelPolicy.locale}
           onPressMediaPreview={setMediaPreview}
@@ -545,6 +546,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       botEmoji,
       accent,
       streaming,
+      session.streamingReplySources,
       modelPolicy.captions, modelPolicy.locale,
     ],
   );

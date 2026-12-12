@@ -290,11 +290,14 @@ vi.mock("./useMobileGoatBotSession", () => ({
     homeConnected: session.connected,
     taskChips: new Map(),
     streamingReplyIds: new Set<string>(),
+    streamingReplySources: new Map<string, string>(),
     visibleTurnItems: [],
     boundedSnapshots: false,
   }),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+// A streaming reply's live text comes from the thread store; these event lines stream nothing.
+vi.mock("./useGoatBotReplyText", () => ({ useGoatBotReplyText: () => null }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/channels", () => ({
   channelEnvironment: {
