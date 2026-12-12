@@ -100,6 +100,14 @@ fn rand_b64(rng: &SystemRandom) -> Result<String, BridgeError> {
     Ok(URL_SAFE_NO_PAD.encode(b))
 }
 
+/// What `/v1/channels/{slack,discord}/oauth/init` answered: the start result shown to the client and the
+/// bridge's transaction reference (`stateJti`), which browser callbacks carry back as `state_ref`.
+#[derive(Clone, Debug)]
+pub struct BridgeOAuthInit {
+    pub start: ChannelOAuthStartResult,
+    pub state_ref: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingOAuthAck {
     pub connection_id: String,
@@ -117,6 +125,10 @@ pub struct PendingChannelOAuth {
     pub code_verifier: Option<String>,
     pub code_challenge: Option<String>,
     pub bridge_nonce: Option<String>,
+    /// The bridge's reference for this transaction (`stateJti` from init, sent back as `state_ref` on browser
+    /// callbacks). Absent on entries written before hosts stored it; those still complete by the raw `state`.
+    #[serde(default)]
+    pub bridge_state_ref: Option<String>,
     #[serde(default)]
     pub committed_ack: Option<PendingOAuthAck>,
     pub expires_at_ms: u64,
@@ -248,6 +260,7 @@ impl PendingChannelOAuthStore {
             code_verifier,
             code_challenge,
             bridge_nonce: None,
+            bridge_state_ref: None,
             committed_ack: None,
             expires_at_ms: now.saturating_add(self.ttl_ms),
         };
@@ -263,25 +276,28 @@ impl PendingChannelOAuthStore {
         Ok(e)
     }
     pub fn attach_bridge_nonce(&self, state: &str, bridge_nonce: &str) -> Result<(), BridgeError> {
-        let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        let mut next = g.clone();
-        let entry = next
-            .iter_mut()
-            .find(|e| e.state == state)
-            .ok_or(BridgeError::OAuthStateNotFound)?;
-        entry.bridge_nonce = Some(bridge_nonce.to_owned());
-        self.persist_locked(&next)?;
-        *g = next;
-        Ok(())
+        self.update_entry(state, |e| e.bridge_nonce = Some(bridge_nonce.to_owned()))
+    }
+    /// Records the bridge's `stateJti` so a callback carrying only `state_ref` finds this entry. Persisted before
+    /// the caller hands out the authorize URL: a failure here fails the start.
+    pub fn attach_bridge_state_ref(&self, state: &str, state_ref: &str) -> Result<(), BridgeError> {
+        self.update_entry(state, |e| e.bridge_state_ref = Some(state_ref.to_owned()))
     }
     pub fn mark_committed_ack(&self, state: &str, ack: PendingOAuthAck) -> Result<(), BridgeError> {
+        self.update_entry(state, |e| e.committed_ack = Some(ack))
+    }
+    fn update_entry(
+        &self,
+        state: &str,
+        update: impl FnOnce(&mut PendingChannelOAuth),
+    ) -> Result<(), BridgeError> {
         let mut g = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = g.clone();
         let entry = next
             .iter_mut()
             .find(|e| e.state == state)
             .ok_or(BridgeError::OAuthStateNotFound)?;
-        entry.committed_ack = Some(ack);
+        update(entry);
         self.persist_locked(&next)?;
         *g = next;
         Ok(())
@@ -308,6 +324,14 @@ impl PendingChannelOAuthStore {
             |e| e.state == key || e.bridge_nonce.as_deref() == Some(key),
             exp,
         )
+    }
+    /// Finds the entry the bridge named with `state_ref` (never matches entries without a stored reference).
+    pub fn peek_by_bridge_state_ref(
+        &self,
+        state_ref: &str,
+        exp: ChannelPlatform,
+    ) -> Result<PendingChannelOAuth, BridgeError> {
+        self.peek_matching(|e| e.bridge_state_ref.as_deref() == Some(state_ref), exp)
     }
     fn peek_matching(
         &self,
@@ -552,7 +576,7 @@ impl BridgeHttpClient {
         state: &str,
         cb: &str,
         ch: Option<&str>,
-    ) -> Result<ChannelOAuthStartResult, BridgeError> {
+    ) -> Result<BridgeOAuthInit, BridgeError> {
         let path = match plat {
             ChannelPlatform::Slack => "/v1/channels/slack/oauth/init",
             ChannelPlatform::Discord => "/v1/channels/discord/oauth/init",
@@ -567,12 +591,15 @@ impl BridgeHttpClient {
         }
         let r = self.post(path, jwt, node, body).await?;
         let authorize_url = jreq(&r, "authorizeUrl")?;
-        Ok(ChannelOAuthStartResult {
-            authorize_url,
-            state: state.into(),
-            expires_at_ms: jexp_ms(&r)?,
-            deep_link_bot_handle: None,
-            manual_handoff_supported: true,
+        Ok(BridgeOAuthInit {
+            start: ChannelOAuthStartResult {
+                authorize_url,
+                state: state.into(),
+                expires_at_ms: jexp_ms(&r)?,
+                deep_link_bot_handle: None,
+                manual_handoff_supported: true,
+            },
+            state_ref: jstr(&r, "stateJti"),
         })
     }
     pub async fn redeem_oauth(
@@ -1021,6 +1048,38 @@ mod tests {
     }
 
     #[test]
+    fn bridge_state_ref_lookup_survives_restart_and_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending_oauth.json");
+        let st = PendingChannelOAuthStore::open(path.clone()).unwrap();
+        let p = st.issue(S, "s1", None, "cb", true).unwrap();
+        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", S), Err(OAuthStateNotFound)));
+        st.attach_bridge_state_ref(&p.state, "jti-a").unwrap();
+        drop(st);
+        // A restarted host finds the transaction by the bridge's reference and keeps the raw host state.
+        let st = PendingChannelOAuthStore::open(path.clone()).unwrap();
+        let found = st.peek_by_bridge_state_ref("jti-a", S).unwrap();
+        assert_eq!(found.state, p.state);
+        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", D), Err(OAuthPlatformMismatch)));
+        assert!(matches!(st.peek_by_bridge_state_ref(&p.state, S), Err(OAuthStateNotFound)));
+
+        // A file written before hosts stored the reference still loads; its entries match only by state.
+        let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        legacy[0].as_object_mut().unwrap().remove("bridge_state_ref");
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let st = PendingChannelOAuthStore::open(path).unwrap();
+        assert_eq!(st.peek(&p.state, S).unwrap().bridge_state_ref, None);
+        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", S), Err(OAuthStateNotFound)));
+
+        // An expired entry found by reference is dropped and reported as expired.
+        let short = PendingChannelOAuthStore::new(16, 0);
+        let e = short.issue(S, "s1", None, "cb", true).unwrap();
+        short.attach_bridge_state_ref(&e.state, "jti-b").unwrap();
+        assert!(matches!(short.peek_by_bridge_state_ref("jti-b", S), Err(OAuthStateExpired)));
+        assert_eq!(short.len(), 0);
+    }
+
+    #[test]
     fn pkce_and_pending_oauth_store() {
         assert_eq!(
             pkce_s256_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
@@ -1117,7 +1176,7 @@ mod tests {
             .send_managed_outbound("j", "n1", D, json!({"c":"hi"}))
             .await
             .unwrap();
-        assert!(r0.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY"));
+        assert!(r0.start.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY"));
         assert!(matches!(sg, RedeemedOAuthGrant::Slack { ref team_id, .. } if team_id == "T1"));
         assert!(matches!(dg, RedeemedOAuthGrant::Discord { ref guild_id, .. } if guild_id == "G7"));
         assert!(

@@ -226,6 +226,22 @@ fn build_mgr(
     tg_url: Option<String>,
     bridge_url: &str,
 ) -> UnifiedBotChannelsManager {
+    build_mgr_with_pending(
+        dir,
+        d_api,
+        tg_url,
+        bridge_url,
+        Arc::new(PendingChannelOAuthStore::default()),
+    )
+}
+
+fn build_mgr_with_pending(
+    dir: &std::path::Path,
+    d_api: RecordingDiscordApi,
+    tg_url: Option<String>,
+    bridge_url: &str,
+    pending: Arc<PendingChannelOAuthStore>,
+) -> UnifiedBotChannelsManager {
     let (sd, td) = (dir.join("channels/slack"), dir.join("channels/telegram"));
     let mut tg = TelegramChannelManager::open_at(
         &td,
@@ -256,7 +272,7 @@ fn build_mgr(
             .unwrap(),
         ),
         Arc::new(tg),
-        Arc::new(PendingChannelOAuthStore::default()),
+        pending,
         BridgeHttpClient::new(BridgeClientConfig::from_base_url(bridge_url).unwrap()).unwrap(),
         dir.to_path_buf(),
     )
@@ -374,9 +390,17 @@ async fn unified_multi_platform_lifecycle_oauth_and_failsafe_remove() {
 
     let s1 = start_oauth(&mgr, ChannelPlatform::Slack, None, Some("goat"), None, &ctx).await;
     assert_eq!(
-        mgr.complete_loopback_callback(Some(&s1), Some("slack-1"), Some("slack"), ctx.clone())
-            .await
-            .unwrap(),
+        mgr.complete_loopback_callback(
+            LoopbackOAuthCallback {
+                state: Some(&s1),
+                handoff: Some("slack-1"),
+                platform: Some("slack"),
+                ..Default::default()
+            },
+            ctx.clone()
+        )
+        .await
+        .unwrap(),
         "Slack (Acme)"
     );
     let s2 = start_oauth(
@@ -400,9 +424,16 @@ async fn unified_multi_platform_lifecycle_oauth_and_failsafe_remove() {
     .unwrap();
     let d1 = start_oauth(&mgr, ChannelPlatform::Discord, None, None, None, &ctx).await;
     assert_eq!(
-        mgr.complete_loopback_callback(Some(&d1), Some("disc-1"), None, ctx.clone())
-            .await
-            .unwrap(),
+        mgr.complete_loopback_callback(
+            LoopbackOAuthCallback {
+                state: Some(&d1),
+                handoff: Some("disc-1"),
+                ..Default::default()
+            },
+            ctx.clone()
+        )
+        .await
+        .unwrap(),
         "Discord (Acme Guild)"
     );
 
@@ -2550,7 +2581,8 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
     }
     assert_eq!(tg_hits.load(Ordering::SeqCst), 6);
 
-    // Slack & Discord: Desktop / Hosted Web / untrusted origins fall back cleanly to host loopback base.
+    // Slack & Discord: Desktop origins fall back to the host loopback base; a page on a non-loopback
+    // http(s) origin (hosted web, LAN, anything remote) may be on another device and gets "manual" (#5552).
     let cases: &[(&str, &str)] = &[
         ("null", "http://127.0.0.1:4242/api/channels/oauth/callback"),
         (
@@ -2565,12 +2597,17 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
             "goat2://app",
             "http://127.0.0.1:4242/api/channels/oauth/callback",
         ),
+        ("https://nightly.app.trygoat.ai", "manual"),
+        ("https://app.trygoat.ai/", "manual"),
+        ("http://192.168.1.20:3773", "manual"),
+        ("http://[fd7a:115c::1]:3773", "manual"),
+        ("https://evil.example/steal", "manual"),
         (
-            "https://nightly.app.trygoat.ai",
+            "https://127.0.0.1:3875",
             "http://127.0.0.1:4242/api/channels/oauth/callback",
         ),
         (
-            "https://evil.example/steal",
+            "http://localhost:80",
             "http://127.0.0.1:4242/api/channels/oauth/callback",
         ),
         (
@@ -2629,3 +2666,171 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
     .await;
     assert_eq!(seen_targets.lock().unwrap().last().unwrap().1, "manual");
 }
+
+/// A bridge that, like the real one, answers init with a `stateJti` and binds every handoff to the host state its
+/// transaction started with: `/v1/channels/oauth/redeem` refuses a handoff presented with another transaction's
+/// host state (the bridge's host-state hash check). Transaction n gets `jti-n` and handoff `h-n`.
+struct BindingBridge {
+    url: String,
+    host_states: Arc<Mutex<Vec<String>>>,
+    redeemed: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+async fn spawn_binding_bridge(on_init: Arc<dyn Fn() + Send + Sync>) -> BindingBridge {
+    let host_states: Arc<Mutex<Vec<String>>> = Arc::default();
+    let redeemed: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let (hs, rd) = (host_states.clone(), redeemed.clone());
+    let app = Router::new().fallback(post(move |uri: Uri, Json(b): Json<Value>| {
+        let (hs, rd, on_init) = (hs.clone(), rd.clone(), on_init.clone());
+        async move {
+            let path = uri.path();
+            if path.ends_with("/oauth/init") {
+                let n = {
+                    let mut g = hs.lock().unwrap();
+                    g.push(b["hostState"].as_str().unwrap_or("").to_owned());
+                    g.len() - 1
+                };
+                on_init();
+                return (StatusCode::OK, Json(json!({"authorizeUrl":"https://provider.example/authorize","stateJti":format!("jti-{n}"),"expiresAt":1_900_000_000u64})));
+            }
+            if path == "/v1/channels/oauth/redeem" {
+                let code = b["handoffCode"].as_str().unwrap_or("").to_owned();
+                let host_state = b["hostState"].as_str().unwrap_or("").to_owned();
+                let bound = code
+                    .strip_prefix("h-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|n| hs.lock().unwrap().get(n).cloned());
+                if bound.as_deref() != Some(host_state.as_str()) {
+                    return (StatusCode::FORBIDDEN, Json(json!({"error":"state_mismatch","message":"hostState does not match OAuth transaction"})));
+                }
+                rd.lock().unwrap().push((code.clone(), host_state));
+                return match b["platform"].as_str() {
+                    Some("discord") => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"","guildId":"G_42","guildName":"Acme Guild","botUserId":"D_BOT"}}))),
+                    _ => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"","teamId":"T1ACME01","teamName":"Acme","botUserId":"U1BOT001","botToken":"xoxb-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
+                };
+            }
+            if path == "/v1/channels/oauth/ack" {
+                return (StatusCode::OK, Json(json!({"ok":true,"acked":true})));
+            }
+            (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"})))
+        }
+    }));
+    BindingBridge { url: spawn_router(app).await, host_states, redeemed }
+}
+
+fn by_ref<'a>(state_ref: &'a str, handoff: &'a str, platform: Option<&'a str>) -> LoopbackOAuthCallback<'a> {
+    LoopbackOAuthCallback { state_ref: Some(state_ref), handoff: Some(handoff), platform, ..Default::default() }
+}
+
+fn slack_connection_count(mgr: &UnifiedBotChannelsManager) -> usize {
+    match mgr.list_connections(Some(ChannelPlatform::Slack)).unwrap() {
+        BotChannelResult::Connections { connections } => connections.len(),
+        _ => panic!("expected connections"),
+    }
+}
+
+#[tokio::test]
+async fn loopback_callback_finds_the_transaction_by_bridge_state_ref_and_redeems_with_the_host_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = spawn_binding_bridge(Arc::new(|| {})).await;
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge.url);
+    let ctx = test_ctx();
+    let s0 = start_oauth(&mgr, ChannelPlatform::Slack, None, None, None, &ctx).await;
+    let s1 = start_oauth(&mgr, ChannelPlatform::Slack, None, None, None, &ctx).await;
+    assert_eq!(*bridge.host_states.lock().unwrap(), vec![s0.clone(), s1.clone()]);
+
+    // A valid reference with another transaction's handoff: the bridge refuses it, nothing is created and the
+    // pending entry stays usable.
+    let foreign = mgr.complete_loopback_callback(by_ref("jti-1", "h-0", Some("slack")), ctx.clone()).await;
+    assert!(matches!(foreign, Err(UnifiedChannelError::Upstream(_))), "{foreign:?}");
+    assert_eq!(slack_connection_count(&mgr), 0);
+
+    // The bridge's own redirect shape (handoff + platform + state_ref) completes, redeemed with the raw host state.
+    let label = mgr
+        .complete_loopback_callback(by_ref("jti-0", "h-0", Some("slack")), ctx.clone())
+        .await
+        .unwrap();
+    assert_eq!(label, "Slack (Acme)");
+    assert_eq!(bridge.redeemed.lock().unwrap().last().cloned(), Some(("h-0".to_owned(), s0.clone())));
+    assert_eq!(slack_connection_count(&mgr), 1);
+
+    // Replay, an unknown reference, a reference on the wrong platform, nothing at all, and a state/state_ref
+    // pair naming different transactions all fail without touching the bridge.
+    let redeems = bridge.redeemed.lock().unwrap().len();
+    for (cb, want_invalid_state) in [
+        (by_ref("jti-0", "h-0", Some("slack")), true),
+        (by_ref("jti-404", "h-1", Some("slack")), true),
+        (by_ref("jti-1", "h-1", Some("discord")), true),
+        (LoopbackOAuthCallback { state: Some(&s1), state_ref: Some("jti-0"), handoff: Some("h-1"), ..Default::default() }, true),
+        (LoopbackOAuthCallback { handoff: Some("h-1"), platform: Some("slack"), ..Default::default() }, false),
+    ] {
+        let err = mgr.complete_loopback_callback(cb, ctx.clone()).await.unwrap_err();
+        if want_invalid_state {
+            assert!(matches!(err, UnifiedChannelError::InvalidState), "{err:?}");
+        } else {
+            assert!(matches!(err, UnifiedChannelError::InvalidRequest(_)), "{err:?}");
+        }
+    }
+    assert_eq!(bridge.redeemed.lock().unwrap().len(), redeems);
+
+    // A consistent state + state_ref pair still completes; Discord resolves without a platform hint.
+    let pair = LoopbackOAuthCallback { state: Some(&s1), state_ref: Some("jti-1"), handoff: Some("h-1"), platform: Some("slack"), error: None };
+    assert_eq!(mgr.complete_loopback_callback(pair, ctx.clone()).await.unwrap(), "Slack (Acme)");
+    let d2 = start_oauth(&mgr, ChannelPlatform::Discord, None, None, None, &ctx).await;
+    assert_eq!(
+        mgr.complete_loopback_callback(by_ref("jti-2", "h-2", None), ctx.clone()).await.unwrap(),
+        "Discord (Acme Guild)"
+    );
+    assert_eq!(bridge.redeemed.lock().unwrap().last().cloned(), Some(("h-2".to_owned(), d2)));
+}
+
+#[tokio::test]
+async fn loopback_provider_error_is_believed_only_for_a_known_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = spawn_binding_bridge(Arc::new(|| {})).await;
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge.url);
+    let ctx = test_ctx();
+    let _s0 = start_oauth(&mgr, ChannelPlatform::Slack, None, None, None, &ctx).await;
+
+    let forged = LoopbackOAuthCallback { state: Some("forged-state"), error: Some("access_denied"), platform: Some("slack"), ..Default::default() };
+    assert!(matches!(mgr.complete_loopback_callback(forged, ctx.clone()).await, Err(UnifiedChannelError::InvalidState)));
+    let bare = LoopbackOAuthCallback { error: Some("access_denied"), ..Default::default() };
+    assert!(matches!(mgr.complete_loopback_callback(bare, ctx.clone()).await, Err(UnifiedChannelError::InvalidRequest(_))));
+
+    let known = LoopbackOAuthCallback { state_ref: Some("jti-0"), error: Some("access_denied"), platform: Some("slack"), ..Default::default() };
+    assert!(matches!(mgr.complete_loopback_callback(known, ctx.clone()).await, Err(UnifiedChannelError::OAuthDenied)));
+    assert!(bridge.redeemed.lock().unwrap().is_empty(), "no redeem on a provider error");
+    assert_eq!(mgr.pending_oauth.len(), 1, "a provider error changes no pending state");
+}
+
+#[tokio::test]
+async fn start_oauth_fails_before_returning_a_url_when_the_bridge_reference_cannot_be_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending_dir = dir.path().join("pending");
+    let pending = Arc::new(PendingChannelOAuthStore::open(pending_dir.join("pending_oauth.json")).unwrap());
+    let break_dir = pending_dir.clone();
+    // The bridge answers after the host persisted the entry; then the store's folder becomes a plain file.
+    let bridge = spawn_binding_bridge(Arc::new(move || {
+        let _ = std::fs::remove_dir_all(&break_dir);
+        std::fs::write(&break_dir, b"not a directory").unwrap();
+    }))
+    .await;
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr_with_pending(dir.path(), d_api, None, &bridge.url, pending);
+    let res = mgr
+        .handle_op(
+            BotChannelOp::StartOAuth {
+                platform: ChannelPlatform::Slack,
+                connection_id: None,
+                target_bot_id: None,
+                callback_origin: None,
+                client_surface: None,
+            },
+            test_ctx(),
+        )
+        .await;
+    assert!(matches!(res, Err(UnifiedChannelError::Internal(_))), "{res:?}");
+}
+

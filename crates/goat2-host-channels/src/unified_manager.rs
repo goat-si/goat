@@ -60,6 +60,9 @@ pub enum UnifiedChannelError {
     NotAvailable(String),
     #[error("OAuth session expired or invalid")]
     InvalidState,
+    /// The provider declined a transaction this host started (reported only after the transaction was found).
+    #[error("Channel authorization was declined")]
+    OAuthDenied,
     #[error("{0}")]
     Upstream(String),
     #[error("{0}")]
@@ -74,6 +77,19 @@ pub trait SlackRuntimeBridge: Send + Sync {
         &self,
         connection_id: &str,
     ) -> Result<Vec<ChannelScopeOption>, UnifiedChannelError>;
+}
+
+/// A browser callback that reached the host's loopback route (`GET /api/channels/oauth/callback`).
+#[derive(Clone, Copy, Default)]
+pub struct LoopbackOAuthCallback<'a> {
+    /// The host's own state (older bridges, hand-built links).
+    pub state: Option<&'a str>,
+    /// The bridge's transaction reference (`stateJti`), what current bridges send instead of `state`.
+    pub state_ref: Option<&'a str>,
+    pub handoff: Option<&'a str>,
+    pub platform: Option<&'a str>,
+    /// A provider error relayed with the callback; believed only for a transaction this host started.
+    pub error: Option<&'a str>,
 }
 
 #[derive(Default, Clone)]
@@ -306,52 +322,78 @@ impl UnifiedBotChannelsManager {
         }
     }
 
+    /// Completes a browser callback on the loopback route. The transaction is found first, by the host
+    /// `state` or the bridge's `state_ref` (both must name the same entry when both are sent), so an unknown
+    /// transaction fails as invalid state even when the callback carries a provider error (#5554). The
+    /// handoff is always redeemed with the stored raw host state, never with the reference (#5583).
     pub async fn complete_loopback_callback(
         &self,
-        state: Option<&str>,
-        handoff_code: Option<&str>,
-        platform_hint: Option<&str>,
+        cb: LoopbackOAuthCallback<'_>,
         ctx: ChannelOpContext,
     ) -> Result<String, UnifiedChannelError> {
-        let state = non_empty(state)
-            .ok_or_else(|| UnifiedChannelError::InvalidRequest("Missing OAuth state".into()))?;
-        let handoff = non_empty(handoff_code).ok_or_else(|| {
+        let pending = self.find_loopback_pending(&cb)?;
+        if non_empty(cb.error).is_some() {
+            return Err(UnifiedChannelError::OAuthDenied);
+        }
+        let handoff = non_empty(cb.handoff).ok_or_else(|| {
             UnifiedChannelError::InvalidRequest("Missing OAuth handoff code".into())
         })?;
-        let pending = match platform_hint
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("slack") => self
-                .pending_oauth
-                .peek(state, ChannelPlatform::Slack)
-                .map_err(map_bridge_err)?,
-            Some("discord") => self
-                .pending_oauth
-                .peek(state, ChannelPlatform::Discord)
-                .map_err(map_bridge_err)?,
-            Some("telegram") => self
-                .pending_oauth
-                .peek_by_state_or_nonce(state, ChannelPlatform::Telegram)
-                .map_err(map_bridge_err)?,
+        let (cfg, _) = self.complete_pending_oauth(pending, handoff, &ctx).await?;
+        Ok(format_callback_label(&cfg))
+    }
+
+    fn find_loopback_pending(
+        &self,
+        cb: &LoopbackOAuthCallback<'_>,
+    ) -> Result<PendingChannelOAuth, UnifiedChannelError> {
+        let hint = match cb.platform.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("slack") => Some(ChannelPlatform::Slack),
+            Some("discord") => Some(ChannelPlatform::Discord),
+            Some("telegram") => Some(ChannelPlatform::Telegram),
             Some(_) => {
                 return Err(UnifiedChannelError::InvalidRequest(
                     "Unsupported platform".into(),
                 ));
             }
-            None => self.peek_any_platform(state)?,
+            None => None,
         };
-        let (cfg, _) = self.complete_pending_oauth(pending, handoff, &ctx).await?;
-        Ok(format_callback_label(&cfg))
+        let (state, state_ref) = (non_empty(cb.state), non_empty(cb.state_ref));
+        let store = &self.pending_oauth;
+        let pending = match (state, state_ref) {
+            (Some(s), _) => self.peek_pending(hint, |plat| match hint {
+                Some(ChannelPlatform::Telegram) => store.peek_by_state_or_nonce(s, plat),
+                _ => store.peek(s, plat),
+            })?,
+            (None, Some(r)) => self.peek_pending(hint, |plat| store.peek_by_bridge_state_ref(r, plat))?,
+            (None, None) => {
+                return Err(UnifiedChannelError::InvalidRequest(
+                    "Missing OAuth state".into(),
+                ));
+            }
+        };
+        if let (Some(_), Some(r)) = (state, state_ref)
+            && pending.bridge_state_ref.as_deref() != Some(r)
+        {
+            return Err(UnifiedChannelError::InvalidState);
+        }
+        Ok(pending)
     }
 
-    fn peek_any_platform(&self, state: &str) -> Result<PendingChannelOAuth, UnifiedChannelError> {
+    /// Looks a pending entry up on the hinted platform, or on each platform in turn without a hint.
+    fn peek_pending(
+        &self,
+        hint: Option<ChannelPlatform>,
+        peek: impl Fn(ChannelPlatform) -> Result<PendingChannelOAuth, BridgeError>,
+    ) -> Result<PendingChannelOAuth, UnifiedChannelError> {
+        if let Some(plat) = hint {
+            return peek(plat).map_err(map_bridge_err);
+        }
         for plat in [
             ChannelPlatform::Slack,
             ChannelPlatform::Discord,
             ChannelPlatform::Telegram,
         ] {
-            match self.pending_oauth.peek(state, plat) {
+            match peek(plat) {
                 Ok(p) => return Ok(p),
                 Err(BridgeError::OAuthPlatformMismatch) => continue,
                 Err(e) => return Err(map_bridge_err(e)),
@@ -432,19 +474,29 @@ impl UnifiedBotChannelsManager {
             default_oauth_hint(plat)
         };
         let oauth_start = match plat {
-            ChannelPlatform::Slack | ChannelPlatform::Discord => self
-                .bridge_http
-                .init_oauth(
-                    &jwt,
-                    &nid,
-                    plat,
-                    hint,
-                    &p.state,
-                    &cb,
-                    p.code_challenge.as_deref(),
-                )
-                .await
-                .map_err(map_bridge_err)?,
+            ChannelPlatform::Slack | ChannelPlatform::Discord => {
+                let init = self
+                    .bridge_http
+                    .init_oauth(
+                        &jwt,
+                        &nid,
+                        plat,
+                        hint,
+                        &p.state,
+                        &cb,
+                        p.code_challenge.as_deref(),
+                    )
+                    .await
+                    .map_err(map_bridge_err)?;
+                // Stored before the authorize URL leaves the host: the browser callback names the
+                // transaction only by this reference.
+                if let Some(state_ref) = init.state_ref.as_deref() {
+                    self.pending_oauth
+                        .attach_bridge_state_ref(&p.state, state_ref)
+                        .map_err(map_bridge_err)?;
+                }
+                init.start
+            }
             ChannelPlatform::Telegram => {
                 let mut r = self
                     .bridge_http
@@ -1416,8 +1468,13 @@ fn resolve_callback_target(
     if platform == ChannelPlatform::Telegram {
         return "manual".into();
     }
-    if let Some(target) = non_empty(cb).and_then(|raw| normalize_callback_candidate(raw, base)) {
-        return target;
+    if let Some(raw) = non_empty(cb) {
+        if let Some(target) = normalize_callback_candidate(raw, base) {
+            return target;
+        }
+        if is_remote_web_origin(raw) {
+            return "manual".into();
+        }
     }
     if let Some(target) = non_empty(base)
         .and_then(|raw| url::Url::parse(raw).ok())
@@ -1426,6 +1483,23 @@ fn resolve_callback_target(
         return target;
     }
     "manual".into()
+}
+
+/// A page on a non-loopback http(s) origin (hosted web, a LAN or tailnet address) may run on another device,
+/// where this host's loopback callback is unreachable (#5552): such a client gets the bridge's manual page.
+fn is_remote_web_origin(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => !ip.is_loopback(),
+        Some(url::Host::Domain(d)) => !d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 fn default_oauth_hint(p: ChannelPlatform) -> &'static str {

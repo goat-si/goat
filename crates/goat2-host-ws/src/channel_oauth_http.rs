@@ -3,7 +3,9 @@
 //!
 //! Security invariants:
 //! - Checks the server-enforced `bot_channels_enabled()` gate FIRST (503 `bot_channels_disabled`).
-//! - Rejects duplicate `state`, `handoff`, `error`, or `platform` query parameters (400).
+//! - Rejects duplicate `state`, `state_ref`, `handoff`, `error`, or `platform` query parameters (400).
+//! - A provider `error` is shown as a cancellation only after the host recognised the transaction
+//!   (`state` or the bridge's `state_ref`); an unknown transaction is an invalid-state page (#5554).
 //! - Renders a zero-JS Recessed Precision HTML page with `Cache-Control: no-store`,
 //!   `Referrer-Policy: no-referrer`, and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`.
 
@@ -113,10 +115,12 @@ fn html_page(
 }
 
 fn parse_callback_query(raw_query: &str) -> Result<ChannelOAuthCallbackQuery, &'static str> {
-    let (mut state, mut handoff, mut platform, mut error) = (None, None, None, None);
+    let (mut state, mut state_ref, mut handoff, mut platform, mut error) =
+        (None, None, None, None, None);
     for (k, v) in url::form_urlencoded::parse(raw_query.as_bytes()) {
         let slot = match k.as_ref() {
             "state" => (&mut state, "state"),
+            "state_ref" => (&mut state_ref, "state_ref"),
             "handoff" => (&mut handoff, "handoff"),
             "platform" => (&mut platform, "platform"),
             "error" => (&mut error, "error"),
@@ -128,6 +132,7 @@ fn parse_callback_query(raw_query: &str) -> Result<ChannelOAuthCallbackQuery, &'
     }
     Ok(ChannelOAuthCallbackQuery {
         state,
+        state_ref,
         handoff,
         platform,
         error,
@@ -160,17 +165,6 @@ async fn get_callback(State(api): State<Arc<dyn ChannelOAuthCallbackApi>>, uri: 
         }
     };
 
-    if query.error.as_deref().is_some_and(|e| !e.trim().is_empty()) {
-        return html_page(
-            StatusCode::BAD_REQUEST,
-            false,
-            "Connection canceled",
-            "Channel authorization did not complete.",
-            "You can close this tab and try again in GOAT.",
-            Some("oauth_denied"),
-        );
-    }
-
     match api.complete_loopback_callback(query).await {
         Ok(label) => {
             let safe_label = escape_html(&label);
@@ -190,6 +184,14 @@ async fn get_callback(State(api): State<Arc<dyn ChannelOAuthCallbackApi>>, uri: 
             "Bot channel onboarding is currently disabled on this GOAT host.",
             "Return to GOAT to review channel settings.",
             Some("bot_channels_disabled"),
+        ),
+        Err(ChannelOAuthCallbackError::Denied) => html_page(
+            StatusCode::BAD_REQUEST,
+            false,
+            "Connection canceled",
+            "Channel authorization did not complete.",
+            "You can close this tab and try again in GOAT.",
+            Some("oauth_denied"),
         ),
         Err(ChannelOAuthCallbackError::InvalidState) => html_page(
             StatusCode::BAD_REQUEST,
@@ -239,10 +241,20 @@ mod tests {
             query: ChannelOAuthCallbackQuery,
         ) -> Result<String, ChannelOAuthCallbackError> {
             self.calls.lock().unwrap().push(query.clone());
-            if query.state.as_deref() == Some("good-state") && query.handoff.is_some() {
-                Ok("Acme <Workspace>".into())
-            } else {
-                Err(ChannelOAuthCallbackError::InvalidState)
+            // Like the host: find the transaction first, then believe a provider error, then redeem.
+            let known = query.state.as_deref() == Some("good-state")
+                || query.state_ref.as_deref() == Some("good-ref");
+            if !known {
+                return Err(ChannelOAuthCallbackError::InvalidState);
+            }
+            if query.error.is_some() {
+                return Err(ChannelOAuthCallbackError::Denied);
+            }
+            match query.handoff {
+                Some(_) => Ok("Acme <Workspace>".into()),
+                None => Err(ChannelOAuthCallbackError::InvalidRequest(
+                    "Missing OAuth handoff code".into(),
+                )),
             }
         }
     }
@@ -288,6 +300,7 @@ mod tests {
         let base = serve(api.clone()).await;
         for query in [
             "state=a&state=b&handoff=h1",
+            "state_ref=a&state_ref=b&handoff=h1",
             "state=a&handoff=h1&handoff=h2",
             "state=a&handoff=h1&error=x&error=y",
             "state=a&handoff=h1&platform=slack&platform=discord",
@@ -330,5 +343,60 @@ mod tests {
         assert!(!body.contains("good-state"));
         assert!(!body.contains("<script"));
         assert_eq!(api.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn bridge_state_ref_callback_reaches_the_host_and_completes() {
+        let api = Arc::new(FakeApi {
+            enabled: true,
+            calls: Mutex::default(),
+        });
+        let base = serve(api.clone()).await;
+        // The channels bridge's loopback redirect: handoff + platform + state_ref, no host state (#5583).
+        let resp = reqwest::get(format!(
+            "{base}/api/channels/oauth/callback?handoff=secret-handoff-canary&platform=slack&state_ref=good-ref"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("Channel connected"));
+        assert!(!body.contains("good-ref") && !body.contains("secret-handoff-canary"));
+        let calls = api.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].state_ref.as_deref(), Some("good-ref"));
+        assert_eq!(calls[0].state, None);
+        assert!(!format!("{:?}", calls[0]).contains("good-ref"));
+    }
+
+    #[tokio::test]
+    async fn provider_error_is_a_cancellation_only_for_a_transaction_the_host_knows() {
+        let api = Arc::new(FakeApi {
+            enabled: true,
+            calls: Mutex::default(),
+        });
+        let base = serve(api.clone()).await;
+        for query in [
+            "error=access_denied&state=qa-wrong-state",
+            "error=access_denied&state_ref=qa-wrong-ref&platform=slack",
+            "error=access_denied",
+        ] {
+            let resp = reqwest::get(format!("{base}/api/channels/oauth/callback?{query}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");
+            let body = resp.text().await.unwrap();
+            assert!(body.contains("invalid_state"), "{query}: {body}");
+            assert!(!body.contains("Connection canceled"), "{query}");
+        }
+        let resp = reqwest::get(format!(
+            "{base}/api/channels/oauth/callback?error=access_denied&state_ref=good-ref&platform=slack"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("Connection canceled") && body.contains("oauth_denied"));
+        assert_eq!(api.calls.lock().unwrap().len(), 4, "every callback asks the host");
     }
 }

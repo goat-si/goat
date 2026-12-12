@@ -275,15 +275,18 @@ impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
         let mgr = self
             .bot_channels()
             .ok_or_else(|| Out::Upstream("bot channels runtime unavailable".into()))?;
-        mgr.complete_loopback_callback(
-            q.state.as_deref(),
-            q.handoff.as_deref(),
-            q.platform.as_deref(),
-            self.bot_channel_ctx(),
-        )
+        let cb = goat2_host_channels::unified_manager::LoopbackOAuthCallback {
+            state: q.state.as_deref(),
+            state_ref: q.state_ref.as_deref(),
+            handoff: q.handoff.as_deref(),
+            platform: q.platform.as_deref(),
+            error: q.error.as_deref(),
+        };
+        mgr.complete_loopback_callback(cb, self.bot_channel_ctx())
         .await
         .map_err(|e| match e {
             E::InvalidState => Out::InvalidState,
+            E::OAuthDenied => Out::Denied,
             E::InvalidRequest(m) => Out::InvalidRequest(m),
             o => Out::Upstream(o.to_string()),
         })
