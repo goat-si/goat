@@ -5,8 +5,9 @@ Part 15 Wave A on lidge. Three outcomes:
 
 1. Every RC-DOC / RC-IMG document and media trust case is proven by one table-driven suite, and the
    real gaps it exposes are closed (fail closed before and after realpath).
-2. Browser observations never reveal a password's length, and an agent's CDP `evaluate` cannot read
-   cookies or storage through a route the static guard misses.
+2. Browser observations never reveal a password's length, and the static `evaluate` guard refuses every
+   cookie and storage read route found by probing (best effort: static analysis of JS cannot be complete;
+   the dynamic value redactor and the egress guard remain the boundary, see Open Gaps).
 3. Undoing a Claude turn (`rewind_files`) also undoes that turn's writes to Claude's auto memory, so a
    stale memory never outlives the undo.
 
@@ -83,6 +84,32 @@ Review round 1 (Codex `xai/grok-4.7` xhigh, REQUEST_CHANGES, 5 P1):
   aliases already were); protected AX nodes mask single glyphs in every field; the Windows-only test
   keeps its spelling and blob asserts when `mklink /J` fails.
 
+Review round 2 (grok, REQUEST_CHANGES, 3 P1; all five round-1 P1s confirmed closed): a const object
+that takes a window as prototype (`{ __proto__: this }`, `box.__proto__ = window`), spreads one or
+holds one is no longer plain (data-only literal and no `__proto__` / `setPrototypeOf` anywhere); a
+`const NAME = <function literal>` is a timer callback again (false positive of round 1); a failed restore
+puts the moved file back instead of leaving the path empty; `place` copies into an exclusively created
+file on volumes without hard links.
+
+Second reviewer (Codex `anthropic/claude-opus-5-5` xhigh, per the owner's review policy while `aside`
+is unavailable on lidge; REQUEST_CHANGES, 2 P1, both bypasses that also pass the base):
+- The tokenizer now reads JS as V8 does: every JS space (NBSP, BOM, U+202F, ...), line comments ending at
+  U+2028/U+2029, HTML-like `<!--` and line-start `-->` comments, and regular expression literals in
+  operand position. A `/` after `)` or `}` (division or regular expression depending on the statement) is
+  read as division, and the expression is refused when its regular-expression reading would hide a
+  quote, backtick or comment opener. Every string is judged as code (the keyword prefilter is gone), so
+  text a tokenizer mistake swallows into a string is still checked.
+- Destructuring a store key (shorthand, `key:`, constant computed key) from any non-data object is
+  refused: parameters, `catch`, `for...of`, nested patterns.
+- P2/P3 taken: a timer callback must be bound exactly once (a shadowing parameter disqualifies it);
+  `PerformanceObserver` refused; `javascript:` checked after URL-parser stripping of tabs, line breaks and
+  leading controls; `place` never leaves a cut copy; one turn cannot exceed the journal budget;
+  `CONFIG~1` counts as `.config`.
+- A remote `aside exec` Opus 5.5 review on the coordinator Mac (with the official PRDs) ran twice; its
+  text could not be retrieved on lidge (this thread may not read remote history, and the wrapper's copy
+  was cut at 27K tokens). Its one reported P1 was in the auto-memory rollback on the pre-round-2 head,
+  matching the failed-restore data loss fixed in round 2.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
@@ -115,4 +142,12 @@ here either way.
    value redactor and the egress guard remain the backstop there.
 4. A rewind to a steer's uuid finds no journal entry (steers share their turn's entry), so it undoes no
    auto memory; a rewind to the turn's prompt covers the steer's writes.
+5. Evaluate guard, known and accepted: computed keys on unclassified routes to a window or document
+   (`document.body.getRootNode()[atob(...)]`, `Object.values(window).find(...)`) stay open to static
+   analysis; refusals use one generic message even when a timer or code rule fired (next step: name the
+   rule in the refusal); a few benign forms are refused (`setTimeout(cb)` with `cb` a parameter,
+   `calc.eval(...)`, `.cookie` on a parsed JSON object, strings that quote code).
+6. AX: the child `StaticText` of a one-character password field still shows one bullet (length 1).
+7. The PRD texts for RC-DOC-1..4 / RC-IMG-1..8 were not available on lidge; the case definitions above are
+   the lane's and need a check against `part15/01` by someone with PRD access.
 
