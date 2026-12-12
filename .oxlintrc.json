@@ -1,0 +1,79 @@
+{
+  "$schema": "./tools/oxlint-plugin-goat2/node_modules/oxlint/configuration_schema.json",
+  "plugins": [],
+  "categories": { "correctness": "off" },
+  "jsPlugins": ["./tools/oxlint-plugin-goat2/src/index.js"],
+  "ignorePatterns": ["vendor/**", "third-party-licenses/**", "**/dist/**", "**/*.min.js"],
+  "rules": {
+    "goat2/store-selector-hygiene": [
+      "error",
+      {
+        "selectorlessHooks": [
+          "useCloudAccountManageStore",
+          "useCloudAccountStore",
+          "useHostedAuthStore",
+          "useHostedQrLoginStore",
+          "useHostedVersionStore",
+          "useHostedWorkspaceStore",
+          "useSnoozeSettingsStore"
+        ]
+      }
+    ],
+    "goat2/ime-enter-guard": ["error", { "components": ["Input", "InputGroupInput", "Textarea"] }],
+    "goat2/no-quadratic-buffer-concat": "error",
+    "goat2/no-inline-schema-compile": "error",
+    "goat2/no-raw-host-wire-bypass": "error",
+    "goat2/no-unregistered-mcp-tool": "error",
+    "goat2/no-hermes-unsupported-apis": "error"
+  },
+  "overrides": [
+    {
+      "files": [
+        "apps/web/src/sidebar/ThreadSidebarList.tsx",
+        "apps/web/src/timeline/ThreadFind.tsx",
+        "apps/web/src/timeline/ThreadStatusLineBanner.tsx"
+      ],
+      "rules": {
+        "goat2/store-selector-hygiene": [
+          "warn",
+          {
+            "selectorlessHooks": [
+              "useCloudAccountManageStore",
+              "useCloudAccountStore",
+              "useHostedAuthStore",
+              "useHostedQrLoginStore",
+              "useHostedVersionStore",
+              "useHostedWorkspaceStore",
+              "useSnoozeSettingsStore"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/bot-home/BotChatTabBar.tsx",
+        "apps/web/src/components/files/FileGoToLine.tsx",
+        "apps/web/src/components/files/pdf/PdfFilePreview.tsx",
+        "apps/web/src/fleet/addMachine/AddMachinePenTab.tsx",
+        "apps/web/src/fleet/addMachine/AddMachineSshTab.tsx",
+        "apps/web/src/forge/V1PullRequestsToolbar.tsx",
+        "apps/web/src/settings/ChannelCommonParts.tsx"
+      ],
+      "rules": {
+        "goat2/ime-enter-guard": ["warn", { "components": ["Input", "InputGroupInput", "Textarea"] }]
+      }
+    },
+    {
+      "files": [
+        "apps/desktop/src/updates/windowsUpdateInstaller.ts",
+        "scripts/df1-draft-hero-real-host.mjs",
+        "scripts/df2-finding3-real-host.mjs",
+        "scripts/release/windows-update-e2e.ts"
+      ],
+      "rules": {
+        "goat2/no-quadratic-buffer-concat": "warn"
+      }
+    }
+  ]
+}

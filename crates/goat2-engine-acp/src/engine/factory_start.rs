@@ -207,6 +207,7 @@ impl AcpEngineFactory {
             send_refused: AtomicBool::new(false),
             program_status_check: flavor.session_program_status_check(&spec),
             strict_mcp_only_tools: self.strict_mcp_only_tools.clone(),
+            fork_points: Arc::clone(&self.fork_points),
         });
 
         let stderr_hook = {

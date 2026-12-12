@@ -71,6 +71,7 @@ import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
+import type { ProjectSecrets } from "./ProjectSecrets.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -140,6 +141,7 @@ import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
 import type { SurfaceFaviconDataUrl } from "./SurfaceFaviconDataUrl.ts";
+import type { TaskFolderMemberInput } from "./TaskFolderMemberInput.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
@@ -261,6 +263,14 @@ machine?: MachineRef, } | { "type": "update_project", reqId: string, clientReque
  * Only the known icon kinds (v1 `ProjectIconOverride`).
  */
 projectIcon?: KnownProjectIcon | null, faviconPath?: string | null, defaultThreadEnvMode?: ThreadEnvModeKnown | null, scripts?: Array<ProjectScript>,
+/**
+ * The task folder's members ([crate::ProjectUpdateInput::member_roots]).
+ */
+memberRoots?: Array<TaskFolderMemberInput>,
+/**
+ * The project's secrets, references only ([crate::ProjectUpdateInput::secrets]); null removes them.
+ */
+secrets?: ProjectSecrets | null,
 /**
  * Pinned projects lead project pickers.
  */

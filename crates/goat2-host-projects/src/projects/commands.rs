@@ -6,7 +6,8 @@ use std::collections::HashSet;
 
 use goat2_contracts::{
     KeyedClientRequestId, KnownProjectIcon, ModelSelection, Project, ProjectIcon, ProjectId,
-    ProjectScript, ProjectText, ProjectUpdateInput, ThreadEnvMode,
+    ProjectScript, ProjectSecrets, ProjectText, ProjectUpdateInput, TaskFolderMember,
+    TaskFolderMemberInput, ThreadEnvMode,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -53,6 +54,14 @@ pub struct ProjectPatch {
     pub scripts: Option<Vec<ProjectScript>>,
     pub pinned: Option<bool>,
     pub archived: Option<bool>,
+    /// The task folder's members as the caller sent them (P15-PR5); the service resolves them into
+    /// [Self::resolved_member_roots] before planning.
+    pub member_roots: Option<Vec<TaskFolderMemberInput>>,
+    /// Filled by the service from [Self::member_roots] (real paths, ids, primary); callers leave it
+    /// `None`.
+    pub resolved_member_roots: Option<Vec<TaskFolderMember>>,
+    /// The project's secrets; `Some(None)` removes them.
+    pub secrets: Option<Option<ProjectSecrets>>,
     /// A retry with the same key and arguments replays the first outcome.
     pub key: Option<ProjectKey>,
 }
@@ -73,6 +82,9 @@ impl ProjectPatch {
             scripts: None,
             pinned: None,
             archived: None,
+            member_roots: None,
+            resolved_member_roots: None,
+            secrets: None,
             key: None,
         }
     }
@@ -97,6 +109,9 @@ impl From<ProjectUpdateInput> for ProjectPatch {
             scripts: input.scripts,
             pinned: input.pinned,
             archived: input.archived,
+            member_roots: input.member_roots,
+            resolved_member_roots: None,
+            secrets: input.secrets,
             key: None,
         }
     }
@@ -159,7 +174,7 @@ pub enum Rejection {
 
 /// v1 isScriptRunCommand(`script.<id>.run`) (keybindings.ts:142-150): 1-24 of `[a-z0-9-]`, a letter or
 /// digit first.
-fn is_valid_script_id(id: &str) -> bool {
+pub(crate) fn is_valid_script_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= MAX_SCRIPT_ID_LENGTH
@@ -167,6 +182,48 @@ fn is_valid_script_id(id: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Resolved task folder members are checked once more here, against the row as it is under the
+/// planning lock: one primary member at the (next) root, unique ids, and member scripts with valid
+/// ids (an id the member already had may stay, as for project scripts).
+fn check_members(
+    project: &Project,
+    members: &[TaskFolderMember],
+    root: &str,
+) -> Result<(), String> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let primaries: Vec<_> = members.iter().filter(|m| m.primary).collect();
+    if primaries.len() != 1 || primaries[0].path != root {
+        return Err(
+            "A task folder has exactly one primary member, at its workspace root.".to_owned(),
+        );
+    }
+    let mut ids = HashSet::new();
+    for member in members {
+        if !ids.insert(member.id.as_str()) {
+            return Err(format!("The member id {} is used twice.", member.id));
+        }
+        let before = project.member_roots.iter().find(|m| m.id == member.id);
+        let existing: HashSet<&str> = (before
+            .and_then(|m| m.scripts.as_ref())
+            .into_iter()
+            .flatten())
+        .map(|s| s.id.as_str())
+        .collect();
+        for script in member.scripts.iter().flatten() {
+            let id = script.id.as_str();
+            if !existing.contains(id) && !is_valid_script_id(id) {
+                return Err(format!(
+                    "Script IDs must be 1-{MAX_SCRIPT_ID_LENGTH} lowercase letters, digits or hyphens, starting with a letter or digit (member {}).",
+                    member.id
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Plan `command` against the stored row (`project`, deleted rows included) and the active project that
@@ -220,6 +277,8 @@ pub fn plan(
                 auto_pull: Some(false),
                 repository_actions_enabled: None,
                 scripts: scripts.clone().unwrap_or_default(),
+                member_roots: Vec::new(),
+                secrets: None,
                 pinned_at: None,
                 archived_at: None,
                 created_at: now.to_owned(),
@@ -262,6 +321,20 @@ pub fn plan(
             if let Some(root) = new_root {
                 require_workspace_available(root)?;
             }
+            if patch.member_roots.is_some() && patch.resolved_member_roots.is_none() {
+                return invariant(
+                    "Task folder members must be resolved by the projects service.".to_owned(),
+                );
+            }
+            // A task folder's primary member is its root: moving the root needs the members too.
+            if new_root.is_some()
+                && !project.member_roots.is_empty()
+                && patch.resolved_member_roots.is_none()
+            {
+                return invariant(
+                    "This project is a task folder with several member folders; send memberRoots together with the new workspaceRoot.".to_owned(),
+                );
+            }
             let mut next = project.clone();
             if let Some(title) = &patch.title {
                 // A title given by a person or agent is custom from now on (ProjectStore.ts:273, 189-194).
@@ -293,6 +366,18 @@ pub fn plan(
             }
             if let Some(scripts) = &patch.scripts {
                 next.scripts = scripts.clone();
+            }
+            if let Some(members) = &patch.resolved_member_roots {
+                check_members(project, members, next.workspace_root.as_str())
+                    .map_err(|detail| Rejection::Invariant { detail })?;
+                next.member_roots = members.clone();
+            }
+            if let Some(secrets) = &patch.secrets {
+                next.secrets = secrets.clone().filter(|s| !s.is_empty());
+            }
+            if patch.secrets.is_some() || patch.resolved_member_roots.is_some() {
+                super::task_folder::validate_secrets(&next)
+                    .map_err(|detail| Rejection::Invariant { detail })?;
             }
             // Repeating a pin or archive keeps the original time.
             if let Some(pinned) = patch.pinned {

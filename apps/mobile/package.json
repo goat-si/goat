@@ -53,6 +53,7 @@
   "dependencies": {
     "@goat2/bot-face": "workspace:*",
     "@goat2/client": "workspace:*",
+    "@goat2/provider-icons": "workspace:*",
     "@codemirror/commands": "6.11.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/legacy-modes": "6.5.5",

@@ -18,6 +18,34 @@ impl Providers {
         Ok(())
     }
 
+    /// The initial probe (a host's first providers subscription), answered as
+    /// [Self::refresh_for_command] answers: the first list is published within `answer_within` even
+    /// when one provider's check never ends (#5517: a headless macOS host's `goat2 provider list`
+    /// waited on every check), the check still running shows "The status check timed out." and its
+    /// own result replaces that row when it ends. `busy_within` bounds waiting for a settings save.
+    pub async fn initial_refresh(
+        &self,
+        host: &dyn ProvidersHost,
+        answer_within: Duration,
+        busy_within: Duration,
+    ) {
+        let arrived = tokio::time::Instant::now();
+        let answered = self
+            .refresh_for_command(
+                host,
+                None,
+                ProbeOptions::default(),
+                arrived + answer_within,
+                arrived + busy_within,
+            )
+            .await;
+        if answered.is_err() {
+            // The state stayed busy past `busy_within` (a stalled settings save) and nothing was
+            // probed: probe without the bound rather than leave the claimed first probe undone.
+            let _ = self.refresh(host, None).await;
+        }
+    }
+
     /// Refresh one cwd without holding the command lock across the driver probe.
     pub async fn refresh_workspace_for_command(
         &self,
@@ -684,6 +712,12 @@ pub(super) fn holds_no_result(probe: &ProviderProbeResult) -> bool {
         || (probe.status == ServerProviderState::Warning
             && probe.message.as_deref() == Some(CHECKING)
             && probe.models.is_empty())
+}
+
+/// Whether every row of a published list holds its check's own result (none is a timed-out marker or
+/// a "Checking status…" row): what a caller that may wait for the whole list waits for.
+pub fn list_settled(list: &[ServerProviderEntry]) -> bool {
+    !list.iter().any(|entry| holds_no_result(&entry.probe))
 }
 
 pub(super) async fn probe(

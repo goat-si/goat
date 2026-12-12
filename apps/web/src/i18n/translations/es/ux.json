@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "Informes sobre tareas del registro de GOAT: {count}",
   "ux.runtime.goat.cloud-machine-change": "Máquinas en la nube cambiadas: {count}",
   "ux.runtime.goat.cloud-machine-list": "Máquinas en la nube listadas: {count}",
+  "ux.runtime.goat.code-run": "Ejecuciones de Code Mode: {count}",
   "ux.runtime.goat.connection-add": "Conexiones SSH guardadas: {count}",
   "ux.runtime.goat.connection-list": "Conexiones guardadas listadas: {count}",
   "ux.runtime.goat.connection-remove": "Conexiones guardadas eliminadas: {count}",

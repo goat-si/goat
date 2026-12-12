@@ -8,8 +8,9 @@
 //! machine whose control record is off does nothing here (no file, no change).
 //!
 //! On the machine that lost the claim:
-//! - A main bot with no conversation (no message, run or item in its thread; also no notes, no
-//!   instructions and no scheduled task, or it would not be empty) is removed (case A).
+//! - A main bot with no conversation (no message, run or item in any of its chats, its session
+//!   thread and every chat tab; also no notes, no instructions and no scheduled task, or it would
+//!   not be empty) is removed (case A).
 //! - Any other main bot becomes an archived member bot `<name> archive (<machine>)` with its
 //!   conversation and notes kept, and a one-line notice in its thread says where it went (case B).
 //! - While the Pool has a main elsewhere, start creates no local main bot.
@@ -26,9 +27,10 @@
 //! the record refuses Pool entries while any voter has not (goat2-control `state::pool`), and the
 //! join retries later with nothing changed here.
 //!
-//! Off unless `GOAT2_POOL=1` ([`POOL_SWITCH_ENV`]): the Pool ships behind this switch until its
-//! remaining parts land; off, nothing here runs and no file is written. On, the brain keeper
-//! ([`super::pool_brain`]) runs beside the join.
+//! On by default; `GOAT2_POOL=0` ([`POOL_SWITCH_ENV`]) turns it off, and then nothing here runs
+//! and no file is written. On, the join runs only while this machine's control record is active
+//! (a machine without one is unchanged), and the brain keeper ([`super::pool_brain`]) runs beside
+//! it.
 //!
 //! A worker that does not hold the Pool's main bot also says so in the record
 //! (`pool/worker/<machine>`), so the record never gives it the brain (W2-Pool-2).
@@ -50,7 +52,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, BotProfile, BotRole, LogEvent, NotificationSource, NotifyKind, UserNotified,
+    BotId, BotProfile, BotRole, LogEvent, NotificationSource, NotifyKind, ThreadId, UserNotified,
 };
 use goat2_control::ControlNode;
 use goat2_control::state::{Command, Response};
@@ -222,14 +224,17 @@ pub(crate) fn remember_role(data_dir: &Path, role: Option<PoolRole>) -> std::io:
 
 /// [`remember_role`] for the role in [`POOL_ROLE_ENV`] (host start).
 pub(crate) fn remember_role_from_env(host: &Host) {
-    if !enabled_from_env() {
+    if !switch(host) {
         return;
     }
-    let role = std::env::var(POOL_ROLE_ENV).ok();
-    if let Err(err) = remember_role(
-        &host.options().data_dir,
-        role.as_deref().and_then(parse_role),
-    ) {
+    let role = match host.bot_services().pool_role.get() {
+        Some(pinned) => *pinned,
+        None => std::env::var(POOL_ROLE_ENV)
+            .ok()
+            .as_deref()
+            .and_then(parse_role),
+    };
+    if let Err(err) = remember_role(&host.options().data_dir, role) {
         tracing::warn!(target: "goat2_host_core::bot::pool", %err, "pool role not remembered");
     }
 }
@@ -563,23 +568,41 @@ pub(crate) fn archive_notice(name: &str) -> String {
     )
 }
 
-/// A main bot with nothing of the person's in it: its thread holds no input, run, item, request
-/// or notice (only creation, settings and provider changes), and it has no notes, instructions or
-/// scheduled task. Anything unreadable counts as not empty.
+/// A main bot with nothing of the person's in it: none of its chats (its session thread and every
+/// chat tab, open or closed, all of which [super::commands::delete_bot] removes) holds an input,
+/// run, item, request or notice (only creation, settings and provider changes), and it has no
+/// notes, instructions or scheduled task on any of its chats. Anything unreadable or missing
+/// counts as not empty, so such a bot is archived, never deleted.
 async fn is_empty_main(host: &Host, bot: &BotProfile) -> Result<bool, String> {
     if bot.instructions.is_some() || has_notes(&host.options().data_dir, &bot.bot_id) {
         return Ok(false);
     }
-    let thread = bot.session_thread_id.clone();
+    let chats: Vec<ThreadId> = std::iter::once(bot.session_thread_id.clone())
+        .chain(bot.chat_tabs.iter().map(|t| t.thread_id.clone()))
+        .collect();
     let bound = host
         .scheduled_tasks()
         .list_tasks(None)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .any(|t| t.bound_thread_id.as_deref() == Some(thread.as_str()));
+        .any(|t| {
+            t.bound_thread_id
+                .as_deref()
+                .is_some_and(|b| chats.iter().any(|c| c.as_str() == b))
+        });
     if bound {
         return Ok(false);
     }
+    for chat in chats {
+        if !is_empty_chat(host, chat).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// One chat of a main bot with nothing of the person's in it ([is_empty_main]).
+async fn is_empty_chat(host: &Host, thread: ThreadId) -> Result<bool, String> {
     if host.store().card(&thread).is_none() {
         return Ok(false);
     }
@@ -864,15 +887,25 @@ async fn import_members(
 /// Hook (host start): runs the join whenever this machine's control record is active, at start
 /// and on each membership change, retrying failures with a growing pause.
 pub(crate) fn start(host: &Host) {
-    start_with(host, enabled_from_env());
+    start_with(host, switch(host));
 }
 
-/// Env that turns the Pool join and brain on (`1` / `true` / `on`), the control node's switch.
-/// Off by default until the Pool's remaining parts (replication) land.
+/// Env that turns the Pool join and brain off (`0` / `false` / `off`), the control node's
+/// switch: on by default.
 pub use goat2_control::node::POOL_SWITCH_ENV;
 
 pub(crate) fn enabled_from_env() -> bool {
     goat2_control::node::pool_switch_from_env()
+}
+
+/// This host's Pool switch: the one a test pinned before start (`BotState::pool_switch`), else
+/// [`POOL_SWITCH_ENV`] as the control node reads it.
+pub(crate) fn switch(host: &Host) -> bool {
+    host.bot_services()
+        .pool_switch
+        .get()
+        .copied()
+        .unwrap_or_else(enabled_from_env)
 }
 
 /// [`start`] with the switch given: off starts nothing.
@@ -888,65 +921,74 @@ pub(crate) fn start_with(host: &Host, enabled: bool) {
     // Where the last run left the Pool's main, before this run's first answer.
     super::pool_view::refresh(host);
     super::pool_brain::start(host);
-    let h = host.clone();
-    let task = tokio::spawn(async move {
-        let mut label: Option<String> = None;
-        let mut backoff = Duration::from_secs(2);
-        loop {
-            // The server installs the control plane after host start: look often until it is
-            // there, so a machine that formed a Pool claims its main bot at once.
-            if h.control_plane_slot().get().is_none() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
+    let task = tokio::spawn(join_loop(host.clone()));
+    host.track(&task);
+}
+
+/// The join task: runs the join whenever this machine's control record is active, at start and
+/// on each membership change, retrying failures with a growing pause. It ends once the installed
+/// control plane is disabled.
+pub(crate) async fn join_loop(h: Host) {
+    let mut label: Option<String> = None;
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        // The server installs the control plane after host start: look often until it is
+        // there, so a machine that formed a Pool claims its main bot at once.
+        if h.control_plane_slot().get().is_none() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+        let cp = h.control_plane();
+        // No control record in this process, and none can start later (the slot is set once):
+        // this machine is outside every Pool, so the join ends and keeps no timer.
+        if cp.state() == crate::control_plane::ControlPlaneState::Disabled {
+            tracing::debug!(target: "goat2_host_core::bot::pool", "pool join: no control record; nothing to join");
+            return;
+        }
+        let node = cp.is_active().then(|| cp.node()).flatten();
+        let Some(node) = node else {
+            // Off (Pool not used), failed or stopped: nothing changes; look again later.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        let mut membership = cp.watch_membership();
+        let health = cp.health_snapshot().await;
+        let Some(machine) = health.machine_id.clone() else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        let label = match <Host as crate::api::WsHost>::this_machine(&h) {
+            Some(m) => m.name,
+            None => match &label {
+                Some(l) => l.clone(),
+                None => {
+                    let found = tokio::task::spawn_blocking(goat2_fleet::label::machine_label)
+                        .await
+                        .unwrap_or_else(|_| "GOAT environment".to_owned());
+                    label.insert(found).clone()
+                }
+            },
+        };
+        let ctx = JoinCtx {
+            machine,
+            node: node.id(),
+            label,
+            pooled: health.voters + health.learners >= 2,
+        };
+        match reconcile(&h, &NodeRecord(node), &ctx).await {
+            Ok(report) => {
+                backoff = Duration::from_secs(2);
+                tracing::debug!(target: "goat2_host_core::bot::pool", ?report, "pool join run finished");
+                // Again when the membership changes (a machine joins), and hourly.
+                let _ = tokio::time::timeout(Duration::from_secs(3600), membership.changed()).await;
             }
-            let cp = h.control_plane();
-            let node = cp.is_active().then(|| cp.node()).flatten();
-            let Some(node) = node else {
-                // Off (Pool not used), failed or stopped: nothing changes; look again later.
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            };
-            let mut membership = cp.watch_membership();
-            let health = cp.health_snapshot().await;
-            let Some(machine) = health.machine_id.clone() else {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            };
-            let label = match <Host as crate::api::WsHost>::this_machine(&h) {
-                Some(m) => m.name,
-                None => match &label {
-                    Some(l) => l.clone(),
-                    None => {
-                        let found = tokio::task::spawn_blocking(goat2_fleet::label::machine_label)
-                            .await
-                            .unwrap_or_else(|_| "GOAT environment".to_owned());
-                        label.insert(found).clone()
-                    }
-                },
-            };
-            let ctx = JoinCtx {
-                machine,
-                node: node.id(),
-                label,
-                pooled: health.voters + health.learners >= 2,
-            };
-            match reconcile(&h, &NodeRecord(node), &ctx).await {
-                Ok(report) => {
-                    backoff = Duration::from_secs(2);
-                    tracing::debug!(target: "goat2_host_core::bot::pool", ?report, "pool join run finished");
-                    // Again when the membership changes (a machine joins), and hourly.
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(3600), membership.changed()).await;
-                }
-                Err(err) => {
-                    tracing::warn!(target: "goat2_host_core::bot::pool", %err, "pool join not finished; retrying");
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(300));
-                }
+            Err(err) => {
+                tracing::warn!(target: "goat2_host_core::bot::pool", %err, "pool join not finished; retrying");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(300));
             }
         }
-    });
-    host.track(&task);
+    }
 }
 
 #[cfg(test)]

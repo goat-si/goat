@@ -14,7 +14,8 @@
     "check:i18n": "node scripts/check-web-i18n.ts",
     "cua:dev-helper": "bash scripts/build-computer-use-helper.sh --channel dev",
     "cua:bench": "node scripts/bench-cua-dev.ts",
-    "mobile:dev-client": "node scripts/mobile-dev-client.ts"
+    "mobile:dev-client": "node scripts/mobile-dev-client.ts",
+    "lint:oxlint": "node tools/oxlint-plugin-goat2/node_modules/oxlint/bin/oxlint"
   },
   "devDependencies": {
     "@types/node": "catalog:",

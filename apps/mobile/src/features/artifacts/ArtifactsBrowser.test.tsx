@@ -249,8 +249,11 @@ describe("ArtifactsBrowser", () => {
     await click(q(host, "artifact-copy"));
     expect(mocks.copy).toHaveBeenCalledWith("# source");
     await click(q(host, "artifact-save-file"));
-    expect(mocks.fileWrite).toHaveBeenCalledWith("# source");
-    expect(mocks.shareFile).toHaveBeenCalled();
+    // expo-sharing loads on first use (lazyNativeModules.ts), so the save runs after that load.
+    await vi.waitFor(() => {
+      expect(mocks.fileWrite).toHaveBeenCalledWith("# source");
+      expect(mocks.shareFile).toHaveBeenCalled();
+    });
     unmount();
   });
 

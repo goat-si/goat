@@ -134,9 +134,11 @@ impl Layout {
         if !fs::symlink_metadata(&host).is_ok_and(|m| m.is_file()) {
             return Err(format!("{} is not a file", host.display()));
         }
-        let parent = self.root.join(CURRENT_DIR);
-        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let note = self.recover(&parent)?;
+        let (parent, relinked) = self.current_folder(source)?;
+        let note = match (relinked, self.recover(&parent)?) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
         self.remove_leftovers(&parent)?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let staged = Staged {
@@ -173,6 +175,88 @@ impl Layout {
         self.root
             .join(CURRENT_DIR)
             .join(format!(".{}.swap", self.label))
+    }
+
+    /// `<prefix>/current` as a real folder outside `source`, to stage the copy in. A link there that
+    /// leads into `<prefix>/versions` or into `source` (made by hand: `current -> versions/<v>`, #5517)
+    /// is replaced by a real folder: staging through it copied the version folder into itself until
+    /// the path was too long. Stable copies and swap journals an earlier install made through the
+    /// link move into the new folder, so a registered `<prefix>/current/<label>/goat2-host` keeps
+    /// resolving; the rest of the folder it named stays. A link elsewhere (a `current` moved to
+    /// another disk) is followed, a link that does not resolve is refused, and any `current` inside
+    /// `source` is refused. Returns the folder and, when a link was replaced, a note saying so.
+    fn current_folder(&self, source: &Path) -> Result<(PathBuf, Option<String>), String> {
+        let parent = self.root.join(CURRENT_DIR);
+        let source = fs::canonicalize(source)
+            .map_err(|e| format!("version folder {}: {e}", source.display()))?;
+        let mut note = None;
+        if fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
+            let target = fs::canonicalize(&parent).map_err(|e| {
+                format!(
+                    "{} is a link GOAT cannot follow ({e}); fix or remove it, then install again",
+                    parent.display()
+                )
+            })?;
+            let versions = self.root.join("versions");
+            let versions = fs::canonicalize(&versions).unwrap_or(versions);
+            if target.starts_with(&versions) || target.starts_with(&source) {
+                self.replace_current_link(&parent, &target)?;
+                note = Some(format!(
+                    "{} was a link to {}; it is a folder of its own now",
+                    parent.display(),
+                    target.display()
+                ));
+            }
+        }
+        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let resolved =
+            fs::canonicalize(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        if resolved.starts_with(&source) {
+            return Err(format!(
+                "refusing to copy {} into itself: {} is inside it",
+                source.display(),
+                parent.display()
+            ));
+        }
+        Ok((parent, note))
+    }
+
+    /// Replace the link `current` (resolving to `target`) by a real folder holding the stable copies
+    /// (`<label>/` with a version marker) and swap journals found in `target`, in one atomic swap.
+    fn replace_current_link(&self, current: &Path, target: &Path) -> Result<(), String> {
+        let fresh = self.root.join(format!(
+            ".{CURRENT_DIR}.new.{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir(&fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
+        let mut moved = Vec::new();
+        let mut gather = || -> Result<(), String> {
+            for entry in fs::read_dir(target).map_err(|e| format!("{}: {e}", target.display()))? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                let kind = entry.file_type().map_err(|e| e.to_string())?;
+                let journal = kind.is_file() && name.to_string_lossy().ends_with(".swap");
+                let stable = kind.is_dir() && entry.path().join(VERSION_MARKER).is_file();
+                if journal || stable {
+                    fs::rename(entry.path(), fresh.join(&name)).map_err(|e| {
+                        format!("move {} out of the link: {e}", entry.path().display())
+                    })?;
+                    moved.push(name);
+                }
+            }
+            exchange(&fresh, current)
+                .map_err(|e| format!("replace the link {}: {e}", current.display()))
+        };
+        if let Err(e) = gather() {
+            // Put back what moved, so the link still finds it.
+            for name in &moved {
+                let _ = fs::rename(fresh.join(name), target.join(name));
+            }
+            let _ = fs::remove_dir(&fresh);
+            return Err(e);
+        }
+        // The link now sits at the fresh path: only the link goes.
+        fs::remove_file(&fresh).map_err(|e| format!("{}: {e}", fresh.display()))
     }
 
     /// Settle a swap an earlier run started but never committed or reverted (it was killed at the

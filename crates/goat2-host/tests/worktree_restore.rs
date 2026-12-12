@@ -1541,6 +1541,8 @@ async fn restore_respects_disabled_repository_action_and_runs_stored_setup() {
             favicon_path: None,
             default_thread_env_mode: None,
             scripts: None,
+            member_roots: None,
+            secrets: None,
             pinned: None,
             archived: None,
         })
@@ -1579,6 +1581,8 @@ async fn restore_respects_disabled_repository_action_and_runs_stored_setup() {
             favicon_path: None,
             default_thread_env_mode: None,
             scripts: Some(scripts),
+            member_roots: None,
+            secrets: None,
             pinned: None,
             archived: None,
         })

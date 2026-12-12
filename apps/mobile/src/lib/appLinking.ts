@@ -11,8 +11,19 @@ import type { NavigationState, PartialState } from "@react-navigation/native";
 const BLOCKED_APPROVAL_LINK_PATH =
   /^[a-z][\w+.-]*:\/*(?:[^/?#]*\/--\/)?(?:approve|mesh-join|web-login)(?:[/?#]|$)/i;
 
+/**
+ * The OAuth return (`<scheme>://oauth/callback?state=&handoff=`) belongs to the auth session that opened the system
+ * browser (mobileOAuth.openSystemAuthBrowser). Android Custom Tabs hand it to the app as an ordinary deep link, so
+ * without this filter React Navigation also routed it and pushed the NotFound screen over the sign-in card.
+ */
+const OAUTH_CALLBACK_LINK_PATH = /^[a-z][\w+.-]*:\/*(?:[^/?#]*\/--\/)?oauth\/callback\/?(?:[?#]|$)/i;
+
 export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
-  if (isBlockedExternalApprovalDeepLink(url) || BLOCKED_APPROVAL_LINK_PATH.test(url.trim())) {
+  if (
+    isBlockedExternalApprovalDeepLink(url) ||
+    BLOCKED_APPROVAL_LINK_PATH.test(url.trim()) ||
+    OAUTH_CALLBACK_LINK_PATH.test(url.trim())
+  ) {
     return false;
   }
   return (

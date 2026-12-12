@@ -1,6 +1,11 @@
 // Unified 4-group · 13-page Settings router with permanent legacy redirects, ?scopeMachine= preservation,
 // first-class Fleet / Machines / Devices pages inside Settings, and universal returnContext wiring (IA-RULE-02/03/04).
-import { Suspense, useEffect, type ReactNode } from "react";
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/settings.ts";
+import "../i18n/groups/bot.ts";
+import "../i18n/groups/devices.ts";
+import "../i18n/groups/help.ts";
+import { Suspense, createElement, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
 import type { BotRowData } from "../host/store.ts";
@@ -33,24 +38,77 @@ import {
   type SecuritySystemTab,
 } from "./SettingsMode.tsx";
 import { SettingsNav, settingsSection, settingsSectionDisplayLabel, type SettingsNavReturnProps } from "./SettingsNav.tsx";
-import { GeneralSettingsMain } from "./GeneralSettingsPage.tsx";
-import { AccountSettingsMain } from "./AccountSettingsPage.tsx";
-import { AppearanceSettingsMain } from "./AppearanceSettingsPage.tsx";
-import { BrowserSettingsMain } from "./BrowserSettingsPage.tsx";
-import { ComputerUseSettingsMain } from "./ComputerUseSettingsPage.tsx";
-import { ProvidersSettingsMain } from "./ProvidersSettingsPage.tsx";
-import { BotsChannelsSettingsMain } from "./BotsChannelsSettingsPage.tsx";
-import { ProjectsGitSettingsMain } from "./ProjectsGitSettingsPage.tsx";
-import { MemoryStorageSettingsMain } from "./MemoryStorageSettingsPage.tsx";
-import { SecuritySystemSettingsMain, VaultSecretsPage } from "./SecuritySystemSettingsPage.tsx";
-import { FleetSettingsMain } from "./FleetSettingsPage.tsx";
-import { MachinesSettingsMain } from "./MachinesSettingsPage.tsx";
+import type { GeneralSettingsMain as GeneralPage } from "./GeneralSettingsPage.tsx";
+import type { AccountSettingsMain as AccountPage } from "./AccountSettingsPage.tsx";
+import type { AppearanceSettingsMain as AppearancePage } from "./AppearanceSettingsPage.tsx";
+import type { BrowserSettingsMain as BrowserPage } from "./BrowserSettingsPage.tsx";
+import type { ComputerUseSettingsMain as ComputerUsePage } from "./ComputerUseSettingsPage.tsx";
+import type { ProvidersSettingsMain as ProvidersPage } from "./ProvidersSettingsPage.tsx";
+import type { BotsChannelsSettingsMain as BotsChannelsPage } from "./BotsChannelsSettingsPage.tsx";
+import type { ProjectsGitSettingsMain as ProjectsGitPage } from "./ProjectsGitSettingsPage.tsx";
+import type { MemoryStorageSettingsMain as MemoryStoragePage } from "./MemoryStorageSettingsPage.tsx";
+import type { SecuritySystemSettingsMain as SecuritySystemPage, VaultSecretsPage as VaultSecrets } from "./SecuritySystemSettingsPage.tsx";
+import type { FleetSettingsMain as FleetPage } from "./FleetSettingsPage.tsx";
+import type { MachinesSettingsMain as MachinesPage } from "./MachinesSettingsPage.tsx";
+import type { DevicesSettingsMain as DevicesPage } from "./DevicesSettingsPage.tsx";
+import { preloadWhenIdle, type DeferredSurface } from "../deferredSurface.ts";
 import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
-import { DevicesSettingsMain } from "./DevicesSettingsPage.tsx";
 import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+
+// P14-4b: each Settings page is its own chunk (2.9 MB of pages before, parsed whichever page opened). A page whose chunk
+// has not arrived suspends (React.lazy) in the route's Suspense below, which shows the route placeholder and holds back
+// LazyRouteLoaded until the page commits, so the route's chunk reload guard stays set until then and a chunk that fails
+// reloads the page once, then shows the route's error (as a lazy route's chunk does). A page already loaded (the idle
+// preload once Settings opened) renders at once, without a placeholder frame.
+/** A page's props: none (an empty object) for a page without any, the props without undefined for optional ones. */
+type PageProps<C extends (...args: never[]) => unknown> = Parameters<C> extends [] ? object : NonNullable<Parameters<C>[0]>;
+function settingsPage<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> & DeferredSurface {
+  let loaded: ComponentType<P> | null = null;
+  let loading: Promise<{ default: ComponentType<P> }> | null = null;
+  // A failed fetch is not kept here (the next preload fetches again); a LazyPage that rendered keeps its own failure, as
+  // every lazy route does, until Reload. A new LazyPage per failure would loop: a suspended mount that never committed
+  // runs its useState initializer again on each retry, so it would fetch again on every rejection.
+  const fetchPage = () =>
+    (loading ??= load().then(
+      (component) => {
+        loaded = component;
+        return { default: component };
+      },
+      (error: unknown) => {
+        loading = null;
+        throw error;
+      },
+    ));
+  const LazyPage = lazy(fetchPage) as unknown as ComponentType<P>;
+  function SettingsPage(props: P) {
+    // One element type for this mount's lifetime, so the page never remounts when its chunk arrives.
+    const [Page] = useState<ComponentType<P>>(() => loaded ?? LazyPage);
+    return createElement(Page, props);
+  }
+  return Object.assign(SettingsPage, { preload: () => fetchPage().then(() => undefined) });
+}
+const GeneralSettingsMain = settingsPage<PageProps<typeof GeneralPage>>(() => import("./GeneralSettingsPage.tsx").then((m) => m.GeneralSettingsMain));
+const AccountSettingsMain = settingsPage<PageProps<typeof AccountPage>>(() => import("./AccountSettingsPage.tsx").then((m) => m.AccountSettingsMain));
+const AppearanceSettingsMain = settingsPage<PageProps<typeof AppearancePage>>(() => import("./AppearanceSettingsPage.tsx").then((m) => m.AppearanceSettingsMain));
+const BrowserSettingsMain = settingsPage<PageProps<typeof BrowserPage>>(() => import("./BrowserSettingsPage.tsx").then((m) => m.BrowserSettingsMain));
+const ComputerUseSettingsMain = settingsPage<PageProps<typeof ComputerUsePage>>(() => import("./ComputerUseSettingsPage.tsx").then((m) => m.ComputerUseSettingsMain));
+const ProvidersSettingsMain = settingsPage<PageProps<typeof ProvidersPage>>(() => import("./ProvidersSettingsPage.tsx").then((m) => m.ProvidersSettingsMain));
+const BotsChannelsSettingsMain = settingsPage<PageProps<typeof BotsChannelsPage>>(() => import("./BotsChannelsSettingsPage.tsx").then((m) => m.BotsChannelsSettingsMain));
+const ProjectsGitSettingsMain = settingsPage<PageProps<typeof ProjectsGitPage>>(() => import("./ProjectsGitSettingsPage.tsx").then((m) => m.ProjectsGitSettingsMain));
+const MemoryStorageSettingsMain = settingsPage<PageProps<typeof MemoryStoragePage>>(() => import("./MemoryStorageSettingsPage.tsx").then((m) => m.MemoryStorageSettingsMain));
+const SecuritySystemSettingsMain = settingsPage<PageProps<typeof SecuritySystemPage>>(() => import("./SecuritySystemSettingsPage.tsx").then((m) => m.SecuritySystemSettingsMain));
+const VaultSecretsPage = settingsPage<PageProps<typeof VaultSecrets>>(() => import("./SecuritySystemSettingsPage.tsx").then((m) => m.VaultSecretsPage));
+const FleetSettingsMain = settingsPage<PageProps<typeof FleetPage>>(() => import("./FleetSettingsPage.tsx").then((m) => m.FleetSettingsMain));
+const MachinesSettingsMain = settingsPage<PageProps<typeof MachinesPage>>(() => import("./MachinesSettingsPage.tsx").then((m) => m.MachinesSettingsMain));
+const DevicesSettingsMain = settingsPage<PageProps<typeof DevicesPage>>(() => import("./DevicesSettingsPage.tsx").then((m) => m.DevicesSettingsMain));
+
+const SETTINGS_PAGES: ReadonlyArray<DeferredSurface> = [GeneralSettingsMain, AccountSettingsMain, AppearanceSettingsMain, BrowserSettingsMain, ComputerUseSettingsMain, ProvidersSettingsMain, BotsChannelsSettingsMain, ProjectsGitSettingsMain, MemoryStorageSettingsMain, SecuritySystemSettingsMain, VaultSecretsPage, FleetSettingsMain, MachinesSettingsMain, DevicesSettingsMain];
+
+// This chunk loads when Settings first opens; the pages the person did not open follow when the page is idle.
+preloadWhenIdle(SETTINGS_PAGES);
 
 const MODE_LABEL_KEYS: Readonly<Record<SettingsReturnContext["mode"], WebTranslationKey>> = {
   bots: "settings.section.bots",

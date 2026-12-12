@@ -231,6 +231,8 @@ async fn create_project(
         favicon_path: None,
         default_thread_env_mode: None,
         scripts: None,
+        member_roots: None,
+        secrets: None,
         pinned: None,
         archived: None,
     })

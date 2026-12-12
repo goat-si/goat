@@ -7,10 +7,6 @@ import type {
   provisionApprovalSigningKey,
   signApprovalTranscript,
 } from "@goat/mobile-pen-native";
-
-async function loadPenNative() {
-  return import("@goat/mobile-pen-native");
-}
 import {
   TEMP_WEB_SESSION_SCOPE,
   buildMeshJoinApproveV1Transcript,
@@ -18,6 +14,7 @@ import {
   buildTempWebGrantV1Transcript,
   computeDevicePubKeyHashBase64Url,
 } from "@goat2/shared/qrApproval";
+import { loadPenNative } from "../../native/lazyNativeModules";
 
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const BASE64URL_LOOKUP = (() => {

@@ -64,6 +64,9 @@
 //! - `GOAT_ACP_EMIT_LOAD_REPLAY=1`: `session/load` replays history before answering.
 //! - `GOAT_ACP_STEERS_WITH_PROMPT=1` (GOAT 2): a prompt sent while one runs ends the running one
 //!   with `end_turn` and carries on (Antigravity 1.5 behaviour).
+//! - `GOAT_ACP_STEER_SCRIPT=<file>` (GOAT 2): with `GOAT_ACP_STEERS_WITH_PROMPT=1`, the steering prompt
+//!   plays this script (same steps as `GOAT_ACP_SCRIPT`) after ending the running one, and answers
+//!   `end_turn` when no step did, instead of echoing `steered: <text>`.
 //! - `GOAT_ACP_EMIT_XAI_PROMPT_COMPLETE_THEN_HANG=1`: send `_x.ai/session/prompt_complete` with
 //!   the prompt's `_meta.promptId`, then never answer `session/prompt`. (GOAT 2) `GOAT_ACP_XAI_STOP_REASON`
 //!   (default `end_turn`) and `GOAT_ACP_XAI_AGENT_RESULT` set its `stopReason` and `agentResult`.
@@ -75,7 +78,8 @@
 //!   `{"update": {..}, "sessionId"?: ".."}` a `session/update` (default: the prompt's session);
 //!   `{"notify": "<method>", "params": {..}}` an extension notification;
 //!   `{"request": "<method>", "params": {..}, "log"?: "<file>"}` a client request, its answer
-//!   appended to `log` and echoed as `<method>: <answer>` in a message chunk;
+//!   appended to `log` and echoed as `<method>: <answer>` in a message chunk (not with
+//!   `"silent": true`, which `requestAsync` honours too);
 //!   `{"appendFile": "<file>", "lines": [..]}` append JSON lines to a file (an agent's own log);
 //!   `{"error": {"code", "message", "data"?}}` answer the prompt with this error and stop;
 //!   `{"exit": <code>}` exit the process;
@@ -938,6 +942,17 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
                 drop(tx);
             }
             agent.respond(&previous, json!({"stopReason": "end_turn"}));
+            if let Some(path) = env("GOAT_ACP_STEER_SCRIPT") {
+                let (_cancel_tx, cancel_rx) = channel::<()>();
+                let open = play_script(&agent, &id, &session, &path, &cancel_rx);
+                if let Ok(mut running) = agent.running.lock() {
+                    running.remove(&session);
+                }
+                if open {
+                    agent.respond(&id, json!({"stopReason": "end_turn"}));
+                }
+                return;
+            }
             let text = params["prompt"][0]["text"]
                 .as_str()
                 .unwrap_or_default()
@@ -1248,9 +1263,12 @@ fn play_script(
                 method.to_owned(),
                 step.get("params").cloned().unwrap_or(Value::Null),
             );
+            let silent = step.get("silent") == Some(&Value::Bool(true));
             pending_requests.push(std::thread::spawn(move || {
                 let answer = agent.request(&method, params);
-                agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+                if !silent {
+                    agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+                }
             }));
         } else if step.get("join") == Some(&Value::Bool(true)) {
             for request in pending_requests.drain(..) {

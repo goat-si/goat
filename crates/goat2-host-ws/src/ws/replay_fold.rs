@@ -4,15 +4,20 @@
 //! latest one keeps what a reader of the conversation needs (the user's input, run start and finish,
 //! the checkpoint, approval and question pauses, file changes, child and notice lines, and the
 //! answer) and leaves out the work in between: reasoning, command and tool calls with their output,
-//! searches, screen cells and the commentary messages between them. Each folded turn gets a
+//! searches, screen cells and the commentary messages between them. Every reply the engine marked
+//! final and every substantive reply without a phase (an answer written before a steer or a
+//! wakeup, from an engine that sends no phase) stays too. Each folded turn gets a
 //! [FoldedTurnDigest] naming the seq range those lines lie in, so a client expands it with
 //! `read_page`. Nothing in the store changes.
 
-use goat2_contracts::{FoldedTurnDigest, LogEvent, LogLine, RunId, TurnItemBody};
+use goat2_contracts::{
+    AssistantMessagePhase, FoldedTurnDigest, LogEvent, LogLine, RunId, TurnItemBody,
+    is_substantive_assistant_reply_text,
+};
 
 /// A turn's answer shorter than this many characters, with no heading, code, table or list, is
 /// thin ("Done.", "Fixed, see above."): the substantive message before it is kept with it.
-pub const THIN_ANSWER_CHARS: usize = 260;
+pub const THIN_ANSWER_CHARS: usize = goat2_contracts::THIN_ASSISTANT_REPLY_CHARS;
 
 /// Folds every settled turn of a replay except the latest (see the module docs). A turn runs from
 /// its `run.started` line to the next one; it is settled when it holds its own
@@ -82,23 +87,43 @@ fn fold_turn(
         })
         .collect();
     // Answers: assistant messages that are not separate mid-turn deliveries (those always stay).
-    let answers: Vec<(usize, &str)> = items
+    let answers: Vec<(usize, Option<&AssistantMessagePhase>, &str)> = items
         .iter()
         .filter_map(|(index, body)| match body {
             TurnItemBody::AssistantMessage {
                 delivery: None,
+                phase,
                 text,
                 ..
-            } => Some((*index, text.as_str())),
+            } => Some((*index, phase.as_ref(), text.as_str())),
             _ => None,
         })
         .collect();
-    let mut keep = Vec::with_capacity(2);
-    if let Some((terminal, text)) = answers.last() {
+    let commentary = |phase: Option<&AssistantMessagePhase>| {
+        phase.is_some_and(|phase| *phase == AssistantMessagePhase::Commentary)
+    };
+    // Every reply marked final, and every substantive one without a phase, wherever it sits.
+    let mut keep: Vec<usize> = answers
+        .iter()
+        .filter(|(_, phase, text)| match phase {
+            Some(phase) => **phase == AssistantMessagePhase::FinalAnswer,
+            None => !is_thin(text),
+        })
+        .map(|(index, _, _)| *index)
+        .collect();
+    // The last message stays unless it is explicit commentary after an answer already kept (a
+    // commentary-only turn still keeps its message).
+    if let Some((terminal, phase, text)) = answers.last()
+        && (!commentary(*phase) || keep.is_empty())
+    {
         keep.push(*terminal);
         if is_thin(text) {
             let before = &answers[..answers.len() - 1];
-            if let Some((index, _)) = before.iter().rev().find(|(_, text)| !is_thin(text)) {
+            if let Some((index, _, _)) = before
+                .iter()
+                .rev()
+                .find(|(_, phase, text)| !commentary(*phase) && !is_thin(text))
+            {
                 keep.push(*index);
             }
         }
@@ -147,22 +172,9 @@ fn is_intermediate(body: &TurnItemBody) -> bool {
 }
 
 /// Short and plain: under [THIN_ANSWER_CHARS] characters with no heading, fenced code, table row or
-/// list item.
+/// list item (the shared rule, [is_substantive_assistant_reply_text]).
 fn is_thin(text: &str) -> bool {
-    let text = text.trim();
-    text.chars().count() < THIN_ANSWER_CHARS
-        && !text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with('#')
-                || line.starts_with("```")
-                || line.starts_with('|')
-                || line.starts_with("- ")
-                || line.starts_with("* ")
-                || line.starts_with("+ ")
-                || line
-                    .split_once(". ")
-                    .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
+    !is_substantive_assistant_reply_text(text)
 }
 
 fn duration_ms(started: &str, finished: &str) -> Option<u64> {

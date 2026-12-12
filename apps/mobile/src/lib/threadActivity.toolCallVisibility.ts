@@ -2,6 +2,7 @@ import { liveThoughtLine } from "@goat2/client/work-log";
 import { workEntryHiddenByToolCallVisibility } from "@goat2/client-runtime/work-log/presentation";
 import type { MessageId, RunId } from "@goat2/contracts";
 import type { ToolCallVisibility } from "@goat2/contracts/settings";
+import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
 
 import type {
   ThreadFeedActivity,
@@ -67,15 +68,24 @@ function isSteerMessage(message: ThreadFeedMessage): boolean {
   );
 }
 
-/** Replies the provider marked final; they stay shown whatever follows them in the run. */
-export function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
+/**
+ * Replies that stay shown whatever follows them in the run: every reply the provider marked final, and every finished
+ * substantive reply without a phase (an engine that sends no phase, a reply written before a steer or a wakeup). Thin
+ * unphased narration and explicit commentary still fold (the web's retainedAssistantReplyEntryIds).
+ */
+export function retainedAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
   for (const entry of feed) {
+    const item = entry.type === "message" ? entry.message.projectedItem?.item : undefined;
     if (
       entry.type === "message" &&
       entry.message.role === "assistant" &&
-      entry.message.projectedItem?.item.type === "assistant_message" &&
-      entry.message.projectedItem.item.phase === "final_answer"
+      item?.type === "assistant_message" &&
+      (item.phase === "final_answer" ||
+        (item.phase === undefined &&
+          !entry.message.streaming &&
+          item.status === "completed" &&
+          isSubstantiveAssistantReplyText(item.text)))
     ) {
       ids.add(entry.message.id);
     }
@@ -100,7 +110,7 @@ export function zenAnswerMessageIds(
 ): ReadonlySet<MessageId> {
   const replies: Array<{ readonly message: ThreadFeedMessage; readonly index: number }> = [];
   const lastReplyByResponse = new Map<string, MessageId>();
-  const keptAnswers = new Set(finalAnswerIds(feed));
+  const keptAnswers = new Set(retainedAnswerIds(feed));
   let userMessages = 0;
   let awaitingReply = false;
   let candidate: MessageId | null = null;

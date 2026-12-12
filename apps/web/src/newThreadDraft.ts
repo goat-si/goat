@@ -8,7 +8,7 @@ import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject, ServerProviderEntry, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "./lib/chatThreadActions";
@@ -223,6 +223,8 @@ function writePersistedLastUsedProjectId(projectId: ProjectId): void {
 let localProjects: ReadonlyArray<WireProject> = [];
 let localUnavailable: string | null = null;
 let localDraftTarget: { projectId: ProjectId | null; logicalProjectKey: string | null } | null = null;
+/** Pinned project just added on a remote machine while its options load (prevents flicker to No project). */
+let pinnedRemoteProject: { readonly nodeId: string; readonly project: WireProject } | null = null;
 let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
@@ -241,11 +243,13 @@ export function __resetNewThreadDraftForTests(): void {
   sessionCache = null;
   localProjects = []; localUnavailable = null; localDraftTarget = null;
   carriedProject = null;
+  pinnedRemoteProject = null;
   set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
   if (state.machine?.nodeId === machine?.nodeId) return;
+  pinnedRemoteProject = null;
   // A carry still waiting for the previous machine's answer goes on to the next machine (the person switched again
   // before it answered); a project chosen by hand, or an answer without the project, has cleared it already.
   const pending = state.machine !== null && state.remoteProviders === null ? carriedProject : null;
@@ -264,17 +268,52 @@ export function targetNewThreadMachine(machine: MachineRef | null) {
 export function setRemoteNewThreadOptions(machine: MachineRef, projects: WireProject[], providers: ServerProviderEntry[], worktreeProjectIds: string[], addProject = false) {
   if (state.machine?.nodeId !== machine.nodeId) return;
   const remoteAddProject = addProject;
+  const pinned = pinnedRemoteProject?.nodeId === machine.nodeId ? pinnedRemoteProject.project : null;
+  pinnedRemoteProject = null;
+  const mergedProjects = pinned && !projects.some((p) => p.id === pinned.id) ? [...projects, pinned] : projects;
   // The project the draft had before the switch, if this machine has it and no project was chosen here since.
   const carry = carriedProject;
-  const match = state.projectId === GOAT2_SCRATCH_PROJECT_ID ? matchCarriedProject(carry, projects) : null;
+  const match = state.projectId === GOAT2_SCRATCH_PROJECT_ID ? matchCarriedProject(carry, mergedProjects) : null;
   carriedProject = null;
   if (match) {
-    const next = { ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
+    const next = { ...state, hostProjects: mergedProjects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
     set({ ...next, workspace: carriedWorkspace(carry, newThreadProject(next), worktreeProjectIds.includes(match.id)) });
     return;
   }
   const workspace = state.projectId && worktreeProjectIds.includes(state.projectId) ? state.workspace : LOCAL_WORKSPACE;
-  set({ ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, workspace });
+  set({ ...state, hostProjects: mergedProjects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, workspace });
+}
+
+/** Atomically targets New Chat at a remote machine and one of its projects (e.g. after adding a project on another
+ * machine from Sidebar +, Command Palette, or another screen). */
+export function targetNewThreadOnMachine(machine: MachineRef, project: WireProject) {
+  carriedProject = null;
+  workspaceExplicit = false;
+  if (!state.machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
+  const sameMachine = state.machine?.nodeId === machine.nodeId;
+  pinnedRemoteProject = { nodeId: machine.nodeId, project };
+  const hostProjects = sameMachine
+    ? [...state.hostProjects.filter((p) => p.id !== project.id), project]
+    : [project];
+  const next: NewThreadDraftState = {
+    ...state,
+    machine,
+    machineRevision: sameMachine ? state.machineRevision : state.machineRevision + 1,
+    projectId: project.id as ProjectId,
+    logicalProjectKey: null,
+    hostProjects,
+    remoteProviders: sameMachine ? state.remoteProviders : null,
+    worktreeProjectIds: sameMachine ? state.worktreeProjectIds : [],
+    remoteAddProject: sameMachine ? state.remoteAddProject : true,
+    projectsUnavailable: null,
+    workspace: LOCAL_WORKSPACE,
+  };
+  set({
+    ...next,
+    workspace: sameMachine && state.worktreeProjectIds.includes(project.id)
+      ? defaultWorkspaceForProject(newThreadProject(next))
+      : LOCAL_WORKSPACE,
+  });
 }
 
 /** Lane RP: a project just added on the draft's other machine joins its list, so the draft can target it at once (the
@@ -338,7 +377,15 @@ function carriedWorkspace(carry: CarriedProject | null, project: EnvironmentProj
 }
 
 export function clearRemoteNewThreadOptions(machine: MachineRef) {
-  if (state.machine?.nodeId === machine.nodeId) set({ ...state, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null });
+  if (state.machine?.nodeId !== machine.nodeId) return;
+  const pinned = pinnedRemoteProject?.nodeId === machine.nodeId ? pinnedRemoteProject.project : null;
+  set({
+    ...state,
+    hostProjects: pinned ? [pinned] : [],
+    remoteProviders: null,
+    worktreeProjectIds: [],
+    remoteAddProject: null,
+  });
 }
 
 let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
@@ -384,6 +431,11 @@ export function projectMatchesActiveDraft(
   };
   return matchCarriedProject(carry, projects as ReadonlyArray<WireProject>) !== null;
 }
+/** Thread mode publishes the host's projects (subscribe_projects) for the new thread's draft (setGoat2HostProjects). */
+export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
+  useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
+}
+
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   const changed = projects !== localProjects || unavailable !== localUnavailable;
   localProjects = projects; localUnavailable = unavailable;
