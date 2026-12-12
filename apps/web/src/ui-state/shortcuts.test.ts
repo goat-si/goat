@@ -697,14 +697,16 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
       configurable: true,
     });
 
+    // #5665: in a browser page the copied link opens the thread at this origin (the desktop app: its channel scheme).
+    const origin = window.location.origin;
     await copyThreadReferenceMarkdown(makeCard("thr_empty", { title: "" }));
-    expect(writeText).toHaveBeenLastCalledWith("[Thread](goat-thread://v1/thr_empty)");
+    expect(writeText).toHaveBeenLastCalledWith(`[Thread](${origin}/threads/thr_empty)`);
 
     await copyThreadReferenceMarkdown(makeCard("thr_blank", { title: "   " }));
-    expect(writeText).toHaveBeenLastCalledWith("[Thread](goat-thread://v1/thr_blank)");
+    expect(writeText).toHaveBeenLastCalledWith(`[Thread](${origin}/threads/thr_blank)`);
 
     await copyThreadReferenceMarkdown(makeCard("thr_named", { title: "Fix build" }));
-    expect(writeText).toHaveBeenLastCalledWith("[Fix build](goat-thread://v1/thr_named)");
+    expect(writeText).toHaveBeenLastCalledWith(`[Fix build](${origin}/threads/thr_named)`);
   });
 
   it("ignores RightPanelSheet (open or hidden keepMounted) and Base UI toast dialogs in readDomShortcutContext while genuine modals still block", () => {

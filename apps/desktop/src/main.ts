@@ -48,8 +48,7 @@ import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
-  classifyIncomingDeepLink,
-  describeIncomingLink,
+  classifyIncomingDeepLink, describeIncomingDeepLink,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
 } from "./app/deepLinks.ts";
@@ -818,7 +817,11 @@ function installSubsystems(m: Subsystems): void {
 }
 
 const pendingOpenUrls: string[] = [];
-let handleOpenUrl = (u: string): boolean => classifyIncomingDeepLink(u, applicationUrl) !== null ? (pendingOpenUrls.push(u), true) : (log("deep link ignored: " + describeIncomingLink(u) + " is not a link this app opens"), false);
+// #5665: a link that waits for openIncomingUrl is logged there; one this app does not take is logged here.
+let handleOpenUrl = (u: string) => {
+  if (classifyIncomingDeepLink(u, applicationUrl) !== null) return (pendingOpenUrls.push(u), true);
+  const line = describeIncomingDeepLink(u, null, applicationUrl); if (line !== null) log(line); return false;
+};
 let handleOpenFile = (p: string) => validateOpenFilePath(p, process.platform) !== null && mainIpc.queueOpenFileBeforeReady(p);
 app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });

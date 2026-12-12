@@ -69,10 +69,34 @@ names, and Xcode scheme names come from
    first archive registers it through automatic signing, or can be registered manually under
    **Certificates, Identifiers & Profiles > Identifiers**. Uploading to a bundle ID without an app
    record fails.
+5. **Rust iOS targets (owner, once per Mac)**: the app links goat-pen-rs (the Rust client core and
+   the conversation cache, [`apps/mobile/modules/goat-pen-rs`](../../apps/mobile/modules/goat-pen-rs/README.md))
+   only when this Mac can build it: `rustup target add --toolchain 1.95 aarch64-apple-ios aarch64-apple-ios-sim`,
+   with no build running. Without them a build leaves goat-pen-rs out and says so (below).
 
 Automatic signing provisions the Apple Distribution certificate and App Store profiles for the app,
 widget extension (`.widgets`), share extension (`.sharing`), and their shared app group on the first
 archive.
+
+### goat-pen-rs in release builds
+
+Before prebuild, the script decides whether this build links goat-pen-rs, and prints the decision
+(also with `--dry-run`):
+
+- Its artifacts (`ios/Vendor/GoatClientCoreFFI.xcframework` and the generated bindings) match the
+  current Rust sources: linked.
+- They are missing or stale and this Mac has Xcode and the Rust iOS targets: the script runs
+  `apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios` first. A build that fails fails the
+  release.
+- They are missing or stale and this Mac cannot build them: the build leaves goat-pen-rs out with a
+  warning. The app then runs as it did before goat-pen-rs was linked (no conversation cache switch in
+  Settings > Storage). `GOAT_MOBILE_REQUIRE_PEN_RS=1` makes this a failure instead;
+  `GOAT_MOBILE_LINK_PEN_RS=0` always leaves it out.
+
+Android Beta builds (`scripts/android-build.sh` on the Linux build box) follow the same rules with
+`build-goat-pen-rs.sh android` (owner, once: `rustup target add --toolchain 1.95 aarch64-linux-android
+armv7-linux-androideabi i686-linux-android x86_64-linux-android`), and check every native library in the
+APKs for Google Play's 16 KB page alignment.
 
 ## Local commands
 

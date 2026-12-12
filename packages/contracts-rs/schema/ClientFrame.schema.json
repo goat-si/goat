@@ -12499,6 +12499,42 @@
       "type": "object"
     },
     {
+      "description": "Host-side single-thread find (`Cmd+F`): scans the thread's persisted log (and\noptionally inherited fork ancestry) on the owning machine and returns compact\nmatch coordinates without streaming older JSONL pages over WebSocket.",
+      "properties": {
+        "includeInherited": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Destination machine; omitted for this host."
+        },
+        "query": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "find_in_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "query"
+      ],
+      "type": "object"
+    },
+    {
       "description": "The client's text offset did not match; resend this item's text from offset 0.",
       "properties": {
         "itemId": {

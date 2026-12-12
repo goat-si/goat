@@ -12,6 +12,7 @@
 mod blob;
 pub mod contract;
 mod error;
+pub mod find;
 pub mod fold;
 mod fsutil;
 mod index;
@@ -39,6 +40,7 @@ pub use blob::{
     seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
 pub use error::{Result, StoreError};
+pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.
 pub use fsutil::is_windows_reserved_device_name;
 pub use store::{

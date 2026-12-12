@@ -5,7 +5,7 @@ import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
-import type { ClientFrame, HostSettings, McpServerInput, ThreadId } from "@goat2/contracts-rs";
+import type { ClientFrame, HostSettings, HostSettingsReadIssue, McpServerInput, ThreadId } from "@goat2/contracts-rs";
 import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
 import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
 import { commandValueAnswer, parseAppearanceRead, parseAppearanceUpdate, refusedAnswer, type ValueAnswer } from "../commandAnswer.ts";
@@ -87,6 +87,7 @@ export abstract class HostClientSettings extends HostClientWatches {
       this.settingsSubId = null;
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
+      this.lastSettingsReadIssue = null;
     };
   }
   /** Subscribes to live host `appearance_updated` frames (emitted when AppearanceStore mutates). */
@@ -100,6 +101,11 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** True when the host advertises W4-3 Slice 2 external MCP / agentToolListing engine injection. */
   externalMcpInjectionEnabled(): boolean {
     return this.lastExternalMcpInjectionEnabled;
+  }
+  /** What of the connected host's settings file was not read (#5720): the settings are then not (all) the file's own
+   * and the host refuses every settings change. Null when it read whole, or from a host that does not say. */
+  settingsReadIssue(): HostSettingsReadIssue | null {
+    return this.lastSettingsReadIssue;
   }
   protected subscribeSettings() {
     this.settingsSubId = `settings-${++this.subCounter}`;

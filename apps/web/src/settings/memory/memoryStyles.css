@@ -110,6 +110,55 @@
   padding-left: 20px;
 }
 
+/* #5718: the read view and the editor show list markers. Tailwind's preflight sets every list to
+   list-style: none, so both surfaces set bullets by depth and numbers back (an ol keeps its start). */
+:is([data-memory-markdown-body], .memory-wysiwyg-canvas) ul {
+  list-style-type: disc;
+}
+
+:is([data-memory-markdown-body], .memory-wysiwyg-canvas) :is(ul, ol) ul {
+  list-style-type: circle;
+}
+
+:is([data-memory-markdown-body], .memory-wysiwyg-canvas) :is(ul, ol) :is(ul, ol) ul {
+  list-style-type: square;
+}
+
+:is([data-memory-markdown-body], .memory-wysiwyg-canvas) ol {
+  list-style-type: decimal;
+}
+
+:is([data-memory-markdown-body], .memory-wysiwyg-canvas) ol > li::marker {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-memory-markdown-body] :is(ul, ol) {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+[data-memory-markdown-body] ol {
+  padding-left: 26px;
+}
+
+[data-memory-markdown-body] li + li {
+  margin-top: 6px;
+}
+
+[data-memory-markdown-body] li > :is(ul, ol) {
+  margin: 6px 0 0;
+}
+
+/* A GitHub task item shows its checkbox in place of the bullet. */
+[data-memory-markdown-body] li.task-list-item {
+  list-style-type: none;
+}
+
+[data-memory-markdown-body] li.task-list-item input[type="checkbox"] {
+  margin: 0 6px 0 -20px;
+  vertical-align: middle;
+}
+
 .memory-wysiwyg-canvas li {
   margin-bottom: 4px;
 }

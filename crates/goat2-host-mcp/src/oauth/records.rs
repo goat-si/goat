@@ -20,12 +20,13 @@ impl McpOAuthBroker {
 
     /// Signs out `server`'s record when it is stale; true when it did. The caller holds the server's refresh lock, so
     /// the record and the settings read here are the ones a refresh or a sign-in would write against. Does nothing
-    /// while the settings file cannot be read (its defaults list no servers).
+    /// while the settings cannot speak for `server`: the whole file cannot be read (its defaults list no servers), or
+    /// `server`'s own entry cannot be read (#5720; every other server is still checked).
     pub(super) async fn retire_stale_locked(
         &self,
         server: &str,
     ) -> Result<bool, McpOAuthErrorCode> {
-        if !self.settings.is_authoritative() {
+        if !self.settings.knows_mcp_server(server) {
             return Ok(false);
         }
         let settings = self.settings.get();
@@ -84,14 +85,21 @@ impl McpOAuthBroker {
     /// Signs out the record of every server that was removed or retargeted, puts older records of configured servers
     /// in the index, and deletes the records neither the index nor the settings name (saved before the index existed;
     /// they cannot be opened, so not revoked either). Returns how many records it signed out or deleted. Does nothing
-    /// while the settings file cannot be read, and deletes nothing unindexed while the index cannot be read.
+    /// while the settings file cannot be read, keeps the records of MCP server entries it cannot read (#5720), and
+    /// deletes nothing unindexed while the index cannot be read.
     pub async fn reconcile_records(&self) -> usize {
-        if !self.settings.is_authoritative() {
+        let Some(unknown) = self.settings.unknown_mcp_servers() else {
             tracing::warn!("MCP OAuth records not reconciled: the settings file cannot be read");
             return 0;
-        }
+        };
         let settings = self.settings.get();
-        let configured: BTreeSet<String> = settings.mcp_servers.keys().cloned().collect();
+        // An entry the settings cannot read counts as configured: its record is neither signed out nor swept.
+        let configured: BTreeSet<String> = settings
+            .mcp_servers
+            .keys()
+            .chain(unknown)
+            .cloned()
+            .collect();
         let indexed = match self.store.indexed_servers() {
             Ok(servers) => Some(servers),
             Err(error) => {

@@ -171,6 +171,8 @@
   "settings.projects.openEditorFailed": "Editor konnte nicht geöffnet werden",
   "settings.projects.openFolderFailed": "Ordner konnte nicht geöffnet werden",
   "settings.projects.openInEditor": "Im Editor öffnen",
+  "settings.projects.openInFileExplorer": "Im Datei-Explorer öffnen",
+  "settings.projects.openInFileManager": "Im Dateimanager öffnen",
   "settings.projects.openInFinder": "Im Finder öffnen",
   "settings.projects.optionArchived": "{title} (archiviert)",
   "settings.projects.optionPinned": "{title} (angeheftet)",

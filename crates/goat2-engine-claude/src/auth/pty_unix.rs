@@ -137,6 +137,10 @@ impl Terminal {
         Reader(self.master.clone())
     }
 
+    pub fn pid(&self) -> u32 {
+        self.pid.max(0) as u32
+    }
+
     pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
         let mut master = &*self.master;
         master.write_all(data)?;

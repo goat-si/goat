@@ -33,6 +33,7 @@ import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
+import type { HostSettingsReadIssue } from "./HostSettingsReadIssue.ts";
 import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
@@ -82,6 +83,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
@@ -560,6 +562,11 @@ poolBrain?: PoolBrainStatus,
  */
 machineIdentity?: boolean,
 /**
+ * True when this host answers `find_in_thread` (host-side single-thread Cmd+F scan).
+ * Omitted when false, as a host before this field sends.
+ */
+threadFind?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
@@ -603,7 +610,12 @@ machine?: MachineRef, settings: HostSettings,
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
  */
-externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+externalMcpInjectionEnabled?: boolean,
+/**
+ * Present while this host's settings file was not read as written (#5720): `settings` are then not
+ * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
+ */
+settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -728,7 +740,27 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, threadId: ThreadId, matches: Array<ThreadFindMatchCoord>,
+/**
+ * Total matches counted across the scanned persisted log (may exceed `matches.len()` when `truncated`).
+ */
+total: number,
+/**
+ * True when `matches` hit the response byte budget before listing all `total` coordinates.
+ */
+truncated?: boolean,
+/**
+ * True when inherited fork ancestry could not be completely scanned (e.g. missing parent log).
+ */
+incomplete?: boolean,
+/**
+ * Last persisted own-thread log seq scanned, for client live-tail merge.
+ */
+scannedThroughSeq: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

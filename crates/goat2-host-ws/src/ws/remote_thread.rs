@@ -6,7 +6,8 @@ use super::remote_thread_promote::{
 };
 use super::{Tx, WsHost, error, send, warm_thread};
 use crate::ws::peer::{
-    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
+    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND, MESH_CAP_UI_THREAD_VIEW,
+    PEER_THREAD_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
@@ -44,13 +45,26 @@ pub(super) async fn forward(
     frame: ClientFrame,
     mut resync: Option<mpsc::UnboundedReceiver<ItemId>>,
 ) {
-    let (sub, req, thread) = match &frame {
+    let (sub, req, thread, expected_reply) = match &frame {
         ClientFrame::SubscribeThread {
             sub_id, thread_id, ..
-        } => (Some(sub_id.clone()), None, thread_id.to_string()),
+        } => (Some(sub_id.clone()), None, thread_id.to_string(), None),
         ClientFrame::ReadPage {
             req_id, thread_id, ..
-        } => (None, Some(req_id.clone()), thread_id.to_string()),
+        } => (
+            None,
+            Some(req_id.clone()),
+            thread_id.to_string(),
+            Some("page"),
+        ),
+        ClientFrame::FindInThread {
+            req_id, thread_id, ..
+        } => (
+            None,
+            Some(req_id.clone()),
+            thread_id.to_string(),
+            Some("thread_find_matches"),
+        ),
         _ => return,
     };
     // A thread subscription is a person viewing the thread: the machines it started children on
@@ -68,7 +82,8 @@ pub(super) async fn forward(
     if let Some(cards) = host.remote_cards() {
         let thread_id = match &frame {
             ClientFrame::SubscribeThread { thread_id, .. }
-            | ClientFrame::ReadPage { thread_id, .. } => thread_id,
+            | ClientFrame::ReadPage { thread_id, .. }
+            | ClientFrame::FindInThread { thread_id, .. } => thread_id,
             _ => unreachable!(),
         };
         cards.pin_thread(&machine.node_id, thread_id.clone());
@@ -89,6 +104,7 @@ pub(super) async fn forward(
         sub: sub.as_deref(),
         req: req.as_deref(),
         thread: &thread,
+        expected_reply,
     };
     // Where a dropped subscription picks up again: the cursor it subscribed with, moved on by what the owner relayed.
     let mut resume = Resume::new(&frame);
@@ -275,6 +291,7 @@ struct Want<'a> {
     sub: Option<&'a str>,
     req: Option<&'a str>,
     thread: &'a str,
+    expected_reply: Option<&'static str>,
 }
 
 enum Relayed {
@@ -349,7 +366,7 @@ fn valid_frame(kind: &str, value: &serde_json::Value, want: &Want<'_>) -> bool {
         value.get("subId").and_then(|v| v.as_str()) == want.sub
             && value.get("reqId").and_then(|v| v.as_str()) == want.req
     } else if want.req.is_some() {
-        kind == "page"
+        Some(kind) == want.expected_reply
             && value.get("reqId").and_then(|v| v.as_str()) == want.req
             && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
     } else {
@@ -453,6 +470,27 @@ async fn relay(
         mut path,
         ..
     } = opened;
+    // Check peer capability on BOTH warm and cold streams before sending FindInThread so older
+    // peers get a clean remote_outdated error instead of an uncorrelated bad_frame.
+    if want.expected_reply == Some("thread_find_matches")
+        && !hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_THREAD_FIND)
+    {
+        error(
+            &tx.unbounded(),
+            None,
+            want.req.map(str::to_owned),
+            "remote_outdated",
+            format!(
+                "{} runs an older GOAT 2; update it to search full thread history",
+                hello.machine.name
+            ),
+        );
+        return Relayed::Ended;
+    }
     let lost = |answered, caught_up| Relayed::Lost {
         answered,
         caught_up,

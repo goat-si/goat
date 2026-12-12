@@ -603,7 +603,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     expect(document.querySelector('[data-model-section="pi"]')).toBeNull();
   });
 
-  it("falls back to first unlocked provider when selection.instanceId is unavailable, or Favorites when none are unlocked", () => {
+  it("falls back to the first unlocked provider when selection.instanceId is unavailable", () => {
     render(
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
@@ -622,31 +622,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       ),
     ).toEqual(["codex"]);
 
-    cleanup?.();
-    cleanup = null;
-
-    // When all providers are disabled, falls back cleanly to Favorites empty state.
-    const disabledEntries = entries.map((e) => ({ ...e, enabled: false }));
-    render(
-      <ProvidersProvider port={makePort(disabledEntries)}>
-        <ModelPicker
-          entries={disabledEntries}
-          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
-          width={406}
-          onPick={vi.fn()}
-          onClose={vi.fn()}
-        />
-      </ProvidersProvider>,
-    );
-
-    expect(
-      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
-        el.getAttribute("data-model-section"),
-      ),
-    ).toEqual(["favorites"]);
-    expect(document.querySelector('[data-model-section="favorites"]')?.textContent).toContain(
-      "Star a model to keep it here.",
-    );
+    // With every provider off the picker says a provider is needed (#5664): ModelPickerNoProviders.test.tsx.
   });
 
   it("searches across all unlocked providers when query is non-empty, and returns to active tab on clear or rail click", () => {

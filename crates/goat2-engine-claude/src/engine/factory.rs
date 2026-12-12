@@ -39,6 +39,10 @@ pub struct ClaudeEngineOptions {
     /// acknowledged, so tests can hold an acknowledgement while Claude's answer is read.
     #[doc(hidden)]
     pub write_hook: Option<WriteHook>,
+    /// Test seam: overrides the Anthropic base URL used when verifying `api-key` and `setup-token`
+    /// credentials so tests can verify against a local mock HTTP server.
+    #[doc(hidden)]
+    pub auth_verify_base_url: Option<String>,
 }
 
 /// See [ClaudeEngineOptions::write_hook].
@@ -61,6 +65,7 @@ impl Default for ClaudeEngineOptions {
             attachments_dir: None,
             frame_hook: None,
             write_hook: None,
+            auth_verify_base_url: None,
         }
     }
 }
@@ -415,6 +420,13 @@ impl EngineFactory for ClaudeEngineFactory {
         }
     }
 
+    fn set_sign_in_environment_store(
+        &self,
+        store: Arc<dyn goat2_engine_api::SignInEnvironmentStore>,
+    ) {
+        self.auth.set_environment_store(store);
+    }
+
     async fn auth_methods(
         &self,
         _target: &ProviderTarget,
@@ -439,7 +451,24 @@ impl EngineFactory for ClaudeEngineFactory {
         interaction_id: &str,
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        self.auth.respond(target, flow_id, interaction_id, response)
+        self.auth
+            .respond_with_verify_base(
+                target,
+                flow_id,
+                interaction_id,
+                response,
+                self.options.auth_verify_base_url.as_deref(),
+            )
+            .await
+    }
+
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        self.auth.complete(target, flow_id, callback_url).await
     }
 
     async fn auth_cancel(
