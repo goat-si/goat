@@ -8,6 +8,8 @@ import {
   clearComposerDraft,
   COMPOSER_DRAFTS_STORAGE_KEY,
   getComposerDraft,
+  setComposerDraftChips,
+  setComposerDraftContextRecords,
   setComposerDraftText,
 } from "./composerDraftStore.ts";
 import { COMPOSER_DRAFT_SPILL_MIN_BYTES } from "./composerDraftPersistence.ts";
@@ -104,6 +106,29 @@ it("deletes the blob when a spilled draft is cleared", async () => {
   await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(true);
   clearComposerDraft(key);
   await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(false);
+  expect(stored().byKey[key]).toBeUndefined();
+});
+
+it("keeps loading a spilled draft when the editor reports unchanged chips and records before it arrives", async () => {
+  const big = bigText("mounted before it loaded");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  __resetComposerDraftStoreForTests();
+  // The composer mounts on the empty draft and reports what it holds: no chips, no records.
+  setComposerDraftChips(key, { pullRequestChips: [], skillChips: [] });
+  setComposerDraftContextRecords(key, []);
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  expect(stored().byKey[key]?.spill).toBeDefined();
+  expect(await blobKeys()).toContain(key);
+});
+
+it("deletes the blob when a spilled draft is cleared (cleared before it was read back)", async () => {
+  setComposerDraftText(key, bigText("cleared early"));
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  __resetComposerDraftStoreForTests();
+  clearComposerDraft(key);
+  await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(false);
+  expect(getComposerDraft(key).text).toBe("");
   expect(stored().byKey[key]).toBeUndefined();
 });
 

@@ -697,7 +697,11 @@ function TerminalSessionViewport({
       }
       outputCursorRef.current = initialOutput.cursor;
       if (latestSession.error !== null) writeSystemMessage(terminal, latestSession.error);
-      synchronizedStatusRef.current = "closed";
+      // A surface rebuilt after an idle suspend (P14-6) keeps the status the last one saw, so an exit that happened
+      // while it was suspended is handled now; an exit it already handled gets its line back in the new surface.
+      if (hasHandledExitRef.current && (latestSession.status === "exited" || latestSession.status === "closed")) {
+        writeSystemMessage(terminal, latestSession.status === "closed" ? "Terminal closed" : "Process exited");
+      }
       synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
       // Read and subscribe in one synchronous step so no output lands between them.
       let previousSession = latestSession;

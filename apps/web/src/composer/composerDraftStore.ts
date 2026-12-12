@@ -238,12 +238,12 @@ function updateKey(
   options?: { readonly immediatePersist?: boolean },
 ): void {
   const immediate = options?.immediatePersist === true;
-  // Any change to a draft whose spilled body is still being read back replaces that body (newer typing wins).
-  const superseded = persistence.supersede(key);
   let changed = false;
+  let clears = false;
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
+    clears = nextContent.text.length === 0 && nextContent.largePastes.length === 0;
     const nextContextRecords = pruneStaleTabContextRecords(
       nextContent.text,
       nextContent.contextRecords ?? [],
@@ -273,6 +273,9 @@ function updateKey(
     const pruned = immediate ? pruneDrafts(nextByKey) : nextByKey;
     return { byKey: pruned };
   });
+  // A real change to a draft whose spilled body is still being read back replaces that body (newer typing wins), and
+  // so does a discrete clear (a send). A no-op (the editor reporting the same chips or records) leaves it to load.
+  const superseded = (changed || (immediate && clears)) && persistence.supersede(key);
   if (changed || superseded) persistence.schedule(immediate);
   else if (immediate) persistence.expedite();
 }

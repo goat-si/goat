@@ -138,3 +138,20 @@ it("suspends a terminal hidden for a minute and restores it from the retained bu
   expect(subscribes()).toBe(subscribedBefore);
   expect(replays).toBe(replaysBefore);
 });
+
+it("handles an exit that happened while the terminal was suspended when it is shown again", async () => {
+  const threadKey = Object.keys(useTerminalUiStateStore.getState().terminalUiStateByThreadKey)[0] ?? "";
+  const terminalIds = () => useTerminalUiStateStore.getState().terminalUiStateByThreadKey[threadKey]?.terminalIds ?? [];
+  const terminalId = terminalIds()[0] ?? "";
+  expect(terminalId).not.toBe("");
+  render(false);
+  await frames(3);
+  await reclaimPass(Date.now() + 61_000);
+  await expect.poll(() => canvases()).toBe(0);
+  // The shell ends while nothing draws it.
+  fake.terminals.end(terminalId, "exited", 0);
+  await frames(10);
+  render(true);
+  // As a drawer that stayed mounted would: the exit is handled and the drawer closes the terminal.
+  await expect.poll(() => terminalIds().includes(terminalId)).toBe(false);
+});
