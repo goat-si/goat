@@ -171,3 +171,27 @@ Reviewers: Grok 4.7 xhigh (task `thr_2f92c0aa`) FAIL with one P1; Opus 5.5 xhigh
    `labsAvailability.ts` if the owner prefers it before an Android emulator proof.
 10. Not folded: a "Restart now" action (Opus): Labs is next-launch only like the Part 12 flags themselves; and the
     remembered Settings page (both), as in A-gate disposition 5.
+
+Round 2 (Grok, continued, at `9c1fadb1a0`): PASS, no new P0/P1. Then `check:ratchets` counted the first fold of item 4
+as an unwired placeholder; reverted in `ed719ea085` (item 4 above).
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| `goat2_mobile_labs` (PR #5733, Ready, Fast CI only) | this lane | Settings > Labs, thread feed gate fix | `ed719ea085` + merge of `goat2` @ `868bcae59b` (2026-12-13) |
+
+The first Fast CI run on `ed719ea085` failed `check:ratchets` `host-core-src-lines` (119811 / 119810) on the
+`goat2` base `12a55f7e54`, outside this diff; `868bcae59b` (#5732) fixed that ratchet, so `goat2` was merged in once.
+
+## Verification Proofs
+
+On the merged head (`b6c47b3a28`, code identical to this entry's head): `pnpm --filter @goat/mobile test` 1059 files, 9793
+passed, 1 skipped, exit 0; `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0; `pnpm lint:oxlint` exit 0. On
+`ed719ea085`: `pnpm check:i18n` 0 missing keys, `pnpm check:frontend --changed origin/goat2` ok,
+`node scripts/check-discipline.ts origin/goat2` 0 findings. On `845d4f454b`: `APP_VARIANT=production expo export
+--platform ios` built the Hermes bytecode bundle with the Labs page in it.
+
+NOT RUN: Release Hermes iOS Simulator boot with both native feeds on, relaunch and zero JS errors, and the PR evidence
+screenshot (the coordinator's simulator lane `thr_9e715430`); Android build and runtime of either native feed (no
+Android SDK on this Mac; the switches stay on Android Beta by the coordinator's decision).
