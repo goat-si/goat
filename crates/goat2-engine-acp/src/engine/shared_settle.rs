@@ -263,8 +263,14 @@ impl Shared {
     pub(super) fn arm_background_hold(self: &Arc<Self>, turn_id: String, prompt_seq: u64) {
         let shared = Arc::clone(self);
         let hold = self.background_command_hold;
+        // Each look also measures the records of the run's running subagents (outliving.rs).
+        let look_every = (hold / 4).max(Duration::from_millis(50));
         tokio::spawn(async move {
             loop {
+                let Some(lengths) = shared.measure_held_run_children(&turn_id, prompt_seq).await
+                else {
+                    return;
+                };
                 let wait = {
                     let mut guard = shared.state.lock().expect("state");
                     let state = &mut *guard;
@@ -283,7 +289,15 @@ impl Shared {
                         state.turn.as_mut().expect("turn").background_hold_armed = false;
                         return;
                     }
+                    // Applied only to the same held run (checked above) and to children it still
+                    // has running: a measure taken while the run ended or a child finished is dropped.
+                    let children_progressed = state
+                        .subagents
+                        .note_child_record_lengths(&turn_id, &lengths);
                     let turn = state.turn.as_mut().expect("turn");
+                    if children_progressed {
+                        turn.last_deferred_update = std::time::Instant::now();
+                    }
                     let left = hold.saturating_sub(turn.last_deferred_update.elapsed());
                     if left.is_zero() {
                         // Nothing will report these commands any more: end the run with them.
@@ -316,7 +330,7 @@ impl Shared {
                         }
                         return;
                     }
-                    left
+                    left.min(look_every)
                 };
                 tokio::time::sleep(wait).await;
             }
@@ -711,7 +725,7 @@ impl Shared {
         generation: u64,
         result: Result<Value, String>,
     ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, Some(generation), result, false)
+        self.finalize_checked(turn_id, prompt_seq, Some(generation), result, false, false)
     }
 
     pub(super) fn finalize(
@@ -720,7 +734,7 @@ impl Shared {
         prompt_seq: u64,
         result: Result<Value, String>,
     ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, None, result, false)
+        self.finalize_checked(turn_id, prompt_seq, None, result, false, false)
     }
 
     pub(super) fn finalize_with_closing(
@@ -730,7 +744,7 @@ impl Shared {
         result: Result<Value, String>,
         mark_closing: bool,
     ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, None, result, mark_closing)
+        self.finalize_checked(turn_id, prompt_seq, None, result, mark_closing, false)
     }
 
     pub(super) fn finalize_checked(
@@ -740,6 +754,7 @@ impl Shared {
         generation: Option<u64>,
         result: Result<Value, String>,
         mark_closing: bool,
+        detach: bool,
     ) -> bool {
         let mut out = Vec::new();
         let mut restart = false;
@@ -755,11 +770,23 @@ impl Shared {
             {
                 return false;
             }
+            let nothing_pending = state.pending.is_empty();
+            let children_running = detach && state.subagents.blocks_turn(turn_id);
             let Some(turn) = state.turn.as_mut() else {
                 return false;
             };
             if turn.turn_id != turn_id || turn.prompt_seq != prompt_seq {
                 return false;
+            }
+            if detach {
+                if !outliving::detachable(turn, nothing_pending, children_running) {
+                    return false;
+                }
+                turn.projector.notice(
+                    outliving::DETACHED_COMMAND_NOTICE.to_owned(),
+                    false,
+                    &mut out,
+                );
             }
             let interrupted = turn.interrupted;
             let (outcome, tool_status) = match &result {
@@ -806,6 +833,18 @@ impl Shared {
             let turn = state.turn.as_mut().expect("turn");
             emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
             let ordinal = turn.projector.next_ordinal();
+            // A stopped run keeps its old stop behavior; one that finished leaves the commands it
+            // started running (outliving.rs).
+            if !matches!(outcome, TurnOutcome::Interrupted)
+                && let Some(turn) = state.turn.as_ref()
+            {
+                outliving::keep_outliving(
+                    &mut state.outliving_commands,
+                    turn,
+                    detach,
+                    self.background_command_hold,
+                );
+            }
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
             self.cancel_pending(state, &mut out);

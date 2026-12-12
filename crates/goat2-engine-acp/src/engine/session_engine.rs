@@ -129,6 +129,7 @@ impl EngineSession for AcpSession {
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
+                last_message_id: None,
                 steps: SteerSteps::for_flavor(shared.flavor.as_ref()),
             });
             if let Some(run_id) = settings.run_id.clone() {
@@ -154,6 +155,13 @@ impl EngineSession for AcpSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let shared = &self.shared;
+        // A follow-up while the run's reply is in and only its native background commands hold
+        // it ends that run now; the host starts the message as the next run (outliving.rs).
+        if shared.detach_post_reply_hold(turn_id) {
+            return SteerResult::Declined {
+                reason: format!("turn {turn_id} finished; its background command keeps running"),
+            };
+        }
         let init = shared.init.get().cloned().unwrap_or_default();
         if !shared.flavor.steers_with_prompt(&init) {
             // ACP steers by interrupt and restart (capabilities.ts:39); the host does that.
@@ -724,8 +732,14 @@ impl EngineSession for AcpSession {
         {
             return true;
         }
-        let state = self.shared.state.lock().expect("state");
-        state.turn.is_some() || state.wake.is_some() || state.subagents.has_running()
+        let mut state = self.shared.state.lock().expect("state");
+        state.turn.is_some()
+            || state.wake.is_some()
+            || state.subagents.has_running()
+            || state.outliving_commands.any_live(
+                std::time::Instant::now(),
+                self.shared.background_command_hold,
+            )
     }
 
     async fn shutdown(&self) {

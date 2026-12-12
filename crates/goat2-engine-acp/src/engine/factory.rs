@@ -28,6 +28,8 @@ impl AcpEngineFactory {
             write_hook: None,
             fork: None,
             fork_advertised: Arc::default(),
+            turn_fork_advertised: Arc::default(),
+            fork_points: Arc::default(),
             strict_mcp_only_tools: None,
         }
     }
@@ -227,10 +229,14 @@ impl EngineFactory for AcpEngineFactory {
 
     fn capabilities(&self) -> ProviderCapabilities {
         let mut caps = self.flavor.capabilities();
-        // Native fork only once this agent advertised one it can reopen (src/engine/fork.rs);
-        // ACP has no turn-level fork, so can_fork_from_turn stays as the flavor declares it.
+        // Native fork only once this agent advertised one it can reopen (src/engine/fork.rs), and
+        // a fork from a turn only once it also forks at its step messages: the turn's last
+        // message names the turn to the agent.
         if self.fork_advertised.load(Ordering::SeqCst) {
             caps.threads.can_fork_thread = true;
+        }
+        if self.turn_fork_advertised.load(Ordering::SeqCst) {
+            crate::capabilities::offer_turn_fork(&mut caps);
         }
         caps
     }
