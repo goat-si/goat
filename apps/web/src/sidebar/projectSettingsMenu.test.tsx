@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type { ClientFrame, HostFrame, Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
@@ -111,6 +112,9 @@ function makeCard(id: string, title: string, projectId: string | null, cwd: stri
 
 let cleanup: (() => void) | null = null;
 const navigated: NavigateOptions[] = [];
+
+// The bots and threads screens are route chunks (app/workspaceRoutes.tsx); main.tsx loads them before the first render.
+beforeAll(() => preloadWorkspaceRoutes());
 
 beforeEach(() => {
   navigated.length = 0;

@@ -537,6 +537,27 @@ impl ControlPlaneHandle {
             .clone()
     }
 
+    /// Reads the applied Fleet Home machine ID (`home_node_id`) when the control plane is active.
+    pub fn fleet_home_device_id(&self) -> Option<String> {
+        let (state, node) = {
+            let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
+            (rt.state, rt.node.clone())
+        };
+        if state != ControlPlaneState::Active {
+            return None;
+        }
+        let node = node?;
+        let mut cached = self.fleet_home.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(read) = node.try_read(|s| s.home.clone()) {
+            *cached = read;
+        }
+        cached
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    }
+
     /// The fleet snapshot's `controlPlane` and `home` (P4-15), read without waiting: the node's
     /// own Raft metrics and its applied Home (the last one read while an apply holds the state).
     pub fn fleet_metadata(

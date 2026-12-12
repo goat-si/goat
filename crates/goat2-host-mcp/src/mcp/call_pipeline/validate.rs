@@ -48,6 +48,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
     {
         return Some(invalid(e, "Invalid provider search".into()));
     }
+    if path == "repo.map" {
+        let a: goat2_host_ports::mcp::repo_map::RepoMapArgs =
+            decode_or_invalid!(args.clone(), e, Some);
+        if let Err(message) = a.validate() {
+            return Some(invalid(e, message));
+        }
+    }
     if path == "workspace.search" {
         let a: api::WorkspaceSearchArgs = decode_or_invalid!(args.clone(), e, Some);
         if !a.valid() {

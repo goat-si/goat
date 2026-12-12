@@ -3327,6 +3327,7 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
             authenticated: true,
             ready: true,
             supports_tool_disabled_isolation: true,
+            supports_agentic_sandbox: true,
             models: vec![
                 DreamModelDescriptor {
                     id: "large-pro".to_owned(),
@@ -4070,4 +4071,457 @@ async fn v3_archive_resolved_task_pages_moves_done_items() {
     assert!(current.contains("Call the landlord"));
     assert!(history.contains("Renew the passport"));
     assert_eq!(svc.archive_resolved_task_pages().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn dreaming_filters_junk_fragments_preserves_korean_fact_keys_and_admits_newest_l1_within_2500_chars()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+
+    // 1. Seed a project page with legacy degenerate all-dash `<!-- fact:--------- -->` keys.
+    svc.write_file(EditRequest {
+        path: "projects/goat2.md".into(),
+        content: concat!(
+            "---\nid: 01JPROJ0000000000000000001\nkind: project\ntitle: goat2\n---\n\n",
+            "## Current\n",
+            "<!-- fact:--------- observed:2026-12-01 src:user -->\n",
+            "- 빌드 도구: cargo\n",
+            "<!-- fact:--------- observed:2026-12-01 src:user -->\n",
+            "- 배포 환경: prod-cluster\n",
+        )
+        .into(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "test".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+
+    // 2. Seed MEMORY.md near the 2,500-char cap with a hand-written rule + older dream-owned rules.
+    let mut mem = String::from(
+        "# Global Operating Rules\n\n- Hand-written core invariant: keep CI green.\n\n",
+    );
+    for i in 0..20 {
+        let day = format!("2026-11-{:02}", (i % 28) + 1);
+        mem.push_str(&format!(
+            "<!-- dream:l1 observed:{day} -->\n- [{day}] Always check historical rule number {i:02} before releasing binaries.\n"
+        ));
+    }
+    assert!(
+        mem.chars().count() > 2_300 && mem.chars().count() <= MEMORY_RULES_L1_MAX_CHARS,
+        "seed MEMORY.md len={} must sit just below 2500-char cap",
+        mem.chars().count()
+    );
+    svc.write_file(EditRequest {
+        path: "MEMORY.md".into(),
+        content: mem,
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "test".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+
+    // 3. Seed episodic shard containing:
+    //    - junk fragments (trailing-colon intro, lone ####, table row)
+    //    - distinct Korean facts for projects/goat2.md (one updating 빌드 도구, one new)
+    //    - a brand-new operating rule that must enter MEMORY.md while keeping it <= 2,500 chars!
+    let ep_dir = svc.memory_root().join("episodic/2026-12-12");
+    fs::create_dir_all(&ep_dir).unwrap();
+    fs::write(
+        ep_dir.join("hub-mac.md"),
+        concat!(
+            "# Episodic Log — 2026-12-12 (device: hub-mac)\n\n",
+            "## 10:00 UTC · thread:t1 · project:goat2\n",
+            "<!-- e:01JQUAL0000000000000000001 src:user observed:2026-12-12 scope:shared -->\n",
+            "- These need your decision:\n",
+            "- ####\n",
+            "- ### Summary Heading\n",
+            "- | Model | Policy | Default |\n",
+            "- |---|---|---|\n",
+            "- 정정: 빌드 도구: pnpm + cargo\n",
+            "- 테스트 정책: 항상 단위 테스트를 먼저 실행한다.\n",
+            "- Always align dreaming leader with the Pen Hub so non-hub devices sync automatically.\n",
+        ),
+    )
+    .unwrap();
+
+    let res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+
+    // Project page must contain NO junk fragments, NO `fact:---`, must preserve `배포 환경`
+    // (proving legacy all-dash keys did NOT collide!), and must have superseded `빌드 도구` cleanly.
+    let proj = fs::read_to_string(svc.memory_root().join("projects/goat2.md")).unwrap();
+    let (proj_current, proj_history) = proj.split_once("## History").expect("superseded history");
+    assert!(!proj_current.contains("These need your decision:"));
+    assert!(!proj_current.contains("####"));
+    assert!(!proj_current.contains("### Summary Heading"));
+    assert!(!proj_current.contains("| Model |"));
+    assert!(
+        proj_current.contains("fact:빌드-도구") && proj_current.contains("fact:테스트-정책"),
+        "new/updated Korean facts must receive distinct Unicode slugs:\n{proj_current}"
+    );
+    assert!(
+        proj_current.contains("배포 환경: prod-cluster"),
+        "{proj_current}"
+    );
+    assert!(
+        proj_current.contains("빌드 도구: pnpm + cargo"),
+        "{proj_current}"
+    );
+    assert!(
+        proj_current.contains("테스트 정책: 항상 단위 테스트를 먼저 실행한다."),
+        "{proj_current}"
+    );
+    assert!(proj_history.contains("빌드 도구: cargo"), "{proj_history}");
+
+    // MEMORY.md must stay <= 2,500 chars, preserve the hand-written rule, and include the newest
+    // operating rule (by demoting older dream-owned bullets to L2 History instead of truncating!).
+    let mem_after = fs::read_to_string(svc.memory_root().join("MEMORY.md")).unwrap();
+    assert!(
+        mem_after.chars().count() <= MEMORY_RULES_L1_MAX_CHARS,
+        "MEMORY.md exceeded 2500-char cap: {} chars",
+        mem_after.chars().count()
+    );
+    assert!(mem_after.contains("Hand-written core invariant: keep CI green."));
+    assert!(
+        mem_after.contains("Always align dreaming leader with the Pen Hub"),
+        "newest rule must be admitted by demoting oldest dream-owned bullets:\n{mem_after}"
+    );
+    assert!(!mem_after.contains("These need your decision:"));
+    assert!(!mem_after.contains("| Model |"));
+}
+
+#[tokio::test]
+async fn non_hub_transactional_dream_triggers_sync_against_elected_pen_hub() {
+    struct FixedRemoteHubOracle;
+    #[async_trait::async_trait]
+    impl DreamLeaderOracle for FixedRemoteHubOracle {
+        async fn leader_status(&self) -> DreamLeaderStatus {
+            DreamLeaderStatus {
+                is_leader: false,
+                leader_device: Some("dev-zzz-hub".to_owned()),
+                raft_term: None,
+                reason: "queued_on_home:dev-zzz-hub".to_owned(),
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-aaa-worker", true, true).unwrap();
+    svc.dream_engine()
+        .set_leader_oracle(Arc::new(FixedRemoteHubOracle));
+    let mut sync_rx = svc.subscribe_sync_triggers();
+
+    let res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: false,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.report.status, MemoryDreamStatus::Skipped);
+    assert_eq!(
+        res.note.as_deref(),
+        Some("Queued on Home (leader: dev-zzz-hub)")
+    );
+    let trigger = sync_rx
+        .try_recv()
+        .expect("non-hub dream must trigger sync with Hub");
+    assert!(
+        matches!(
+            trigger,
+            crate::memory::service::SyncTrigger::SyncNow {
+                device_id: Some(ref dev)
+            } if dev == "dev-zzz-hub"
+        ),
+        "expected SyncNow targeting Pen Hub, got {trigger:?}"
+    );
+}
+
+#[tokio::test]
+async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and_honors_l1_approval()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+
+    // Seed an episodic shard containing every real-world Defect A pollution vector plus one valid
+    // personal preference.
+    let shard = concat!(
+        "# Episodic Log — 2026-12-10 (device: hub-mac)\n\n",
+        "## 10:00 UTC · thread:t-defect-a\n",
+        "<!-- e:01JDEFA0000000000000000001 src:user observed:2026-12-10 scope:shared -->\n",
+        "- 2.\n",
+        "- 내장 브라우저는 현재 턴에서 사용할 수 없어 여기서 멈췄고 테스트 서버를 정리했습니다.\n",
+        "- 야 구현은 절대 다른 모델로 하지말고 지정 모델로 해\n",
+        "- CS101 economy midterm: `aside exec`로 자료 받음\n",
+        "- 안내 문서를 확인했습니다.\n",
+        "- I prefer concise objective reports with exact command proofs.\n",
+    );
+    write_episodic_shard(&svc, "2026-12-10", "hub-mac", shard);
+
+    // 1. With `require_l1_approval: true` (the default), USER.md must NOT be silently modified by
+    //    unapproved dream additions!
+    let r_gated = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r_gated.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(
+        r_gated.report.executed_tier.as_deref(),
+        Some("deterministic")
+    );
+    assert!(
+        svc.read_file("USER.md".into(), false).await.is_err(),
+        "require_l1_approval=true must not auto-create or append to USER.md"
+    );
+
+    // 2. With `require_l1_approval: false`, ONLY the genuine user preference enters USER.md; the
+    //    short fragment (`2.`), assistant narration (`브라우저는` matching `저는 `), mid-word
+    //    `economy`/`안내`, and raw colloquial imperative (`야 구현은...`) are all rejected.
+    let shard2 = concat!(
+        "# Episodic Log — 2026-12-11 (device: hub-mac)\n\n",
+        "## 10:00 UTC · thread:t-defect-a2\n",
+        "<!-- e:01JDEFA0000000000000000002 src:user observed:2026-12-11 scope:shared -->\n",
+        "- 2.\n",
+        "- 내장 브라우저는 현재 턴에서 사용할 수 없어 여기서 멈췄고 테스트 서버를 정리했습니다.\n",
+        "- 야 구현은 절대 다른 모델로 하지말고 지정 모델로 해\n",
+        "- CS101 economy midterm: `aside exec`로 자료 받음\n",
+        "- I prefer concise objective reports with exact command proofs.\n",
+    );
+    write_episodic_shard(&svc, "2026-12-11", "hub-mac", shard2);
+
+    let r_open = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r_open.report.status, MemoryDreamStatus::Completed);
+    let user_md = svc
+        .read_file("USER.md".into(), false)
+        .await
+        .unwrap()
+        .content;
+    assert!(
+        user_md.contains("I prefer concise objective reports with exact command proofs."),
+        "genuine preference must land in USER.md:\n{user_md}"
+    );
+    for forbidden in [
+        "- [2026-12-11] 2.",
+        "내장 브라우저는",
+        "다른 모델로 하지말고",
+        "CS101 economy midterm",
+    ] {
+        assert!(
+            !user_md.contains(forbidden),
+            "USER.md must reject `{forbidden}`:\n{user_md}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces_tier_in_report() {
+    struct CapturingConsolidator {
+        seen_paths: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    #[async_trait::async_trait]
+    impl DreamSemanticConsolidator for CapturingConsolidator {
+        async fn propose(
+            &self,
+            req: DreamSemanticRequest,
+        ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+            let mut guard = self.seen_paths.lock().unwrap();
+            for doc in &req.documents {
+                guard.push(doc.path.clone());
+            }
+            Ok(DreamSemanticProposal::default())
+        }
+    }
+    struct SingleProviderPool(DreamProviderCandidate);
+    impl DreamProviderPool for SingleProviderPool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            vec![self.0.clone()]
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pool = Arc::new(SingleProviderPool(DreamProviderCandidate {
+        provider_instance_id: "claudeAgent".to_owned(),
+        driver_kind: "claudeAgent".to_owned(),
+        authenticated: true,
+        ready: true,
+        supports_tool_disabled_isolation: true,
+        supports_agentic_sandbox: false,
+        models: vec![DreamModelDescriptor {
+            id: "claude-haiku-4-5".to_owned(),
+            is_lightweight: true,
+            cost_rank: Some(1),
+            ..DreamModelDescriptor::default()
+        }],
+    }));
+    svc.dream_engine().set_provider_pool(pool);
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(CapturingConsolidator {
+            seen_paths: Arc::clone(&seen),
+        }));
+    svc.sync_dream_authorized_providers(&["claudeAgent".to_owned()]);
+
+    let shard = concat!(
+        "# Episodic Log — 2026-12-12 (device: hub-mac)\n\n",
+        "## 10:00 UTC · thread:t-tier1-topic · project:goat2\n",
+        "<!-- e:01JDEFE0000000000000000001 src:user observed:2026-12-12 scope:shared -->\n",
+        "- 빌드 도구: pnpm workspaces 사용.\n",
+    );
+    write_episodic_shard(&svc, "2026-12-12", "hub-mac", shard);
+
+    let res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(res.report.executed_tier.as_deref(), Some("semantic"));
+    assert_eq!(
+        res.report.resolved_model.as_deref(),
+        Some("claudeAgent/claude-haiku-4-5")
+    );
+    assert_eq!(res.report.fallback_reason, None);
+    let paths = seen.lock().unwrap().clone();
+    assert!(
+        paths.iter().any(|p| p == "projects/goat2.md"),
+        "single-file topic page must be sent to Tier 1 semantic consolidator, saw {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn consecutive_pending_l1_approval_runs_near_2500_cap_preserve_prior_demotion_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+
+    // Seed MEMORY.md just below the 2,500-char cap with dream-owned bullets so Run 1 must demote
+    // an older bullet to L2 History while staging a PendingL1Approval.
+    let mut mem = String::from("# Global Operating Rules\n\n- Hand-written core invariant.\n\n");
+    for i in 0..20 {
+        let day = format!("2026-11-{:02}", (i % 28) + 1);
+        mem.push_str(&format!(
+            "<!-- dream:l1 observed:{day} -->\n- [{day}] Always check historical rule number {i:02} before releasing binaries.\n"
+        ));
+    }
+    svc.write_file(EditRequest {
+        path: "MEMORY.md".into(),
+        content: mem,
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "test".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+
+    // Run 1 (require_l1_approval = true): demotes oldest dream bullet(s) into L2 History and
+    // stages PendingL1Approval for MEMORY.md.
+    write_episodic_shard(
+        &svc,
+        "2026-12-10",
+        "hub-mac",
+        "# Episodic Log — 2026-12-10 (device: hub-mac)\n\n\
+         ## 10:00 UTC · thread:t-p1-r1\n\
+         <!-- e:01JP1L10000000000000000001 src:user observed:2026-12-10 scope:shared -->\n\
+         - Always verify Pen Hub dreaming leadership before starting consolidation.\n",
+    );
+    let r1 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r1.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(r1.entries_consumed, 1);
+    let pend1 = r1
+        .pending_l1_approval
+        .expect("Run 1 must stage PendingL1Approval");
+    assert!(pend1.proposed_content.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
+
+    // Run 2 (before Run 1's proposal is approved!): must union on-disk archive proofs so Stage 3
+    // claim gate accepts the extended proposal and consumes Run 2's episodic entry.
+    write_episodic_shard(
+        &svc,
+        "2026-12-11",
+        "hub-mac",
+        "# Episodic Log — 2026-12-11 (device: hub-mac)\n\n\
+         ## 10:00 UTC · thread:t-p1-r2\n\
+         <!-- e:01JP1L10000000000000000002 src:user observed:2026-12-11 scope:shared -->\n\
+         - Always record peer sync failures on sync.peers instead of discarding errors.\n",
+    );
+    let r2 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r2.report.status, MemoryDreamStatus::Completed);
+    assert!(
+        !r2.report
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == "rejected_by_claim_gate"),
+        "Run 2 must not fail claim gate after prior demotion: {:?}",
+        r2.report.conflicts
+    );
+    assert_eq!(
+        r2.entries_consumed, 1,
+        "Run 2 must consume its MEMORY.md episodic entry without stalling"
+    );
+    let pend2 = r2
+        .pending_l1_approval
+        .expect("Run 2 must preserve extended PendingL1Approval");
+    assert!(pend2.proposed_content.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
+    assert!(
+        pend2
+            .proposed_content
+            .contains("Always record peer sync failures")
+    );
 }

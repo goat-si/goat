@@ -26,6 +26,8 @@ const KNOWN_P2 = "known P2, mobile freeze audit 2026-12-10";
 const MAIN_UI = "UIKit or Android view work that must run on main, constant time";
 const VIEW_MAIN = "view function: runs on main";
 const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
+const GOAT_PEN_RS_STATS =
+  "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); not linked into the app yet (no expo-module.config.json)";
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
@@ -79,6 +81,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  "goat-pen-rs/android sync stats": GOAT_PEN_RS_STATS,
+  "goat-pen-rs/ios sync stats": GOAT_PEN_RS_STATS,
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",
@@ -92,8 +96,19 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-review-diff/ios view-async-main setRowsJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensPatchJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-thread-feed/android view-async-main scrollToRow": VIEW_MAIN,
+  "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-thread-feed/android view-async-main applyRowBatch":
+    "parses the batch JSON on the view's single-thread decoder executor, applies the decoded diff to the adapter on main (a reset batch runs DiffUtil over the row ids without move detection)",
+  "goat-thread-feed/android view-async-main scrollToBottom": "reads the list's scroll range and calls scrollToPositionWithOffset once, constant time",
+  "goat-thread-feed/android view-async-main evaluateInWebView":
+    "looks up the row's pooled WebView and hands the script to WebView.evaluateJavascript, which runs it asynchronously and answers through its callback",
+  "goat-thread-feed/ios view-async-main applyRowBatch": "parses the batch JSON on the view's decodeQueue, applies the decoded diff to the diffable snapshot on main",
+  "goat-thread-feed/ios view-async-main scrollToBottom": "one layoutIfNeeded of the collection view (visible cells only) and one setContentOffset",
+  "goat-thread-feed/ios view-async-main evaluateInWebView":
+    "looks up the row's pooled WKWebView and hands the script to evaluateJavaScript, which runs it asynchronously and answers through its completion handler",
   "goat-widget-expiry/android sync schedule": `${KNOWN_P2}: SharedPreferences.apply and AlarmManager binder calls on the JS thread, per usage snapshot`,
   "goat-widget-expiry/android async-own-queue hasInstalledWidgets": "queries AppWidgetManager.getAppWidgetIds on moduleScope single-thread executor",
 };

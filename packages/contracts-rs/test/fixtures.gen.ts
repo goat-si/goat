@@ -7888,6 +7888,17 @@ export const host_frame__projects = {
   "type": "projects"
 } satisfies HostFrame;
 
+export const host_frame__prompt_suggestion = {
+  "subId": "sub",
+  "suggestion": {
+    "generatedAt": "2026-12-12T00:00:00Z",
+    "sourceRunId": "run",
+    "text": "Run the tests again"
+  },
+  "threadId": "thread",
+  "type": "prompt_suggestion"
+} satisfies HostFrame;
+
 export const host_frame__providers = {
   "providers": [
     {
@@ -8365,6 +8376,9 @@ export const host_frame__settings = {
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
@@ -8406,6 +8420,7 @@ export const host_frame__settings = {
         "threadsEnabled": true
       }
     },
+    "promptSuggestions": true,
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],
@@ -9088,6 +9103,9 @@ export const host_settings_file__example = {
     "mcpLazyStartServers": [],
     "mcpServers": {},
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
@@ -9129,6 +9147,7 @@ export const host_settings_file__example = {
         "threadsEnabled": true
       }
     },
+    "promptSuggestions": true,
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],
@@ -9240,6 +9259,9 @@ export const host_settings_file__future_values = {
       }
     },
     "memoryDreamEnabled": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
@@ -9281,6 +9303,7 @@ export const host_settings_file__future_values = {
         "threadsEnabled": true
       }
     },
+    "promptSuggestions": true,
     "providerOrder": [],
     "pullRequestWatchPolicy": {
       "allowedBotLogins": [],

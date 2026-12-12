@@ -22,7 +22,18 @@ import {
 } from "@goat2/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { lazy, startTransition, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import {
   Alert,
   type GestureResponderEvent,
@@ -46,11 +57,18 @@ import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
+import { part12Flags } from "../../perf/part12Flags";
+import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 
 const LazyGoatBotMediaPreviewModal = lazy(() =>
   import("./GoatBotUserAttachments").then((module) => ({
     default: module.GoatBotMediaPreviewModal,
   })),
+);
+// PRD Part 12 mobile.feedBot = native: the chat on the native thread feed, loaded only when the flag asks for it.
+const LazyGoatBotNativeFeed = lazy(() =>
+  import("./GoatBotNativeFeed").then((module) => ({ default: module.GoatBotNativeFeed })),
 );
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
 import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
@@ -444,17 +462,46 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The chat is a conversation only (owner 2026-12-10): no tool steps above replies, in the main chat or a task's.
   // What the bot is doing shows in the live progress line and the Active Work pill; a task's steps open in its Peek.
   const listRef = useRef<LegendListRef>(null);
+  // mobile.feedBot = native only: the native feed's handle, whether this chat shows it, and whether the screen sent
+  // the chat back to the RN list for something only it does (with that action waiting for the list).
+  const nativeFeedRef = useRef<GoatThreadFeedHandle>(null);
+  const [nativeFeedShown, setNativeFeedShown] = useState(false);
+  // The conversation (sweepStatusKey) sent back to the RN list; another chat on this screen chooses afresh.
+  const [nativeFeedReleasedFor, setNativeFeedReleasedFor] = useState<string | null>(null);
+  const afterNativeFeed = useRef<(() => void) | null>(null);
+  const feedBotNative = part12Flags()["mobile.feedBot"] === "native";
+  // A chat an alert opened stays on the RN list for the visit: useMobileAttentionScroll scrolls it to the alert's
+  // row, which the native feed cannot, and must find the list mounted when the row first loads.
+  const [alertOpened, setAlertOpened] = useState(false);
+  if (feedBotNative && props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
+  // Scrolling to a row, Find and paging earlier history need the RN list: with the native feed showing, go back to
+  // the list (for good) and act once it has mounted; otherwise act now.
+  const withRnList = (action: () => void) => {
+    if (!nativeFeedShown) return action();
+    afterNativeFeed.current = action;
+    setNativeFeedReleasedFor(sweepStatusKey);
+  };
+  useEffect(() => {
+    const action = afterNativeFeed.current;
+    if (nativeFeedShown || action === null) return;
+    afterNativeFeed.current = null;
+    requestAnimationFrame(action);
+  }, [nativeFeedShown]);
   const reducedMotion = useReduceMotionEnabled();
   const caughtUp = newBelow.caughtUp;
   const scrollToNewest = useCallback(() => {
     triggerGoatBotSelectionHaptic();
     caughtUp();
     void listRef.current?.scrollToEnd({ animated: !reducedMotion });
+    void nativeFeedRef.current?.scrollToBottom(!reducedMotion);
   }, [caughtUp, reducedMotion]);
   // A message the person sends shows at the end wherever they were reading, once it is in the list.
   const showSent = useCallback(() => {
     caughtUp();
-    requestAnimationFrame(() => void listRef.current?.scrollToEnd({ animated: !reducedMotion }));
+    requestAnimationFrame(() => {
+      void listRef.current?.scrollToEnd({ animated: !reducedMotion });
+      void nativeFeedRef.current?.scrollToBottom(!reducedMotion);
+    });
   }, [caughtUp, reducedMotion]);
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
   // Earlier messages load as the person drags up toward the top, and the rows they read hold still.
@@ -471,12 +518,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ? botConversationFindKey(session.historyEnvironmentId, session.threadId)
       : null;
   const revealFindIndex = (index: number) =>
-    void listRef.current?.scrollToIndex({
-      index,
-      viewPosition: 0.3,
-      viewOffset: feedTopOverlayOffset,
-      animated: !reducedMotion,
-    });
+    withRnList(
+      () =>
+        void listRef.current?.scrollToIndex({
+          index,
+          viewPosition: 0.3,
+          viewOffset: feedTopOverlayOffset,
+          animated: !reducedMotion,
+        }),
+    );
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
   const onAnswer = useCallback(
@@ -724,6 +774,46 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ) : null,
     [accent, botEmoji, footerInView, handleFooterLayout, session.activity, session.homeConnected, session.liveStatus, taskId, title],
   );
+  const listHeader = historyControls ? (
+    <ThreadFeedLoadEarlierControl {...historyControls} onLoadEarlier={earlierHistory.loadEarlier} />
+  ) : null;
+  // PRD Part 12 mobile.feedBot (read once per launch): rn keeps this list exactly as it is. native hands it to the
+  // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
+  // the RN list draws).
+  const nativeBotFeed = (rnFeed: ReactElement) =>
+    !feedBotNative || !goatBotNativeFeedViewAvailable() || alertOpened || props.attentionRequest !== undefined ? (
+      rnFeed
+    ) : (
+      <Suspense fallback={null}>
+        <LazyGoatBotNativeFeed
+          key={sweepStatusKey}
+          fallback={rnFeed}
+          handleRef={nativeFeedRef}
+          items={unread.items}
+          environmentId={session.historyEnvironmentId}
+          threadId={session.threadId}
+          streaming={streaming}
+          streamingSources={session.streamingReplySources}
+          captions={modelPolicy.captions}
+          renderDocked={(item) => renderItem({ item })}
+          onSelectThread={onSelectThread}
+          onOpenEvent={onOpenEvent}
+          resolveProposal={session.resolveProposal}
+          released={nativeFeedReleasedFor === sweepStatusKey}
+          onShownChange={setNativeFeedShown}
+          onPinnedChange={onNewBelowScroll}
+          header={
+            historyControls ? (
+              <ThreadFeedLoadEarlierControl
+                {...historyControls}
+                onLoadEarlier={() => withRnList(earlierHistory.loadEarlier)}
+              />
+            ) : null
+          }
+          footer={listFooterComponent}
+        />
+      </Suspense>
+    );
   return (
     <GoatBotFilesProvider
       environmentId={session.historyEnvironmentId}
@@ -934,64 +1024,59 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onTouchEnd={onFeedTouchEnd}
           onTouchCancel={onFeedTouchCancel}
         >
-          <LegendList
-            renderScrollComponent={NativeScrollView}
-            {...(pullRefresh
-              ? {
-                  refreshing: pullRefresh.refreshing,
-                  onRefresh: pullRefresh.onRefresh,
-                  alwaysBounceVertical: true,
-                }
-              : {})}
-            // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
-            recycleItems={false}
-            style={{ flex: 1 }}
-            ref={listRef}
-            data={unread.items}
-            keyExtractor={rowKey}
-            getItemType={goatBotChatItemType}
-            estimatedItemSize={GOAT_BOT_ESTIMATED_ITEM_SIZE}
-            drawDistance={GOAT_BOT_DRAW_DISTANCE}
-            onViewableItemsChanged={handleViewableItemsChanged}
-            renderItem={renderItem}
-            // Rows are memoized by key, data and this: a new accent must reach the avatars already shown,
-            // the "New" line must learn when to take VoiceOver focus, and an event line where its
-            // routine or task now opens.
-            extraData={listExtraData}
-            initialScrollAtEnd
-            maintainScrollAtEnd={!earlierHistory.readingAboveEnd}
-            maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
-            alignItemsAtEnd
-            keyboardShouldPersistTaps="handled"
-            // A downward drag takes the keyboard with it on iOS; Android puts it away on any drag.
-            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
-            contentInsetAdjustmentBehavior="automatic"
-            contentInsetStartAdjustment={0}
-            contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
-            scrollEventThrottle={16}
-            onScroll={handleFeedScroll}
-            onScrollBeginDrag={earlierHistory.onScrollBeginDrag}
-            onScrollEndDrag={earlierHistory.onScrollEndDrag}
-            onMomentumScrollBegin={earlierHistory.onMomentumScrollBegin}
-            onMomentumScrollEnd={earlierHistory.onMomentumScrollEnd}
-            onLoad={earlierHistory.onLoad}
-            {...(earlierHistory.maintainVisibleContentPosition
-              ? { maintainVisibleContentPosition: earlierHistory.maintainVisibleContentPosition }
-              : {})}
-            onContentSizeChange={handleFeedContentSizeChange}
-            onLayout={handleFeedLayout}
-            ListEmptyComponent={listEmptyComponent}
-            ListHeaderComponent={
-              historyControls ? (
-                <ThreadFeedLoadEarlierControl
-                  {...historyControls}
-                  onLoadEarlier={earlierHistory.loadEarlier}
-                />
-              ) : null
-            }
-            ListFooterComponent={listFooterComponent}
-          />
+          {nativeBotFeed(
+            <LegendList
+              renderScrollComponent={NativeScrollView}
+              {...(pullRefresh
+                ? {
+                    refreshing: pullRefresh.refreshing,
+                    onRefresh: pullRefresh.onRefresh,
+                    alwaysBounceVertical: true,
+                  }
+                : {})}
+              // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
+              recycleItems={false}
+              style={{ flex: 1 }}
+              ref={listRef}
+              data={unread.items}
+              keyExtractor={rowKey}
+              getItemType={goatBotChatItemType}
+              estimatedItemSize={GOAT_BOT_ESTIMATED_ITEM_SIZE}
+              drawDistance={GOAT_BOT_DRAW_DISTANCE}
+              onViewableItemsChanged={handleViewableItemsChanged}
+              renderItem={renderItem}
+              // Rows are memoized by key, data and this: a new accent must reach the avatars already shown,
+              // the "New" line must learn when to take VoiceOver focus, and an event line where its
+              // routine or task now opens.
+              extraData={listExtraData}
+              initialScrollAtEnd
+              maintainScrollAtEnd={!earlierHistory.readingAboveEnd}
+              maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
+              alignItemsAtEnd
+              keyboardShouldPersistTaps="handled"
+              // A downward drag takes the keyboard with it on iOS; Android puts it away on any drag.
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
+              contentInsetAdjustmentBehavior="automatic"
+              contentInsetStartAdjustment={0}
+              contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
+              scrollEventThrottle={16}
+              onScroll={handleFeedScroll}
+              onScrollBeginDrag={earlierHistory.onScrollBeginDrag}
+              onScrollEndDrag={earlierHistory.onScrollEndDrag}
+              onMomentumScrollBegin={earlierHistory.onMomentumScrollBegin}
+              onMomentumScrollEnd={earlierHistory.onMomentumScrollEnd}
+              onLoad={earlierHistory.onLoad}
+              {...(earlierHistory.maintainVisibleContentPosition
+                ? { maintainVisibleContentPosition: earlierHistory.maintainVisibleContentPosition }
+                : {})}
+              onContentSizeChange={handleFeedContentSizeChange}
+              onLayout={handleFeedLayout}
+              ListEmptyComponent={listEmptyComponent}
+              ListHeaderComponent={listHeader}
+              ListFooterComponent={listFooterComponent}
+            />,
+          )}
           {unread.pill !== null ? (
             <View
               pointerEvents="box-none"
@@ -1002,12 +1087,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 onPress={() => {
                   triggerGoatBotSelectionHaptic();
                   unread.jump();
-                  void listRef.current?.scrollToIndex({
-                    index: unread.dividerIndex,
-                    viewPosition: 0,
-                    viewOffset: feedTopOverlayOffset,
-                    animated: !reducedMotion,
-                  });
+                  const index = unread.dividerIndex;
+                  withRnList(
+                    () =>
+                      void listRef.current?.scrollToIndex({
+                        index,
+                        viewPosition: 0,
+                        viewOffset: feedTopOverlayOffset,
+                        animated: !reducedMotion,
+                      }),
+                  );
                 }}
                 onDismiss={unread.settle}
               />

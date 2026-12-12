@@ -1,0 +1,23 @@
+// Scaffold for P12-9 (not built yet: no expo-module.config.json, so Expo autolinking skips this folder).
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'expo.modules.goatpenrs'
+version = '0.0.0'
+android {
+  namespace 'expo.modules.goatpenrs'
+  compileSdk rootProject.ext.compileSdkVersion
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+  // scripts/generate-bindings.sh writes the Kotlin bindings here; P12-9 adds the per-ABI libgoat2_client_ffi.so
+  // (cargo build --profile release-mobile) under src/main/jniLibs/<abi>/.
+  sourceSets { main { java.srcDirs += ['../generated'] } }
+}
+dependencies {
+  implementation project(':expo-modules-core')
+  // The UniFFI Kotlin bindings call the Rust library through JNA.
+  implementation 'net.java.dev.jna:jna:5.17.0@aar'
+}

@@ -139,6 +139,7 @@ const RULE_SECRETS: &str =
 
 const RULE_THREADS: &str =
     "- Threads: `thread.organize` when asked; link `[title](goat-thread://v1/<threadId>)`.";
+const RULE_REPO_MAP: &str = "- Unfamiliar/remote repo: `repo.map` (focusFiles/focusIdents) first.";
 
 /// Owner 2026-12-04: agents were unsure whether they may message a thread they did not start.
 /// GOAT 1's rule (OrchestratorMcpService.ts:3453-3458 @9a305e95e5b): any thread, here or on another
@@ -345,20 +346,18 @@ pub fn orchestration_for_session(
     }
     push_rule(&mut out, RULE_AUTHORITY);
 
-    if listed("memory.search") {
-        push_rule(&mut out, RULE_MEMORY_SEARCH);
-    }
-
-    if listed("handoff.create") {
-        push_rule(&mut out, RULE_SECRETS);
-    }
-
-    if listed("thread.organize") {
-        push_rule(&mut out, RULE_THREADS);
-    }
-
-    if listed("thread.send") && listed("thread.read") {
-        push_rule(&mut out, RULE_MESSAGING);
+    // Each rule appears when its paths are all listed.
+    let path_rules: [(&[&str], &str); 5] = [
+        (&["memory.search"], RULE_MEMORY_SEARCH),
+        (&["handoff.create"], RULE_SECRETS),
+        (&["thread.organize"], RULE_THREADS),
+        (&["thread.send", "thread.read"], RULE_MESSAGING),
+        (&["repo.map"], RULE_REPO_MAP),
+    ];
+    for (paths, rule) in path_rules {
+        if paths.iter().all(|path| listed(path)) {
+            push_rule(&mut out, rule);
+        }
     }
 
     if listed("thread.report_result")

@@ -2061,6 +2061,150 @@
      }
     }
    ]
+  },
+  {
+   "name": "message footer: meta and actions",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "Hi"
+          },
+          "meta": "Pending",
+          "actions": [
+           {
+            "id": "edit",
+            "label": "Edit"
+           },
+           {
+            "id": "copy",
+            "label": "Copy",
+            "symbol": "doc.on.doc"
+           }
+          ]
+         },
+         {
+          "id": "a1",
+          "kind": "assistant",
+          "text": {
+           "base": 0,
+           "value": "Done"
+          },
+          "meta": "10:42",
+          "actions": [
+           {
+            "id": "copy",
+            "label": "Copy"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Hi"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Done"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "u1",
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "a1",
+        "rows": [
+         {
+          "id": "u2",
+          "kind": "user",
+          "actions": [
+           {
+            "id": "copy"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "a1",
+        "rows": [
+         {
+          "id": "u2",
+          "kind": "user",
+          "meta": 7
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    }
+   ]
   }
  ]
 }

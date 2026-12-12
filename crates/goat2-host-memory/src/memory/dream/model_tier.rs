@@ -21,7 +21,7 @@ pub const DREAM_SEMANTIC_MAX_INPUT_CHARS: usize = 16_000;
 /// Maximum output characters accepted from a semantic consolidator in one run.
 pub const DREAM_SEMANTIC_MAX_OUTPUT_CHARS: usize = 8_000;
 /// Default hard wall-clock timeout for one semantic consolidation proposal call.
-pub const DREAM_SEMANTIC_DEFAULT_TIMEOUT_SECS: u64 = 30;
+pub const DREAM_SEMANTIC_DEFAULT_TIMEOUT_SECS: u64 = 60;
 
 /// User/host model selection policy for Dreaming consolidation.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -38,6 +38,30 @@ pub enum DreamModelPolicy {
         provider_instance_id: String,
         model_id: String,
     },
+}
+
+impl DreamModelPolicy {
+    /// Converts the wire/settings [`goat2_contracts::MemoryDreamModelConfig`] into a
+    /// [`DreamModelPolicy`]. A `Pinned` config missing a non-empty provider/model degrades safely
+    /// to `Auto`.
+    pub fn from_contract(cfg: &goat2_contracts::MemoryDreamModelConfig) -> Self {
+        match cfg.mode {
+            goat2_contracts::MemoryDreamModelMode::Auto => Self::Auto,
+            goat2_contracts::MemoryDreamModelMode::DeterministicOnly => Self::DeterministicOnly,
+            goat2_contracts::MemoryDreamModelMode::Pinned => match &cfg.selection {
+                Some(sel)
+                    if !sel.instance_id.as_str().trim().is_empty()
+                        && !sel.model.trim().is_empty() =>
+                {
+                    Self::Pinned {
+                        provider_instance_id: sel.instance_id.as_str().trim().to_owned(),
+                        model_id: sel.model.trim().to_owned(),
+                    }
+                }
+                _ => Self::Auto,
+            },
+        }
+    }
 }
 
 /// Which Dreaming tier executed for a given run.
@@ -86,6 +110,11 @@ pub struct DreamProviderCandidate {
     /// sent (proves tool-disabled, single-turn, no-filesystem-write invocation isolation).
     #[serde(default)]
     pub supports_tool_disabled_isolation: bool,
+    /// True when this provider driver supports running an ephemeral multi-turn Agentic Dreaming
+    /// session (`RuntimeMode::ApprovalRequired`, empty scratch `cwd`, memory-only loopback MCP
+    /// server, all non-MCP tool requests declined).
+    #[serde(default)]
+    pub supports_agentic_sandbox: bool,
     #[serde(default)]
     pub models: Vec<DreamModelDescriptor>,
 }
@@ -194,6 +223,26 @@ impl DreamModelConsentStore {
         Ok(cfg)
     }
 
+    /// Replaces the authorized provider instance set in `.dream/model_policy.json` atomically.
+    pub fn set_authorized_providers<I, S>(
+        &self,
+        providers: I,
+    ) -> Result<DreamModelConsentConfig, MemoryError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut cfg = self.load()?;
+        cfg.authorized_providers = providers
+            .into_iter()
+            .map(Into::into)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.save(&cfg)?;
+        Ok(cfg)
+    }
+
     /// Persists the preferred [`DreamModelPolicy`] (`Auto`, `DeterministicOnly`, or `Pinned`).
     pub fn set_policy(
         &self,
@@ -249,6 +298,14 @@ pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     )
 }
 
+/// Returns `true` for GOAT 2 engine drivers whose `EngineFactory::start_strict_mcp_session`
+/// enforces strict MCP-only sandboxing (zero built-in shell/fs/read/web/subagent tools, zero
+/// user/global MCP servers, zero `launchArgs` escalation). Live runtime admission additionally
+/// queries `EngineFactory::supports_strict_mcp_session()` directly on the active factory.
+pub fn driver_supports_agentic_dream_sandbox(driver: &str) -> bool {
+    matches!(driver, "codex" | "claudeAgent" | "antigravity")
+}
+
 /// Maps live host [`goat2_contracts::ServerProviderEntry`] probes into [`DreamProviderCandidate`]
 /// rows. Excludes legacy models and models with `supports_text_generation == Some(false)`, and sets
 /// `supports_tool_disabled_isolation = true` strictly for drivers verified to run isolated
@@ -295,12 +352,15 @@ pub fn dream_candidates_with_metadata(
                 .collect();
             let isolated =
                 driver_supports_tool_disabled_text_generation(&entry.driver) && !models.is_empty();
+            let agentic_sandbox =
+                driver_supports_agentic_dream_sandbox(&entry.driver) && !models.is_empty();
             DreamProviderCandidate {
                 provider_instance_id: entry.instance_id.as_str().to_owned(),
                 driver_kind: entry.driver.clone(),
                 authenticated,
                 ready,
                 supports_tool_disabled_isolation: isolated,
+                supports_agentic_sandbox: agentic_sandbox,
                 models,
             }
         })
@@ -479,6 +539,167 @@ pub fn resolve_dream_model(
     }
 }
 
+/// Resolves the model/tier for true multi-turn **Agentic Dreaming**:
+///
+/// - `DeterministicOnly`: strictly Tier 0 (zero LLM/agent calls).
+/// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
+///   Memory tab model picker whenever that provider is authenticated, ready, and supports the
+///   sandboxed Agentic Dreaming session.
+/// - `Auto` (default): resolves in strict priority order:
+///   1. `codex` / `gpt-6-luna`
+///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
+///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
+///   4. T3-style lowest-tier lightweight eligible chat sub-model across any ready/authenticated
+///      sandbox-capable provider (lowest input price -> lightweight keyword -> cost rank -> id)
+///   5. Clean fallback to `Tier0Deterministic` with an explicit `fallback_reason`.
+pub fn resolve_agentic_dream_model(
+    policy: &DreamModelPolicy,
+    candidates: &[DreamProviderCandidate],
+) -> DreamModelResolution {
+    match policy {
+        DreamModelPolicy::DeterministicOnly => DreamModelResolution {
+            tier: DreamExecutionTier::Tier0Deterministic,
+            fallback_reason: Some("policy_deterministic_only".to_owned()),
+        },
+        DreamModelPolicy::Pinned {
+            provider_instance_id,
+            model_id,
+        } => {
+            let Some(cand) = candidates
+                .iter()
+                .find(|c| c.provider_instance_id == *provider_instance_id)
+            else {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_provider_unavailable".to_owned()),
+                };
+            };
+            if !cand.authenticated || !cand.ready {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some(
+                        "pinned_provider_not_ready_or_unauthenticated".to_owned(),
+                    ),
+                };
+            }
+            if !cand.supports_agentic_sandbox {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_provider_lacks_agentic_sandbox".to_owned()),
+                };
+            }
+            let model_known =
+                cand.models.is_empty() || cand.models.iter().any(|m| m.id == *model_id);
+            if !model_known || model_id.trim().is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_model_unavailable".to_owned()),
+                };
+            }
+            DreamModelResolution {
+                tier: DreamExecutionTier::Tier2PinnedOverride {
+                    provider_instance_id: provider_instance_id.clone(),
+                    model_id: model_id.clone(),
+                },
+                fallback_reason: None,
+            }
+        }
+        DreamModelPolicy::Auto => {
+            let ready_auth: Vec<&DreamProviderCandidate> = candidates
+                .iter()
+                .filter(|c| c.authenticated && c.ready)
+                .collect();
+            if ready_auth.is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("no_authenticated_ready_provider".to_owned()),
+                };
+            }
+            let sandboxed: Vec<&DreamProviderCandidate> = ready_auth
+                .into_iter()
+                .filter(|c| c.supports_agentic_sandbox)
+                .collect();
+            if sandboxed.is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("no_agentic_sandbox_provider".to_owned()),
+                };
+            }
+
+            // Priority 1..3: gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen.
+            let mut best_priority: Option<(
+                u8,
+                usize,
+                &DreamProviderCandidate,
+                &DreamModelDescriptor,
+                &'static str,
+            )> = None;
+            for (order, cand) in sandboxed.iter().enumerate() {
+                for model in &cand.models {
+                    if !is_tier1_eligible_model(model) {
+                        continue;
+                    }
+                    if let Some((rank, reason)) = priority_auto_dream_rank(
+                        &cand.driver_kind,
+                        &cand.provider_instance_id,
+                        &model.id,
+                    ) {
+                        let replace = match best_priority {
+                            None => true,
+                            Some((best_rank, best_order, _, _, _)) => {
+                                (rank, order) < (best_rank, best_order)
+                            }
+                        };
+                        if replace {
+                            best_priority = Some((rank, order, *cand, model, reason));
+                        }
+                    }
+                }
+            }
+            if let Some((_, _, cand, model, reason)) = best_priority {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id: cand.provider_instance_id.clone(),
+                        driver_kind: cand.driver_kind.clone(),
+                        model_id: model.id.clone(),
+                        selection_reason: reason.to_owned(),
+                    },
+                    fallback_reason: None,
+                };
+            }
+
+            // Priority 4: T3-style lowest-tier lightweight sub-model across all ready providers.
+            let best_t3 = sandboxed
+                .iter()
+                .enumerate()
+                .filter_map(|(order, cand)| {
+                    pick_best_model(&cand.models).map(|m| (order, *cand, m))
+                })
+                .min_by(|a, b| {
+                    model_rank_key(a.2)
+                        .cmp(&model_rank_key(b.2))
+                        .then(a.0.cmp(&b.0))
+                });
+            if let Some((_, cand, model)) = best_t3 {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id: cand.provider_instance_id.clone(),
+                        driver_kind: cand.driver_kind.clone(),
+                        model_id: model.id.clone(),
+                        selection_reason: ranked_reason("t3_submodel", model),
+                    },
+                    fallback_reason: None,
+                };
+            }
+
+            DreamModelResolution {
+                tier: DreamExecutionTier::Tier0Deterministic,
+                fallback_reason: Some("no_eligible_model_in_provider_pool".to_owned()),
+            }
+        }
+    }
+}
+
 /// Hard execution bounds enforced on every Tier 1 / Tier 2 semantic consolidation request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DreamConsolidationBounds {
@@ -541,6 +762,8 @@ pub enum DreamSemanticError {
     ModelFailure { reason: String },
     /// Execution violated sandbox/bounds/policy invariants.
     PolicyViolation { reason: String },
+    /// The person cancelled the in-flight dreaming run.
+    Cancelled,
 }
 
 /// Read-only, tool-disabled semantic consolidation proposal interface for Tier 1 / Tier 2.
@@ -635,7 +858,8 @@ pub fn build_dream_semantic_prompt(req: &DreamSemanticRequest) -> String {
          1. Only propose edits to paths listed below. Return {\"files\": []} if no improvement is needed.\n\
          2. NEVER delete pinned bullets, `<!-- mem:... -->` / `<!-- dream:... -->` markers, or `## History` lines.\n\
          3. NEVER invent facts, URLs, numbers, or `provenance:core` markers.\n\
-         4. Keep each proposed file concise and strictly within the output character limit.\n\
+         4. Condense raw conversational wording, filler, or profanity into crisp factual/rule bullets without losing concrete facts.\n\
+         5. Keep each proposed file concise and strictly within the output character limit (and L1 hard cap when specified).\n\
          Return strict JSON matching the output schema.\n\n",
     );
     prompt.push_str(&format!(
@@ -643,11 +867,80 @@ pub fn build_dream_semantic_prompt(req: &DreamSemanticRequest) -> String {
         req.bounds.max_output_chars
     ));
     for doc in &req.documents {
-        prompt.push_str(&format!("FILE PATH: {}\n", doc.path));
+        if doc.is_l1 {
+            let (l1_max, _) = l1_budget_for_path(&doc.path);
+            prompt.push_str(&format!(
+                "FILE PATH: {} (L1 hard cap: {} chars)\n",
+                doc.path, l1_max
+            ));
+        } else {
+            prompt.push_str(&format!("FILE PATH: {}\n", doc.path));
+        }
         prompt.push_str(&doc.sanitized_data_block);
         prompt.push_str("\n\n");
     }
     prompt
+}
+
+/// Executes one-shot tool-disabled text generation for Tier 1 / Tier 2 semantic consolidation
+/// inside a fresh private empty temp directory (never exposing `memory_root` or a workspace repo).
+pub async fn execute_dream_text_generation(
+    factory: &dyn goat2_engine_api::EngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    provider_instance_id: &str,
+    model_id: String,
+    req: &DreamSemanticRequest,
+    schema: serde_json::Value,
+) -> Result<serde_json::Value, DreamSemanticError> {
+    struct EmptyScratchDir(std::path::PathBuf);
+    impl Drop for EmptyScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch_path = std::env::temp_dir().join(format!(
+        "goat2-dream-scratch-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir(&scratch_path).map_err(|_| DreamSemanticError::ModelFailure {
+        reason: "semantic_scratch_dir_unavailable".to_owned(),
+    })?;
+    let empty_cwd = EmptyScratchDir(scratch_path);
+    let timeout = req.bounds.timeout.max(Duration::from_secs(1));
+    let text_req = goat2_engine_api::TextGenerationRequest {
+        thread_id: None,
+        model: model_id,
+        reasoning_effort: None,
+        prompt: build_dream_semantic_prompt(req),
+        output_schema: schema,
+        cwd: empty_cwd.0.clone(),
+        timeout,
+    };
+    tokio::time::timeout(timeout, factory.generate_text(target, text_req))
+        .await
+        .map_err(|_| {
+            tracing::warn!(
+                provider = provider_instance_id,
+                timeout_secs = timeout.as_secs(),
+                "memory dream semantic generation timed out"
+            );
+            DreamSemanticError::ModelFailure {
+                reason: "semantic_generation_timeout".to_owned(),
+            }
+        })?
+        .map_err(|err| {
+            let err_str = err.to_string();
+            let bounded: String = err_str.chars().take(200).collect();
+            tracing::warn!(
+                provider = provider_instance_id,
+                error = %bounded,
+                "memory dream semantic generation failed"
+            );
+            DreamSemanticError::ModelFailure {
+                reason: format!("semantic_generation_failed:{bounded}"),
+            }
+        })
 }
 
 /// Decodes a schema-validated JSON value from one-shot text generation into a
@@ -849,6 +1142,13 @@ pub(super) async fn run_optional_semantic_tier(
             executed_tier: DreamExecutionTier::Tier0Deterministic,
             resolved_model: None,
             fallback_reason: Some("semantic_consolidator_timeout".to_owned()),
+            accepted_rewrites: BTreeMap::new(),
+            conflicts: Vec::new(),
+        },
+        Ok(Err(DreamSemanticError::Cancelled)) => SemanticTierOutcome {
+            executed_tier: DreamExecutionTier::Tier0Deterministic,
+            resolved_model: None,
+            fallback_reason: Some("cancelled".to_owned()),
             accepted_rewrites: BTreeMap::new(),
             conflicts: Vec::new(),
         },

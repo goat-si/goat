@@ -75,6 +75,7 @@ impl ClaudeSession {
                 Some(prompt_uuid.clone()),
                 settings.run_id.clone(),
             ));
+            state.suggestion_turn.started();
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
             // They are this turn's first events, so the turn is announced before them.

@@ -48,6 +48,7 @@ impl MemoryService {
         if !res.restored_files.is_empty() {
             self.model_manager
                 .mark_files_stale(u32::try_from(res.restored_files.len()).unwrap_or(u32::MAX));
+            self.schedule_vector_sync();
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -84,6 +85,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(run)
@@ -110,6 +112,7 @@ impl MemoryService {
             .await?;
         if res.removed_count > 0 {
             self.model_manager.mark_files_stale(res.removed_count);
+            self.schedule_vector_sync();
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -169,9 +172,9 @@ impl MemoryService {
         let leader = self.dream.leader_status().await;
         let dream = Arc::clone(&self.dream);
         let root_for_git = self.memory_root.clone();
-        let (cursor, pending_l1_approval, has_git_dir) = tokio::task::spawn_blocking(move || {
+        let (cursor, pending_l1_approvals, has_git_dir) = tokio::task::spawn_blocking(move || {
             let cursor = dream.cursor_store().load().unwrap_or_default();
-            let pending = dream.pending_l1_approval().ok().flatten();
+            let pending = dream.pending_l1_approvals().ok().unwrap_or_default();
             let has_git = root_for_git.join(".git").exists();
             (cursor, pending, has_git)
         })
@@ -186,16 +189,31 @@ impl MemoryService {
         semantic.indexed_chunks = vec_chunks;
         semantic.last_built_at = snap.semantic.last_built_at.clone();
 
-        let last_completed_report_at = self
+        let last_completed = self
             .dream
             .last_report()
-            .filter(|r| r.status == MemoryDreamStatus::Completed)
-            .map(|r| r.finished_at);
+            .filter(|r| r.status == MemoryDreamStatus::Completed);
+        let last_completed_report_at = last_completed.as_ref().map(|r| r.finished_at.clone());
         let dream_last_run_at = match (cursor.last_dream_at, last_completed_report_at) {
             (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
             (None, None) => None,
+        };
+
+        let dream_model = self.dream_model_config();
+        let (resolved, resolved_mode) = self.dream.resolve_effective_model(&dream_model);
+        let resolved_model = match &resolved.tier {
+            crate::dream::DreamExecutionTier::Tier0Deterministic => None,
+            crate::dream::DreamExecutionTier::Tier1AutoProvider {
+                provider_instance_id,
+                model_id,
+                ..
+            }
+            | crate::dream::DreamExecutionTier::Tier2PinnedOverride {
+                provider_instance_id,
+                model_id,
+            } => Some(format!("{provider_instance_id}/{model_id}")),
         };
 
         snap.memory_root_path = self.memory_root.display().to_string();
@@ -208,7 +226,21 @@ impl MemoryService {
         snap.dream_last_run_at = dream_last_run_at;
         snap.dream_stage = self.dream.current_stage().map(|s| s.as_str().to_owned());
         snap.has_git_dir = has_git_dir;
-        snap.pending_l1_approval = pending_l1_approval;
+        snap.pending_l1_approval = pending_l1_approvals.first().cloned();
+        snap.pending_l1_approvals = pending_l1_approvals;
+        snap.dream_model = Some(dream_model);
+        snap.dream_resolved_model = resolved_model;
+        snap.dream_resolved_mode = Some(resolved_mode.to_owned());
+        snap.dream_fallback_reason = resolved.fallback_reason;
+        snap.dream_last_run_tier = last_completed
+            .as_ref()
+            .and_then(|r| r.executed_tier.clone());
+        snap.dream_last_run_model = last_completed
+            .as_ref()
+            .and_then(|r| r.resolved_model.clone());
+        snap.dream_last_run_summary = last_completed
+            .as_ref()
+            .and_then(|r| r.usage_summary.clone());
         snap.tombstone_purge_progress = self.tombstone_purge_progress();
 
         self.status_tx.send_replace(snap.clone());
@@ -268,6 +300,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         if pressure::is_shared_l1_path(&res.0.path) {
@@ -307,6 +340,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(out)
@@ -337,6 +371,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         if pressure::is_shared_l1_path(&res.path) {

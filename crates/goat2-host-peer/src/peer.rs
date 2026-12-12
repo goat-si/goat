@@ -78,6 +78,9 @@ pub const MESH_CAP_REMOTE_SCHEDULES: &str = "remote_dispatch.schedules/1";
 /// Peer serves `PeerRpcBody::SurfaceWrite` for `thread.set_model` with `host`
 /// ([crate::remote_surface]): the thread's launcher or a full peer, under `callerRuntimeMode`.
 pub const MESH_CAP_REMOTE_SET_MODEL: &str = "remote_dispatch.set_model/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` for `repo.map` with `host` ([crate::remote_surface]):
+/// the repository map of one of its threads' workspaces, for the thread's launcher or a full peer.
+pub const MESH_CAP_REMOTE_REPO_MAP: &str = "remote_dispatch.repo_map/1";
 pub const MESH_CAP_UI_START_THREAD: &str = "ui_start_thread/1";
 /// Peer preserves interaction mode on person-origin remote starts.
 pub const MESH_CAP_UI_START_INTERACTION: &str = "ui_start_thread.interaction_mode/1";
@@ -386,6 +389,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_PULL_REQUESTS,
     MESH_CAP_REMOTE_SCHEDULES,
     MESH_CAP_REMOTE_SET_MODEL,
+    MESH_CAP_REMOTE_REPO_MAP,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,
     MESH_CAP_UI_NEW_THREAD_OPTIONS,

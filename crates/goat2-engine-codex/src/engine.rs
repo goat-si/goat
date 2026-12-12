@@ -514,6 +514,8 @@ struct Actor {
     native_code_mode_reported: Option<bool>,
     /// Last active start-hold emitted via [EngineEvent::StartHoldChanged], deduplicated.
     start_hold: Option<goat2_contracts::RunStartHold>,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
     exited: bool,
 }
 

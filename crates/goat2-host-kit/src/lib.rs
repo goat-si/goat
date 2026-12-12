@@ -10,6 +10,7 @@ pub mod appearance_review;
 pub mod appearance_theme_set;
 pub mod armed_timer;
 pub mod auth;
+pub mod background_text;
 pub mod backoff;
 pub mod build_info;
 pub mod channel_ssrf;
@@ -41,6 +42,8 @@ pub mod pressure_events;
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
 pub mod process_bg;
+// Next-prompt suggestions: the silence filter, the background prompt and its run context.
+pub mod prompt_suggestion;
 pub mod push;
 pub mod scan_loop;
 pub mod settings;
@@ -49,6 +52,7 @@ pub mod stall;
 pub mod startup;
 pub mod swap_exchange;
 pub mod thermal;
+pub mod title_messages;
 pub mod title_prompt;
 pub mod util;
 pub mod wait_probe;

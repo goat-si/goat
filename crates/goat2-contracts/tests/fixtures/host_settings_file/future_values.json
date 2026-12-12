@@ -74,6 +74,7 @@
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
     "finalConfirm": false,
+    "promptSuggestions": true,
     "enableAgentBrowserAccess": true,
     "blockedBrowserHosts": [],
     "showAgentCursor": true,
@@ -84,6 +85,9 @@
     "memoryEpisodicRetention": "90d",
     "memoryDreamEnabled": true,
     "memoryDreamRequireL1Approval": true,
+    "memoryDreamModel": {
+      "mode": "auto"
+    },
     "memorySemanticEnabled": true,
     "automaticGitFetchInterval": 30000,
     "storageCleanup": {

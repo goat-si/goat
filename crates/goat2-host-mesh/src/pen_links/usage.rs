@@ -320,6 +320,10 @@ impl PenLinks {
     }
 
     /// Runs one bidirectional Pen 2 `/mesh/memory` sync round with a specific bound peer.
+    ///
+    /// Enforces `PeerCapability::MemorySync` fail-closed, short-circuits offline peers (recording
+    /// `MemorySyncPeerState::Idle` with `"peer is offline"`), bounds dial + round duration, and
+    /// records + logs failures instead of silently dropping them.
     pub async fn sync_memory_peer(
         self: &Arc<Self>,
         pen_node_id: &str,
@@ -327,6 +331,8 @@ impl PenLinks {
         peer_name: &str,
         memory: &crate::memory::MemoryService,
     ) -> crate::memory::links::PeerSyncOutcome {
+        const MEMORY_SYNC_PEER_TIMEOUT: Duration = Duration::from_secs(30);
+
         if !memory.is_sync_enabled() {
             return crate::memory::links::PeerSyncOutcome::Failed(
                 "memory sync is disabled".to_owned(),
@@ -339,6 +345,12 @@ impl PenLinks {
             .clone()
             .or_else(|| memory.peer_access())
         else {
+            tracing::warn!(
+                target: "goat2_host_mesh::pen_links",
+                node = %pen_node_id,
+                device = %device_id,
+                "outbound memory sync refused: peer access policy unavailable"
+            );
             return crate::memory::links::PeerSyncOutcome::Failed(
                 "outbound memory sync refused: peer access policy unavailable".to_owned(),
             );
@@ -348,12 +360,18 @@ impl PenLinks {
             pen_node_id,
             device_id,
         ) {
+            tracing::debug!(
+                target: "goat2_host_mesh::pen_links",
+                node = %pen_node_id,
+                device = %device_id,
+                "skipping outbound memory sync: peer is not a trusted memory sync member"
+            );
             return crate::memory::links::PeerSyncOutcome::Failed(
                 "outbound memory sync refused: peer is not a trusted memory sync member".to_owned(),
             );
         }
         let mut state_rx = self.state_tx.subscribe();
-        let (target, member_gen) = {
+        let (target, member_gen, offline) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return crate::memory::links::PeerSyncOutcome::Failed(
@@ -366,6 +384,7 @@ impl PenLinks {
                     noise_pub: m.info.noise_pub.clone(),
                 },
                 m.member_gen,
+                !m.info.online && !m.connected,
             )
         };
         let refused = || {
@@ -375,6 +394,24 @@ impl PenLinks {
         };
         if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
             return refused();
+        }
+        if offline {
+            let _ = memory
+                .set_peer_state(
+                    device_id.to_owned(),
+                    Some(pen_node_id.to_owned()),
+                    Some(peer_name.to_owned()),
+                    goat2_contracts::MemorySyncPeerState::Idle,
+                    Some("peer is offline".to_owned()),
+                )
+                .await;
+            tracing::debug!(
+                target: "goat2_host_mesh::pen_links",
+                node = %pen_node_id,
+                device = %device_id,
+                "skipping outbound memory sync dial: peer is offline"
+            );
+            return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
         }
         let run = async {
             let _slot = self
@@ -387,7 +424,19 @@ impl PenLinks {
             }
             let socket = match dial_path(&self.transport, &target, PEER_MEMORY_PATH).await {
                 Ok(s) => s,
-                Err(err) => return crate::memory::links::PeerSyncOutcome::Failed(err.to_string()),
+                Err(err) => {
+                    let msg = format!("memory sync dial failed: {err}");
+                    let _ = memory
+                        .set_peer_state(
+                            device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            goat2_contracts::MemorySyncPeerState::Error,
+                            Some(msg.clone()),
+                        )
+                        .await;
+                    return crate::memory::links::PeerSyncOutcome::Failed(msg);
+                }
             };
             crate::memory::links::run_client_sync_round_trusted(
                 socket,
@@ -400,35 +449,118 @@ impl PenLinks {
             .await
         };
         tokio::pin!(run);
-        loop {
+        let deadline = tokio::time::sleep(MEMORY_SYNC_PEER_TIMEOUT);
+        tokio::pin!(deadline);
+        let outcome = loop {
             tokio::select! {
-                result = &mut run => return if self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) { result } else { refused() },
+                result = &mut run => {
+                    break if self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                        result
+                    } else {
+                        refused()
+                    };
+                }
+                _ = &mut deadline => {
+                    let msg = "memory sync peer round timed out".to_owned();
+                    let _ = memory
+                        .set_peer_state(
+                            device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            goat2_contracts::MemorySyncPeerState::Error,
+                            Some(msg.clone()),
+                        )
+                        .await;
+                    break crate::memory::links::PeerSyncOutcome::Failed(msg);
+                }
                 changed = state_rx.changed() => {
-                    if changed.is_err() || !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) { return refused(); }
+                    if changed.is_err() || !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                        let msg = "memory sync aborted: peer state or authorization changed".to_owned();
+                        let _ = memory
+                            .set_peer_state(
+                                device_id.to_owned(),
+                                Some(pen_node_id.to_owned()),
+                                Some(peer_name.to_owned()),
+                                goat2_contracts::MemorySyncPeerState::Idle,
+                                Some(msg),
+                            )
+                            .await;
+                        break refused();
+                    }
                 }
             }
+        };
+        match &outcome {
+            crate::memory::links::PeerSyncOutcome::Synced => {}
+            crate::memory::links::PeerSyncOutcome::Unsupported => {
+                let msg = "remote host does not advertise memory_sync/1".to_owned();
+                let _ = memory
+                    .set_peer_state(
+                        device_id.to_owned(),
+                        Some(pen_node_id.to_owned()),
+                        Some(peer_name.to_owned()),
+                        goat2_contracts::MemorySyncPeerState::Error,
+                        Some(msg.clone()),
+                    )
+                    .await;
+                tracing::warn!(
+                    target: "goat2_host_mesh::pen_links",
+                    node = %pen_node_id,
+                    device = %device_id,
+                    "{msg}"
+                );
+            }
+            crate::memory::links::PeerSyncOutcome::Failed(err) => {
+                tracing::warn!(
+                    target: "goat2_host_mesh::pen_links",
+                    node = %pen_node_id,
+                    device = %device_id,
+                    error = %err,
+                    "outbound memory sync failed"
+                );
+            }
         }
+        outcome
     }
 
-    /// Syncs memory with every bound mesh member (or one specific `target_device_id`).
+    /// Syncs memory with every bound mesh member (or one specific `target_device_id`),
+    /// prioritizing the remote Pen Hub first and running with bounded concurrency so an offline
+    /// peer never stalls syncing with reachable peers.
     pub async fn sync_memory_all(
         self: &Arc<Self>,
         memory: &crate::memory::MemoryService,
         target_device_id: Option<&str>,
-    ) {
+    ) -> Vec<(String, crate::memory::links::PeerSyncOutcome)> {
+        const MEMORY_SYNC_CONCURRENCY: usize = 4;
+
         if !memory.is_sync_enabled() {
-            return;
+            return Vec::new();
         }
-        let peers = self.bound_members();
-        for (pen_node_id, device_id, name) in peers {
-            if let Some(target) = target_device_id
-                && target != device_id
-            {
-                continue;
+        let mut peers: Vec<(String, String, String)> = self
+            .bound_members()
+            .into_iter()
+            .filter(|(_, device_id, _)| {
+                target_device_id.is_none_or(|target| target == device_id.as_str())
+            })
+            .collect();
+        if peers.is_empty() {
+            return Vec::new();
+        }
+        if let Some(hub_dev) = self.remote_pen_hub_device_id() {
+            peers.sort_by_key(|(_, device_id, _)| device_id != &hub_dev);
+        }
+        let sem = Arc::new(tokio::sync::Semaphore::new(MEMORY_SYNC_CONCURRENCY));
+        let tasks = peers.into_iter().map(|(pen_node_id, device_id, name)| {
+            let links = Arc::clone(self);
+            let sem = Arc::clone(&sem);
+            async move {
+                let _permit = sem.acquire_owned().await;
+                let outcome = links
+                    .sync_memory_peer(&pen_node_id, &device_id, &name, memory)
+                    .await;
+                (device_id, outcome)
             }
-            let _ = self
-                .sync_memory_peer(&pen_node_id, &device_id, &name, memory)
-                .await;
-        }
+        });
+        futures_util::future::join_all(tasks).await
     }
 }

@@ -5,8 +5,8 @@
 //! whether it reads one thread there or this machine's schedules.
 
 use crate::peer::{
-    MESH_CAP_REMOTE_DIFF, MESH_CAP_REMOTE_PULL_REQUESTS, MESH_CAP_REMOTE_SCHEDULES,
-    MESH_CAP_REMOTE_SET_MODEL, MESH_CAP_REMOTE_WORKSPACES,
+    MESH_CAP_REMOTE_DIFF, MESH_CAP_REMOTE_PULL_REQUESTS, MESH_CAP_REMOTE_REPO_MAP,
+    MESH_CAP_REMOTE_SCHEDULES, MESH_CAP_REMOTE_SET_MODEL, MESH_CAP_REMOTE_WORKSPACES,
 };
 
 /// What a remote surface path reaches on the owning machine.
@@ -85,6 +85,7 @@ pub const SURFACE_PATHS: &[SurfacePath] = &[
         MESH_CAP_REMOTE_WORKSPACES,
         SurfaceScope::Thread,
     ),
+    read("repo.map", MESH_CAP_REMOTE_REPO_MAP, SurfaceScope::Thread),
     read(
         "pull_request.read",
         MESH_CAP_REMOTE_PULL_REQUESTS,

@@ -138,22 +138,27 @@ impl<'a> PeerSecretFilter<'a> {
         for instance_id in &mut settings.provider_order {
             *instance_id = self.redact_str(instance_id);
         }
-        let sel = &mut settings.text_generation_model_selection;
-        let redacted_id = self.redact_str(sel.instance_id.as_str());
-        if redacted_id != sel.instance_id.as_str() {
-            sel.instance_id = ProviderInstanceId::new(redacted_id);
-        }
-        sel.model = self.redact_str(&sel.model);
-        if let Some(options) = sel.options.as_mut() {
-            options.retain_mut(|opt| {
-                if !self.is_identifier_safe(&opt.id) {
-                    return false;
-                }
-                if let ProviderOptionSelectionValue::Text(v) = &mut opt.value {
-                    *v = self.redact_str(v);
-                }
-                true
-            });
+        let sanitize_sel = |sel: &mut goat2_contracts::ModelSelection| {
+            let redacted_id = self.redact_str(sel.instance_id.as_str());
+            if redacted_id != sel.instance_id.as_str() {
+                sel.instance_id = ProviderInstanceId::new(redacted_id);
+            }
+            sel.model = self.redact_str(&sel.model);
+            if let Some(options) = sel.options.as_mut() {
+                options.retain_mut(|opt| {
+                    if !self.is_identifier_safe(&opt.id) {
+                        return false;
+                    }
+                    if let ProviderOptionSelectionValue::Text(v) = &mut opt.value {
+                        *v = self.redact_str(v);
+                    }
+                    true
+                });
+            }
+        };
+        sanitize_sel(&mut settings.text_generation_model_selection);
+        if let Some(dream_sel) = settings.memory_dream_model.selection.as_mut() {
+            sanitize_sel(dream_sel);
         }
         let mut sanitized_mcp = std::collections::BTreeMap::new();
         for (key, cfg) in std::mem::take(&mut settings.mcp_servers) {

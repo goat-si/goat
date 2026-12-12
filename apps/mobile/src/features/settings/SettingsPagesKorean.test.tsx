@@ -104,6 +104,17 @@ vi.mock("../../state/query", () => ({
   useEnvironmentQuery: () => ({ data: decisions.data, error: null, isPending: false, refresh: () => {} }),
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { decisionItems: () => null } }));
+// The Keyboard page's host prompt suggestions switch stays hidden with no computer connected.
+vi.mock("../agent-awareness/hostNotificationSettingsReader", () => ({
+  callGoat2NotificationsCommand: Symbol("notifications"),
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: [], presentationById: new Map() }),
+}));
+vi.mock("../../state/goatBotHomeEnvironment", () => ({
+  mobileGoatBotHomeEnvironmentIdAtom: Symbol("home"),
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
 }));

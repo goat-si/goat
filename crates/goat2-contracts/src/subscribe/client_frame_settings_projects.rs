@@ -565,6 +565,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 final_confirm: Option<bool>,
+                /// Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
+                /// A person's setting: whether the composer offers a predicted next prompt.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                prompt_suggestions: Option<bool>,
                 /// Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
                 /// invalid. A person's setting: when false, agents cannot use browser tabs.
                 #[serde(
@@ -657,6 +667,24 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 memory_dream_require_l1_approval: Option<bool>,
+                /// Sets [crate::HostSettings::memory_dream_model]. Absent leaves it; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional, as = "Option<crate::memory::MemoryDreamModelConfig>")]
+                #[schemars(with = "crate::memory::MemoryDreamModelConfig")]
+                memory_dream_model: Option<Box<crate::memory::MemoryDreamModelConfig>>,
+                /// Sets [crate::HostSettings::memory_dream_authorized_providers]. Absent leaves it; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(as = "Option<Vec<String>>", optional)]
+                #[schemars(with = "Vec<String>")]
+                memory_dream_authorized_providers: Option<Box<Vec<String>>>,
                 /// Sets [crate::HostSettings::memory_semantic_enabled]. Absent leaves it; null is invalid.
                 #[serde(
                     default,

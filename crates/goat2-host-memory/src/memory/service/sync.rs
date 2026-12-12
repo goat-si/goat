@@ -124,6 +124,16 @@ impl MemoryService {
             self.register_tombstone_for_ack(&ft.tombstone_id, &ft.origin, ft.seq);
             self.record_peer_tombstone_ack_for_id(&ft.tombstone_id, &ft.origin);
         }
+        let changed_count = res
+            .0
+            .written_paths
+            .len()
+            .saturating_add(res.0.removed_paths.len());
+        if changed_count > 0 {
+            self.model_manager
+                .mark_files_stale(u32::try_from(changed_count).unwrap_or(u32::MAX));
+            self.schedule_vector_sync();
+        }
         self.mark_status_dirty();
         Ok(res)
     }
@@ -287,6 +297,15 @@ impl MemoryService {
             }
         }
         if is_final {
+            let changed_count = outcome
+                .written_paths
+                .len()
+                .saturating_add(outcome.removed_paths.len());
+            if changed_count > 0 {
+                self.model_manager
+                    .mark_files_stale(u32::try_from(changed_count).unwrap_or(u32::MAX));
+                self.schedule_vector_sync();
+            }
             self.mark_status_dirty();
         }
         Ok(vec)

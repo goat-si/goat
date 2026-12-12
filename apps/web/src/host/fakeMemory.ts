@@ -115,6 +115,7 @@ export class FakeMemory {
   private dreamPendingSessions = 7;
   private dreamLastRunAt: string | null = "2026-12-02T04:00:00Z";
   private dreamStage: string | null = null;
+  private dreamModel: import("@goat2/contracts-rs").MemoryDreamModelConfig = { mode: "auto" };
   private hasGitDir = false;
 
   constructor(kind: MemorySceneKind, hooks: FakeMemoryHooks) {
@@ -215,6 +216,7 @@ export class FakeMemory {
     readonly memoryEpisodicRetention?: MemoryEpisodicRetention;
     readonly memoryDreamEnabled?: boolean;
     readonly memoryDreamRequireL1Approval?: boolean;
+    readonly memoryDreamModel?: import("@goat2/contracts-rs").MemoryDreamModelConfig;
     readonly memorySemanticEnabled?: boolean;
   }): void {
     let changed = false;
@@ -241,6 +243,7 @@ export class FakeMemory {
       this.dreamRequireL1Approval = patch.memoryDreamRequireL1Approval;
       changed = true;
     }
+    if (patch.memoryDreamModel !== undefined) { this.dreamModel = patch.memoryDreamModel; changed = true; }
     if (patch.memorySemanticEnabled !== undefined && patch.memorySemanticEnabled !== this.semantic.enabled) {
       this.semantic = {
         ...this.semantic,
@@ -303,6 +306,18 @@ export class FakeMemory {
       ...(this.dreamLastRunAt !== null ? { dreamLastRunAt: this.dreamLastRunAt } : {}),
       ...(this.dreamStage !== null ? { dreamStage: this.dreamStage } : {}),
       hasGitDir: this.hasGitDir,
+      dreamModel: this.dreamModel,
+      dreamResolvedMode: this.dreamModel.mode === "deterministic_only" ? "deterministic" : "agentic",
+      ...(this.dreamModel.mode === "deterministic_only"
+        ? { dreamFallbackReason: "deterministic_only_selected" }
+        : {
+            dreamResolvedModel: this.dreamModel.mode === "pinned" && this.dreamModel.selection
+              ? `${this.dreamModel.selection.instanceId}/${this.dreamModel.selection.model}`
+              : "codex/gpt-6-luna",
+          }),
+      dreamLastRunTier: "agentic",
+      dreamLastRunModel: "codex/gpt-6-luna",
+      dreamLastRunSummary: "3 turns · 1.4s",
     };
   }
 

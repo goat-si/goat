@@ -52,6 +52,7 @@ mod mailbox;
 mod organize;
 mod projects;
 mod providers_worktrees;
+mod repo_map;
 mod schedules;
 mod screen_run;
 mod summaries;
@@ -2081,6 +2082,9 @@ impl McpHost for McpSurface {
         path: &str,
         args: serde_json::Value,
     ) -> Option<SurfaceResult> {
+        if path == "repo.map" {
+            return Some(self.mcp_repo_map(caller, args).await);
+        }
         if crate::mcp::artifacts::handles(path) {
             return crate::mcp::artifacts::handle_host(self, caller, path, args).await;
         }

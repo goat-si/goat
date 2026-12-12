@@ -2,7 +2,7 @@
 // (preview frames, computer use state, agent cursor, browser tab owners).
 import type { ConnectionState } from "../transport.ts";
 import { ATTACHMENT_IMAGE_MAX_BYTES,ATTACHMENT_FILE_MAX_BYTES } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot,AttachmentUploadRequest,ChatAttachment } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot,AttachmentUploadRequest,ChatAttachment,PromptSuggestion } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "../fakeUploadXhr.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { CommandResult,HostFrame,ThreadCard,UsageLedgerAggregate,UsageLedgerBucket,UsageLedgerSnapshot } from "../wire.ts";
@@ -365,6 +365,15 @@ export abstract class FakeHostFeeds extends FakeHostScenes {
     for (const [subId, watchedThreadId] of this.threadSubs) {
       if (watchedThreadId === threadId) {
         this.emit({ type: "agent_cursor", subId, threadId, snapshot });
+      }
+    }
+  }
+
+  /** Tests/E2E: push the thread's next-prompt suggestion (null clears it) to its subscribers. */
+  emitPromptSuggestion(threadId: string, suggestion: PromptSuggestion | null) {
+    for (const [subId, watchedThreadId] of this.threadSubs) {
+      if (watchedThreadId === threadId) {
+        this.emit({ type: "prompt_suggestion", subId, threadId, suggestion });
       }
     }
   }
