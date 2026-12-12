@@ -483,12 +483,58 @@ export function updateHotShellComposerDraftSync(
   draftKey: string,
   text: string,
 ): HotShellWriteResult {
+  pendingComposerDraftWrites.set(draftKey, text);
+  return writePendingComposerDraftsSync();
+}
+
+/** Quiet time after the last keystroke before a scheduled composer draft write lands. */
+export const HOT_SHELL_DRAFT_WRITE_DELAY_MS = 400;
+
+const pendingComposerDraftWrites = new Map<string, string>();
+let pendingComposerDraftTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Records a composer draft for the L1 hot-shell snapshot without touching storage on the
+ * keystroke: one write lands once typing pauses for HOT_SHELL_DRAFT_WRITE_DELAY_MS. Each
+ * write reads, re-encodes and stores the whole snapshot (up to HOT_SHELL_MAX_BYTES), which
+ * is too slow to repeat for every character.
+ */
+export function scheduleHotShellComposerDraftWrite(draftKey: string, text: string): void {
+  pendingComposerDraftWrites.set(draftKey, text);
+  if (pendingComposerDraftTimer !== null) clearTimeout(pendingComposerDraftTimer);
+  pendingComposerDraftTimer = setTimeout(
+    flushHotShellComposerDraftWritesSync,
+    HOT_SHELL_DRAFT_WRITE_DELAY_MS,
+  );
+}
+
+/** Writes every scheduled composer draft now, in one snapshot write; null when none wait. */
+export function flushHotShellComposerDraftWritesSync(): HotShellWriteResult | null {
+  if (pendingComposerDraftWrites.size === 0) {
+    cancelPendingComposerDraftTimer();
+    return null;
+  }
+  return writePendingComposerDraftsSync();
+}
+
+function cancelPendingComposerDraftTimer(): void {
+  if (pendingComposerDraftTimer === null) return;
+  clearTimeout(pendingComposerDraftTimer);
+  pendingComposerDraftTimer = null;
+}
+
+function writePendingComposerDraftsSync(): HotShellWriteResult {
+  cancelPendingComposerDraftTimer();
+  const updates = [...pendingComposerDraftWrites];
+  pendingComposerDraftWrites.clear();
   const existing = readHotShellSnapshotSync();
   const nextDrafts: Record<string, string> = { ...existing?.composerDrafts };
-  if (text.length === 0) {
-    delete nextDrafts[draftKey];
-  } else {
-    nextDrafts[draftKey] = text;
+  for (const [draftKey, text] of updates) {
+    if (text.length === 0) {
+      delete nextDrafts[draftKey];
+    } else {
+      nextDrafts[draftKey] = text;
+    }
   }
   const nextSnapshot: HotShellSnapshot = existing
     ? {
@@ -560,6 +606,8 @@ export function resetHotShellStoreForTests(
 ): HotShellStore {
   singletonDurable = options?.durable ?? false;
   singletonStore = createHotShellStore(kv ?? createMemoryKvBackend());
+  cancelPendingComposerDraftTimer();
+  pendingComposerDraftWrites.clear();
   for (const hook of hotShellStoreResetHooks) {
     try {
       hook();

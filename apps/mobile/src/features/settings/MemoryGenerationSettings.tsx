@@ -49,17 +49,17 @@ export function MemoryConversationSettings({ environmentId }: { environmentId: E
   async function save(
     key: "conversationMemoryEnabled" | "memoryEnabled" | "enableAgentMemoryAccess",
     value: boolean,
-  ) {
+  ): Promise<boolean> {
     if (
       pending.current ||
       !live() ||
       !registry.get(serverEnvironment.updateSettings.permissionAtom(environmentId))
     )
-      return;
+      return false;
     pending.current = true;
     setBusy(true);
     setNotice(null);
-    await update({ environmentId, input: { patch: { [key]: value } } })
+    return update({ environmentId, input: { patch: { [key]: value } } })
       .then((result) => {
         if (live())
           setNotice(
@@ -67,6 +67,7 @@ export function MemoryConversationSettings({ environmentId }: { environmentId: E
               ? gt("Memory settings updated.")
               : gt("Could not update memory settings."),
           );
+        return result._tag === "Success";
       })
       .finally(() => {
         pending.current = false;
@@ -84,7 +85,7 @@ export function MemoryConversationSettings({ environmentId }: { environmentId: E
             )}
             value={!paused}
             disabled={disabled}
-            onValueChange={(value) => void save("conversationMemoryEnabled", value)}
+            onValueChange={(value) => save("conversationMemoryEnabled", value)}
           />
         )}
         <SettingsSwitchRow
@@ -94,7 +95,7 @@ export function MemoryConversationSettings({ environmentId }: { environmentId: E
           )}
           value={config?.settings.memoryEnabled ?? true}
           disabled={disabled || paused}
-          onValueChange={(value) => void save("memoryEnabled", value)}
+          onValueChange={(value) => save("memoryEnabled", value)}
         />
       </SettingsSection>
       <SettingsSection title={gt("Agent access")}>
@@ -105,7 +106,7 @@ export function MemoryConversationSettings({ environmentId }: { environmentId: E
           )}
           value={config?.settings.enableAgentMemoryAccess ?? false}
           disabled={disabled || paused}
-          onValueChange={(value) => void save("enableAgentMemoryAccess", value)}
+          onValueChange={(value) => save("enableAgentMemoryAccess", value)}
         />
       </SettingsSection>
       {notice ? <Copy>{notice}</Copy> : null}

@@ -15,6 +15,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
 import {
   readHotShellSnapshotSync,
+  scheduleHotShellComposerDraftWrite,
   updateHotShellComposerDraftSync,
 } from "../../persistence/hot-shell-store";
 import { useProjects } from "../../state/entities";
@@ -103,7 +104,7 @@ export function ThreadHydratingShell(props: {
     if (draftKey !== null) {
       setEditedDraftKey(draftKey);
       setComposerDraftText(draftKey, nextText);
-      updateHotShellComposerDraftSync(draftKey, nextText);
+      scheduleHotShellComposerDraftWrite(draftKey, nextText);
     } else {
       setLocalFallbackDraft(nextText);
     }
