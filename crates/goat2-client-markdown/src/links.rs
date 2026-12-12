@@ -194,7 +194,11 @@ struct FilePosition {
 
 impl FilePosition {
     fn into_target(self) -> LinkTarget {
-        let network = self.path.starts_with("\\\\") || self.path.starts_with("//");
+        // Windows reads any two leading separators (`\\`, `//`, `/\`, `\/`) as a UNC host.
+        let network = self.path.len() >= 2
+            && self.path.as_bytes()[..2]
+                .iter()
+                .all(|&b| b == b'/' || b == b'\\');
         LinkTarget::File {
             path: self.path,
             line: self.line,
@@ -691,6 +695,25 @@ mod tests {
             classify_link("file://server/share/a.txt"),
             file("\\\\server\\share\\a.txt", None, None, None)
         );
+    }
+
+    #[test]
+    fn mixed_separator_unc_paths_are_network() {
+        for href in [
+            "/\\server\\share\\a.txt",
+            "/%5Cserver%5Cshare%5Ca.txt",
+            "file:/\\server/share/a.txt",
+        ] {
+            assert!(
+                matches!(classify_link(href), LinkTarget::File { network: true, .. }),
+                "{href:?} -> {:?}",
+                classify_link(href)
+            );
+        }
+        assert!(matches!(
+            classify_link("/Users/me/a.txt"),
+            LinkTarget::File { network: false, .. }
+        ));
     }
 
     #[test]

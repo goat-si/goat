@@ -127,7 +127,7 @@ long open paragraph drains less often.
 
 ## Verification (head of this branch)
 
-- `cargo test -p goat2-client-markdown`: 45 tests (unit 9, blocks 11, inlines 9, streaming 10, utf16 2,
+- `cargo test -p goat2-client-markdown`: 46 tests (unit 10, blocks 11, inlines 9, streaming 10, utf16 2,
   pathological 4), all green. A temporary release-mode sweep (not committed) streamed 50 000 random
   documents like one-shot parses and parsed 200 000 random punctuation/control/CJK strings without a panic.
 - 28 KB replay (4 seeds, 1-12 byte chunks, drain per chunk): mirror rebuilt from patches equals `blocks()`
@@ -145,6 +145,11 @@ long open paragraph drains less often.
 | 1 | Grok 4.7 (continued from the A audit) | P0: `finish()` after text pushed onto a finished message dropped the reset's `ResetBlocks` (feed rewrote a closed block, or `apply_patches` panicked). Fixed: the reset leads the batch, then the closes; regression test failed before the fix. P1 "table continues on a pipe-less line" rejected: the GFM table example renders that line as a row. P2 "image cannot contain a link" rejected: CommonMark `![foo [bar](/url)](/url2)` is one image with alt `foo bar`. Both pinned by tests. P3 (C0 controls inside a scheme, double-encoded entities): no bypass, no change. |
 | 2 | Grok 4.7 | NOT RUN: provider returned 402 (usage balance exhausted). |
 | 2 | Codex gpt-6.1-terra xhigh (fallback for the round above) | No blocking findings; 45 tests green. Fix-forward done: one revision per combined reset+close batch; table-row doc says rows are not padded. |
+| C | aside advisor, Opus 5.5 (read the files; needed `--permission full-access`, the default Guard mode blocks reads outside its folder) | No P0/P1. Fixed: a UNC path written with mixed separators (`/\server\share`) is `network`; entity spaces before a line ending are text, not a hard break. Noted below: per-frame cost of one large open list or quote. |
+
+Cost note: a drain re-renders every open top-level block, so a reply that is one long list or one long quote
+is re-rendered whole each frame until it closes (O(open block) per drain, linear per frame). Caching the
+closed children of an open container is the next step if profiling on device shows it.
 
 Follow-ups for the native renderer (outside this Layer-0 parser): GitHub alerts (`> [!NOTE]` is recoverable from
 the quote's first paragraph), Codex directives, math and Mermaid / chart-json / live-html fences (available as

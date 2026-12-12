@@ -507,8 +507,11 @@ impl Parser<'_> {
             && last.kind == Nk::Text
             && !last.fixed
         {
-            let kept = last.text.trim_end_matches(' ').len();
-            let trailing = last.text.len() - kept;
+            // Only literal spaces count: "&#32;" before a line ending is text, not a hard break.
+            let source = &self.t[last.c_start..last.c_end];
+            let literal = source.len() - source.trim_end_matches(' ').len();
+            let trailing = literal.min(last.text.len() - last.text.trim_end_matches(' ').len());
+            let kept = last.text.len() - trailing;
             hard = trailing >= 2;
             if trailing > 0 {
                 last.text.truncate(kept);

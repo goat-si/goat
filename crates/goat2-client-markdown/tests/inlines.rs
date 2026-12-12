@@ -68,6 +68,8 @@ fn escapes_entities_breaks() {
     );
     check("a  \nb\\\nc\nd", "a//b//c/d");
     check("trailing  ", "trailing");
+    // Spaces from entities are text, not a hard break.
+    check("a&#32;&#32;\nb", "a  /b");
 }
 
 #[test]
