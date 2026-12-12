@@ -78,6 +78,10 @@ import { hostedBrowserTabs, openBrowserTabIds } from "./hostedBrowserTabs";
 export { useGoat2HostedBrowserTab, type Goat2HostedBrowserTab } from "./hostedBrowserTabs";
 
 const agentOwnedTabs = new Set<string>();
+/** The order in which the agent last opened or woke each of its tabs: a run's last one is handed over when it ends (#5708). */
+const agentTabTouches = new Map<string, number>();
+let agentTabTouchCount = 0;
+const touchAgentTab = (runtimeTabId: string) => agentTabTouches.set(runtimeTabId, ++agentTabTouchCount);
 const NO_CARDS = {};
 const NOOP_SUBSCRIBE = () => () => undefined;
 
@@ -119,6 +123,7 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   releasePersonHolds(runtimeTabIds);
   for (const tabId of runtimeTabIds) {
     agentOwnedTabs.delete(tabId);
+    agentTabTouches.delete(tabId);
     useAgentBrowserSessions.getState().close(tabId);
   }
   const { shown } = useShownBrowserTabs.getState();
@@ -180,12 +185,15 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
     // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
     // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
-    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) markShown([runtimeTabId]);
-    else void previewBridge?.closeTab(runtimeTabId);
+    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) {
+      if (agentOwnedTabs.has(runtimeTabId)) touchAgentTab(runtimeTabId);
+      markShown([runtimeTabId]);
+    } else void previewBridge?.closeTab(runtimeTabId);
     return;
   }
   if (request.action === "close") {
     agentOwnedTabs.delete(runtimeTabId);
+    agentTabTouches.delete(runtimeTabId);
     useAgentBrowserSessions.getState().close(runtimeTabId);
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
     if (surface) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surface.id));
@@ -199,6 +207,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId ?? existing?.profileId ?? getBrowserDefaults().profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
+  touchAgentTab(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();
   if (!getBrowserDefaults().autoShowFloatingPreview && stackState.shown[rawRef.threadId] === undefined) {
     stackState.setShown(rawRef.threadId, false);
@@ -232,7 +241,12 @@ interface HostCardLifecycle {
   readonly machine?: unknown;
 }
 
-/** Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. */
+/**
+ * Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. When a run ends
+ * (not an archive), the thread's agent tab the agent opened or woke last is handed to the person instead (#5708): the
+ * page an agent leaves "for you to test" stays a Browser tab of the right panel, no agent cleanup closes it again, and it
+ * lives like any tab the person opened (idle hibernation drops its guest; the person closes it).
+ */
 function closeFinishedAgentBrowserTabs(
   before: Readonly<Record<string, HostCardLifecycle>>,
   after: Readonly<Record<string, HostCardLifecycle>>,
@@ -243,20 +257,26 @@ function closeFinishedAgentBrowserTabs(
   if (tabs.length === 0) return;
   const surfaceState = useBrowserSurfaceStore.getState();
   const recordings = readActiveBrowserRecordingTabIds();
+  const lastAgentTabByThread = new Map<string, string>();
+  for (const entry of tabs) {
+    if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
+    const last = lastAgentTabByThread.get(entry.threadRef.threadId);
+    if (last === undefined || (agentTabTouches.get(entry.runtimeTabId) ?? 0) > (agentTabTouches.get(last) ?? 0)) {
+      lastAgentTabByThread.set(entry.threadRef.threadId, entry.runtimeTabId);
+    }
+  }
   for (const entry of tabs) {
     if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
     const old = before[entry.threadRef.threadId];
     const current = after[entry.threadRef.threadId];
-    const finished =
-      !!old &&
-      !!current &&
-      !old.machine &&
-      !current.machine &&
-      (((!!old.activeRunId || old.status === "running") &&
-        !current.activeRunId &&
-        (current.status === "idle" || current.status === "failed")) ||
-        (!old.archivedAt && !!current.archivedAt));
-    if (!finished) continue;
+    const local = !!old && !!current && !old.machine && !current.machine;
+    const archived = local && !old.archivedAt && !!current.archivedAt;
+    const runEnded =
+      local &&
+      (!!old.activeRunId || old.status === "running") &&
+      !current.activeRunId &&
+      (current.status === "idle" || current.status === "failed");
+    if (!archived && !runEnded) continue;
     const overlay = byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const knownIdle =
@@ -281,6 +301,11 @@ function closeFinishedAgentBrowserTabs(
       overlay.capturing ||
       overlay.controller !== "none";
     if (isProtected) continue;
+    if (!archived && lastAgentTabByThread.get(entry.threadRef.threadId) === entry.runtimeTabId) {
+      agentOwnedTabs.delete(entry.runtimeTabId);
+      agentTabTouches.delete(entry.runtimeTabId);
+      continue;
+    }
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);
     const surface = panel.surfaces.find(
       (item) => item.kind === "preview" && item.resourceId === entry.tab.tabId,
