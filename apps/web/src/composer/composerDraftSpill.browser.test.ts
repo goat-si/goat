@@ -416,6 +416,34 @@ it("moves a draft edited after the wall clock stepped back into its blob with on
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(edited);
 });
 
+it("never names a blob its own inline write stopped naming, even in a quota fallback after IndexedDB refused a write", async () => {
+  setComposerDraftText(key, bigText("first version"));
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  const first = stored().byKey[key]?.spill?.id;
+  // IndexedDB refuses the next write: drafts stay inline for the rest of the page, and the first blob is named by no
+  // index (another window may delete it once its grace passed).
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  const second = bigText("second version");
+  setComposerDraft(key, { text: second });
+  await expect.poll(() => stored().byKey[key]?.text, { timeout: 5_000 }).toBe(second);
+  // One more edit, then the tab hides with localStorage full.
+  const third = bigText("third version");
+  setComposerDraftText(key, third);
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((name: string, value: string) => {
+    if (value.length > 4_096) throw new DOMException("full", "QuotaExceededError");
+    setItem(name, value);
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  vi.restoreAllMocks();
+  expect(stored().byKey[key]?.spill?.id).not.toBe(first);
+  // The draft is still this page's to write: the next lifecycle event stores it whole.
+  window.dispatchEvent(new Event("pagehide"));
+  expect(stored().byKey[key]?.text).toBe(third);
+});
+
 it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {
   vi.stubGlobal("indexedDB", undefined);
   __resetComposerDraftStoreForTests({ clearStorage: true });

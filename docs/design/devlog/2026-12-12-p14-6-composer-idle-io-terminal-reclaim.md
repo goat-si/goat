@@ -167,6 +167,16 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   is shown, not while hidden; like #5512, two windows have no cross-window lock (GOAT 1 used a Web Lock,
   `composerDraftPersistStorage.ts` at `916b5ccc1b2`), so a blob a window deletes relies on every other window seeing
   the storage event within the grace period.
+  Verification round at `49b692b066a` (same reviewers, `continueFrom`): grok-4.7 PASS, claude-opus-5-5 PASS (0 P0/P1;
+  10 randomized two-tab Chromium runs with clock steps, no-op clears, reloads and aged sweeps: 0 references to
+  missing blobs, 0 lost last edits). Its P2 (after IndexedDB refused a write, a page kept trusting an older blob its
+  own inline write stopped naming, so a later quota fallback could name it after another window deleted it) is fixed
+  with a test that failed before: a full write drops a committed blob that is neither named nor current, and a
+  fallback that leaves out a draft's whole stored version makes that draft this page's own again. Follow-ups, not
+  fixed here: chips of a spilled draft read back after the composer mounted with uploads already available start no
+  upload (`useThreadComposerState.ts` starts them on mount, #5562); a viewer edit of a multi-MB chip is an immediate
+  write (`replaceComposerLargePaste`, #5562); the quota fallback keeps only references and the newest draft
+  (inherited from #5512); a blob delete can still race another window's write inside the IndexedDB transaction.
 - **D (done).** Ready PR against `goat2`, merge left to the owner (see the PR).
 
 ## Active Branches/SHAs

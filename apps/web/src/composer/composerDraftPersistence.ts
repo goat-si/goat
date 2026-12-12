@@ -357,6 +357,13 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       ok = writeQuotaFallback(storage, next, drafts);
     }
     if (full) for (const key of savedNow) unsaved.delete(key);
+    // A blob that neither the index names any more nor holds the current version is no longer this page's to name
+    // (another window may delete it once its grace passed): only its sweep keeps track of it.
+    if (full) {
+      for (const [key, kept] of [...committed]) {
+        if (next.get(key)?.ref?.id !== kept.ref.id && kept.entry !== drafts[key]) dropCommitted(key);
+      }
+    }
     if (ok && spillLater) schedule(false);
     // Not everything this page owns was written: the next change or lifecycle event tries again (no retry loop here).
     if (!full) dirty = true;
@@ -384,6 +391,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
    * pastes, nothing. Drafts this page owns that were not written whole stay its own.
    */
   function writeQuotaFallback(storage: Storage, attempted: ReadonlyMap<string, Written>, drafts: Drafts): boolean {
+    const before = written;
     const newest = Object.entries(drafts).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     const isBig = (entry: ComposerDraftEntry) => metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
     const refs = new Map<string, Written>();
@@ -415,11 +423,18 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       }
       lastPayload = payload;
       written = new Map(fallback);
-      // Only drafts written whole are saved; the rest stay this page's own until a full write.
-      for (const key of [...unsaved]) {
+      // Only drafts written whole are saved. The rest, and drafts whose whole stored version this index left out, are
+      // this page's own until a full write stores them again (another window's write cannot drop them meanwhile).
+      for (const key of new Set([...unsaved, ...Object.keys(drafts)])) {
         const entry = drafts[key];
         const value = fallback.get(key);
-        if (value === undefined ? entry === undefined : entry !== undefined && holds(key, value, entry)) unsaved.delete(key);
+        if (entry === undefined) {
+          if (value === undefined) unsaved.delete(key);
+          continue;
+        }
+        const whole = value !== undefined && (holds(key, value, entry) || (!unsaved.has(key) && value === before.get(key)));
+        if (whole) unsaved.delete(key);
+        else unsaved.add(key);
       }
       return true;
     }
