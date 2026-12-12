@@ -53,6 +53,8 @@ use crate::ws::peer::{
 
 mod bindings;
 mod card_source;
+mod direct_hint;
+mod enabled_transport;
 mod fleet_rows;
 mod host_status;
 mod interest;
@@ -61,6 +63,7 @@ mod live_heads;
 mod machines;
 mod mux;
 mod mux_conn;
+mod peer_streams;
 mod peers;
 mod reconcile;
 mod relay;
@@ -455,6 +458,8 @@ pub struct PenLinks {
     members: Mutex<HashMap<String, Member>>,
     /// Per-Pen-node relay and direct transport telemetry state.
     relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
+    /// Direct-path hints by Pen node, for the remote thread views that watch them (direct_hint.rs).
+    direct_hints: Mutex<HashMap<String, watch::Sender<direct_hint::DirectPathHint>>>,
     /// Last successful local Pen traffic report, keyed by Pen node, never by a peer RPC.
     relay_day_bytes: Mutex<Option<BTreeMap<String, u64>>>,
     relay_sample_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -497,6 +502,9 @@ pub struct PenLinks {
     stopped: AtomicBool,
     /// Every bound machine's live heads (Plane ①), pulled only when a status announces a hash this hub lacks.
     live_heads: live_heads::LiveHeadsHub,
+    /// Runs once between the relay-lost retire's first read and its lock (relay_uplink_tests).
+    #[cfg(test)]
+    retire_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Background-loop timer wakeups and relay sample attempts (Perf-R7 idle tests count them).
     #[cfg(test)]
     timer_wakes: AtomicU64,
@@ -637,6 +645,7 @@ impl PenLinks {
             state_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
             relay_counters: Mutex::new(BTreeMap::new()),
+            direct_hints: Mutex::new(HashMap::new()),
             relay_day_bytes: Mutex::new(None),
             relay_sample_task: Mutex::new(None),
             drain_states: Mutex::new(BTreeMap::new()),
@@ -661,6 +670,8 @@ impl PenLinks {
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
             live_heads: live_heads::LiveHeadsHub::default(),
+            #[cfg(test)]
+            retire_hook: Mutex::new(None),
             #[cfg(test)]
             timer_wakes: AtomicU64::new(0),
             #[cfg(test)]
@@ -863,56 +874,6 @@ impl PenLinks {
             pool.conns.drain().collect()
         };
         drop(drained);
-    }
-}
-
-// A resolved peer may be retained by callers. Fence both future opens and already-open
-// outbound streams against disable, forget, membership replacement, and session stop.
-struct EnabledPeerTransport {
-    links: Weak<PenLinks>,
-    inner: Arc<dyn PeerTransport>,
-    device: String,
-    node: String,
-    member_gen: u64,
-}
-impl PeerTransport for EnabledPeerTransport {
-    fn open(&self, target: ServiceTarget) -> TransportFuture {
-        let weak = self.links.clone();
-        let inner = self.inner.clone();
-        let device = self.device.clone();
-        let node = self.node.clone();
-        let generation = self.member_gen;
-        Box::pin(async move {
-            let links = weak.upgrade().ok_or(LinkError::Refused)?;
-            let mut changed = links.state_tx.subscribe();
-            if target.node_id != node || !links.is_valid_rpc_incarnation(&node, &device, generation)
-            {
-                return Err(LinkError::Refused);
-            }
-            let opening = inner.open(target);
-            tokio::pin!(opening);
-            let mut stream = loop {
-                tokio::select! {
-                    result = &mut opening => break result?,
-                    result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&node, &device, generation) { return Err(LinkError::Refused); },
-                }
-            };
-            if !links.is_valid_rpc_incarnation(&node, &device, generation) {
-                return Err(LinkError::Refused);
-            }
-            let (client, mut bridge) = tokio::io::duplex(64 * 1024);
-            tokio::spawn(async move {
-                let copy = tokio::io::copy_bidirectional(&mut bridge, &mut stream);
-                tokio::pin!(copy);
-                loop {
-                    tokio::select! {
-                        _ = &mut copy => break,
-                        result = changed.changed() => if result.is_err() || !links.is_valid_rpc_incarnation(&node, &device, generation) { break; },
-                    }
-                }
-            });
-            Ok(Box::pin(client) as PeerIo)
-        })
     }
 }
 
