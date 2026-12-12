@@ -12,7 +12,7 @@ use tokio::io::AsyncReadExt;
 
 use super::error::SlackError;
 use super::token::SecretToken;
-use super::validate::js_trim;
+use super::validate::{is_slack_id, js_trim};
 use super::web_api::{
     ApiCtx, Body, Customize, FILE_TIMEOUT, HttpMethod, net_error, require_slack_id, require_text,
     require_ts,
@@ -706,6 +706,8 @@ async fn member_ids(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>,
     let mut seen = std::collections::HashSet::new();
     let mut ids = Vec::new();
     let mut truncated = false;
+    // A page with no member array or a non-id entry cannot prove the list complete.
+    let mut malformed = false;
     for _ in 0..pages {
         let answer = ctx
             .call(
@@ -719,8 +721,16 @@ async fn member_ids(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>,
                 Some(&channel),
             )
             .await?;
-        if let Some(members) = answer.get("members").and_then(Value::as_array) {
-            ids.extend(members.iter().filter_map(Value::as_str).map(str::to_owned));
+        match answer.get("members").and_then(Value::as_array) {
+            Some(members) => {
+                for member in members {
+                    match member.as_str().filter(|id| is_slack_id(id)) {
+                        Some(id) => ids.push(id.to_owned()),
+                        None => malformed = true,
+                    }
+                }
+            }
+            None => malformed = true,
         }
         cursor = next_cursor(&answer);
         let Some(next) = &cursor else { break };
@@ -732,6 +742,7 @@ async fn member_ids(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>,
     if cursor.is_none() {
         truncated = false;
     }
+    truncated |= malformed;
     Ok(Body::new()
         .put("channelId", channel)
         .put("memberIds", ids)

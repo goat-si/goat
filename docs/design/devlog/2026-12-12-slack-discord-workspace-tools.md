@@ -105,3 +105,10 @@ Verification on the working tree (macOS):
   the Slack scope notice and the Discord note looked at.
 
 NOT RUN: a live Slack workspace or Discord server end to end; the full workspace test suite; Linux and Windows.
+
+C-Gate (independent reviewer, two rounds): round 1 failed on one P1, a conversation whose own Slack workspace was down
+fell through to another running workspace; it now answers `slack_connection_unavailable` and switching needs an explicit
+`connectionId`. Round 1 P2s fixed the same round: the disclosure check needs a complete, well-formed member list; a
+Discord partial receipt names the part that may have posted; Slack DM rows with unresolved names stay in filtered
+lists, marked. Round 2 passed; its one P2 (the helper skipped malformed member entries) is fixed forward: a member page
+with no array or a non-id entry reports the list as incomplete.

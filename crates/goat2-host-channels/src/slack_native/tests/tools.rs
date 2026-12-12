@@ -549,6 +549,16 @@ async fn channel_tools_validate_and_page() {
         .await;
     assert_eq!(members["memberIds"], json!(["U0A"]));
     assert_eq!(members["truncated"], true);
+    // One malformed entry: the list is not proven complete.
+    h.mock.answer(
+        "conversations.members",
+        Answer::json(json!({"ok":true,"members":["U0A", 7, "not an id"]})),
+    );
+    let members = h
+        .ok("slack/member_ids", leased(json!({"channelId":"C0A"})))
+        .await;
+    assert_eq!(members["memberIds"], json!(["U0A"]));
+    assert_eq!(members["truncated"], true);
     h.mock.answer("conversations.list", Answer::json(json!({"ok":true,"channels":[{"id":"C0A","name":"general","is_member":true,"topic":{"value":"Deploys"}}]})));
     let channels = h
         .ok("slack/channels_list", leased(json!({"query":"DEPLOY"})))
