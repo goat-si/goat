@@ -44,8 +44,9 @@ pub fn claude_engine(data_dir: &Path, claude_bin: Option<&Path>) -> Arc<dyn Engi
                 Arc::new(factory),
                 format!(
                     "GOAT 2 could not make its Claude home private to this user ({}), so Claude is \
-                     off on this machine. Make claude-home in GOAT 2's data folder a plain folder \
-                     you own, with no links at it or inside it, then restart GOAT 2.",
+                     off on this machine. claude-home in GOAT 2's data folder must be a plain folder \
+                     you own holding only your own files (on Windows, no links or junctions inside \
+                     it either); fix or remove what is not, then restart GOAT 2.",
                     error.kind()
                 ),
             ))
@@ -62,15 +63,16 @@ pub fn claude_engine(data_dir: &Path, claude_bin: Option<&Path>) -> Arc<dyn Engi
 ///   descriptor, and so does everything it already holds: any account may traverse to a file it can
 ///   open, whatever its folder allows.
 ///
-/// Fails closed on a link, never following it or making it private: one at the home on every
-/// platform, one anywhere below it on Windows, and on Unix one below a home that was not private
-/// (only then could someone else have put it there; a Unix home this host made has been 0700 from
-/// the start, and Claude's own files there, such as a plugin clone, may hold links).
+/// Fails closed, never following a link: on a link at the home (every platform), a link anywhere
+/// below it (Windows), or an entry below it another account owns (Unix: only another account could
+/// have put one there while the home was wider, a planted link or a credentials file it can read;
+/// this user's own links, such as a Claude plugin clone's, stay). The home is tightened first, so
+/// nothing can be added during the walk.
 ///
 /// The walk over what the home holds runs until it has finished once: its marker is removed before
 /// anything changes, written last, and counts only while both it and the home are this user's alone.
 /// So a walk that failed or stopped halfway, or a marker someone else put in a wider home, is never
-/// taken for done, and the next start walks again.
+/// taken for done, and the next start walks again. The walk runs once per home, during host start.
 pub fn secure_claude_home(home: &Path) -> io::Result<()> {
     if is_link(home)? {
         return Err(io::Error::new(
@@ -79,8 +81,7 @@ pub fn secure_claude_home(home: &Path) -> io::Result<()> {
         ));
     }
     let marker = home.join(PRIVATE_MARKER);
-    let home_was_private = private_fs::is_private(home).unwrap_or(false);
-    if home_was_private
+    if private_fs::is_private(home).unwrap_or(false)
         && std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
         && private_fs::is_private(&marker).unwrap_or(false)
     {
@@ -91,14 +92,15 @@ pub fn secure_claude_home(home: &Path) -> io::Result<()> {
     {
         return Err(error);
     }
-    // Before the home is tightened: a refused home stays as it was found and is checked again.
-    #[cfg(unix)]
-    if !home_was_private && std::fs::symlink_metadata(home).is_ok() {
-        refuse_links_below(home)?;
-    }
     private_fs::create_private_dir_all(home)?;
     #[cfg(windows)]
     private_fs::secure_existing_tree(home)?;
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        refuse_foreign_entries(home, me)?;
+    }
     match private_fs::create_private_file(&marker) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
         _ => Ok(()),
@@ -123,20 +125,22 @@ fn is_link(path: &Path) -> io::Result<bool> {
     Ok(meta.file_type().is_symlink())
 }
 
-/// Unix: an error on the first symlink anywhere below `dir`, which is never followed.
+/// Unix: an error on the first entry anywhere below `dir` that the account `me` does not own (a
+/// link's own owner counts; a link is never followed).
 #[cfg(unix)]
-fn refuse_links_below(dir: &Path) -> io::Result<()> {
+fn refuse_foreign_entries(dir: &Path, me: u32) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
     for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
+        let path = entry?.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.uid() != me {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "a link inside GOAT 2's Claude home",
+                "an entry inside GOAT 2's Claude home belongs to another account",
             ));
         }
-        if file_type.is_dir() {
-            refuse_links_below(&entry.path())?;
+        if meta.is_dir() {
+            refuse_foreign_entries(&path, me)?;
         }
     }
     Ok(())
@@ -408,12 +412,11 @@ mod tests {
         assert!(is_private(&home.join(super::PRIVATE_MARKER)).unwrap());
     }
 
-    /// Unix: a symlink below a home that was not private (someone else could have put it there) turns
-    /// Claude off, is never followed, and the home is left as found, so it is refused again; one below
-    /// a home this user kept 0700 (Claude's own, a plugin clone's say) is left alone.
+    /// Unix: this user's own links below the home (a Claude plugin clone's, say) stay and are never
+    /// followed, also in a home that was wider; the home is made 0700 all the same.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_link_below_a_home_that_was_wider_turns_claude_off_on_unix() {
+    #[test]
+    fn this_users_own_links_below_the_home_stay_on_unix() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("claude-home");
@@ -422,21 +425,36 @@ mod tests {
         std::fs::write(&outside, b"{}").unwrap();
         widen(&outside);
         std::os::unix::fs::symlink(&outside, home.join("plugins/.credentials.json")).unwrap();
-        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        widen(&home);
         assert!(
             super::claude_engine(dir.path(), None)
                 .setup()
                 .can_authenticate
         );
-        std::fs::remove_file(home.join(super::PRIVATE_MARKER)).unwrap();
-        widen(&home);
-        for _ in 0..2 {
-            assert_refused(super::claude_engine(dir.path(), None).as_ref(), dir.path()).await;
-            assert!(!is_private(&home).unwrap(), "the refused home was changed");
-            assert!(!home.join(super::PRIVATE_MARKER).exists());
-        }
+        assert!(is_private(&home).unwrap());
+        assert!(home.join("plugins/.credentials.json").is_symlink());
         let mode = std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o644, "the link was followed");
+    }
+
+    /// Unix: an entry below the home another account owns (only it could have put it there, while the
+    /// home was wider: a planted link, or a credentials file it can read) fails the walk. A test cannot
+    /// make a file another account owns, so the walk is asked for an account that owns nothing here.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_another_account_owns_fails_the_walk_on_unix() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("projects")).unwrap();
+        std::fs::write(dir.path().join("projects/a.jsonl"), b"{}").unwrap();
+        let me = std::fs::metadata(dir.path()).unwrap().uid();
+        super::refuse_foreign_entries(dir.path(), me).unwrap();
+        let err = super::refuse_foreign_entries(dir.path(), me.wrapping_add(1)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            !err.to_string().contains(&*dir.path().to_string_lossy()),
+            "{err}"
+        );
     }
 
     #[test]

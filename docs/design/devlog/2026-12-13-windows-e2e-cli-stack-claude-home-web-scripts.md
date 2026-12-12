@@ -48,16 +48,20 @@ this machine). Every host ran on a scratch data dir with the GOAT host variables
 - #5548: `claude_engine` (`crates/goat2-host-engines/src/engine/claude.rs`) is what the host registers
   (`crates/goat2-host/src/server/start_support.rs`); `claude_factory` became a pure builder. `secure_claude_home`
   uses the `private_fs` primitives: the home owner-only (Unix 0700, Windows the exact protected DACL) and, on Windows,
-  everything it already holds (any account may traverse to a file it can open). It fails closed on a link (at the
-  home on every platform; below it on Windows; below a home that was not private on Unix, before anything is
-  tightened so a refused home is refused again) and then Claude is off: a `RefusedEngine` keeps Claude listed but
-  answers every probe, sign-in, session and text generation with a fixed message without a path. `RefusedEngine` is
-  the former `RetiredSwitch` of `engine/sdk.rs`, moved to `engine/refused.rs` unchanged in behaviour.
+  everything it already holds (any account may traverse to a file it can open). The home is tightened first, then
+  walked without following links. It fails closed on a link at the home (every platform), a link anywhere below it
+  (Windows) or an entry below it another account owns (Unix: only another account could have planted one while the
+  home was wider, a link or a credentials file it can read; this user's own links, such as a Claude plugin clone's,
+  stay). Then Claude is off: a `RefusedEngine` keeps Claude listed but answers every probe, sign-in, session and text
+  generation with a fixed message without a path. `RefusedEngine` is the former `RetiredSwitch` of `engine/sdk.rs`,
+  moved to `engine/refused.rs` unchanged in behaviour.
 - #5548 one-time walk: a marker `.goat2-private` in the home is removed before anything changes and written last, and
   counts only while it and the home are this user's alone; a walk that failed or stopped, a home widened later or a
   marker someone else wrote all mean the next start walks again (A-gate r1/r2 P1s). The host's one-per-data-dir lock
   (`crates/goat2-host/src/server.rs:322`) is taken before engines are registered (`server.rs:374`).
 - #5548 Unix change: an existing home with a wider mode now becomes 0700 (before only a home the host created did).
+- #5548 cost: the walk runs synchronously in host start, once per home (until its marker is written); a large old
+  Windows home (many Claude transcripts) makes that one start slower.
 - #5549: `apps/web/scripts/vite-prototype.mjs` sets `VITE_GOAT2_MODE=prototype` unless the environment already sets
   it (an explicit value stays authoritative) and imports Vite's own CLI in its process, so arguments, output,
   signals and exit code are Vite's. Used by `dev`, `build:prototype` and the many-threads Playwright server. No
@@ -72,6 +76,11 @@ this machine). Every host ran on a scratch data dir with the GOAT host variables
   completion marker; warn instead of fail closed; Windows CI) -> marker, `RefusedEngine`, `lane=windows` dispatch
   (r2 confirmed no `ci:windows` label handler exists and the Windows jobs are dispatch-only); r2 FAIL (P1: an old
   marker survives a failed repair; Unix links below the home not refused) -> folded as described above.
+- C-gate r1 on `457931a5f6`: Claude Opus 5.5 xhigh PASS (no P0/P1). Fixed forward: the devlog's Windows CI claim (P2);
+  the Unix walk now runs after tightening and refuses entries another account owns instead of any link in a home that
+  was wider (P3: a small window before the chmod, and Claude's own links refused in a merely wider home); a clearer
+  refusal message (P3); the walk's cost recorded (P3). Left: `RefusedEngine` answers `fork` and `terminal_resume`
+  with the trait's `Unsupported` (safe, but without the Claude home message), shared with the retired-switch engines.
 
 ## Active Branches/SHAs
 
@@ -101,8 +110,14 @@ GREEN, this branch:
 
 - `cargo test -p goat2-host --test control_cli` -> 3 passed (the existing credentials test also runs `mcp list`, which
   overflowed before).
-- `cargo test -p goat2-host-cli --lib` -> 69 passed. `cargo test -p goat2-host-engines --lib -- engine::` -> the 8
-  `engine::claude` and 3 `engine::sdk` tests pass; the one failure there is pre-existing (below).
+- `cargo test -p goat2-host-cli --lib` -> 69 passed. `cargo test -p goat2-host-engines --lib -- engine::claude
+  engine::sdk` -> 11 passed (Windows; the two `cfg(unix)` Claude home tests run in the PR's Linux CI only).
+- `cargo clippy -p goat2-host -p goat2-host-engines -p goat2-host-cli --all-targets --locked -- -D warnings` (Windows)
+  -> exit 0; `cargo fmt -p goat2-host-cli -p goat2-host -p goat2-host-engines --check` -> exit 0; `pnpm -r typecheck`
+  -> exit 0; `node scripts/check-ratchets.ts` -> exit 0 (`goat2-host-src-lines` 14337 / 14355, 16 below the base);
+  `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings; `node scripts/check-surface-parity.ts` -> 0
+  findings; `node scripts/check-frontend.ts --changed origin/goat2` -> ok, 0 new; `pnpm lint:oxlint` -> exit 0
+  (warnings only, none in changed files).
 - vitest `src/test/vitePrototypeScripts.test.ts` -> 2 passed.
 - Native `goat2.exe` (fixed) against a scratch `goat2-host serve`: `connect status`, `settings get`, `provider list`,
   `machines status`, `usage`, `mcp list`, `bot list`, `secret list`, `schedule list`, `ssh list`, `channel list`,
@@ -137,6 +152,10 @@ Pre-existing on Windows, same at the baseline:
   profile links the person's skills, so it needs its own link policy.
 - Pre-existing Windows test failures in `goat2-host-engines` (8, listed above) and `check-web-flat` (4) are not fixed here.
 
-NOT RUN: macOS and Linux local runs of the changed tests (covered by the PR's `ci:rust-test`, `ci:rust-full` and
-`ci:web` jobs on Linux and the `lane=windows` dispatch); the stack need of a release build (only debug builds were
-measured); the `ssh add` prompt on macOS (no macOS machine in this lane).
+- Windows CI does not run these tests: `fast-windows` (`cargo xwin check`) and the dispatch-only `Windows cross-lint`
+  compile and lint the `cfg(windows)` code, and `Windows unit tests` runs `--lib` of four other crates only. Adding
+  `goat2-host` and `goat2-host-engines` to `WINDOWS_TEST_CRATES` first needs the 8 pre-existing Windows failures fixed.
+
+NOT RUN: macOS and Linux local runs of the changed tests (the PR's `ci:rust-test`, `ci:rust-full` and `ci:web` jobs
+run them on Linux; Windows behaviour is proven by the local runs above only); the stack need of a release build (only
+debug builds were measured); the `ssh add` prompt on macOS (no macOS machine in this lane).
