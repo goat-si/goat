@@ -16,7 +16,7 @@ function harnessFor(t: TestContext, ...args: Parameters<typeof harness>) {
 }
 
 test("relay owner frames never contain page metadata for any source or controller", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
   port.subscribe((event) => events.push(event));
@@ -45,7 +45,7 @@ test("relay owner frames never contain page metadata for any source or controlle
 });
 
 test("cookie source failure withholds metadata while retaining the agent owner", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -78,7 +78,7 @@ test("cookie source failure withholds metadata while retaining the agent owner",
 });
 
 test("owner reports omit page secrets even when collection is unavailable", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -105,7 +105,7 @@ test("owner reports omit page secrets even when collection is unavailable", asyn
 
 test("takeover and guest replacement never produce owner metadata", async (t) => {
   for (const mode of ["human", "replacement"] as const) {
-    const h = harnessFor(t, );
+    const h = harnessFor(t);
     const events: AutomationEvent[] = [];
     const port = h.ports.portFor(THREAD);
     port.subscribe((event) => events.push(event));
@@ -126,7 +126,7 @@ test("takeover and guest replacement never produce owner metadata", async (t) =>
 });
 
 test("agent and human ownership reports omit navigation metadata", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   h.setSources(echoPage("test-secret-value"));
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
@@ -148,7 +148,7 @@ test("agent and human ownership reports omit navigation metadata", async (t) => 
 });
 
 test("human takeover is emitted and an idle tab can be claimed again", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -176,7 +176,7 @@ test("human takeover is emitted and an idle tab can be claimed again", async (t)
 });
 
 test("claiming an already agent-controlled tab emits its owner again", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -196,7 +196,7 @@ test("claiming an already agent-controlled tab emits its owner again", async (t)
 });
 
 test("reports human ownership once per input episode, including after idle", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -223,7 +223,7 @@ test("reports human ownership once per input episode, including after idle", asy
 });
 
 test("a replaced guest still reports its sticky human owner", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -242,7 +242,7 @@ test("a replaced guest still reports its sticky human owner", async (t) => {
 });
 
 test("a human takeover during claim settlement produces one human report", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -260,7 +260,7 @@ test("a human takeover during claim settlement produces one human report", async
 });
 
 test("openAgentTab asks the renderer, settles when the guest attaches, replays the same tab, refuses another URL", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -275,7 +275,7 @@ test("openAgentTab asks the renderer, settles when the guest attaches, replays t
 });
 
 test("state events go only to the thread's subscribers; an old port's dispose never ends a newer port's subscription", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const old = h.ports.portFor(THREAD);
   const fresh = h.ports.portFor(THREAD);
   const other = h.ports.portFor(OTHER);
@@ -299,7 +299,7 @@ test("state events go only to the thread's subscribers; an old port's dispose ne
 });
 
 test("navigate and history: receipts, no second dispatch on replay, no_history_entry, other thread not_owner", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -320,7 +320,7 @@ test("navigate and history: receipts, no second dispatch on replay, no_history_e
 });
 
 test("close: the renderer closes the surface, the closed event arrives, later calls answer tab_closed", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const events: AutomationEvent[] = [];
   port.subscribe((event) => events.push(event));
@@ -338,7 +338,7 @@ test("close: the renderer closes the surface, the closed event arrives, later ca
 });
 
 test("a replaced guest bumps the generation: old refs are stale", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -371,7 +371,7 @@ test("an open created but not attached in time answers unknown, settles later, a
 });
 
 test("a tab closed before its guest attaches ends the open (no hang)", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -394,7 +394,7 @@ test("an open the renderer never creates is forgotten at the timeout and never o
 });
 
 test("a throwing subscriber ends its own subscription; others keep receiving", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   let calls = 0;
   const good: AutomationEvent[] = [];
@@ -431,7 +431,7 @@ test("agent tabs are capped per thread (tab_limit, nothing opened)", async (t) =
 });
 
 test("destroy disconnects every port and ends waiting opens", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
@@ -442,7 +442,7 @@ test("destroy disconnects every port and ends waiting opens", async (t) => {
 });
 
 test("I2 lease: geometry reads are projected, effecting sends need ids and go through the ledger once", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const { ref, runtime } = await openTab(h, port);
   const lease = (await port.cdp(ref)) as CdpLease;
@@ -467,7 +467,7 @@ test("I2 lease: geometry reads are projected, effecting sends need ids and go th
 });
 
 test("I2 lease events: only allowed ones, projected, only to the leasing port", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const other = h.ports.portFor(THREAD);
   const { ref } = await openTab(h, port);
@@ -487,7 +487,7 @@ test("I2 lease events: only allowed ones, projected, only to the leasing port", 
 });
 
 test("I2 lease ends: debugger detach, replaced guest, dispose; DevTools refuses a new lease", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const { ref, runtime } = await openTab(h, port);
   const events: AutomationEvent[] = [];
@@ -510,7 +510,7 @@ test("I2 lease ends: debugger detach, replaced guest, dispose; DevTools refuses 
 });
 
 test("I2 fix-forward: one lease per tab and port, listeners always removed, every end path (review P2/P3 on 6f21f94)", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const { ref, runtime } = await openTab(h, port);
   const events: AutomationEvent[] = [];
@@ -547,7 +547,7 @@ test("I2 fix-forward: one lease per tab and port, listeners always removed, ever
 });
 
 test("I2 fix-forward: destroy ends every live lease", async (t) => {
-  const h = harnessFor(t, );
+  const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
   const { ref } = await openTab(h, port);
   await flush();
@@ -682,9 +682,9 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
   const { newAutomationEpoch } = await import("./AutomationPort.ts");
   const EPOCH = newAutomationEpoch();
   // The readiness budget here is openCommitWaitMs (60 ms). Every other bound is far larger: the open wait (30 s) and the
-  // DOM readiness cap (DOM_READY_MAX_WAIT_MS, 1.5 s), so "under 1.5 s" proves the 60 ms budget ended the wait and leaves
-  // well over a second for a loaded machine.
-  const readyBoundMs = 1_500;
+  // DOM readiness cap (DOM_READY_MAX_WAIT_MS, 1.5 s), so "under 1 s" proves the 60 ms budget ended the wait, with a clear
+  // margin below the cap and close to a second for a loaded machine.
+  const readyBoundMs = 1_000;
 
   const runReadinessCase = async (cdpImpl: () => Promise<never> | Promise<{
     send: (method: string, params: Record<string, unknown>) => Promise<unknown>;
