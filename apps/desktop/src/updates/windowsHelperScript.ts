@@ -20,7 +20,8 @@ export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
   [Parameter(Mandatory = $true)][string]$ResultPath,
   [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
   [int]$InstallerTimeoutSeconds = 240,
-  [string]$Activation = 'foreground'
+  [string]$Activation = 'foreground',
+  [string]$RelaunchDataDir = ''
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -66,6 +67,7 @@ function Start-App([string]$Path) {
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    if ($RelaunchDataDir) { $info.EnvironmentVariables['GOAT2_DATA_DIR'] = $RelaunchDataDir }
     $started = [System.Diagnostics.Process]::Start($info)
     Write-Log "started $Path (pid $($started.Id))"
   } catch {

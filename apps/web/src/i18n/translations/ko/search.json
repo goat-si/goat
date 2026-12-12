@@ -72,6 +72,7 @@
   "search.resultsCapped": "상위 {count}개 결과만 표시합니다. 검색어를 더 입력해 범위를 좁혀 보세요.",
   "search.retry": "다시 시도",
   "search.retrying": "다시 시도 중…",
+  "search.threadFind.loadOlder": "이전 메시지 검색",
   "search.unreachableDetailsLabel": "연결할 수 없는 기기",
   "search.wholeWord": "단어 단위로 검색",
   "search.workspaceContents": "작업 공간 내용 검색",

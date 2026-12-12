@@ -138,18 +138,15 @@ const MARKDOWN_COMPONENTS: Components = {
       {children}
     </p>
   ),
-  ul: ({ children }) => (
-    <ul style={{ margin: "0 0 12px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
-      {children}
-    </ul>
-  ),
-  ol: ({ children }) => (
-    <ol style={{ margin: "0 0 12px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
+  // Lists keep block layout so their markers show (#5718); memoryStyles.css spaces them and sets the marker style.
+  ul: ({ children, className }) => <ul className={className}>{children}</ul>,
+  ol: ({ children, className, start }) => (
+    <ol className={className} start={start}>
       {children}
     </ol>
   ),
-  li: ({ children, node }) => (
-    <li style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", overflowWrap: "anywhere" }}>
+  li: ({ children, className, node }) => (
+    <li className={className} style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", overflowWrap: "anywhere" }}>
       {children}
       <MemoryFactBadges node={node} />
     </li>

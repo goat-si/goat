@@ -214,6 +214,20 @@ const NO_ATTENTION_EVENT: ReadonlySet<string> = new Set(["resend", "usage_limit"
 const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
 const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
 
+/**
+ * #5671: a card the coordinator sees for the first time is a thread it watched being born when this host made it after
+ * the coordinator's first live look (one clock on the desktop; a remote host's clock behind ours only keeps the old
+ * silence) and no completion on it predates it (a fork or handoff copies its source's). Remote machines' cards never
+ * count: a machine coming online brings its history.
+ */
+function bornWhileWatching(card: ThreadCard, liveSince: number | null): boolean {
+  if (liveSince === null || card.machine) return false;
+  const created = card.createdAt ? Date.parse(card.createdAt) : Number.NaN;
+  if (!Number.isFinite(created) || created < liveSince) return false;
+  const completed = card.latestRunCompletedAt ? Date.parse(card.latestRunCompletedAt) : Number.NaN;
+  return !Number.isFinite(completed) || completed >= created;
+}
+
 export function startThreadNotifications(deps: NotificationDeps): () => void {
   const { kit, source, env } = deps;
   const startedAt = env.now();
@@ -283,6 +297,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   let lastBots: object | null = null;
   let lastSubId: string | null = null;
   let lastResets: number | null = null;
+  // When the first live look happened (#5671): threads this host creates after it are ones the coordinator saw being born.
+  let liveSince: number | null = null;
   let botIndexFor: object | null = null;
   let botIndexCache: ReadonlyMap<string, BotProfile> = new Map();
   /** Bot profiles by their own thread, built once per bots map (review P2 on 99350ad). */
@@ -723,9 +739,12 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     lastCards = cards;
     lastBots = bots;
     const now = env.now();
+    liveSince ??= now;
+    // #5671: a live change the card watcher names card by card (not a reset, a replay or the first look).
+    const namedLive = changes !== undefined && !changes.all && baseline && !afterOutage ? changes.ids : null;
     const open = new Set(deps.openThreadIds());
     const botsByThread = botIndex(bots);
-    const changed: Array<[State | undefined, State, boolean]> = [];
+    const changed: Array<[State | undefined, State, boolean, boolean]> = [];
     const spoken: string[] = [];
     /** One card: its route resolved against the current cards and bots; skipped when the same object or every field the
      * decision reads is unchanged; otherwise observed, queued for its gate and stepped through the announcer. Returns
@@ -757,7 +776,11 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         }
       }
       const state: State = { ...seen.observation, key, card, route, status: seen.status };
-      changed.push([prior, state, recreated]);
+      // #5671: a thread born while watching whose first card already finished (or asks) is one whose run we missed.
+      const born = prior === undefined && !recreated && namedLive !== null && namedLive.has(key) && bornWhileWatching(card, liveSince);
+      // Its run was never seen running: "long turns only" reads the duration from the card's own times.
+      if (born && state.completedAt !== null && card.createdAt) lastRunDurationMs.set(key, Math.max(0, state.completedAt - Date.parse(card.createdAt)));
+      changed.push([prior, state, recreated, born]);
       // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on
       // the thread's own memory; an unchanged card cannot announce, so it is not stepped (v1 refolded every thread).
       if (card.archivedAt !== null) {
@@ -800,7 +823,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (changed.length === 0) return;
     for (const [, state] of changed) if (!asking(state)) closeAsks(state.key);
     heldResults = afterOutage ? [] : null;
-    for (const [prior, state, recreated] of changed) {
+    for (const [prior, state, recreated, born] of changed) {
       const gate = gateFor(state.key);
       const options = {
         archived: state.card.archivedAt !== null,
@@ -811,6 +834,11 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         // Prime the fresh gate with the thread "seen, nothing open" at its current run (a first sighting marks that run
         // handled, so an older completion stays quiet), then observe it: an open ask is fresh and notifies once.
         const primed: State = { ...state, attention: null, requestId: null };
+        gate.observe(state.key, undefined, primed, options);
+        gate.observe(state.key, primed, state, options);
+      } else if (born) {
+        // Seen running with nothing open first, so its first completion or ask alerts once by the usual rules.
+        const primed: State = { ...state, attention: null, requestId: null, settled: false, completedAt: null };
         gate.observe(state.key, undefined, primed, options);
         gate.observe(state.key, primed, state, options);
       } else {

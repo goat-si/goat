@@ -1940,3 +1940,141 @@ async fn mcp_remote_addable_list_uses_target_host_drivers_not_local() {
 
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh
+        .start_thread("provider-lifecycle-e2e", RuntimeMode::FullAccess)
+        .await;
+
+    // 1. provider.add rejects plaintext secret fields at schema level (additionalProperties: false).
+    let bad_add = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-evil",
+            "driver": "codex",
+            "apiKey": "sk-never-allowed",
+            "clientRequestId": "add-bad-1"
+        }),
+    )
+    .await;
+    assert_eq!(bad_add["status"], "error", "{bad_add}");
+
+    // 2. provider.add creates an isolated multi-account instance on remote Mac B.
+    let added = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "driver": "codex",
+            "displayName": "Codex Secondary",
+            "clientRequestId": "add-b-2"
+        }),
+    )
+    .await;
+    assert_eq!(added["status"], "ok", "{added}");
+    assert_eq!(added["value"]["machine"]["nodeId"], "device-b");
+    assert_eq!(added["value"]["instanceId"], "codex-2");
+    assert_eq!(added["value"]["isolatedHome"], true);
+
+    // 3. provider.add refuses overwriting an existing instanceId.
+    let dup = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "driver": "codex",
+            "clientRequestId": "add-b-dup"
+        }),
+    )
+    .await;
+    assert_eq!(dup["status"], "error", "{dup}");
+    assert_eq!(dup["error"]["reason"], "already_exists", "{dup}");
+
+    // 4. provider.install status works locally and on remote Mac B.
+    let inst_status = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.install",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "action": "status",
+            "clientRequestId": "inst-status-1"
+        }),
+    )
+    .await;
+    assert_eq!(inst_status["status"], "ok", "{inst_status}");
+    assert_eq!(inst_status["value"]["instanceId"], "codex-2");
+
+    // 5. provider.login with handoff:'aside' ALWAYS requires explicit single-call human approval
+    //    even inside FullAccess mode (full_access_bypass = false, allow_session = false).
+    let aside_gated = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.login",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "action": "start",
+            "handoff": "aside",
+            "clientRequestId": "aside-gate-1"
+        }),
+    )
+    .await;
+    assert_eq!(aside_gated["status"], "needs_human", "{aside_gated}");
+
+    // 6. provider.auth_respond on remote Mac B hard-rejects static API keys (`secret_ref`) with
+    //    `remote_api_key_local_only` to preserve the Pen 2 credential boundary.
+    let remote_api_key = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.auth_respond",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "flowId": "flow-1",
+            "responseKind": "secret_ref",
+            "secretRef": "secret-ref:0123456789abcdef0123456789abcdef",
+            "clientRequestId": "resp-remote-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(remote_api_key["status"], "error", "{remote_api_key}");
+    assert_eq!(
+        remote_api_key["error"]["reason"], "remote_api_key_local_only",
+        "{remote_api_key}"
+    );
+
+    // 7. provider.remove deletes the added instance on Mac B only.
+    let removed = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.remove",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "clientRequestId": "rm-b-2"
+        }),
+    )
+    .await;
+    assert_eq!(removed["status"], "ok", "{removed}");
+    assert_eq!(removed["value"]["removed"], true);
+    let b_after_rm = mesh.b.host.current_providers().unwrap();
+    assert!(
+        !b_after_rm
+            .iter()
+            .any(|p| p.instance_id.as_str() == "codex-2"),
+        "codex-2 must be deleted on Mac B"
+    );
+
+    mesh.close().await;
+}

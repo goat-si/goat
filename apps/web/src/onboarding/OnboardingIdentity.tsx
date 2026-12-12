@@ -8,6 +8,7 @@ import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { TriangleAlertIcon } from "../solarEntry.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import {
   SANS_FONT,
   cardSurfaceStyle,
@@ -87,6 +88,8 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
   const [machineName, setMachineName] = useState(initialMachineName(identity));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Issue 5660: the Return that ends a Korean (CJK) composition in a name field never submits the form.
+  const imeForm = useImeSafeFormProps();
 
   const ownerOk = validOwnerName(ownerName);
   const ownerTooLong = [...ownerName.trim()].length > OWNER_MAX_LENGTH;
@@ -144,7 +147,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
         {mode === "first_run" ? <p style={subtitleStyle}>{webT("onboarding.j0.subtitle")}</p> : null}
       </header>}
 
-      <form onSubmit={(e) => void submit(e)} style={{ display: "flex", flexDirection: "column", gap: 16 }} noValidate>
+      <form {...imeForm} onSubmit={(e) => void submit(e)} style={{ display: "flex", flexDirection: "column", gap: 16 }} noValidate>
         <div style={fieldStyle}>
           <label htmlFor={ownerId} style={labelStyle}>{webT("onboarding.j0.ownerLabel")}</label>
           <input

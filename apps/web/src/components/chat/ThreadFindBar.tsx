@@ -121,6 +121,7 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           ref={inputRef}
           type="search"
           size="sm"
+          className="min-w-0 flex-1"
           value={composing ?? props.query}
           aria-label="Find in thread"
           placeholder="Find in thread"
@@ -138,8 +139,9 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           </span>
           <span
             aria-hidden
+            data-thread-find-count=""
             className={cn(
-              "min-w-10 text-center text-xs tabular-nums",
+              "min-w-10 shrink-0 whitespace-nowrap px-1 text-center text-xs tabular-nums",
               noResults ? "text-destructive" : "text-muted-foreground",
             )}
           >

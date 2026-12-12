@@ -561,6 +561,19 @@ impl ThreadStore for SearchingStore {
         self.inner.read_page_sized(id, before, limit)
     }
 
+    fn find_in_thread(
+        &self,
+        id: &ThreadId,
+        query: &str,
+        upto_seq: Option<u64>,
+        source_thread_id: Option<&ThreadId>,
+        max_bytes: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> StoreResult<crate::store::ThreadFindScan> {
+        self.inner
+            .find_in_thread(id, query, upto_seq, source_thread_id, max_bytes, cancelled)
+    }
+
     fn read_after_bounded_sized(
         &self,
         id: &ThreadId,

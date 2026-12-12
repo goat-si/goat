@@ -253,7 +253,17 @@ impl Service {
                 Err(_) => {}
             }
         }
-        if matches!(
+        if goat2_host_ports::mcp::provider_lifecycle::handles(path) {
+            if let Some(target) =
+                goat2_host_ports::mcp::provider_lifecycle::pre_key_gate_target(path, &args)
+                && let Err(result) = self
+                    .host
+                    .authorize_control_write(&caller, path, target.as_deref())
+                    .await
+            {
+                return result;
+            }
+        } else if matches!(
             path,
             "environment.settings_update"
                 | "provider.set_enabled"
@@ -423,10 +433,15 @@ impl Service {
             // replay never reaches thread_send, so the watch a restart dropped is made again there).
             let inbox_caller = (path == "thread.send").then(|| caller.clone());
             let key = keys::key_for(caller.thread_id.as_str(), path, id);
+            let keyed_args = goat2_host_ports::mcp::provider_lifecycle::sanitize_args_for_keying(
+                path,
+                caller.thread_id.as_str(),
+                &args,
+            );
             let result: SurfaceResult = async {
                 let mut map = self.reservations.lock().await;
                 if let Some((old, rx)) = map.get(&key) {
-                    if old != &args {
+                    if old != &keyed_args {
                         return SurfaceResult::err(
                             ErrorCode::Conflict,
                             "idempotency_mismatch",
@@ -455,7 +470,7 @@ impl Service {
                 // in one detached task, so a caller that goes away can never leave a reserved key
                 // behind without its call (review r3 P2).
                 let (tx, mut rx) = watch::channel(None);
-                map.insert(key.clone(), (args.clone(), rx.clone()));
+                map.insert(key.clone(), (keyed_args.clone(), rx.clone()));
                 drop(map);
                 let svc = self.clone();
                 let breaker = breaker.clone();
@@ -469,7 +484,8 @@ impl Service {
                         Keys::Memory => None,
                         Keys::Unavailable => Some(storage_failed()),
                         Keys::Durable(store) => {
-                            let (reserve_store, k, a) = (store.clone(), key.clone(), args.clone());
+                            let (reserve_store, k, a) =
+                                (store.clone(), key.clone(), keyed_args.clone());
                             match tokio::task::spawn_blocking(move || {
                                 reserve_store.reserve(&k, &a, now_ms())
                             })

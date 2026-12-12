@@ -526,6 +526,8 @@ struct StoredSecret {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     login_consumed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    is_code: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     code_setup: Option<AuthenticatorSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code_fills: Option<u32>,

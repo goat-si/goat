@@ -271,6 +271,7 @@ export function MemoryOverviewTab({
             files={files}
             selectedPath={selectedPath}
             loading={filesLoading}
+            failed={filesError !== null}
             scopeFilter={overviewScope}
             creatingPage={creatingPage}
             nowIso={nowIso}

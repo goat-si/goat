@@ -7,6 +7,7 @@ import type {
   AgentToolListing,
   BuiltInSkillName,
   GlobalSkillEntry,
+  HostSettingsReadIssue,
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
@@ -83,6 +84,27 @@ function HostInjectionNotice({ children }: { readonly children: string }) {
   );
 }
 
+/** #5720: what of the host's settings file was not read, said where the person looks for their servers. */
+function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIssue }) {
+  const t = useWebT();
+  const message =
+    issue.kind === "mcp_servers"
+      ? t("settings.skillsMcp.readIssueMcpServers", { names: (issue.mcpServers ?? []).join(", ") })
+      : issue.kind === "newer"
+        ? t("settings.skillsMcp.readIssueNewer")
+        : t("settings.skillsMcp.readIssueUnreadable");
+  return (
+    <div
+      data-mcp-settings-read-issue={issue.kind}
+      role="status"
+      className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
+    >
+      <Badge variant="warning">{t("settings.skillsMcp.readIssueBadge")}</Badge>
+      <span>{message}</span>
+    </div>
+  );
+}
+
 export function SkillsMcpSettingsScreen() {
   const host = useHostSkillsMcpSettings();
   return (
@@ -132,7 +154,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
             control={
               <Select
                 value={host.settings.agentToolListing}
-                disabled={host.saving.agentToolListing === true}
+                disabled={host.saving.agentToolListing === true || host.settingsReadIssue !== null}
                 onValueChange={(value) => {
                   if (value === "core" || value === "full" || value === "core_eval") {
                     void host.saveSettings("agentToolListing", {
@@ -174,7 +196,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
               <Switch
                 aria-label={t("settings.skillsMcp.agentThemeTitle")}
                 checked={host.settings.enableAgentThemeWrites}
-                disabled={host.saving.enableAgentThemeWrites === true}
+                disabled={host.saving.enableAgentThemeWrites === true || host.settingsReadIssue !== null}
                 onCheckedChange={(checked) =>
                   void host.saveSettings("enableAgentThemeWrites", {
                     enableAgentThemeWrites: Boolean(checked),
@@ -198,7 +220,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
                 <Switch
                   aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.label })}
                   checked={!disabledBuiltIns.has(skill.name)}
-                  disabled={host.saving.disabledBuiltInSkills === true}
+                  disabled={host.saving.disabledBuiltInSkills === true || host.settingsReadIssue !== null}
                   onCheckedChange={(checked) => toggleBuiltIn(skill.name, Boolean(checked))}
                 />
               }
@@ -224,6 +246,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
   // A host from before these lists existed sends settings without them.
   const eagerServers: readonly string[] = host.settings.mcpEagerServers ?? [];
   const lazyStartServers: readonly string[] = host.settings.mcpLazyStartServers ?? [];
+  // #5720: while the host has not read its settings file whole it refuses every change, so none is offered.
+  const readIssue = host.settingsReadIssue !== null;
 
   const [editing, setEditing] = useState<{ readonly name?: string } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -300,7 +324,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending}
+                  disabled={pending || readIssue}
                   onClick={() => {
                     setError(null);
                     setEditing({});
@@ -311,7 +335,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               )
             }
           />
-          {serverEntries.length === 0 ? (
+          {host.settingsReadIssue ? <SettingsReadIssueNotice issue={host.settingsReadIssue} /> : null}
+          {serverEntries.length === 0 && !host.settingsReadIssue ? (
             <SettingsRow
               title={t("settings.skillsMcp.emptyServersTitle")}
               description={t("settings.skillsMcp.emptyServersDescription")}
@@ -359,7 +384,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Switch
                         aria-label={t("settings.skillsMcp.enableItemAria", { name })}
                         checked={server.enabled}
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onCheckedChange={(enabled) =>
                           void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))
                         }
@@ -367,7 +392,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onClick={() => {
                           setError(null);
                           setEditing({ name });
@@ -378,7 +403,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onClick={() => {
                           setError(null);
                           setRemoving(name);
@@ -397,7 +422,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Switch
                         aria-label={`${t("settings.skillsMcp.lazyStartTitle")} — ${name}`}
                         checked={!eagerServers.includes(name)}
-                        disabled={!isLive || host.saving.mcpEagerServers === true}
+                        disabled={!isLive || readIssue || host.saving.mcpEagerServers === true}
                         onCheckedChange={(checked) => {
                           // On: not eager, and opted in too, so it is on demand even on a host started with
                           // GOAT2_MCP_LAZY_DEFAULT=0. Off: eager, which wins over the opt-in list.
@@ -843,7 +868,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                   <Switch
                     aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.name })}
                     checked={!disabledSet.has(skill.name)}
-                    disabled={busy}
+                    disabled={busy || host.settingsReadIssue !== null}
                     onCheckedChange={(enabled) => setSkillEnabled(skill.name, Boolean(enabled))}
                   />
                   <Button

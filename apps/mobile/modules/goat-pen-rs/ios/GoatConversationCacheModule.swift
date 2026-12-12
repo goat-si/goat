@@ -6,8 +6,8 @@ import GoatNativeControls
 /// Expo entrypoint of the conversation cache (PRD Part 12 P12-15). JS calls start only with
 /// mobile.conversationCache = "on"; start builds the host (no file is opened yet) and registers it with
 /// NativeSuspension, so the app lifecycle closes the cache before every suspension. Every call runs on the module's own
-/// serial queue: never the JS thread, the main thread or Expo's shared queue. Not linked yet (no
-/// expo-module.config.json in goat-pen-rs): the slice that builds the Rust library into the app adds it.
+/// serial queue: never the JS thread, the main thread or Expo's shared queue. Linked only into builds whose Rust
+/// artifacts match the sources (plugins/withGoatPenRs.cjs).
 public final class GoatConversationCacheModule: Module {
   private let queue = DispatchQueue(label: "si.goat.conversation-cache", qos: .userInitiated)
   /// Touched only on queue.

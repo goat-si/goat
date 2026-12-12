@@ -27,6 +27,7 @@ import {
   parseComposerThreadLinkHref,
   parseConversationLinkHref,
 } from "./threadLinks.ts";
+import { parseThreadAppLinkHref } from "./threadAppLinks.ts";
 
 export * from "@goat2/shared/markdownPipeline";
 
@@ -53,6 +54,9 @@ interface HastNodeLike {
 const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
 const COMPOSER_THREAD_LINK_PROTOCOL = "thread";
 const COMPOSER_THREAD_SCHEME_RE = /^[\u0000-\u0020]*thread:/i;
+// #5665: a desktop channel's thread link (goat2-nightly://threads/<id>) in a message is GOAT's thread link: it is turned
+// into the composer `thread:` form before sanitizing, which would drop the unknown scheme.
+const CHANNEL_THREAD_SCHEME_RE = /^[\u0000-\u0020]*goat2(?:-[a-z0-9]+)?:\/\/threads\//i;
 
 /** Kinds remarkGithubAlerts (GITHUB_ALERT_MARKER) and remarkAssistantInsights emit; ChatMarkdown has a presentation for each. */
 export const MARKDOWN_ALERT_KINDS = ["note", "tip", "important", "warning", "caution", "insight"] as const;
@@ -90,6 +94,17 @@ function rehypeNormalizeConversationLinks() {
           node.properties = {
             ...node.properties,
             href: normalizeComposerThreadHref(href),
+          };
+        } else if (typeof href === "string" && CHANNEL_THREAD_SCHEME_RE.test(href)) {
+          const link = parseThreadAppLinkHref(href.trim());
+          node.properties = {
+            ...node.properties,
+            href:
+              link === null
+                ? undefined
+                : link.machineId === null
+                  ? `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(link.threadId)}`
+                  : `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(link.machineId)}:${encodeURIComponent(link.threadId)}`,
           };
         }
       }

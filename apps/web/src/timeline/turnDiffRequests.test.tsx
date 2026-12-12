@@ -16,11 +16,11 @@ import { backgroundDiff } from "./backgroundDiff.ts";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("background turn diff reads", () => {
-  it("stops retrying a persistently busy host after three attempts", async () => {
+  it("leaves busy retries to the host client: a busy answer is final here", async () => {
     const client = new HostClient(new FakeHost(demoWorld(), { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
     const requests = vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("too many diff reads in flight on this connection"));
     await expect(backgroundDiff(client, { threadId: "t", scope: "turn", ignoreWhitespace: true }, new AbortController().signal)).rejects.toThrow("too many diff reads");
-    expect(requests).toHaveBeenCalledTimes(3);
+    expect(requests).toHaveBeenCalledTimes(1);
   });
   it("bounds reads when 100 turns mount and skips known non-Git threads", async () => {
     const client = new HostClient(new FakeHost(demoWorld(), { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });

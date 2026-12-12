@@ -241,12 +241,18 @@ pub fn default_antigravity_uses_system_login(data_dir: &Path, user_home: Option<
     if let Some(persisted) = read_default_storage_marker(&marker) {
         return persisted;
     }
-    let isolated_token = instance_directories(data_dir, ANTIGRAVITY)
+    let isolated_acp = instance_directories(data_dir, ANTIGRAVITY)
         .profile
-        .join("antigravity-acp")
-        .join("antigravity-oauth-token");
-    let has_isolated_token = std::fs::symlink_metadata(&isolated_token)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file());
+        .join("antigravity-acp");
+    let has_isolated_token = [
+        goat2_engine_acp::agents::antigravity_auth::UNIFIED_OAUTH_TOKEN_FILE,
+        goat2_engine_acp::agents::antigravity_auth::LEGACY_OAUTH_TOKEN_FILE,
+    ]
+    .iter()
+    .any(|name| {
+        std::fs::symlink_metadata(isolated_acp.join(name))
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+    });
     let use_system = !has_isolated_token;
     if data_dir.is_dir() {
         return persist_default_storage_marker(&marker, use_system);

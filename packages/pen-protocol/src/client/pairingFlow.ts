@@ -105,7 +105,7 @@ export type PairingView =
   | { readonly tag: "not-paired"; readonly reason: string }
   | { readonly tag: "not-confirmed" }
   | { readonly tag: "connect-once" }
-  | { readonly tag: "pending-unresolved" }
+  | { readonly tag: "pending-unresolved"; readonly nodeId: string }
   | { readonly tag: "discarded" }
   /** The outcome belonged to an attempt the person discarded or replaced; nothing changed, and it is never shown. */
   | { readonly tag: "superseded" }
@@ -282,7 +282,7 @@ export async function runPairing(deps: PairingDeps, qr: PairQr): Promise<Pairing
   try {
     start = await update<Start>(deps, qr.nodeId, (record) => {
       if (record.pending?.stage === "post-202") {
-        return { result: { tag: "stop", view: { tag: "pending-unresolved" } } };
+        return { result: { tag: "stop", view: { tag: "pending-unresolved", nodeId: qr.nodeId } } };
       }
       if (record.current !== undefined && record.current.deviceId === null) {
         return { result: { tag: "stop", view: { tag: "connect-once" } } };

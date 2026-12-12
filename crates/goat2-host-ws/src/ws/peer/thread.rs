@@ -7,13 +7,17 @@ pub(super) const MAX_CHILD_MACHINE_ASKS: usize = 64;
 /// Most device ids an ask may name (the asking host's bound machines it can link).
 pub(super) const MAX_CHILD_MACHINE_DEVICES: usize = 64;
 
-/// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD], which
-/// only this stream honours (it reads the opt-in).
+/// Peer thread-stream capability for `ClientFrame::FindInThread` -> `HostFrame::ThreadFindMatches`.
+pub const MESH_CAP_UI_THREAD_FIND: &str = "ui_thread_find/1";
+
+/// The thread stream's `mesh_hello`: the host's capabilities plus [compression::PEER_WS_ZSTD]
+/// and [MESH_CAP_UI_THREAD_FIND], which only this stream honours.
 pub fn thread_hello(host: &dyn WsHost) -> goat2_contracts::MeshHello {
     let mut hello = hello_for_host(host);
     hello
         .capabilities
         .push(compression::PEER_WS_ZSTD.to_owned());
+    hello.capabilities.push(MESH_CAP_UI_THREAD_FIND.to_owned());
     hello
 }
 
@@ -96,6 +100,9 @@ pub(super) async fn thread_peer_connection(
     );
     let mut subs: HashMap<String, crate::ws::Sub> = HashMap::new();
     let mut pages = tokio::task::JoinSet::new();
+    let mut find_cancels: HashMap<goat2_contracts::ThreadId, Arc<std::sync::atomic::AtomicBool>> =
+        HashMap::new();
+    let find_slots = Arc::new(tokio::sync::Semaphore::new(2));
     // (subId, threadId) pairs whose child_machines ask was answered on this connection (never
     // cleared; at most MAX_CHILD_MACHINE_ASKS), and each live subscription's own sender.
     let mut children_answered: std::collections::HashSet<(String, goat2_contracts::ThreadId)> =
@@ -197,6 +204,55 @@ pub(super) async fn thread_peer_connection(
                                 }
                             });
                         }
+                        Ok(ClientFrame::FindInThread { req_id, thread_id, machine: None, query, include_inherited }) => {
+                            let trimmed_chars = query.trim().chars().count();
+                            if trimmed_chars == 0 || query.chars().count() > goat2_contracts::THREAD_FIND_QUERY_MAX_CHARS {
+                                error(&tx, None, Some(req_id), "bad_frame", "query must be 1..=200 non-blank characters");
+                                continue;
+                            }
+                            let Ok(slot) = find_slots.clone().try_acquire_owned() else {
+                                error(&tx, None, Some(req_id), "busy", "too many find reads on this stream");
+                                continue;
+                            };
+                            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            if let Some(prev) = find_cancels.insert(thread_id.clone(), cancel.clone()) {
+                                prev.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            let store = app.host.store();
+                            let find_tx = tx.clone();
+                            tokio::spawn(async move {
+                                let id = thread_id.clone();
+                                let cancel_scan = cancel.clone();
+                                let result = tokio::task::spawn_blocking(move || {
+                                    crate::ws::local_find_in_thread(store.as_ref(), &id, &query, include_inherited, &cancel_scan)
+                                }).await;
+                                drop(slot);
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    return;
+                                }
+                                match result {
+                                    Ok(Ok(found)) => {
+                                        let room = find_tx.has_burst_room();
+                                        send(
+                                            &find_tx,
+                                            HostFrame::ThreadFindMatches {
+                                                machine: None,
+                                                req_id,
+                                                thread_id,
+                                                matches: found.matches,
+                                                total: found.total,
+                                                truncated: found.truncated,
+                                                incomplete: found.incomplete,
+                                                scanned_through_seq: found.scanned_through_seq,
+                                            },
+                                        );
+                                        if room { find_tx.burst_done(); }
+                                    }
+                                    Ok(Err(e)) => error(&find_tx, None, Some(req_id), "store_error", e),
+                                    Err(e) => error(&find_tx, None, Some(req_id), "store_error", e),
+                                }
+                            });
+                        }
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -249,6 +305,9 @@ pub(super) async fn thread_peer_connection(
                 send(&tx, HostFrame::Ping { at: crate::util::now_rfc3339() });
             }
         }
+    }
+    for cancel in find_cancels.into_values() {
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     drop(subs);
     drop(pages);

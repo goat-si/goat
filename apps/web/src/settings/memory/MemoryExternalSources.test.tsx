@@ -55,4 +55,13 @@ describe("external sources", () => {
     await act(async () => { next.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     expect(next.textContent).toContain("Enter an absolute folder path.");
   });
+  it("explains a folder that cannot be read and keeps its file count (#5758)", async () => {
+    const unreadable = { ...sources[0]!, id: "locked", label: "locked", state: "error" as const, fileCount: 1, error: "external_source_unreadable" };
+    vi.mocked(memoryExternalSources).mockResolvedValue({ ok: true, value: { supported: true, sources: [unreadable] } });
+    const node = await render();
+    const row = node.querySelector('[data-memory-external-source="locked"]')!;
+    expect(row.textContent).toContain("Error");
+    expect(row.textContent).toContain("GOAT can't read this folder. Its indexed files are kept; check the folder's permissions, then refresh.");
+    expect(row.textContent).not.toContain("The external folder operation failed.");
+  });
 });

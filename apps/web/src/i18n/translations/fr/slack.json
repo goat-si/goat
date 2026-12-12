@@ -1,0 +1,7 @@
+{
+  "slack.host.loadFailed": "Les paramètres Slack n’ont pas été chargés.",
+  "slack.host.noAnswer": "L’hôte n’a pas répondu à la requête Slack.",
+  "slack.host.noLinkCode": "L’hôte n’a pas renvoyé de code d’association.",
+  "slack.host.noPing": "L’hôte n’a pas signalé de vérification Slack.",
+  "slack.host.requestFailed": "La requête Slack a échoué."
+}

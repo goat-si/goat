@@ -51,7 +51,7 @@ use super::watcher::{
 mod background;
 mod dreams;
 mod external;
-pub use external::ExternalState;
+pub use external::{ExternalState, external_search_applies};
 mod notes;
 mod policy;
 mod pressure;
