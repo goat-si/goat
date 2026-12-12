@@ -128,11 +128,25 @@ async fn shown(host: &Host, thread: &ThreadId) -> Option<String> {
             if let Some(s) = host.prompt_suggestion(thread) {
                 return s.text;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (10 s) for the suggestion to appear
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .ok()
+}
+
+/// Waits (bounded) until every task the host tracked since `mark` ended: the fallback ran to its
+/// end, returned early or was aborted.
+async fn settled(host: &Host, mark: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !host.tracked_finished_since(mark) {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s) for the fallback task to end
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fallback task ended");
 }
 
 fn generate_calls(fake: &FakeEngine) -> usize {
@@ -187,9 +201,10 @@ async fn no_fallback_for_a_run_no_person_started_or_that_did_not_complete() {
     );
     let thread = ThreadId::new("thr-s2");
     create(&host, &thread);
+    let mark = host.tracked_tasks();
     run(&host, &thread, 1, "system", "completed");
     let failed = run(&host, &thread, 2, "user", "failed");
-    tokio::time::sleep(super::SETTLE + Duration::from_millis(400)).await;
+    settled(&host, mark).await;
     assert_eq!(generate_calls(&fake), 0);
     assert_eq!(host.prompt_suggestion(&thread), None);
     assert!(!host.offer_prompt_suggestion(&thread, &failed, "Retry it", true));
@@ -205,6 +220,7 @@ async fn offers_pass_redaction_and_the_silence_filter_and_a_native_one_keeps_the
     );
     let thread = ThreadId::new("thr-s3");
     create(&host, &thread);
+    let mark = host.tracked_tasks();
     let done = run(&host, &thread, 1, "user", "completed");
 
     assert!(!host.offer_prompt_suggestion(&thread, &done, "Thanks!", true));
@@ -218,7 +234,7 @@ async fn offers_pass_redaction_and_the_silence_filter_and_a_native_one_keeps_the
     assert!(!host.offer_prompt_suggestion(&thread, &done, &secret, true));
     assert!(host.offer_prompt_suggestion(&thread, &done, "Commit the fix", true));
 
-    tokio::time::sleep(super::SETTLE + Duration::from_millis(400)).await;
+    settled(&host, mark).await;
     assert_eq!(
         generate_calls(&fake),
         0,
@@ -257,10 +273,9 @@ async fn switching_the_setting_off_clears_and_stops_suggestions() {
     .await
     .unwrap();
     assert_eq!(host.prompt_suggestion(&thread), None);
-    let calls = generate_calls(&fake);
+    let mark = host.tracked_tasks();
     let next = run(&host, &thread, 2, "user", "completed");
-    tokio::time::sleep(super::SETTLE + Duration::from_millis(400)).await;
-    assert_eq!(generate_calls(&fake), calls);
+    assert_eq!(host.tracked_tasks(), mark, "no fallback starts while off");
     assert!(!host.offer_prompt_suggestion(&thread, &next, "Open a pull request", true));
     host.shutdown().await;
 }
@@ -274,10 +289,12 @@ async fn a_new_input_while_the_fallback_call_runs_drops_its_answer() {
     );
     let thread = ThreadId::new("thr-s5");
     create(&host, &thread);
+    let mark = host.tracked_tasks();
     run(&host, &thread, 1, "user", "completed");
     // Wait (bounded) for the background call to start, then the person types on.
     tokio::time::timeout(Duration::from_secs(10), async {
         while generate_calls(&fake) == 0 {
+            // discipline-allow: test-fixed-sleep bounded poll (10 s) for the fallback call to start
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -285,7 +302,7 @@ async fn a_new_input_while_the_fallback_call_runs_drops_its_answer() {
     .expect("the fallback call started");
     host.append(&thread, vec![input("in-9", "user", "next")])
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(2000)).await;
+    settled(&host, mark).await;
     assert_eq!(
         host.prompt_suggestion(&thread),
         None,
@@ -305,8 +322,10 @@ async fn critical_pressure_skips_the_fallback_call() {
     assert_eq!(host.pressure().level, crate::pressure::Level::Critical);
     let thread = ThreadId::new("thr-s6");
     create(&host, &thread);
+    let mark = host.tracked_tasks();
     run(&host, &thread, 1, "user", "completed");
-    tokio::time::sleep(super::SETTLE + Duration::from_millis(600)).await;
+    assert!(host.tracked_tasks() > mark, "the fallback started");
+    settled(&host, mark).await;
     assert_eq!(
         generate_calls(&fake),
         0,

@@ -3,6 +3,7 @@
 // so navigation sidebar search can adopt the same keyword index cleanly.
 // Titles, descriptions, sections and page labels come from the GOAT 2 catalog; keywords stay English extra terms.
 import { t, type WebTranslationKey } from "../i18n/index.ts";
+import { COMPOSER_SETTINGS_SEARCH_SPECS } from "./settingsSearchComposer.ts";
 import {
   compactSearchValue,
   normalizeSettingsQuery,
@@ -414,61 +415,7 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
   }),
 
   // Composer
-  defineSettingsSearchEntry({
-    id: "general-skills-in-slash-menu",
-    titleKey: "settings.general.composer.skillsTitle",
-    descriptionKey: "settings.search.skillsInSlashMenu.description",
-    sectionKey: "settings.general.section.composer",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "skills-in-slash-menu",
-    scope: "device",
-    keywords: ["composer", "slash", "skills", "commands", "menu"],
-  }),
-  defineSettingsSearchEntry({
-    id: "general-prompt-suggestions",
-    titleKey: "settings.general.composer.promptSuggestionsTitle",
-    descriptionKey: "settings.general.composer.promptSuggestionsDescription",
-    sectionKey: "settings.general.section.composer",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "prompt-suggestions",
-    scope: "host",
-    keywords: ["composer", "suggestion", "next prompt", "autocomplete", "tab", "ghost text"],
-  }),
-  defineSettingsSearchEntry({
-    id: "general-composer-rich-text",
-    titleKey: "settings.general.composer.richTextTitle",
-    descriptionKey: "settings.search.composerRichText.description",
-    sectionKey: "settings.general.section.composer",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "composer-rich-text",
-    scope: "device",
-    keywords: ["composer", "markdown", "rich text", "editor", "formatting"],
-  }),
-  defineSettingsSearchEntry({
-    id: "general-send-shortcut",
-    titleKey: "settings.general.composer.sendShortcutTitle",
-    descriptionKey: "settings.general.composer.sendShortcutDescription",
-    sectionKey: "settings.general.section.composer",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "send-shortcut",
-    scope: "device",
-    keywords: ["composer", "enter", "cmd+enter", "ctrl+enter", "multiline", "send", "keyboard"],
-  }),
-  defineSettingsSearchEntry({
-    id: "general-follow-up-behavior",
-    titleKey: "settings.general.composer.followUpTitle",
-    descriptionKey: "settings.search.followUpBehavior.description",
-    sectionKey: "settings.general.section.composer",
-    path: "/settings/general",
-    pageLabelKey: "settings.section.general",
-    targetId: "follow-up-behavior",
-    scope: "device",
-    keywords: ["composer", "queue", "steer", "follow-up", "thread behavior", "interrupt"],
-  }),
+  ...COMPOSER_SETTINGS_SEARCH_SPECS.map(defineSettingsSearchEntry),
 
   // Snooze & Usage limits
   defineSettingsSearchEntry({

@@ -1,7 +1,7 @@
 import type { PromptSuggestion } from "@goat2/contracts-rs";
 import { useState } from "react";
 
-import type { ComposerSuggestion } from "./ComposerPromptEditor.tsx";
+import type { ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 
 /** What decides whether the empty composer may offer the host's next-prompt suggestion. */
 export interface PromptSuggestionGate {

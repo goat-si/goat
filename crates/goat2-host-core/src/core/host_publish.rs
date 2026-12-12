@@ -1,6 +1,7 @@
 //! The write path: append, tool-output sealing, publish and live streams: [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_contracts::PromptSuggestion;
 use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
 impl Host {
@@ -716,17 +717,10 @@ impl Host {
     }
 
     /// Tells the thread's live subscribers its next-prompt suggestion changed (None clears it).
-    /// Nobody watching the thread means nothing to tell: a joining subscriber reads the current one.
-    pub(crate) fn prompt_suggestion_update(
-        &self,
-        id: &ThreadId,
-        suggestion: Option<goat2_contracts::PromptSuggestion>,
-    ) {
-        let mut live = self.inner.live.lock().expect("live");
-        if let Some(entry) = live.get_mut(id) {
-            let _ = entry
-                .tx
-                .send(ThreadLive::PromptSuggestion(suggestion.map(Box::new)));
+    /// A subscriber that joins later reads the current one.
+    pub(crate) fn prompt_suggestion_update(&self, id: &ThreadId, s: Option<PromptSuggestion>) {
+        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+            let _ = entry.tx.send(ThreadLive::PromptSuggestion(s.map(Box::new)));
         }
     }
 

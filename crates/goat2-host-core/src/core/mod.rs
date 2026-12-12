@@ -710,14 +710,8 @@ pub struct Inner {
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub(crate) gate_logs: crate::gate_log::GateLogs,
-    /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
-    /// so a slow title never holds up a thread's start.
-    pub(crate) title_jobs: Arc<tokio::sync::Semaphore>,
-    /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
-    /// gone (its completion could not be saved) is settled by the next request.
-    pub(crate) title_running: Mutex<std::collections::HashSet<ThreadId>>,
-    /// Next-prompt suggestions per thread and their fallback slot (prompt_suggestions.rs).
-    pub(crate) prompt_suggestions: crate::prompt_suggestions::SuggestionState,
+    /// Title jobs and next-prompt suggestions (thread_actions/title.rs, prompt_suggestions.rs).
+    pub(crate) text_jobs: goat2_host_kit::background_text::BackgroundText,
     pub(crate) sched: Arc<Scheduler>,
     /// Disk and resource pressure (core/host_pressure.rs); its locks are private to that module.
     pressure: host_pressure::PressureState,

@@ -24,7 +24,6 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
-import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
@@ -62,6 +61,7 @@ import {
 } from "./largePaste.ts";
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
+import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { splitTransferredFiles } from "../components/chat/workspaceFileDrop.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 
@@ -142,13 +142,6 @@ export interface ComposerPromptEditorProps {
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
 }
 
-/** A next-prompt suggestion the empty composer offers. */
-export interface ComposerSuggestion {
-  readonly text: string;
-  /** It was used, dismissed or typed over: the composer stops showing it for this run. */
-  readonly onDismiss: () => void;
-}
-
 function buildExtensions(
   richText: boolean,
   enableInlineChips: boolean,
@@ -186,16 +179,6 @@ function buildExtensions(
 
 // React Compiler cannot compile a component holding try/finally: the editor's update handlers skip their work while
 // this flag is set, and it clears even when applying the external content throws.
-/** Puts a suggestion's text in the empty editor with the caret at its end; the person sends it themselves. */
-function acceptSuggestion(view: EditorView, suggestion: ComposerSuggestion): void {
-  const { state } = view;
-  const tr = state.tr.insertText(suggestion.text, state.selection.from, state.selection.to);
-  tr.setSelection(TextSelection.create(tr.doc, tr.selection.to));
-  view.dispatch(tr);
-  view.focus();
-  suggestion.onDismiss();
-}
-
 function whileSyncingExternal(flag: { current: boolean }, apply: () => void): void {
   flag.current = true;
   try {
@@ -965,27 +948,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         ) : null}
         <div className="relative w-full">
           {shownSuggestion ? (
-            <span
-              aria-live="off"
-              aria-description={t("composer.promptSuggestionHint")}
-              data-composer-suggestion="true"
-              className="pointer-events-none absolute top-0 left-0 right-0 flex min-w-0 select-none items-center gap-2 text-[14px] leading-[22px] text-muted-foreground opacity-70 motion-safe:animate-[goat2-popup-fade_120ms_ease-out]"
-            >
-              <span className="min-w-0 truncate">{shownSuggestion.text}</span>
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={t("composer.promptSuggestionAccept")}
-                data-composer-suggestion-accept="true"
-                className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-[4px] border border-border px-1.5 font-sans text-[11px] leading-none text-muted-foreground"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  if (editor && !editor.isDestroyed) acceptSuggestion(editor.view, shownSuggestion);
-                }}
-              >
-                {t("composer.promptSuggestionKey")}
-              </button>
-            </span>
+            <ComposerSuggestionGhost
+              suggestion={shownSuggestion}
+              onAccept={() => {
+                if (editor && !editor.isDestroyed) acceptSuggestion(editor.view, shownSuggestion);
+              }}
+            />
           ) : showPlaceholder ? (
             <span
               aria-hidden="true"
