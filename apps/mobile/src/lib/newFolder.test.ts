@@ -34,6 +34,15 @@ describe("newFolderErrorMessage", () => {
     expect(newFolderErrorMessage({ reason: "", message: "" }, gt)).toBe("The folder could not be created.");
     expect(newFolderErrorMessage(undefined, gt)).toBe("The folder could not be created.");
   });
+
+  it("keeps client-side errors (no reason) out of the sentence", () => {
+    expect(newFolderErrorMessage(new Error("Host did not return workspaceDirectoryCreated"), gt)).toBe(
+      "The folder could not be created.",
+    );
+    expect(newFolderErrorMessage({ _tag: "Goat2WireError", message: "Socket error" }, gt)).toBe(
+      "The folder could not be created.",
+    );
+  });
 });
 
 describe("newFolderNameProblem", () => {

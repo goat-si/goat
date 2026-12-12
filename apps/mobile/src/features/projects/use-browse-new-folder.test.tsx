@@ -144,6 +144,28 @@ describe("Add project browser New folder (#5382)", () => {
     expect(openSheet().initialName).toBe("docs");
   });
 
+  it("leaves a reopened sheet open when the answer for a dismissed one arrives", async () => {
+    const { container, navigateToBrowsePath } = mountHook();
+    const first = openSheet();
+    const answer = Promise.withResolvers<unknown>();
+    mocks.create.mockReturnValueOnce(answer.promise);
+    let pending: Promise<string | null> = Promise.resolve(null);
+    act(() => {
+      pending = first.onSubmit("new-app");
+    });
+    act(() => first.onClose());
+    openSheet();
+    await act(async () => {
+      answer.resolve(AsyncResult.success({ name: "new-app", fullPath: "/home/me/Developer/new-app" }));
+      await pending;
+    });
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).not.toBeNull();
+    expect(navigateToBrowsePath).toHaveBeenCalledWith({
+      browseDirectoryPath: "~/Developer/",
+      selectedDirectoryName: "new-app",
+    });
+  });
+
   it.each([
     ["already_exists", "A file or folder with this name already exists."],
     ["invalid_name", "Use a plain folder name: no “..”, control characters or reserved names."],

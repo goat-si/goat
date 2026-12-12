@@ -26,7 +26,11 @@ export function newFolderErrorMessage(error: unknown, gt: SafeGTFn): string {
     case "unsupported":
       return gt("This connection cannot make folders.");
     default: {
-      const message = typeof refusal.message === "string" ? refusal.message.trim() : "";
+      // Only a host refusal (it names a reason) carries a sentence meant for the person.
+      const message =
+        typeof refusal.reason === "string" && typeof refusal.message === "string"
+          ? refusal.message.trim()
+          : "";
       return message || gt("The folder could not be created.");
     }
   }

@@ -163,6 +163,26 @@ describe("Files viewer New folder (#5382)", () => {
     expect(container.querySelector('[data-testid="new-folder-sheet"]')).toBeNull();
   });
 
+  it("leaves a reopened sheet open when the answer for a dismissed one arrives", async () => {
+    const { container, tree } = mount();
+    const first = openSheet();
+    const answer = Promise.withResolvers<unknown>();
+    mocks.create.mockReturnValueOnce(answer.promise);
+    let pending: Promise<string | null> = Promise.resolve(null);
+    act(() => {
+      pending = first.onSubmit("docs");
+    });
+    act(() => first.onClose());
+    openSheet();
+    await act(async () => {
+      answer.resolve(AsyncResult.success({ relativePath: "docs" }));
+      await pending;
+    });
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).not.toBeNull();
+    // The folder exists either way, so the tree still shows it.
+    expect(tree.selectPath).toHaveBeenCalledWith("docs");
+  });
+
   it.each([
     ["without filesystem:write", () => (mocks.scopes = new Set(["filesystem:read"])), {}],
     ["without a thread", () => {}, { threadId: null }],

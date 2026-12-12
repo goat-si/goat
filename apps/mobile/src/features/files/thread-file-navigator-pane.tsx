@@ -93,13 +93,20 @@ export function ThreadFileNavigatorPane(props: {
     searchQuery,
     threadId: props.threadId,
   });
+  // The open file marks the tree, except right after New folder selected the folder it made.
+  const treeSelection = entriesQuery.selectedPath;
+  const selectedPath = entriesQuery.entries.some(
+    (entry) => entry.kind === "directory" && entry.path === treeSelection,
+  )
+    ? treeSelection
+    : (props.selectedPath ?? treeSelection);
   // New folder works on the thread's workspace tree; a folder opened on its own (rootDirectoryPath) has none.
   const newFolder = useWorkspaceNewFolder({
     environmentId: props.environmentId,
     cwd: canReadFiles && !props.rootDirectoryPath ? props.cwd : null,
     threadId: props.threadId ?? null,
     location: props.projectName,
-    tree: entriesQuery,
+    tree: { ...entriesQuery, selectedPath },
   });
   const openNewFolder = newFolder.open;
   const handlePreviewFile = useCallback(
@@ -164,7 +171,7 @@ export function ThreadFileNavigatorPane(props: {
       searchQuery={searchQuery}
       searchResultPaths={entriesQuery.searchResultPaths}
       searchTruncated={entriesQuery.searchTruncated}
-      selectedPath={props.selectedPath ?? entriesQuery.selectedPath}
+      selectedPath={selectedPath}
       onPreviewFile={handlePreviewFile}
       onRefresh={entriesQuery.refresh}
       onSelectFile={(path) => {

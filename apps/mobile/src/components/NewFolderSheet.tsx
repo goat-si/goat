@@ -25,20 +25,22 @@ export function NewFolderSheet(props: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const trimmed = name.trim();
-  const submit = async () => {
+  // The keyboard's return sends the text the native field holds, composed (IME) text included.
+  const submit = async (typed: string) => {
     if (busy) return;
-    if (!trimmed) {
+    const folder = typed.trim();
+    if (!folder) {
       props.onClose();
       return;
     }
-    const problem = newFolderNameProblem(trimmed, props.nested, gt);
+    const problem = newFolderNameProblem(folder, props.nested, gt);
     if (problem !== null) {
       setError(problem);
       return;
     }
     setBusy(true);
     setError(null);
-    const failure = await props.onSubmit(trimmed).catch(() => gt("The folder could not be created."));
+    const failure = await props.onSubmit(folder).catch(() => gt("The folder could not be created."));
     if (failure !== null) {
       setBusy(false);
       setError(failure);
@@ -68,7 +70,11 @@ export function NewFolderSheet(props: {
             setName(value);
             setError(null);
           }}
-          onSubmitEditing={() => void submit()}
+          onSubmitEditing={(event) => {
+            const typed = event.nativeEvent.text;
+            setName(typed);
+            void submit(typed);
+          }}
         />
         {props.nested ? (
           <Text className="text-xs text-foreground-muted">
@@ -86,7 +92,7 @@ export function NewFolderSheet(props: {
           fullWidth
           loading={busy}
           disabled={!trimmed}
-          onPress={() => void submit()}
+          onPress={() => void submit(name)}
         />
       </ScrollView>
     </Sheet>

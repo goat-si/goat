@@ -24,7 +24,7 @@ vi.mock("./ui/AppText", () => ({
     value: string;
     editable?: boolean;
     onChangeText: (value: string) => void;
-    onSubmitEditing?: () => void;
+    onSubmitEditing?: (event: { nativeEvent: { text: string } }) => void;
   }) => (
     <input
       aria-label={props.accessibilityLabel}
@@ -32,7 +32,7 @@ vi.mock("./ui/AppText", () => ({
       readOnly={props.editable === false}
       onChange={(event) => props.onChangeText(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") props.onSubmitEditing?.();
+        if (event.key === "Enter") props.onSubmitEditing?.({ nativeEvent: { text: event.currentTarget.value } });
       }}
     />
   ),
@@ -125,6 +125,19 @@ describe("NewFolderSheet", () => {
     expect(sheet.onSubmit).not.toHaveBeenCalled();
     expect(sheet.onClose).toHaveBeenCalledTimes(1);
     expect(sheet.create()?.disabled).toBe(true);
+  });
+
+  it("sends the text the native field holds when the keyboard submits (IME composition)", async () => {
+    const sheet = mount();
+    sheet.type("doc");
+    const field = sheet.input();
+    if (!field) throw new Error("name field missing");
+    // Composed text the field shows before onChangeText reported it.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, "docs");
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(sheet.onSubmit).toHaveBeenCalledWith("docs");
   });
 
   it("catches a name the host refuses anyway before sending it", async () => {

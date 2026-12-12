@@ -9,6 +9,11 @@ const newFolder = vi.hoisted(() => ({
   inputs: [] as Array<Record<string, unknown>>,
 }));
 const header = vi.hoisted(() => ({ items: [] as Array<Record<string, unknown>> }));
+const tree = vi.hoisted(() => ({
+  selectedPath: null as string | null,
+  entries: [] as Array<{ path: string; kind: "file" | "directory" }>,
+  browserSelection: undefined as string | null | undefined,
+}));
 
 // Babel inlines Platform.OS for iOS here, so the pane renders its native search bar.
 vi.mock("react-native", () => ({
@@ -76,11 +81,16 @@ vi.mock("../../components/ui/ScreenContent", () => ({
 }));
 vi.mock("./FilesHeader", () => ({ FilesHeader: () => null }));
 vi.mock("./preload-workspace-file", () => ({ preloadWorkspaceFileContents: () => {} }));
-vi.mock("./FileTreeBrowser", () => ({ FileTreeBrowser: () => null }));
+vi.mock("./FileTreeBrowser", () => ({
+  FileTreeBrowser: (props: { selectedPath: string | null }) => {
+    tree.browserSelection = props.selectedPath;
+    return null;
+  },
+}));
 vi.mock("./useFileTreeEntries", () => ({
   useFileTreeEntries: (input: { cwd: string | null; searchQuery: string }) => {
     queries.push({ cwd: input.cwd, searchQuery: input.searchQuery });
-    return { refresh: () => {}, selectPath: () => {} };
+    return { refresh: () => {}, selectPath: () => {}, selectedPath: tree.selectedPath, entries: tree.entries };
   },
 }));
 vi.mock("./useWorkspaceNewFolder", () => ({
@@ -168,6 +178,48 @@ it("puts New folder in the native header when the thread's connection can make o
     expect(newFolderItem()).toBeUndefined();
   } finally {
     newFolder.open = null;
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+it("marks the folder New folder made instead of the open file, and starts the next one there", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const render = () =>
+    act(() =>
+      root.render(
+        <ThreadFileNavigatorPane
+          cwd="/repo"
+          threadId="thr-1"
+          environmentId={EnvironmentId.make("env")}
+          headerInset={0}
+          projectName="goat2"
+          selectedPath="README.md"
+          onSelectFile={() => {}}
+        />,
+      ),
+    );
+  try {
+    tree.entries = [
+      { path: "src", kind: "directory" },
+      { path: "src/new", kind: "directory" },
+      { path: "src/app.ts", kind: "file" },
+    ];
+    tree.selectedPath = "src/new";
+    render();
+    expect(tree.browserSelection).toBe("src/new");
+    expect(newFolder.inputs.at(-1)).toMatchObject({ tree: { selectedPath: "src/new" } });
+
+    // A file picked in the tree opens; the open file marks the tree again.
+    tree.selectedPath = "src/app.ts";
+    render();
+    expect(tree.browserSelection).toBe("README.md");
+    expect(newFolder.inputs.at(-1)).toMatchObject({ tree: { selectedPath: "README.md" } });
+  } finally {
+    tree.selectedPath = null;
+    tree.entries = [];
     act(() => root.unmount());
     container.remove();
   }
