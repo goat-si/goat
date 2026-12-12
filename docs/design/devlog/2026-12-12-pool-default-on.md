@@ -1,0 +1,124 @@
+# Pool on by default (`GOAT2_POOL`)
+
+## Goal
+
+The Pool (one main bot across a person's desktops, its replica on every desktop and the brain
+failover between them) is on without setting `GOAT2_POOL=1`. Only `GOAT2_POOL=0` / `false` /
+`off` turns it off. Upgrading a machine or a fleet loses no conversation, and a desktop without a
+control record works as before.
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` `16b6fb7d646` (2026-12-12). Owner decision in the lane brief: flip the
+switch to default on, keep the explicit kill switch.
+
+Inferred from code (paths at the baseline):
+
+- One parser, one switch per process. Only `goat2_control::node::pool_switch_from_env`
+  (`crates/goat2-control/src/node.rs`) reads `GOAT2_POOL`. `ControlNode::start` takes it for the
+  founder mark in `add_learner` (`crates/goat2-control/src/node/membership.rs`); goat2-host-bot
+  `pool::start` takes it at host start into `BotState::pool_on`, which the join, the brain keeper
+  and gate, the replica sync, the view, the stand-in and the proactive checkpoint read. No app or
+  other crate parses it (the web, mobile, contracts and host-core mentions are comments).
+- The Pool acts only on a machine whose control record runs. `ControlPlaneConfig::from_env`
+  (`crates/goat2-host-mesh/src/control_plane/handle/config.rs`) stays `Disabled` unless
+  `GOAT2_CONTROL_PLANE` is set or `<dataDir>/control/cluster.json` exists, and the desktop app sets
+  neither. With no record the join loop and the keeper idle and `pool_brain::in_pool` is false.
+- Two regressions the flip would have shipped (fixed here):
+  1. `proactive/checkpoint.rs` `claim_before_emit` replicated the claim ledger whenever the switch
+     was on. Outside a Pool that fails `pool_not_joined` after the claim is committed, so the
+     briefing is skipped and every retry is `AlreadyClaimed`: proactive output stops on every
+     standalone desktop.
+  2. `pool_brain::output_still_valid`, `output_permit` and `dispatch_fence` refuse a main-bot
+     thread with no recorded gate decision ("no brain check preceded this write"). With the switch
+     on that refused standalone machines on paths that check before any gated tool ran on the
+     thread since start: the proactive project-memory sync (`proactive/engine.rs`
+     `verify_fence_now`) and a wait wake (`wake_fence_valid` in the actor's accept path).
+- Upgrade audit of `bot/pool.rs` (join), `pool_brain.rs`, `pool_sync.rs`, `pool_view.rs`:
+  - A losing desktop's main bot with any conversation, notes, instructions or scheduled task is
+    demoted and archived as `<name> archive (<machine>)` with its thread whole and one notice
+    (case B); only an empty one is removed (case A). Every step is journaled first
+    (`pool/join.json`), so a cut-off run ends the same way.
+  - A record formed by several machines has no founder (`mark_founder_if_alone` marks one only
+    while a record has a single voter and no learner), so on an existing multi-machine record the
+    first committed main claim wins.
+  - `GOAT2_POOL_ROLE` unset means desktop. A headless host with a main bot (every host makes one at
+    its first start) claims like a desktop and can win that race; the desktops' main bots are then
+    archived (kept) and the Pool's main bot is the headless host's. `HostOwner::Service` cannot
+    tell headless hosts apart (a desktop's own host is `Service` once it detaches or runs as a
+    service), so no role is inferred.
+  - Mixed builds: Pool entries need every voter to have recorded entry format 3
+    (`ControlNode::format_ready`), and only a Pool-on join records it. While a voter still runs an
+    older build with the switch off, an upgraded desktop in a record of two or more machines counts
+    as in a Pool (`in_pool`) but cannot take the brain, so its main bot's non-read tools are
+    refused `brain_fenced` until every voter runs this build.
+
+## Decisions
+
+- Parser: `pool_switch_from(raw)` is on unless the trimmed, lowercased value is `0`, `false` or
+  `off`; unset, empty, non-UTF-8 and unknown values are on (owner brief).
+- `BotState::pool_switch` (a `OnceLock<bool>`) lets a test pin the switch before host start, so
+  tests never depend on the env they run in. Production never sets it; the host and its control
+  node keep reading the same env.
+- The checkpoint replicates only when `pool_brain::in_pool_now` says this machine is in a Pool, the
+  same rule the gate uses.
+- With no recorded gate decision, the three later gate checks treat a machine with no control
+  record and a journal that never enrolled or named a main as not gated, which is what
+  `output_allowed` decides for it. Anywhere else they still refuse.
+- The headless claim race and the mixed-build window are reported, not redesigned here: both sit in
+  the claim and fence rules (C4). Workarounds below.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_pool-default-on` | Pool default-on lane | switch flip, two regression fixes, tests, this entry | see the PR head |
+
+## Verification Proofs
+
+Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
+
+- RED before the fix, GREEN after, each with only that one production change undone:
+  - old parser: `cargo test -p goat2-control --lib -- switch_tests` FAILED
+    (`the_pool_is_on_unless_goat2_pool_turns_it_off`), and the three host-bot tests that start a
+    host with `GOAT2_POOL` unset failed: `two_desktops_join_the_pool_by_default_and_lose_no_conversation`
+    and `a_desktop_without_a_control_record_works_as_before_with_the_pool_on` ("an unset
+    GOAT2_POOL leaves the Pool on"), and `the_host_claims_its_main_bot_once_its_control_plane_is_installed`.
+  - no gate fallback: `a_desktop_without_a_control_record_works_as_before_with_the_pool_on` FAILED
+    with `Err(Unconfirmed("no brain check preceded this write"))`.
+  - old checkpoint condition: the same test FAILED with
+    `PoolNotPrimary("pool_not_joined: missing local machine or main bot")` instead of `Claimed`.
+- `cargo test -p goat2-control -p goat2-host-bot`: goat2-control 107 lib + 23 failover + 3 hardening
+  + 3 pool + 5 pool_brain passed; goat2-host-bot 199 passed, 0 failed (including
+  `two_desktops_join_the_pool_by_default_and_lose_no_conversation`).
+- `cargo test -p goat2-host-mcp-dispatch --lib -- pool_brain brain_tests`: 32 passed.
+- `cargo clippy -p goat2-control -p goat2-host-bot --all-targets -- -D warnings`: exit 0.
+- `python3 scripts/check-layers.py --manifests`: ok, 61 crates, 0 violations.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Red on the base, not from this change (no file of the failing area is in this diff):
+  `cargo test -p goat2-host-core --lib` 807 passed, 1 failed:
+  `command_value_stays_small_enough_for_the_debug_command_stack` (`CommandValue` 8296 > 8192 bytes,
+  a goat2-contracts type); goat2-host-mcp-dispatch `setting_descriptors_match_all_host_settings_fields_with_zero_drift`
+  and `settings_schema_matches_host_settings_and_control_allowlist` (`memoryDreamModel` missing from
+  the settings schema); `pnpm check:ratchets` `loop-string-concat` 221/217 and
+  `web-components-dir-files` 715/713 (TypeScript only).
+- NOT RUN: a live two-desktop upgrade on real machines; `cargo test -p goat2-host` integration
+  suites (see the PR for the final head's runs).
+
+## Open Gaps
+
+1. Mixed-build window on fleets with a control record: until every voter runs this build, the
+   upgraded desktops' main bot refuses non-read tools. Workaround: update every voter together, or
+   run upgraded machines with `GOAT2_POOL=0` until the rest update. Next step: let the gate treat a
+   record that cannot write Pool entries yet (a voter below format 3, confirmed by a linearizable
+   read) and holds no Pool state as outside a Pool.
+2. Headless hosts can win the main claim on a record with no founder. Workaround: start headless
+   hosts with `GOAT2_POOL_ROLE=worker` before their first start with this build (remembered in
+   `pool/join.json`; a machine that already holds the main keeps it). Next step: a host signal
+   for headless that a desktop host never has, or a claim rule that prefers a main bot with a
+   conversation.
+3. A control plane that is configured but `Failed`, `Stopped` or `Superseded` counts as in a Pool
+   (fail closed), so its main bot refuses non-read tools until the record runs again.
+4. Default on alone does not give multi-machine bot history: each machine still needs a running
+   control record (`GOAT2_CONTROL_PLANE` or an existing `control/cluster.json`).
+5. NOT RUN: a live two-desktop upgrade on real machines.
