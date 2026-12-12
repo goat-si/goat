@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 
 import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@goat2/shared/toolOutput";
+import { goatBotArtifactOfItem, type GoatBotArtifactReference } from "./artifactCalls.ts";
 import { parseGoatBotQuote } from "./quote.ts";
 import { goatBotPreviewText } from "@goat2/shared/goatBotPreviewText";
 import {
@@ -255,6 +256,18 @@ export type GoatBotRow =
       readonly groupPosition: GoatBotGroupPosition;
     }
   | {
+      /**
+       * An artifact the bot created or updated (artifact.create / update / promote): a chip opens it in the artifact
+       * viewer, as one under a thread's turn does. Several writes to one artifact in a run are one row, newest version.
+       */
+      readonly kind: "artifact";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly artifact: GoatBotArtifactReference;
+      readonly firstInGroup: boolean;
+      readonly groupPosition: GoatBotGroupPosition;
+    }
+  | {
       /** A line about the bot itself, such as a rename or a paused routine. */
       readonly kind: "event";
       readonly botProposal?: BotProposalCard;
@@ -307,7 +320,8 @@ export function goatBotConversationPreview(input: {
     !input.active &&
     input.rows.some(
       (row) =>
-        ((row.kind === "bot" || row.kind === "html-render") && Date.parse(row.createdAt) > visitedAt) ||
+        ((row.kind === "bot" || row.kind === "html-render" || row.kind === "artifact") &&
+          Date.parse(row.createdAt) > visitedAt) ||
         (row.kind === "task" && Date.parse(row.card.updatedAt) > visitedAt),
     );
   return {
@@ -320,7 +334,9 @@ export function goatBotConversationPreview(input: {
             ? goatBotPreviewText(last.text)
             : last.kind === "html-render"
               ? goatBotPreviewText(last.render.title)
-              : `${last.card.statusLabel}: ${last.card.title}`,
+              : last.kind === "artifact"
+                ? goatBotPreviewText(last.artifact.title ?? "Artifact")
+                : `${last.card.statusLabel}: ${last.card.title}`,
     at: picked?.at ?? lastAt,
     unread,
   };
@@ -379,6 +395,7 @@ type UngroupedRow =
   | Omit<Extract<ContentRow, { kind: "bot" }>, "firstInGroup" | "groupPosition">
   | Omit<Extract<ContentRow, { kind: "task" }>, "firstInGroup" | "groupPosition">
   | Omit<Extract<ContentRow, { kind: "html-render" }>, "firstInGroup" | "groupPosition">
+  | Omit<Extract<ContentRow, { kind: "artifact" }>, "firstInGroup" | "groupPosition">
   | Omit<Extract<ContentRow, { kind: "event" }>, "firstInGroup" | "groupPosition">;
 
 function itemCreatedAt(item: OrchestrationV2TurnItem): string {
@@ -573,6 +590,8 @@ export function buildGoatBotTimeline(input: {
   let previousInputKey: string | null = null;
   // One card per piece of work: the first position, the newest revision.
   const cardIndexByKey = new Map<string, number>();
+  /** Where each run's artifact row sits, by run and artifact, so a later write updates it in place. */
+  const artifactIndexByKey = new Map<string, number>();
 
   for (const { item } of input.visibleTurnItems) {
     if (item.type === "user_message") {
@@ -763,6 +782,23 @@ export function buildGoatBotTimeline(input: {
       const render = input.taskId == null && item.status === "completed" ? htmlRenderFromToolItem(item) : undefined;
       if (render !== undefined) {
         committed.push({ kind: "html-render", id: item.id, createdAt: itemCreatedAt(item), render });
+        continue;
+      }
+      // So does an artifact it wrote, once per artifact in a run, at its first write with the newest version.
+      const artifact = input.taskId == null ? goatBotArtifactOfItem(item) : null;
+      if (artifact !== null) {
+        const key = `${item.runId ?? item.id}:${artifact.artifactId}`;
+        const existingIndex = artifactIndexByKey.get(key);
+        const existing = existingIndex === undefined ? undefined : committed[existingIndex];
+        if (existingIndex === undefined || existing?.kind !== "artifact") {
+          artifactIndexByKey.set(key, committed.length);
+          committed.push({ kind: "artifact", id: item.id, createdAt: itemCreatedAt(item), artifact });
+        } else if ((artifact.version ?? 0) >= (existing.artifact.version ?? 0)) {
+          committed[existingIndex] = {
+            ...existing,
+            artifact: { ...artifact, title: artifact.title ?? existing.artifact.title },
+          };
+        }
       }
       continue;
     }

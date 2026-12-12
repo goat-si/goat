@@ -19,6 +19,7 @@ import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
 import { showGoatBotLinkActions } from "./goatBotLinkActions";
+import { openGoatBotFileLink } from "./goatBotFileLinks";
 import { goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import { goatBotChangeRequestLinks } from "./goatBotChangeRequestText";
 
@@ -37,6 +38,8 @@ interface GoatBotMarkdownProps {
   readonly repository?: GoatBotReplyRepository | null | undefined;
   readonly failed?: boolean;
   readonly environmentId: EnvironmentId | null;
+  /** The shown conversation's thread: a file link opens in its machine's file viewer. */
+  readonly threadId?: string | null | undefined;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
   /** The reply is still arriving: an unclosed visual keeps drawing as its fence fills. */
   readonly streaming?: boolean | undefined;
@@ -53,7 +56,8 @@ interface GoatBotMarkdownProps {
 
 /**
  * Bot text that holds Markdown, rendered by the chat's native renderer in the transcript's type and
- * colour. Thread links open where the shown history lives; other links leave the app. Live visuals
+ * colour. Thread links open where the shown history lives, file links in its file viewer, and web
+ * links leave the app. Live visuals
  * (`live-html` pages and `chart-json` charts) draw in place at the bubble's full width, as in the thread view.
  */
 export const GoatBotMarkdown = memo(function GoatBotMarkdown(props: GoatBotMarkdownProps) {
@@ -136,12 +140,14 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     [labels, linkColor],
   );
   const { environmentId, onSelectThread } = props;
+  const conversationThreadId = props.threadId ?? null;
   const openLink = useCallback(
     (href: string) => {
       const target = goatBotMarkdownLinkTarget(
         href,
         environmentId,
         appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
+        conversationThreadId,
       );
       if (target?.kind === "thread") {
         onSelectThread({
@@ -150,9 +156,11 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
         });
       } else if (target?.kind === "external") {
         void tryOpenExternalUrl(target.href, "markdown-link");
+      } else if (target?.kind === "file") {
+        void openGoatBotFileLink(target);
       }
     },
-    [environmentId, onSelectThread],
+    [conversationThreadId, environmentId, onSelectThread],
   );
   const onLinkLongPress = useCallback(
     (href: string) => showGoatBotLinkActions(href, () => openLink(href)),
