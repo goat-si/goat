@@ -91,9 +91,10 @@ function fixture(changes: Record<string, string | null> = {}, config: object = C
   return root;
 }
 
-function check(root: string, ...args: string[]): { status: number | null; out: string } {
+/** out is stdout then stderr, for messages; --json is parsed from stdout alone, as pnpm check:ratchets reads it. */
+function check(root: string, ...args: string[]): { status: number | null; out: string; stdout: string } {
   const run = NodeChildProcess.spawnSync(layersPython(), [CHECKER, "--root", root, ...args], { encoding: "utf8" });
-  return { status: run.status, out: run.stdout + run.stderr };
+  return { status: run.status, out: run.stdout + run.stderr, stdout: run.stdout };
 }
 
 function allowlist(root: string, edges: Record<string, number>): void {
@@ -243,6 +244,7 @@ test("the allowlist freezes violations, fails stale entries, prunes without addi
   const init = check(root, "--init");
   assert.equal(init.status, 0, init.out);
   assert.deepEqual(listed(root), { "layer packages/icons/src/index.ts -> @goat2/client": 1 });
+  assert.doesNotMatch(NodeFS.readFileSync(NodePath.join(root, ALLOWLIST), "utf8"), /\r/u, "the allowlist is written with LF on every OS");
   assert.equal(check(root, "--init").status, 2, "--init refuses once the allowlist exists");
 
   // A frozen violation passes; a new one beside it still fails.
@@ -312,9 +314,9 @@ test("--changed bootstraps when the base has no allowlist and reports only the c
 test("--json reports the counts pnpm check:ratchets reads", () => {
   const root = fixture({ "packages/icons/src/index.ts": 'import { id } from "@goat2/client";\nexport const icon = id;\n' });
   allowlist(root, { "layer apps/web/src/gone.ts -> web:shell": 2 });
-  const { status, out } = check(root, "--json");
-  assert.equal(status, 1);
-  const report = JSON.parse(out) as { files: number; allowlist: Array<{ entry: string; sites: number }>; missing: string[]; new: Array<{ entry: string }>; stale: string[] };
+  const { status, out, stdout } = check(root, "--json");
+  assert.equal(status, 1, out);
+  const report = JSON.parse(stdout) as { files: number; allowlist: Array<{ entry: string; sites: number }>; missing: string[]; new: Array<{ entry: string }>; stale: string[] };
   assert.equal(report.files, 11);
   assert.deepEqual(report.allowlist, [{ entry: "layer apps/web/src/gone.ts -> web:shell", sites: 2 }]);
   assert.deepEqual(report.new.map((item) => item.entry), ["layer packages/icons/src/index.ts -> @goat2/client"]);
@@ -328,7 +330,7 @@ test("--json weighs each allowlisted entry by its import sites, so a listed file
     "apps/mobile/src/features/chat/Chat.tsx": 'import { Home } from "../home";\nimport { Home as Again } from "../home/index.ts";\nexport const Chat = [Home, Again];\n',
   });
   assert.equal(check(root, "--init").status, 0);
-  const report = JSON.parse(check(root, "--json").out) as { allowlist: Array<{ entry: string; sites: number }> };
+  const report = JSON.parse(check(root, "--json").stdout) as { allowlist: Array<{ entry: string; sites: number }> };
   assert.deepEqual(report.allowlist, [
     { entry: "cycle mobile:features/chat -> mobile:features/home", sites: 2 },
     { entry: "cycle mobile:features/home -> mobile:features/chat", sites: 1 },
