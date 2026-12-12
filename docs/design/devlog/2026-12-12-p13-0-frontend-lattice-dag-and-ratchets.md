@@ -54,8 +54,8 @@ loopholes are closed and re-baselined; four AST scanners and the structural coun
    a new package entry or a first `features` folder are allowed); or a frozen exemption list grew
    (`scripts/lifted-v1-package-files.json`, `scripts/mobile-lazy-import-allowlist.json`). With no allowlist at the base
    (this PR), every entry's importer must be unchanged since the base, and every lifted path must be an unchanged base
-   file. Wired into `pnpm check:ratchets` (`frontend-layer-violations` max 0; `frontend-layer-allowlist` max 1940
-   import sites), a new `pnpm check:frontend` (Node wrapper picking Python like `layers-python.ts`), and Repo Hygiene
+   file. Wired into `pnpm check:ratchets` (`frontend-layer-violations` max 0; `frontend-layer-allowlist` max 1948
+   import sites after the merge of `origin/goat2` `2a29c661ec`), a new `pnpm check:frontend` (Node wrapper picking Python like `layers-python.ts`), and Repo Hygiene
    (fixture tests, then `--changed` against the PR merge commit's base, or on a direct push the commit before the push).
 3. Loophole 1: `v1SeamPkgV1ImportFinding` resolves relative specifiers against the importer and counts those that land
    in `packages/(shared|client-runtime)`; its text prefilter no longer requires the package name. Re-baselined
@@ -86,7 +86,7 @@ loopholes are closed and re-baselined; four AST scanners and the structural coun
      file still has is a finding.
    - `react-effect-hooks-justified` (397): effect hooks a reason comment takes out of `react-effect-hooks`.
    - Structural countdowns in `scripts/lib/ratchet-lattice.ts`: `web-runtime-overrides` (64),
-     `web-components-dir-files` (713), `client-runtime-nonshim-prod-files` (463; a shim is a file whose every
+     `web-components-dir-files` (713), `client-runtime-nonshim-prod-files` (464 after the merge; a shim is a file whose every
      statement is `export ... from "<package>"`), `deep-relative-package` (71 import sites whose normalized relative
      path lands in another `packages/<x>` or `apps/<x>`).
 5. `packages/goat2-client/src/ports.ts`: `LifecyclePort` (`current()`, `subscribe(listener)` over
@@ -170,6 +170,15 @@ Fixed, each with a fixture test:
   regex literal or JSX text cannot hide an import from both readers (Opus P2; 0 such cases today by its AST walk);
   count `*Index` collections other than `tabIndex`/`zIndex` in `hot-map-subscriptions` (Opus P3).
 
+## Merge of origin/goat2 (before the PR)
+
+- Merged `origin/goat2` `2a29c661ec` (5 commits, none touching this slice's files). Its new mobile code added 3 layer
+  violations (`features/settings/HostPromptSuggestionsSetting.tsx` and `features/threads/ThreadFeedNativeAdapter.tsx`
+  importing past feature barrels) and 3 import sites on the mobile feature cycle; the allowlist, which the base still does
+  not have, was regenerated on the merged tree: 844 entries, 1948 import sites (the bootstrap rule passes: no importer in
+  it changed in this branch). Its new `packages/client-runtime/src/goat2/promptSuggestions.ts` is outside the frozen lifted
+  list, so it is budgeted (`client-runtime-nonshim-prod-files` 463 -> 464).
+
 ## Decisions
 
 - The checker is Python (stdlib) to mirror `check-layers.py` and run in Repo Hygiene without a pnpm install; its
@@ -192,7 +201,7 @@ Fixed, each with a fixture test:
   `ratchet-part-hot-w4.ts`; `isBudgetedFile` of a new client-runtime file was false on the old `ratchet-source.ts`.
 - GREEN on the head (observed, fresh): frontend-layers, ratchet-perf-safety and ratchet-part-hot-w4 node tests 47/47;
   the web `src/lib/ratchets.test.ts` 9/9; `pnpm check:ratchets` exit 0 (all ratchets PASS, the import backstop and the
-  `--changed origin/goat2` comparison included); `pnpm check:frontend --changed origin/goat2` ok (841 allowlisted, 0 new,
+  `--changed origin/goat2` comparison included); `pnpm check:frontend --changed origin/goat2` ok (844 allowlisted, 0 new,
   0 added, 0 loosened, 0 grown); `pnpm -r typecheck` exit 0; `pnpm --filter @goat2/client typecheck` exit 0;
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - Timing: the full scan with `--changed` takes 1.0 to 1.2 s at load 3 to 6 on the 16-core lane Mac, and 1.8 to 2.9 s at load
