@@ -2,6 +2,8 @@
 // Mounts the lifted DevicePanel inside the [data-v1] boundary and AppAtomRegistryProvider.
 // A thread running on another machine gets RemoteDeviceView instead: DevicePanel only reaches this machine's host, so
 // its simulator list would be the wrong machine's; that machine's device state is read over Pen 2.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/devices.ts";
 import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { DevicePanel } from "../components/device/DevicePanel";

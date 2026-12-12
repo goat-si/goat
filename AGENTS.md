@@ -246,9 +246,17 @@ already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v
 
 ### Landing and review (owner 2026-12-07)
 
-- Squash-merge each PR as soon as fast CI is green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
+- Squash-merge each PR as soon as fast CI and the opt-in jobs below are green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
 - Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve, push, and let fast CI run again.
-- Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds, no review-fix pushes and no `ci:*` labels: fast CI is the merge gate, not the review. A review by another person is the exception.
+- Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds and no review-fix pushes: CI is the merge gate, not the review. A review by another person is the exception.
+- **Opt-in CI for every touched area, before Ready and before merge (owner 2026-12-13).** `ci:full` 48986820367 found
+  a Clippy error, a catalog schema test, an engine race and a mobile test that the fast PR checks never ran. Before a
+  PR is marked Ready, its author adds the opt-in label for every area it touches and waits until those jobs are green
+  on the exact head: `ci:rust-test` (PR Rust tests: the changed crates), `ci:rust-full` (PR Rust clippy: workspace
+  check and Clippy), `ci:web` (PR Web & Desktop), `ci:mobile` (PR Mobile), `ci:pen` (PR Pen (Go)). A branch without
+  a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|mobile|pen>`. A maintainer
+  who squash-merges by hand checks that those jobs, not only PR Fast Gate, are green on the exact head SHA first.
+  Details: `docs/operations/landing-speed.md` section 0.
 - Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
 - Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
 - A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.

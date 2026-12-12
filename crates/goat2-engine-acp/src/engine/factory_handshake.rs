@@ -147,6 +147,9 @@ impl AcpEngineFactory {
         let fork_backed = crate::capabilities::native_fork_backed(&init);
         if fork_backed {
             self.fork_advertised.store(true, Ordering::SeqCst);
+            if flavor.forks_at_message(&init) {
+                self.turn_fork_advertised.store(true, Ordering::SeqCst);
+            }
         }
         if self.fork.is_some() && !fork_backed {
             return Err(HandshakeFailure::permanent(EngineError::Unsupported(

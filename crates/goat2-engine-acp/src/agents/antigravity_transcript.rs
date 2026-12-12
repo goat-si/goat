@@ -335,9 +335,7 @@ pub fn parse_transcript_with(bytes: &[u8], scrub: Scrub<'_>) -> SubagentTranscri
             last_ms = Some(last_ms.map_or(ms, |l| l.max(ms)));
         }
         let error = step.get("status").and_then(Value::as_str) == Some("ERROR")
-            || step
-                .get("error")
-                .is_some_and(|e| !e.is_null() && e != &Value::Bool(false));
+            || step.get("error").is_some_and(names_an_error);
         let kind = match step.get("type").and_then(Value::as_str) {
             Some("USER_INPUT") => StepKind::Input,
             Some("PLANNER_RESPONSE") => StepKind::Model,
@@ -436,6 +434,19 @@ impl SubagentTranscript {
 /// True when `value` is a hyphenated UUID accepted as an Antigravity session or subagent id.
 pub fn is_valid_session_id(value: &str) -> bool {
     is_uuid(value)
+}
+
+/// A step's `error` field names an error: an empty value (`""`, `{}`, `[]`, `0`, `false`,
+/// `null`) is a step without one, so it never shows as failed.
+fn names_an_error(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(set) => *set,
+        Value::Number(number) => number.as_f64().is_none_or(|n| n != 0.0),
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+    }
 }
 
 /// Baseline position in a session's `transcript.jsonl` recorded when a turn or steered prompt
@@ -545,6 +556,78 @@ pub const CHILD_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// A child is checked only after its own wire activity was quiet this long.
 pub const CHILD_IDLE_QUIET: Duration = Duration::from_secs(3);
 
+/// Whether agy's record of child `child` under root session `parent`
+/// (`brain/<parent>/.system_generated/subagents/<child>.json`) says the parent stopped it:
+/// `state: SUBAGENT_STATE_KILLED`, which a `manage_subagents` kill writes; a killed child never
+/// reports or wakes again. False when the record is missing, larger than a record can be, sits in
+/// a folder that resolves outside the profile, is itself a link (opened without following it, so a
+/// link swapped in after the folder check is refused), names another conversation, or does not
+/// parse (a record caught mid-write reads whole on a later look).
+pub fn child_killed(profile: &Path, parent: &str, child: &str) -> bool {
+    if profile.as_os_str().is_empty() || !is_uuid(parent) || !is_uuid(child) {
+        return false;
+    }
+    let child = child.to_ascii_lowercase();
+    let folder = profile
+        .join("antigravity-acp")
+        .join("brain")
+        .join(parent.to_ascii_lowercase())
+        .join(".system_generated")
+        .join("subagents");
+    let (Ok(folder), Ok(root)) = (folder.canonicalize(), profile.canonicalize()) else {
+        return false;
+    };
+    if !folder.starts_with(&root) || !folder.is_dir() {
+        return false;
+    }
+    let Some(file) = open_record_no_follow(&folder.join(format!("{child}.json"))) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_DESCRIPTOR_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_DESCRIPTOR_BYTES
+    {
+        return false;
+    }
+    let Ok(Value::Object(record)) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let names_child = record
+        .get("conversationId")
+        .or_else(|| record.get("conversation_id"))
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().eq_ignore_ascii_case(&child));
+    names_child
+        && record
+            .get("state")
+            .and_then(Value::as_str)
+            .is_some_and(|state| state.trim().eq_ignore_ascii_case("SUBAGENT_STATE_KILLED"))
+}
+
+/// Open a record for reading without following a link at its own name, and only when what was
+/// opened is a regular file (checked on the open file, not the path). On Unix the open does not
+/// block either, so a FIFO swapped in for the record cannot hold the reading thread before the
+/// regular-file check refuses it (a regular file reads the same with `O_NONBLOCK`).
+fn open_record_no_follow(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_symlink() => {}
+        _ => return None,
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 /// Whether child session `child` in `profile` is idle: its transcript's latest step is a
 /// `PLANNER_RESPONSE` with `status == "DONE"` and no tool calls, which is how agy 1.5 leaves a
 /// subagent that finished (it stays alive and waits for a message; there is no completed state).
@@ -621,6 +704,7 @@ pub fn parse_child_idle(
     done.then(|| crate::flavor::ChildIdle {
         final_response: kept_text(step.get("content"), scrub, false),
         step_offset: start + line_start as u64,
+        stopped: false,
     })
 }
 
@@ -1399,5 +1483,144 @@ mod tests {
             child_idle(&profile, "1bd56ad6-8454-440f-8cd8-000000000000", &keep),
             None
         );
+    }
+
+    /// A step's empty `error` value is a step without an error, and a line the reader catches
+    /// mid-write is skipped: neither makes a step show as failed.
+    #[test]
+    fn empty_error_values_and_cut_off_lines_never_mark_a_step_failed() {
+        let mut bytes = Vec::new();
+        for error in [
+            json!(""),
+            json!({}),
+            json!([]),
+            json!(0),
+            json!(false),
+            json!(null),
+        ] {
+            let step =
+                json!({"type": "GENERIC", "status": "DONE", "content": "ok", "error": error});
+            bytes.extend_from_slice(format!("{step}\n").as_bytes());
+        }
+        for step in [
+            json!({"type": "GENERIC", "status": "DONE", "content": "boom", "error": "exit status 1"}),
+            json!({"type": "GENERIC", "status": "DONE", "content": "boom", "error": {"code": 2}}),
+            json!({"type": "GENERIC", "status": "ERROR", "content": "failed"}),
+        ] {
+            bytes.extend_from_slice(format!("{step}\n").as_bytes());
+        }
+        bytes.extend_from_slice(br#"{"type": "GENERIC", "status": "ERR"#);
+        let errors: Vec<bool> = parse_transcript(&bytes)
+            .steps
+            .iter()
+            .map(|step| step.error)
+            .collect();
+        assert_eq!(
+            errors,
+            [false, false, false, false, false, false, true, true, true]
+        );
+    }
+
+    /// agy marks a child its parent stopped in the parent's record of it; only a whole record of
+    /// this child inside the profile that says `SUBAGENT_STATE_KILLED` counts.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_is_killed_only_when_its_whole_record_says_so() {
+        const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let records = profile.join(format!(
+            "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
+        ));
+        std::fs::create_dir_all(&records).unwrap();
+        let record = records.join(format!("{CHILD}.json"));
+        let write = |value: &str| std::fs::write(&record, value).unwrap();
+        assert!(!child_killed(&profile, PARENT, CHILD), "no record yet");
+        write(&json!({"conversationId": CHILD, "state": "SUBAGENT_STATE_ALIVE"}).to_string());
+        assert!(!child_killed(&profile, PARENT, CHILD));
+        let killed = json!({"conversationId": CHILD, "state": "SUBAGENT_STATE_KILLED"}).to_string();
+        write(&killed[..killed.len() - 3]);
+        assert!(
+            !child_killed(&profile, PARENT, CHILD),
+            "a record caught mid-write proves nothing"
+        );
+        write(&killed);
+        assert!(child_killed(&profile, PARENT, CHILD));
+        assert!(child_killed(
+            &profile,
+            &PARENT.to_ascii_uppercase(),
+            &CHILD.to_ascii_uppercase()
+        ));
+        write(
+            &json!({"conversationId": "1bd56ad6-8454-440f-8cd8-000000000000", "state": "SUBAGENT_STATE_KILLED"})
+                .to_string(),
+        );
+        assert!(
+            !child_killed(&profile, PARENT, CHILD),
+            "a record of another conversation"
+        );
+        write(&json!({"state": "SUBAGENT_STATE_KILLED"}).to_string());
+        assert!(child_killed(&profile, PARENT, CHILD));
+        assert!(!child_killed(&profile, "../escape", CHILD));
+        assert!(!child_killed(Path::new(""), PARENT, CHILD));
+        std::fs::remove_file(&record).unwrap();
+        let outside = dir.path().join("outside.json");
+        std::fs::write(&outside, &killed).unwrap();
+        std::os::unix::fs::symlink(&outside, &record).unwrap();
+        assert!(
+            !child_killed(&profile, PARENT, CHILD),
+            "a record linked out of the profile is not read"
+        );
+        // Not even a link to a whole killed record inside the profile: the record is opened
+        // without following a link at its name.
+        std::fs::remove_file(&record).unwrap();
+        let inside = records.join("elsewhere.json");
+        std::fs::write(&inside, &killed).unwrap();
+        std::os::unix::fs::symlink(&inside, &record).unwrap();
+        assert!(
+            !child_killed(&profile, PARENT, CHILD),
+            "a record that is a link is not read"
+        );
+        // A folder in place of the record is not one.
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert!(!child_killed(&profile, PARENT, CHILD));
+    }
+
+    /// A FIFO in place of the record never blocks the reading thread (it would wait for a writer
+    /// before the regular-file check ran): it is refused at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
+        use std::os::unix::fs::OpenOptionsExt;
+        const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let records = profile.join(format!(
+            "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
+        ));
+        std::fs::create_dir_all(&records).unwrap();
+        let record = records.join(format!("{CHILD}.json"));
+        let made = std::process::Command::new("mkfifo")
+            .arg(&record)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+        let reader_profile = profile.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = answer_tx.send(child_killed(&reader_profile, PARENT, CHILD));
+        });
+        let answer = answer_rx.recv_timeout(Duration::from_secs(5));
+        if answer.is_ok() {
+            reader.join().unwrap();
+        } else {
+            // Let a blocked reader's open return (a writer opened the FIFO) so its thread ends.
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&record);
+        }
+        assert_eq!(answer, Ok(false), "a FIFO record blocked the reader");
     }
 }

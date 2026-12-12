@@ -576,6 +576,9 @@ pub struct ChildIdle {
     /// Where that response's line starts in the record: a record only grows, so a line that starts
     /// at or after a length taken earlier was written after it.
     pub step_offset: u64,
+    /// The agent stopped the child (its parent killed it): it ends as stopped, whatever its own
+    /// record last says, and never reports or wakes again.
+    pub stopped: bool,
 }
 
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
@@ -934,10 +937,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn subagent_idle_watch(&self) -> Option<SubagentIdleWatch> {
         None
     }
-    /// Off the async runtime: Some when the child session's own record shows it idle. None when
-    /// it still works or its state cannot be read (the subagent then stays running).
+    /// Off the async runtime: Some when the records of child session `child_session` (started
+    /// by root session `parent_session`) show it idle or stopped. None when it still works or
+    /// its state cannot be read (the subagent then stays running).
     fn subagent_child_idle(
         &self,
+        _parent_session: &str,
         _child_session: &str,
         _scrub: &dyn Fn(&str) -> String,
     ) -> Option<ChildIdle> {
@@ -1270,6 +1275,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Look up a native subagent's child session id from disk metadata by parent session id and
     /// subagent role when ACP updates did not carry `child_session_id`.
     fn find_subagent_session(&self, _parent_session: &str, _role: &str) -> Option<String> {
+        None
+    }
+    /// Whether the started agent forks a session at one of its step messages (`session/fork`
+    /// with [Self::fork_at_message_meta]): GOAT then forks from a turn by the step message that
+    /// ended it (src/engine/fork.rs).
+    fn forks_at_message(&self, _init: &InitializeInfo) -> bool {
+        false
+    }
+    /// The `_meta` of a `session/fork` that forks at the agent's step message `message_id`.
+    fn fork_at_message_meta(&self, _message_id: &str) -> Option<Value> {
         None
     }
     /// The transcript the agent wrote for its native subagent's child session `child` (G25 2C),

@@ -1,4 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../../i18n/groups/settings.ts";
 import {
   CommandPaletteFooter,
   paletteFooterLabel,
