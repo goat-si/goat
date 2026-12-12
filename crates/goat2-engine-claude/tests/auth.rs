@@ -445,6 +445,7 @@ async fn an_echoed_paste_is_masked_and_never_becomes_the_link() {
     let _ = std::fs::remove_dir_all(home);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn setup_token_and_api_key_verify_before_storing_and_managed_logout_forgets() {
     use std::collections::BTreeMap;

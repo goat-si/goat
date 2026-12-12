@@ -282,7 +282,10 @@ impl Providers {
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let completion_key = (instance_id.to_owned(), flow_id.to_owned());
         {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let current = state.auth.get(instance_id);
             let waiting = current.is_some_and(|c| {
                 c.flow_id.as_deref() == Some(flow_id) && c.phase == ProviderAuthPhase::Waiting
@@ -369,7 +372,13 @@ impl Providers {
                 .await;
         }
         if stored && state.phase == ProviderAuthPhase::Succeeded {
-            invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
+            invalidate_probes(
+                &mut self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                instance_id,
+            );
             self.reprobe_after_sign_in(host, instance_id);
         }
         Ok(state)

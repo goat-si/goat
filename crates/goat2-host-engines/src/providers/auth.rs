@@ -58,7 +58,7 @@ impl Providers {
             }
             self.state
                 .lock()
-                .expect("providers")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .secrets_recovery_blocked = true;
             return Err(
                 "Could not save the provider instance or restore previous credentials; restart GOAT to recover."
@@ -70,7 +70,7 @@ impl Providers {
             // while an old WAL remains on disk (prevents rollback over newer edits on restart).
             self.state
                 .lock()
-                .expect("providers")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .secrets_recovery_blocked = true;
             tracing::warn!(
                 "could not remove committed provider secrets WAL; blocking further writes until recovery clears it"
@@ -85,7 +85,7 @@ impl Providers {
         let blocked = self
             .state
             .lock()
-            .expect("providers")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .secrets_recovery_blocked;
         let wal_present = std::fs::symlink_metadata(&self.secrets_wal_path).is_ok();
         if !blocked && !wal_present {
@@ -106,14 +106,17 @@ impl Providers {
                     );
                 }
             };
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.secrets = reloaded;
             state.secrets_recovery_blocked = false;
             return Ok(());
         }
         self.state
             .lock()
-            .expect("providers")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .secrets_recovery_blocked = true;
         Err("Provider credential store needs recovery before saving changes.".to_owned())
     }
