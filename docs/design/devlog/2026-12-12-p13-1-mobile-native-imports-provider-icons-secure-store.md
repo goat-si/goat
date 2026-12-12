@@ -29,7 +29,7 @@ boundary, ratchet baselines); no wire, contract or persisted-format change.
   `expo-file-system`, `expo-secure-store`, `expo-crypto`, `expo-device`, `expo`, `expo-clipboard`,
   `expo-haptics`, `expo-image`. Not at app start: `@goat/mobile-pen-native`, `expo-image-picker`,
   `expo-document-picker`, `expo-sharing` (guarded off start by the test), `expo-image-manipulator`, `expo-sqlite`,
-  `expo-web-browser`; `expo-video` starts on iOS only. 27 of the 38 files are themselves on the start graph
+  `expo-web-browser`; `expo-video` starts on iOS only. 23 of the 38 files are themselves on the start graph
   (`lib/composerImages.ts`, `lib/attachmentDownload.ts`, `connection/platform.ts`, ...).
 - Observed (probe test in the mobile `unit` project): a module-scope `require("expo-crypto")` loader is not
   intercepted by `vi.mock("expo-crypto")` and loads the real package in Node, which fails
