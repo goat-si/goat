@@ -7,7 +7,7 @@ import type {
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
-import { displayBotPurpose } from "../../bot-home/botPurpose.ts";
+import { displayBotPurpose } from "../../bot-home/copy.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { MemoryStorageMeter } from "./MemoryStorageMeter.tsx";
 import { MemorySyncPanel } from "./MemorySyncPanel.tsx";

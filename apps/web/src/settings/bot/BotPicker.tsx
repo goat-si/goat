@@ -9,7 +9,7 @@ import type { OrderedBots } from "./botSettingsModel.ts";
 import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";
 import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { useWebT } from "../../i18n/index.ts";
-import { displayBotPurpose } from "../../bot-home/botPurpose.ts";
+import { displayBotPurpose } from "../../bot-home/copy.ts";
 
 function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; machineId: string | null; onSelect: (botId: string) => void }) {
   const tr = useWebT();

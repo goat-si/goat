@@ -5,10 +5,9 @@
 import type { ReactNode } from "react";
 import type { BotRowData } from "../host/store.ts";
 import { useWebT } from "../i18n/index.ts";
-import { displayBotPurpose } from "./botPurpose.ts";
 import { Face } from "./Face.tsx";
 import { CodeTaskGlyph, DocumentGlyph, PlanGlyph, ResearchGlyph, RoutineGlyph } from "./BotSvgChips.tsx";
-import { fillCopy, useBotHomeCopy } from "./copy.ts";
+import { displayBotPurpose, fillCopy, useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
 
 export interface BotEmptyCheck {

@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
-import { displayBotPurpose } from "../bot-home/botPurpose.ts";
+import { displayBotPurpose } from "../bot-home/copy.ts";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
