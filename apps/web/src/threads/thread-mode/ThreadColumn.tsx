@@ -5,6 +5,7 @@ import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../../surfaces.ts";
+import { NewThreadHero, NewThreadToolbar, sideChat, useNewThreadTarget } from "../../surfaces.threads.ts";
 import { useV1ProviderCommands } from "../../surfaces.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../compactAvailability.ts";
@@ -16,7 +17,7 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../../host
 import { threadKey } from "../../host/threadIdentity.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { botChatRows } from "../../bot-home/botChatRows.ts";
-import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, NewThreadHero, NewThreadToolbar, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, sideChat, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";

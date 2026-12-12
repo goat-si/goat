@@ -59,13 +59,12 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import {
-  V1AgentsDetailsSection,
   V1I18n,
   V1ThreadComposerBannerStack,
-  ThreadSidebarList,
   deriveStopAgentsTargetsForChildren,
   pendingBackgroundWorkHoldsTurn,
 } from "../surfaces.ts";
+import { V1AgentsDetailsSection, ThreadSidebarList } from "../surfaces.threads.ts";
 import type { ClientFrame, HostFrame, LogLine, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";

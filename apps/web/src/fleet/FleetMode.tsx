@@ -1,3 +1,6 @@
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/settings.ts";
+import "../i18n/groups/devices.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // Fleet workspace content + legacy FleetMode shell: Table, Routing, and Analysis tabs (plus optional Devices tab
 // for legacy standalone mode) over the host's fleet feed with clean settings navigation.

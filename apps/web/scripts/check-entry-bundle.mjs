@@ -1,20 +1,23 @@
 #!/usr/bin/env node
-// Web entry bundle guard (P14-4a). Builds apps/web with its own vite.config.ts plus a reporter plugin and checks what the
-// page fetches and parses before its first frame:
+// Web entry bundle guard (P14-4a, tightened by P14-4b). Builds apps/web with its own vite.config.ts plus a reporter plugin
+// and checks what the page fetches and parses before its first frame:
 //   - the entry closure (the entry chunk and every chunk it imports statically) holds no module ENTRY_FORBIDDEN_MODULES
 //     (apps/web/entryIsolation.ts) names; a leak prints the static import chain that brought it in;
 //   - the entry closure stays within ENTRY_BUDGET;
 //   - the first-frame JS of each start state (the entry closure plus the route chunks main.tsx awaits before its first
-//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET.
+//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET;
+//   - the entry closure names no key of a lazy English catalog group (apps/web/src/i18n/groups) as a string literal or
+//     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
+//     defines, would show untranslated.
 // The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
 //
 //   node apps/web/scripts/check-entry-bundle.mjs                 build, check, print sizes and the largest parts
 //   node apps/web/scripts/check-entry-bundle.mjs --report <file> also write the report (chunks, modules, graph) as JSON
 //   node apps/web/scripts/check-entry-bundle.mjs --why <regex>   print the static import chain to the first matching module
 //
-// Manual for now: CI runs vite build (whose entry-isolation plugin enforces ENTRY_FORBIDDEN_MODULES), not this script.
+// Fast CI runs this script (.github/workflows/ci.yml "Fast TypeScript checks", step "Check the web entry bundle").
 import { gzipSync } from "node:zlib";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -25,11 +28,12 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-4a's AFTER measurement (entry 9,505,863 / 2,885,028 B; largest first frame, threads, 9,914,614 /
- * 3,027,252 B) plus about 1% headroom. Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from P14-4b's AFTER measurement on its PR head (entry 8,037,348 / 2,435,003 B; largest first frame, threads
+ * with a terminal drawer open, 9,540,222 / 2,929,717 B) plus about 1% headroom (P14-4a's were 9,600,000 / 2,915,000 and
+ * 10,015,000 / 3,058,000 B). Lower them as later slices cut more; raise them only with a reason in the devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 9_600_000, gzip: 2_915_000 });
-export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 10_015_000, gzip: 3_058_000 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 8_118_000, gzip: 2_460_000 });
+export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 9_636_000, gzip: 2_960_000 });
 
 /** Where the entry diet series (P14-4) is heading; printed, not enforced. */
 export const SERIES_TARGET = Object.freeze({ raw: 6_500_000, gzip: 2_000_000 });
@@ -40,6 +44,8 @@ export const START_MODE_ROUTES = Object.freeze({
   "bots with a split thread": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/SplitThreadPane.tsx"],
   "bots with a worker panel": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/WorkerPanel.tsx"],
   threads: ["apps/web/src/threads/ThreadMode.tsx"],
+  // P14-4b: a terminal drawer the persisted state has open loads with the route (terminal/deferredThreadTerminals.tsx).
+  "threads with a terminal drawer": ["apps/web/src/threads/ThreadMode.tsx", "apps/web/src/components/PersistentThreadTerminals.tsx"],
 });
 
 /**
@@ -68,11 +74,24 @@ export function initialChunkNames(bundle) {
   return staticClosure(bundle, Object.keys(bundle).filter((fileName) => bundle[fileName].type === "chunk" && bundle[fileName].isEntry));
 }
 
-/** The entry closure plus the closures of the chunks whose facade module ids end with `routes` (null when one is missing). */
+/**
+ * The chunk a start route's import() loads: the chunk whose facade is the route, else the chunk that holds the route's
+ * module (a module another chunk also imports statically lands in a shared chunk without a facade), else null.
+ */
+export function routeChunkName(bundle, route) {
+  const chunks = Object.keys(bundle).filter((fileName) => bundle[fileName].type === "chunk");
+  return (
+    chunks.find((fileName) => normalize(bundle[fileName].facadeModuleId ?? "").endsWith(route)) ??
+    chunks.find((fileName) => Object.keys(bundle[fileName].modules ?? {}).some((id) => normalize(id).endsWith(route))) ??
+    null
+  );
+}
+
+/** The entry closure plus the closures of the chunks `routes` load (null when one is missing). */
 export function firstFrameChunkNames(bundle, routes) {
   const routeChunks = [];
   for (const route of routes) {
-    const routeChunk = Object.keys(bundle).find((fileName) => bundle[fileName].type === "chunk" && normalize(bundle[fileName].facadeModuleId ?? "").endsWith(route));
+    const routeChunk = routeChunkName(bundle, route);
     if (!routeChunk) return null;
     routeChunks.push(routeChunk);
   }
@@ -80,14 +99,11 @@ export function firstFrameChunkNames(bundle, routes) {
 }
 
 /**
- * Start routes that are neither a chunk's facade nor a module of the entry closure: gone from the build, so
- * START_MODE_ROUTES no longer names what main.tsx awaits. (A route inside the entry is the forbidden-module check's.)
+ * Start routes no chunk holds: gone from the build, so START_MODE_ROUTES no longer names what main.tsx awaits. (A route
+ * inside the entry is the forbidden-module check's.)
  */
 export function missingStartRoutes(bundle, routes) {
-  const initial = initialChunkNames(bundle);
-  const facades = Object.values(bundle).map((chunk) => (chunk.type === "chunk" ? normalize(chunk.facadeModuleId ?? "") : ""));
-  const entryModules = initial.flatMap((fileName) => Object.keys(bundle[fileName].modules ?? {}).map(normalize));
-  return routes.filter((route) => !facades.some((id) => id.endsWith(route)) && !entryModules.some((id) => id.endsWith(route)));
+  return routes.filter((route) => routeChunkName(bundle, route) === null);
 }
 
 function normalize(id) {
@@ -120,6 +136,51 @@ export function measureChunks(bundle, fileNames) {
 /** Raw and gzip bytes of the entry closure. */
 export function measureInitial(bundle) {
   return measureChunks(bundle, initialChunkNames(bundle));
+}
+
+/**
+ * The English keys the lazy catalog groups register and the dotted prefixes only those keys have. `groupSources` are the
+ * group modules' texts (each imports its ../translations/en/<domain>.json files); `domains` maps every English domain to
+ * its keys.
+ */
+export function lazyEnglishNames(groupSources, domains) {
+  const lazyDomains = new Set(groupSources.flatMap((text) => [...text.matchAll(/translations\/en\/([^"']+)\.json/g)].map((m) => m[1])));
+  const keys = new Set();
+  const prefixes = new Set();
+  const corePrefixes = new Set();
+  for (const [domain, domainKeys] of Object.entries(domains)) {
+    const lazy = lazyDomains.has(domain);
+    for (const key of domainKeys) {
+      if (lazy) keys.add(key);
+      const parts = key.split(".");
+      for (let end = 1; end < parts.length; end++) (lazy ? prefixes : corePrefixes).add(parts.slice(0, end).join(".") + ".");
+    }
+  }
+  for (const prefix of corePrefixes) prefixes.delete(prefix);
+  return { keys, prefixes };
+}
+
+/**
+ * The lazy keys and lazy-only prefixes `code` names as a string literal or a template head, each once. It cannot see a
+ * key built on a prefix core keys share (`settings.${x}`) or glued from parts without a dotted literal, and a lazy-only
+ * prefix used as a plain string counts as a key: `src/i18n/catalogGroups.test.ts` checks the source graph for those.
+ */
+export function lazyKeyLiterals(code, names) {
+  const found = new Set();
+  for (const match of code.matchAll(/["'\x60]([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)*\.?)(?=["'\x60]|\$\{)/g)) {
+    if (names.keys.has(match[1]) || names.prefixes.has(match[1])) found.add(match[1]);
+  }
+  return [...found];
+}
+
+function readLazyEnglishNames() {
+  const groups = path.join(webRoot, "src/i18n/groups");
+  const english = path.join(webRoot, "src/i18n/translations/en");
+  const groupSources = readdirSync(groups).filter((name) => /\.ts$/.test(name) && !name.includes(".test.")).map((name) => readFileSync(path.join(groups, name), "utf8"));
+  const domains = Object.fromEntries(
+    readdirSync(english).filter((name) => name.endsWith(".json")).map((name) => [name.slice(0, -5), Object.keys(JSON.parse(readFileSync(path.join(english, name), "utf8")))]),
+  );
+  return lazyEnglishNames(groupSources, domains);
 }
 
 /** Budget problems as sentences; empty when within budget. */
@@ -237,6 +298,12 @@ async function buildAndCheck(argv) {
   console.log("entry JS: " + line(size) + (written ? "" : " (pre-final code: the build stopped before writing)"));
   console.log("  baseline " + ENTRY_BASELINE.commit + ": " + line(ENTRY_BASELINE) + "; series target " + line(SERIES_TARGET));
   problems.push(...budgetProblems("entry JS", size, ENTRY_BUDGET));
+  const lazyInEntry = lazyKeyLiterals(initial.map((fileName) => bundle[fileName].code ?? "").join("\n"), readLazyEnglishNames());
+  console.log("lazy English keys the entry names: " + lazyInEntry.length);
+  for (const literal of lazyInEntry.slice(0, 20)) {
+    problems.push("the entry names lazy English " + literal + ": move its domain into the core catalog (src/i18n/coreCatalog.ts) or its code out of the entry");
+  }
+  if (lazyInEntry.length > 20) problems.push("... and " + (lazyInEntry.length - 20) + " more lazy English keys in the entry");
   const firstFrame = {};
   for (const [mode, routes] of Object.entries(START_MODE_ROUTES)) {
     const names = firstFrameChunkNames(bundle, routes);

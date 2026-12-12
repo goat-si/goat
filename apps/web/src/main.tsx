@@ -9,6 +9,7 @@ import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvide
 import { App } from "./App.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
+import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
@@ -42,9 +43,10 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // first commit draws the route itself; one that did not load renders anyway and the route boundary shows the error
   // with its reload, and one still loading after FIRST_FRAME_WAIT_MS renders with its placeholder rather than keep the
   // page blank. A hosted origin paints its sign-in gate first, so there both load behind the gate instead of holding the
-  // first paint; a hosted ?fake= scene draws its view at once, so it waits for it.
+  // first paint; a hosted ?fake= scene draws its view at once, so it waits for it. P14-4b: a terminal the threads start
+  // draws (its thread's open drawer, a restored Space's pane) loads with the route (terminal/deferredThreadTerminals.tsx).
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
     .filter((load) => load !== null)
     .map((load) => load.catch(() => undefined));
   if (hostedOrigin || loads.length === 0) render(host, ui);

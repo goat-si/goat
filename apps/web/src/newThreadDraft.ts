@@ -8,7 +8,7 @@ import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject, ServerProviderEntry, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "./lib/chatThreadActions";
@@ -384,6 +384,11 @@ export function projectMatchesActiveDraft(
   };
   return matchCarriedProject(carry, projects as ReadonlyArray<WireProject>) !== null;
 }
+/** Thread mode publishes the host's projects (subscribe_projects) for the new thread's draft (setGoat2HostProjects). */
+export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
+  useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
+}
+
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   const changed = projects !== localProjects || unavailable !== localUnavailable;
   localProjects = projects; localUnavailable = unavailable;

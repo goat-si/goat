@@ -1,6 +1,8 @@
 // Built-in Help & Capabilities Dialog: plain-language offline guides in all 9 locales plus live
 // host bundled docs (`GET /help/docs`), searchable topics, and direct deep-link actions to
 // Settings › Machines, Global Instructions, Bots & Channels, and Report a Problem.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/help.ts";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { fetchBundledHelpDocs, type BundledHelpDoc } from "@goat2/client";
 import {

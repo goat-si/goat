@@ -1,3 +1,5 @@
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/bot.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 // The bot chat: the bot's session thread timeline, its composer and model picker.
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";

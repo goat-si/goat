@@ -2,6 +2,8 @@
 // Model sit folded under More options, already filled with their defaults (empty purpose, the saved default model),
 // so a bot takes one step to make. The previews are GOAT 1's face engine (surfaces.ts V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/bot.ts";
 import { useId, useState, type ReactNode } from "react";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";

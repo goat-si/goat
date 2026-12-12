@@ -1,0 +1,27 @@
+// English bundled with the entry (P14-4b, devlog 2026-12-12-p14-4b-web-entry-bundle-diet): every domain file of
+// translations/en except those of the lazy catalog groups (groups/*.ts), whose strings register when a module that names
+// their keys imports them. A new domain file is core until a group lists it. catalogGroups.test.ts proves this list
+// matches the groups and that every module naming a lazy key loads only after its group.
+const domains = import.meta.glob<Readonly<Record<string, string>>>(
+  [
+    "./translations/en/*.json",
+    // groups/settings.ts
+    "!./translations/en/settings.json",
+    "!./translations/en/settings.search.json",
+    "!./translations/en/settings.sourceControl.json",
+    "!./translations/en/passkeys.json",
+    "!./translations/en/setupChecklist.json",
+    // groups/devices.ts
+    "!./translations/en/settings.deviceSettings.json",
+    "!./translations/en/deviceAuth.json",
+    "!./translations/en/deviceUi.json",
+    // groups/bot.ts
+    "!./translations/en/settings.bot.json",
+    // groups/help.ts
+    "!./translations/en/help.json",
+  ],
+  { eager: true, import: "default" },
+);
+
+const coreCatalog: Readonly<Record<string, string>> = Object.assign({}, ...Object.values(domains));
+export default coreCatalog;

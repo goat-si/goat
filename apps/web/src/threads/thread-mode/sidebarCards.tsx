@@ -1,10 +1,10 @@
 // The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
 import type { ComponentProps } from "react";
 import { useClient } from "../../host/HostProvider.tsx";
-import { ThreadSidebarList } from "../../surfaces.ts";
 import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
 import type { UiState } from "../../ui-state/uiState.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
+import { ThreadSidebarList } from "../../surfaces.threads.ts";
 
 // Project titles by id for the bot fold's rows, one map per projects feed.
 const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string }>, Readonly<Record<string, string>>>();
