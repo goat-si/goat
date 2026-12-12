@@ -40,6 +40,12 @@ describe("Copy Diagnostics (#5631)", () => {
   it("redacts a text on its own the same way", () => {
     assert.equal(redactForDiagnostics("see goat2-dev://pair?pen=abc in /Users/someone/x", "/Users/someone"), "see [pairing link removed] in ~/x");
   });
+
+  it("masks the home folder as a whole folder name, in its escaped and forward-slash spellings too", () => {
+    assert.equal(redactForDiagnostics("/home/alice/x and /home/al/y and /home/al", "/home/al"), "/home/alice/x and ~/y and ~");
+    const home = "C:\\Users\\name";
+    assert.equal(redactForDiagnostics('{"path":"C:\\\\Users\\\\name\\\\AppData"} C:/Users/name/x C:\\Users\\name2', home), '{"path":"~\\\\AppData"} ~/x C:\\Users\\name2');
+  });
 });
 
 describe("desktop.log tail", () => {

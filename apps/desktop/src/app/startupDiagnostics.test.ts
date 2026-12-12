@@ -126,12 +126,17 @@ describe("local crash reports (#5631)", () => {
 
 describe("Help menu actions (#5631)", () => {
   const token = "ab".repeat(32);
-  function actions(dataDir: string, opened: string[], copied: string[], boxes: unknown[]) {
+  function actions(dataDir: string, opened: string[], copied: string[], boxes: unknown[], logged: string[] = [], clipboardFails = false) {
     return helpMenuActions({
       shell: { openPath: async (path) => (opened.push(path), "") },
-      clipboard: { writeText: async (text) => void copied.push(text) },
+      clipboard: {
+        writeText: async (text) => {
+          if (clipboardFails) throw new Error("clipboard busy");
+          copied.push(text);
+        },
+      },
       dialog: { showMessageBox: (async (...args: unknown[]) => (boxes.push(args), { response: 0, checkboxChecked: false })) as never },
-      log: () => undefined,
+      log: (line) => void logged.push(line),
       dataDir,
       logsDir: join(dataDir, "logs"),
       crashDir: null,
@@ -152,14 +157,21 @@ describe("Help menu actions (#5631)", () => {
     writeFileSync(join(dataDir, "logs", "desktop.log"), "2026-12-13T00:00:00.000Z host ready\n");
     const copied: string[] = [];
     const boxes: unknown[] = [];
-    actions(dataDir, [], copied, boxes).copyDiagnostics();
-    await flush();
+    await actions(dataDir, [], copied, boxes).copyDiagnostics();
     assert.equal(copied.length, 1);
     assert.ok(!copied[0]!.includes(token), "the endpoint token is not in the report");
     assert.ok(!copied[0]!.includes("47823"), "the endpoint address is not in the report");
     assert.match(copied[0]!, /ready/);
     assert.match(copied[0]!, /host ready/);
     assert.equal(boxes.length, 1, "a confirmation says it was copied");
+  });
+
+  it("Copy Diagnostics says nothing was copied when the clipboard refuses", async () => {
+    const boxes: unknown[] = [];
+    const logged: string[] = [];
+    await actions(scratch(), [], [], boxes, logged, true).copyDiagnostics();
+    assert.deepEqual(boxes, [], "no Copied box");
+    assert.deepEqual(logged, ["help menu: could not copy diagnostics: Error: clipboard busy"]);
   });
 
   it("Show Logs and Show Crash Reports open (and create) the app's own folders", async () => {

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { App, BrowserWindow, Clipboard, CrashReporter, Dialog, Shell } from "electron";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { DATA_DIR_EXIT_CODE, dataDirProblemLine, prepareDesktopDataDir, type DataDirProblem } from "./dataDirBootstrap.ts";
-import { buildDesktopDiagnostics, countCrashReports, readLogFileTail, type DesktopDiagnosticsInput } from "./desktopDiagnostics.ts";
+import type { DesktopDiagnosticsInput } from "./desktopDiagnostics.ts";
 import { showFatalStartupError, type FatalStartupDialogDeps } from "./fatalStartupDialog.ts";
 import { crashDumpsDir, startLocalCrashDumps } from "./localCrashDumps.ts";
 import { hostEndpointOf, type HostEndpointState } from "./hostEndpoint.ts";
@@ -105,7 +105,7 @@ export function helpMenuActions(input: {
   readonly window: () => BrowserWindow | undefined;
   /** This run's part of the report; of the host only its phase, last error and endpoint status (never its token). */
   readonly run: () => Pick<DesktopDiagnosticsInput, "displayName" | "versionLabel" | "channel" | "commit"> & { readonly host: HostEndpointState };
-}): { readonly showLogs: () => void; readonly showCrashReports: () => void; readonly copyDiagnostics: () => void } {
+}): { readonly showLogs: () => void; readonly showCrashReports: () => void; readonly copyDiagnostics: () => Promise<void> } {
   const crashDir = input.crashDir ?? crashDumpsDir(input.dataDir);
   const openFolder = (dir: string) => {
     try {
@@ -120,28 +120,35 @@ export function helpMenuActions(input: {
   return {
     showLogs: () => openFolder(input.logsDir),
     showCrashReports: () => openFolder(crashDir),
-    copyDiagnostics: () => {
+    // The report and its redaction package load on the click: they stay out of the boot chunk, so a broken copy of the
+    // package cannot stop main.ts from loading (#5639), and off every launch's startup cost.
+    copyDiagnostics: async () => {
       const { host, ...run } = input.run();
-      const report = buildDesktopDiagnostics({
-        ...run,
-        hostPhase: host.phase,
-        hostLastError: host.lastError ?? host.lastExit ?? null,
-        endpointStatus: hostEndpointOf(host).status,
-        platform: process.platform,
-        osRelease: release(),
-        arch: process.arch,
-        versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
-        dataDir: input.dataDir,
-        homeDir: homedir(),
-        crashReports: countCrashReports(crashDir),
-        logTail: readLogFileTail(join(input.logsDir, "desktop.log")),
-      });
-      // "Copied" only once Electron's async clipboard write went through.
-      void input.clipboard.writeText(report).then(() => {
-        const box = { type: "info" as const, message: desktopText("diagnosticsCopied"), detail: desktopText("diagnosticsCopiedDetail"), buttons: [desktopText("ok")] };
-        const win = input.window();
-        void (win ? input.dialog.showMessageBox(win, box) : input.dialog.showMessageBox(box));
-      }, (failure: unknown) => input.log("help menu: could not copy diagnostics: " + String(failure)));
+      try {
+        const { buildDesktopDiagnostics, countCrashReports, readLogFileTail } = await import("./desktopDiagnostics.ts");
+        const report = buildDesktopDiagnostics({
+          ...run,
+          hostPhase: host.phase,
+          hostLastError: host.lastError ?? host.lastExit ?? null,
+          endpointStatus: hostEndpointOf(host).status,
+          platform: process.platform,
+          osRelease: release(),
+          arch: process.arch,
+          versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
+          dataDir: input.dataDir,
+          homeDir: homedir(),
+          crashReports: countCrashReports(crashDir),
+          logTail: readLogFileTail(join(input.logsDir, "desktop.log")),
+        });
+        // "Copied" only once Electron's async clipboard write went through.
+        await input.clipboard.writeText(report);
+      } catch (failure) {
+        input.log("help menu: could not copy diagnostics: " + String(failure));
+        return;
+      }
+      const box = { type: "info" as const, message: desktopText("diagnosticsCopied"), detail: desktopText("diagnosticsCopiedDetail"), buttons: [desktopText("ok")] };
+      const win = input.window();
+      void (win ? input.dialog.showMessageBox(win, box) : input.dialog.showMessageBox(box));
     },
   };
 }

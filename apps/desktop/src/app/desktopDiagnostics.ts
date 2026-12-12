@@ -25,12 +25,23 @@ export interface DesktopDiagnosticsInput {
 
 const PAIRING_LINK = /\b[a-z][a-z0-9+.-]*:\/\/pair\?\S*/gi;
 const PEN_PARAM = /([?&]pen=)[^&\s"']+/gi;
+// What may follow the home folder for it to be the whole folder: a separator, a delimiter or the end.
+const HOME_END = String.raw`(?=$|[\s\\/"':;,()[\]{}<>])`;
+
+/** The home folder as ~ in every spelling a log may hold (as is, JSON-escaped, with forward slashes), whole folder names
+ * only: home /home/al leaves /home/alice alone. */
+function maskHome(text: string, homeDir: string): string {
+  const spellings = [...new Set([homeDir, homeDir.replaceAll("\\", "\\\\"), homeDir.replaceAll("\\", "/")])]
+    .sort((a, b) => b.length - a.length)
+    .map((spelling) => spelling.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  return text.replace(new RegExp("(?:" + spellings.join("|") + ")" + HOME_END, "g"), "~");
+}
 
 /** Removes what must never leave the machine in a report: secrets, pairing links, the home folder's name. */
 export function redactForDiagnostics(text: string, homeDir: string): string {
   let out = text.replace(PAIRING_LINK, "[pairing link removed]").replace(PEN_PARAM, "$1[removed]");
   out = redactDiagnosticText(out);
-  if (homeDir.length > 1) out = out.split(homeDir).join("~");
+  if (homeDir.length > 1) out = maskHome(out, homeDir);
   return out;
 }
 
