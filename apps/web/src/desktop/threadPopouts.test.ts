@@ -88,7 +88,8 @@ describe("Pop out thread (desktop thread popouts)", () => {
       expect(parseThreadPopoutLocation(path as string, search as string), path).toBeNull();
     }
     expect(parseThreadPopoutLocation("/popout/thread/t", "?machine=bad%20id")).toEqual({ threadId: "t", machineId: null });
-    expect(threadPopoutRefOfKey(threadKey("t-2", { nodeId: "node-b" }), null)).toEqual({ threadId: "t-2", machineId: "node-b" });
-    expect(threadPopoutRefOfKey("t-3", "node-c")).toEqual({ threadId: "t-3", machineId: "node-c" });
+    expect(threadPopoutRefOfKey(threadKey("t-2", { nodeId: "node-b" }))).toEqual({ threadId: "t-2", machineId: "node-b" });
+    // A raw id is this machine's thread, also when it is opened from a remote thread's popout.
+    expect(threadPopoutRefOfKey("t-3")).toEqual({ threadId: "t-3", machineId: null });
   });
 });

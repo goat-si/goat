@@ -603,6 +603,7 @@ function createWindow(): BrowserWindow {
   afterFirstPaint.arm();
   attachDevToolsCloseShortcut(win.webContents, process.platform);
   backgroundThrottling.attachWindow(win, { observeClose: false });
+  mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
   const contentsId = win.webContents.id;
   win.once("closed", () => {

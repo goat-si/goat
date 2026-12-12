@@ -229,6 +229,7 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
   if (keys.length === 0) {
     try {
       storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      unsavedKeys.clear();
       return true;
     } catch {
       return false;
@@ -237,6 +238,7 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
   try {
     const payload: PersistedDraftsPayload = { version: 1, byKey: pruned };
     storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload));
+    unsavedKeys.clear();
     return true;
   } catch {
     // QuotaExceededError: try saving only the most recent entry's text without large pastes.
@@ -251,6 +253,8 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
             : {},
       };
       storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(fallback));
+      // Only the newest draft was written: the others stay this window's own until a full write succeeds.
+      unsavedKeys.delete(newest[0]);
       return true;
     } catch {
       return false;
@@ -265,6 +269,37 @@ interface ComposerDraftStoreState {
 const useComposerDraftStoreInternal = create<ComposerDraftStoreState>()(() => ({
   byKey: readStoredDrafts(),
 }));
+
+// P15: a desktop thread popout is a second window on this storage, and the drafts are one stored map. Each window
+// takes the other's drafts when it writes them (the storage event) and again right before it writes its own, keeping
+// only the drafts it changed itself since its last write. So docking a popout back shows the draft typed there, and
+// neither window's write drops a draft the other typed or puts back one the other sent.
+const unsavedKeys = new Set<string>();
+
+function withOtherWindowsDrafts(local: Readonly<Record<string, ComposerDraftEntry>>): Record<string, ComposerDraftEntry> {
+  const merged: Record<string, ComposerDraftEntry> = { ...readStoredDrafts() };
+  for (const key of unsavedKeys) {
+    const own = local[key];
+    if (own) merged[key] = own;
+    else delete merged[key];
+  }
+  return merged;
+}
+
+function adoptOtherWindowsDrafts(): Readonly<Record<string, ComposerDraftEntry>> {
+  const merged = withOtherWindowsDrafts(useComposerDraftStoreInternal.getState().byKey);
+  useComposerDraftStoreInternal.setState({ byKey: merged });
+  return merged;
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== COMPOSER_DRAFTS_STORAGE_KEY) return;
+    const storage = getLocalStorageSafe();
+    if (storage === null || event.storageArea !== storage) return;
+    adoptOtherWindowsDrafts();
+  });
+}
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistDirty = false;
@@ -286,7 +321,7 @@ export function flushComposerDraftPersistence(): boolean {
   }
   if (!persistDirty) return true;
   persistDirty = false;
-  return persistDrafts(useComposerDraftStoreInternal.getState().byKey);
+  return persistDrafts(adoptOtherWindowsDrafts());
 }
 
 function ensureLifecycleFlushListeners(): void {
@@ -307,10 +342,10 @@ function ensureLifecycleFlushListeners(): void {
   }
 }
 
-function schedulePersistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>, immediate: boolean): void {
+function schedulePersistDrafts(immediate: boolean): void {
   if (immediate) {
     cancelPendingPersistTimer();
-    persistDrafts(byKey);
+    persistDrafts(adoptOtherWindowsDrafts());
     return;
   }
   ensureLifecycleFlushListeners();
@@ -322,7 +357,7 @@ function schedulePersistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry
     persistTimer = null;
     if (!persistDirty) return;
     persistDirty = false;
-    persistDrafts(useComposerDraftStoreInternal.getState().byKey);
+    persistDrafts(adoptOtherWindowsDrafts());
   }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
 }
 
@@ -373,7 +408,8 @@ function updateKey(
     return { byKey: pruned };
   });
   if (changed && nextStateByKey !== null) {
-    schedulePersistDrafts(nextStateByKey, immediate);
+    unsavedKeys.add(key);
+    schedulePersistDrafts(immediate);
   } else if (immediate && persistDirty) {
     flushComposerDraftPersistence();
   }
@@ -546,6 +582,7 @@ export function __resetComposerDraftStoreForTests(options?: {
 }): void {
   if (options?.clearStorage) {
     cancelPendingPersistTimer();
+    unsavedKeys.clear();
     getLocalStorageSafe()?.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
   } else {
     // Simulated page reload runs the same lifecycle flush as beforeunload/pagehide.

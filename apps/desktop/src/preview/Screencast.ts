@@ -41,6 +41,7 @@ import type { RecordingInputOptions } from "./Recording.ts";
 import type { TabStore } from "./TabLife.ts";
 import {
   createBackgroundThrottlingController,
+  forgetBackgroundThrottlingHold,
   holdBackgroundThrottlingOff,
   type BackgroundThrottlingController,
 } from "../window/backgroundThrottling.ts";
@@ -239,13 +240,18 @@ export const createScreencast = (deps: {
     tabId: string,
     webContentsIds: ReadonlySet<number>,
   ): void => {
-    if (deps.mustStayAwake?.(tabId) === true) return;
+    const stayAwake = deps.mustStayAwake?.(tabId) === true;
     const popupWc = deps.resolvePopup?.(tabId)?.webContents;
     for (const webContentsId of webContentsIds) {
       const wc =
         port.fromId(webContentsId) ??
         (popupWc && !popupWc.isDestroyed() && popupWc.id === webContentsId ? popupWc : null);
       if (!wc || wc.isDestroyed()) continue;
+      // A tab that must keep running stays unthrottled (TabLife owns its flag now); the capture's reason still ends.
+      if (stayAwake) {
+        forgetBackgroundThrottlingHold(wc, "frame-capture");
+        continue;
+      }
       try {
         retry(2, () => setFrameCaptureWebContentsBackgroundThrottling(wc, true));
       } catch (error) {

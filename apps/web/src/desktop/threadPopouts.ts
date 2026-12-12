@@ -16,10 +16,10 @@ export function threadPopoutRefOf(card: { readonly id: string; readonly machine?
   return { threadId: card.id, machineId: card.machine?.nodeId ?? null };
 }
 
-/** The popout reference of a cards key (a remote thread's key names its machine), or a raw id on the given machine. */
-export function threadPopoutRefOfKey(key: string, machineId: string | null): DesktopThreadPopoutRef {
+/** The popout reference of a cards key: a remote thread's key names its machine, any other key is this machine's. */
+export function threadPopoutRefOfKey(key: string): DesktopThreadPopoutRef {
   const parts = threadKeyParts(key);
-  return parts ? { threadId: parts.threadId, machineId: parts.nodeId } : { threadId: key, machineId };
+  return parts ? { threadId: parts.threadId, machineId: parts.nodeId } : { threadId: key, machineId: null };
 }
 
 /** Opens the thread in its own window (or focuses it); a full set of popouts or a refused window says so in a toast. */

@@ -9,13 +9,13 @@ import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useHostSelector } from "../host/HostProvider.tsx";
-import { threadKey } from "../host/threadIdentity.ts";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey } from "../host/threadIdentity.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
 import { syncDocumentWindowControlsOverlayClass } from "../lib/windowControlsOverlay.ts";
-import { ThreadHeaderBreadcrumb, V1AppRootOverlay, V1I18n, V1TooltipProvider } from "../surfaces.ts";
+import { shortcutActionToast, ThreadHeaderBreadcrumb, V1AppRootOverlay, V1I18n, V1TooltipProvider } from "../surfaces.ts";
 import { useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { threadProjectLabel } from "../threads/threadProject.ts";
@@ -54,6 +54,7 @@ const STATUS_DOT: Readonly<Record<PopoutStatus, string>> = {
 
 function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const t = useWebT();
+  const client = useClient();
   const key = threadKey(popout.threadId, popout.machineId === null ? null : { nodeId: popout.machineId });
   const cards = useHostSelector((s) => s.state.cards, Object.is);
   const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
@@ -71,8 +72,14 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   }, [title]);
   useThreadFindShortcut(card && !unavailable ? key : null);
   const dock = bridge ? () => void bridge.dock(popout).catch(() => undefined) : null;
-  // A thread this column starts (a fork) opens in the main window, beside the one popped out here.
-  const showInMain = (id: string) => void bridge?.dock(threadPopoutRefOfKey(id, popout.machineId)).catch(() => undefined);
+  // Another thread opened from this one (a fork it started, a link in its timeline, a child in a banner) opens in the
+  // main window, resolved as the main window's thread view resolves it (ThreadMode openFromThread / openThreadKey).
+  const showKeyInMain = (openKey: string) => void bridge?.dock(threadPopoutRefOfKey(openKey)).catch(() => undefined);
+  const showIdInMain = (id: string) => {
+    const resolved = resolveThreadOpenKey(client.getSnapshot().state.cards, id, popout.machineId);
+    if (resolved.ambiguous) shortcutActionToast("error", THREAD_LINK_AMBIGUOUS);
+    else showKeyInMain(resolved.key);
+  };
   const status = card ? (STATUS_OF[card.status] ?? "idle") : null;
   return (
     <PopoutFrame
@@ -101,7 +108,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
       {refused ? (
         <PopoutMessage kind="refused" />
       ) : card && !unavailable ? (
-        <ThreadColumn key={key} card={card} cards={cards} onStarted={showInMain} onOpenThreadKey={showInMain} {...(sideChatOf ? { sideChatOf } : {})} />
+        <ThreadColumn key={key} card={card} cards={cards} onStarted={showIdInMain} onOpenThreadKey={showKeyInMain} {...(sideChatOf ? { sideChatOf } : {})} />
       ) : !caughtUp ? (
         <PopoutMessage kind="loading" />
       ) : (

@@ -19,6 +19,7 @@ import {
   THREAD_POPOUT_MIN_SIZE,
   threadOpenKey,
   threadPopoutBounds,
+  threadPopoutNavigation,
   threadPopoutUrl,
   type ThreadPopoutRequest,
 } from "./threadPopoutWindow.ts";
@@ -292,6 +293,48 @@ describe("thread popout windows", () => {
     assert.equal(main.webContents.throttled, true);
     assert.deepEqual(manager.list(), []);
   });
+
+  it("retries a failed release of the main window's hold", () => {
+    const main = new FakeWindow();
+    let failures = 1;
+    const manager = createThreadPopoutManager<FakeWindow>({
+      createWindow: () => new FakeWindow(),
+      mainContents: () => main.webContents,
+      secretCapture: { register: () => {} },
+      holdThrottling: (contents, reason, held) => {
+        if (!held && failures > 0) {
+          failures -= 1;
+          holdBackgroundThrottlingOff(contents, reason, held);
+          contents.setBackgroundThrottling(false);
+          throw new Error("transient restore error");
+        }
+        holdBackgroundThrottlingOff(contents, reason, held);
+      },
+    });
+    manager.open({ threadId: "a", machineId: null });
+    manager.closeAll();
+    assert.equal(main.webContents.throttled, true);
+    assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
+  });
+
+  it("moves the popouts' hold to a new main window", () => {
+    let main = new FakeWindow();
+    const first = main;
+    const manager = createThreadPopoutManager<FakeWindow>({
+      createWindow: () => new FakeWindow(),
+      mainContents: () => (main.isDestroyed() ? undefined : main.webContents),
+      secretCapture: { register: () => {} },
+    });
+    manager.open({ threadId: "a", machineId: null });
+    assert.equal(first.webContents.throttled, false);
+    // The main window was replaced while a popout stayed open (its page kept the close from going through).
+    main = new FakeWindow();
+    manager.mainWindowChanged();
+    assert.equal(first.webContents.throttled, true, "the old main window is released");
+    assert.equal(main.webContents.throttled, false, "the new main window is held");
+    manager.closeAll();
+    assert.equal(main.webContents.throttled, true);
+  });
 });
 
 describe("thread popout requests and placement", () => {
@@ -315,9 +358,12 @@ describe("thread popout requests and placement", () => {
       { threadId: "t", machineId: 3 },
       { threadId: "t", bounds: { width: Number.NaN, height: 10 } },
       { threadId: "t", bounds: { width: 10, height: 10, x: 5 } },
+      // A remote reference whose cards key is longer than the main window's deep-link handler takes.
+      { threadId: "t".repeat(200), machineId: "n".repeat(60) },
     ]) {
       assert.equal(parseThreadPopoutRequest(bad), null, JSON.stringify(bad));
     }
+    assert.notEqual(parseThreadPopoutRequest({ threadId: "t".repeat(200) }), null, "a local id up to 256 characters");
   });
 
   it("builds the cards key the web client uses for a thread", () => {
@@ -334,6 +380,16 @@ describe("thread popout requests and placement", () => {
       threadPopoutUrl("http://127.0.0.1:5733/?x=1#h", { threadId: "t-1", machineId: "node b" }),
       "http://127.0.0.1:5733/popout/thread/t-1?machine=node+b",
     );
+  });
+
+  it("keeps a popout on its own page: other app pages open in the main window, the rest in the browser", () => {
+    const own = "goat2://app/popout/thread/t-1?machine=node-b";
+    const isAppUrl = (url: string) => url.startsWith("goat2://app/");
+    assert.equal(threadPopoutNavigation(own, own, isAppUrl), "stay");
+    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-1", own, isAppUrl), "stay");
+    assert.equal(threadPopoutNavigation("goat2://app/", own, isAppUrl), "main-window", "the full app never loads in a popout");
+    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-2", own, isAppUrl), "main-window");
+    assert.equal(threadPopoutNavigation("https://example.com/", own, isAppUrl), "external");
   });
 
   it("cascades popouts over the main window and keeps them on a display", () => {

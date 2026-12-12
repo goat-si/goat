@@ -67,6 +67,18 @@ export function backgroundThrottlingHoldReasons(
   return [...(heldReasons.get(contents) ?? [])];
 }
 
+/**
+ * Drops a reason without touching the flag, for a hold whose contents another owner keeps awake now (a browser tab
+ * that must stay awake after its capture ended: preview/TabLife.ts owns that flag). The next hold or release by any
+ * reason then starts from the reasons that are really left.
+ */
+export function forgetBackgroundThrottlingHold(contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason): void {
+  const reasons = heldReasons.get(contents);
+  if (reasons === undefined) return;
+  reasons.delete(reason);
+  if (reasons.size === 0) heldReasons.delete(contents);
+}
+
 export interface BackgroundThrottlingWindowLike {
   isDestroyed(): boolean;
   readonly webContents: BackgroundThrottlingWebContentsLike;

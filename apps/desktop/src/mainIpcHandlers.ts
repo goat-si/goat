@@ -190,6 +190,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       applicationUrl: b.applicationUrl,
       isAppUrl: b.isAppUrl,
       openExternalIfSafe: b.openExternalIfSafe,
+      openAppUrl: (url) => {
+        openAppLink(url);
+      },
       log: b.log,
       mainWindow: b.mainWindow,
       secretCapture: secretCaptureGuard,
@@ -542,6 +545,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,
     threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
     closeThreadPopouts: () => threadPopouts?.closeAll(),
+    threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
     onUiStrings,
     onPermissionDockReady,
     onPromptReady,

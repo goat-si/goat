@@ -18,6 +18,8 @@ export const THREAD_POPOUT_DEFAULT_SIZE = { width: 560, height: 760 } as const;
 export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
 /** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
 export const THREAD_POPOUT_CASCADE = 28;
+/** The longest cards key the main window's deep-link handler takes (apps/web useDesktopBridges.ts): dock back sends one. */
+export const MAX_THREAD_OPEN_KEY_LENGTH = 256;
 
 export interface ThreadPopoutRef {
   readonly threadId: string;
@@ -56,7 +58,10 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   const { threadId, machineId } = raw as Record<string, unknown>;
   if (!validId(threadId, 256)) return null;
   if (machineId === undefined || machineId === null) return { threadId, machineId: null };
-  return validId(machineId, 128) ? { threadId, machineId } : null;
+  if (!validId(machineId, 128)) return null;
+  // Dock back opens the thread in the main window by its cards key: a reference whose key it could not take is refused.
+  const ref = { threadId, machineId };
+  return threadOpenKey(ref).length <= MAX_THREAD_OPEN_KEY_LENGTH ? ref : null;
 }
 
 const finite = (value: unknown, min: number, max: number): value is number =>
@@ -102,6 +107,23 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
   url.search = ref.machineId === null ? "" : "?" + new URLSearchParams({ machine: ref.machineId }).toString();
   url.hash = "";
   return url.toString();
+}
+
+/**
+ * Where a navigation of a popout's page goes: its own page stays (a reload), another page of the app opens in the main
+ * window (a popout never becomes a second full app with its own saved place), and anything else goes to the browser.
+ */
+export function threadPopoutNavigation(
+  url: string,
+  ownUrl: string,
+  isAppUrl: (url: string) => boolean,
+): "stay" | "main-window" | "external" {
+  if (!isAppUrl(url)) return "external";
+  try {
+    return new URL(url).pathname === new URL(ownUrl).pathname ? "stay" : "main-window";
+  } catch {
+    return "main-window";
+  }
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
@@ -187,6 +209,8 @@ export interface ThreadPopoutManager<W extends ThreadPopoutWindowLike> {
   windows(): W[];
   /** Closes every popout (the main window closed or the app quits). */
   closeAll(): void;
+  /** A new main window: the popouts' hold moves to it from the one that closed. */
+  mainWindowChanged(): void;
 }
 
 export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
@@ -197,26 +221,35 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
   const keyOfWindow = new Map<W, string>();
   let heldMain: BackgroundThrottlingWebContentsLike | undefined;
 
-  // The main window's "thread-popouts" hold follows whether any popout is open; the release goes to the contents that
-  // was held, even when the main window changed since.
-  const syncMainHold = (): void => {
-    if (entries.size > 0 && heldMain === undefined) {
-      const contents = deps.mainContents();
-      if (contents === undefined) return;
-      try {
-        hold(contents, "thread-popouts", true);
-        heldMain = contents;
-      } catch (error) {
-        deps.log?.("thread popouts: main window stays throttled, unthrottle failed: " + String(error));
-      }
-    } else if (entries.size === 0 && heldMain !== undefined) {
-      const contents = heldMain;
-      heldMain = undefined;
+  // A release drops the reason before it sets the flag, so a retry sets it again (as the capture controller retries).
+  const release = (contents: BackgroundThrottlingWebContentsLike): void => {
+    for (let attempt = 0; ; attempt += 1) {
       try {
         hold(contents, "thread-popouts", false);
+        return;
       } catch (error) {
-        deps.log?.("thread popouts: main window throttling restore failed: " + String(error));
+        if (attempt >= 2) {
+          deps.log?.("thread popouts: main window throttling restore failed: " + String(error));
+          return;
+        }
       }
+    }
+  };
+  // The "thread-popouts" hold is on the current main window while any popout is open: it is released from a main
+  // window that closed or was replaced and taken on the new one.
+  const syncMainHold = (): void => {
+    const contents = entries.size > 0 ? deps.mainContents() : undefined;
+    if (heldMain !== undefined && heldMain !== contents) {
+      const previous = heldMain;
+      heldMain = undefined;
+      release(previous);
+    }
+    if (contents === undefined || heldMain !== undefined) return;
+    try {
+      hold(contents, "thread-popouts", true);
+      heldMain = contents;
+    } catch (error) {
+      deps.log?.("thread popouts: main window stays throttled, unthrottle failed: " + String(error));
     }
   };
   const forget = (win: W): void => {
@@ -286,5 +319,6 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
         else entry.win.close();
       }
     },
+    mainWindowChanged: syncMainHold,
   };
 }

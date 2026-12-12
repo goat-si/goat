@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   backgroundThrottlingHoldReasons,
   createBackgroundThrottlingController,
+  forgetBackgroundThrottlingHold,
   holdBackgroundThrottlingOff,
   type BackgroundThrottlingWebContentsLike,
   type BackgroundThrottlingWindowLike,
@@ -129,6 +130,18 @@ describe("holdBackgroundThrottlingOff", () => {
     wc.failNextSet(new Error("renderer gone"));
     assert.throws(() => holdBackgroundThrottlingOff(wc.contents, "frame-capture", true), /renderer gone/);
     assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
+    assert.equal(wc.isThrottled(), true);
+  });
+
+  it("forgets a capture's reason without throttling a tab another owner keeps awake", () => {
+    const wc = makeFakeContents();
+    holdBackgroundThrottlingOff(wc.contents, "frame-capture", true);
+    forgetBackgroundThrottlingHold(wc.contents, "frame-capture");
+    assert.equal(wc.isThrottled(), false, "the stay-awake owner keeps it running");
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
+    // A later reason starts from what is really held: its release throttles the tab again.
+    holdBackgroundThrottlingOff(wc.contents, "cua-stage", true);
+    holdBackgroundThrottlingOff(wc.contents, "cua-stage", false);
     assert.equal(wc.isThrottled(), true);
   });
 

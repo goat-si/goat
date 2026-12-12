@@ -43,6 +43,22 @@ Observed in code at the baseline:
 - The header entry uses ThreadFrame's existing headerActions slot (left of the window controls, whose order is
   unchanged). Dock back is an icon button with the full label as tooltip so the title keeps the room at 560px.
 
+### Review round 1 (xai/grok-4.7 xhigh FAIL on 7dd1cb5f23; a first Opus 5.5 pass flagged shared drafts as P2)
+
+- P1 fixed: threads opened from a popout (a fork it starts, a timeline link, a banner's child) now resolve like the
+  main window's thread view: onStarted runs resolveThreadOpenKey (an ambiguous id fails closed with the same toast),
+  onOpenThreadKey keeps an already resolved key, and the main window's deep-link handler marks an unheld remote key
+  inferred so RemoteThreadPending can still move it (apps/web/src/desktop/useDesktopBridges.ts).
+- Drafts (raised to P1 here: text loss): apps/web/src/composer/composerDraftStore.ts keeps every thread's draft in one
+  stored map, so two windows overwrote each other's drafts, and one could put back a draft the other had sent. Each
+  window now takes the other's drafts on the storage event and right before it writes, keeping only the drafts it
+  changed itself. composerDraftStore.crossWindow.test.ts: 3 of 4 cases failed on the old store, 4/4 pass.
+- P2 fixed: a capture ending on a tab that must stay awake forgets its frame-capture reason without throttling the
+  tab (forgetBackgroundThrottlingHold); a failed release of the popouts' hold is retried; the hold moves to a new main
+  window (mainWindowChanged from createWindow); a popout's navigation stays on its own page and sends any other app page
+  to the main window (threadPopoutNavigation), so a popout never becomes a second full app; references whose cards key
+  is longer than the deep-link limit (256) are refused, so dock back is always deliverable.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -80,9 +96,16 @@ full CI lane (dispatched by the coordinator per batch, never per PR).
 ## Open Gaps
 
 - The main window's notification coordinator does not yet treat a popped-out thread as on screen, so it can still
-  notify for a thread the person is reading in a popout; the click now focuses that popout. Next step: publish the
-  popout list to the main renderer (goat2:thread-popout-list exists) and add it to threadsOnScreen.
+  notify for a thread the person is reading in a popout; the click focuses that popout and is not delivered to the main
+  page, so the coordinator's per-click bookkeeping (closing its handle, dropping the ask banner entry) waits for the
+  thread's next card change or a newer banner with the same tag. Next step: publish the popout list to the main
+  renderer (goat2:thread-popout-list exists), add it to threadsOnScreen and let a focused-elsewhere click run only the
+  bookkeeping.
 - Read state (read baselines) follows the main window's UiStore only; a thread read in a popout is marked read when
   the main window shows it.
 - phone-live-view and cua-stage are reserved reasons with no caller yet; their windows adopt
   holdBackgroundThrottlingOff when they land.
+- The popout chrome uses px values for its 40px title bar and pill like ThreadFrame does (P3, fix forward with shared
+  title bar tokens).
+- A popout is a full app window with the trusted bridge and the host endpoint, as the main window is (it loads the
+  same web UI); its navigation, window-open and webview are locked as described above.
