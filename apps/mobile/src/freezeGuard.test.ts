@@ -92,6 +92,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-review-diff/ios view-async-main setRowsJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensPatchJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-thread-feed/android view-async-main scrollToRow": VIEW_MAIN,
+  "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-thread-feed/android view-async-main applyRowBatch":

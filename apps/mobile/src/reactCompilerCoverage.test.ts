@@ -167,10 +167,14 @@ describe("React Compiler coverage", () => {
   });
 
   // The compiler once silently dropped this cache, so every
-  // ThreadFeed render rebuilt the feed and handed LegendList a new data array.
+  // ThreadFeed render rebuilt the feed and handed LegendList a new data array. The derivation now lives in the
+  // hook both the RN list and the native feed use.
   it("caches the thread feed derivation", () => {
     expect(
-      compilerCachedCalls("src/features/threads/ThreadFeed.tsx", "deriveThreadFeedPresentation"),
+      compilerCachedCalls(
+        "src/features/threads/thread-feed/useThreadFeedPresentation.ts",
+        "deriveThreadFeedPresentation",
+      ),
     ).toEqual([true]);
   });
 

@@ -18,7 +18,7 @@ import {
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
-import type { MessageId, RunId } from "@goat2/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@goat2/client/chat-list";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
@@ -70,8 +70,6 @@ import {
 } from "../../lib/layout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
-  createThreadFeedCache,
-  deriveThreadFeedPresentation,
   threadFeedRunIsUnsettled,
   messageFoldRunId,
 } from "../../lib/threadActivity";
@@ -83,7 +81,6 @@ import {
 } from "./thread-feed-live-follow";
 import {
   appendGuestPendingMessages,
-  appendPendingThreadMessages,
   type ThreadFeedRow,
 } from "./pending-thread-feed";
 import { hasActiveStreamingFeedRow, useStreamingSettlingGuard } from "./threadStreamingPerf";
@@ -107,7 +104,8 @@ import { useThreadFeedMarkdown } from "./thread-feed/useThreadFeedMarkdown";
 import { useThreadFeedReflow } from "./thread-feed/useThreadFeedReflow";
 import { resolveThreadFeedRowFixedSize } from "./thread-feed/threadFeedRowFixedSize";
 import { useThreadFeedListData } from "./thread-feed/useThreadFeedListData";
-import { useStableFeedRows } from "./thread-feed/useStableFeedRows";
+import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentation";
+import { nativeThreadFeedEnabled, ThreadFeedNativeAdapter } from "./ThreadFeedNativeAdapter";
 import { deriveThreadFeedSetupRows } from "./thread-feed/threadFeedSetupRows";
 import { useThreadFeedScrollSession } from "./thread-feed/useThreadFeedScrollSession";
 import { useThreadFeedDisclosureMotion } from "./thread-feed/useThreadFeedDisclosureMotion";
@@ -125,38 +123,23 @@ export {
 } from "./thread-feed/IsolatedFeedEntry";
 export { quantizeMobileWidgetVisibilityBucket };
 
-// A hook's return value is frozen to the compiler, so ThreadFeed's later
-// hooks can't drag this derivation into an uncached scope.
-function useThreadFeedPresentation(
-  props: ThreadFeedProps,
-  expandedTurnIds: ReadonlySet<RunId>,
-  expandedWorkGroups: Record<string, boolean>,
+/**
+ * The thread timeline. With the Part 12 flag `mobile.feedThread` set to `native` (and the native feed linked into
+ * this build) it renders through the native feed; a window the native feed cannot draw yet switches this mount
+ * back to the RN list for good. The flag is frozen per process, so the branch never changes hook order.
+ */
+export const ThreadFeed = memo(function ThreadFeed(
+  props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> },
 ) {
-  const [feedCache] = useState(createThreadFeedCache);
-  return useStableFeedRows(appendPendingThreadMessages(
-    deriveThreadFeedPresentation(
-      props.feed,
-      props.latestRun,
-      expandedTurnIds,
-      new Set(
-        Object.entries(expandedWorkGroups)
-          .filter(([, expanded]) => expanded)
-          .map(([groupId]) => groupId),
-      ),
-      props.activeWorkStartedAt,
-      props.runlessWorkActive ?? false,
-      feedCache,
-      {
-        toolCallVisibility: props.toolCallVisibility ?? "showAll",
-        revealedMessageId: props.jumpToMessageId ?? null,
-      },
-    ),
-    props.feed,
-    props.queuedMessages,
-  ));
-}
+  const [nativeFallback, setNativeFallback] = useState(false);
+  const fallBack = useCallback(() => setNativeFallback(true), []);
+  if (!nativeFallback && nativeThreadFeedEnabled()) {
+    return <ThreadFeedNativeAdapter {...props} onFallback={fallBack} rnFeed={<ThreadFeedRn {...props} />} />;
+  }
+  return <ThreadFeedRn {...props} />;
+});
 
-export const ThreadFeed = memo(function ThreadFeed({
+const ThreadFeedRn = memo(function ThreadFeedRn({
   ref,
   ...props
 }: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> }) {

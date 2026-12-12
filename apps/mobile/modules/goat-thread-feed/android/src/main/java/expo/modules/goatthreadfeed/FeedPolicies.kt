@@ -87,6 +87,17 @@ enum class WebViewPressure(val wire: String) {
   }
 }
 
+/**
+ * `ComponentCallbacks2.onTrimMemory` level -> WebView pressure (the values of `TRIM_MEMORY_UI_HIDDEN` = 20 and
+ * `TRIM_MEMORY_RUNNING_LOW` = 10, kept here so the pure core compiles without the Android SDK). Hidden or any
+ * background level releases every WebView; running low keeps one.
+ */
+fun webViewPressureForTrimLevel(level: Int): WebViewPressure? = when {
+  level >= 20 -> WebViewPressure.BACKGROUND
+  level >= 10 -> WebViewPressure.MEMORY_WARNING
+  else -> null
+}
+
 /** Live WebViews, most recently used first. Evicted rows show a restore control (no snapshots). */
 class WebViewLru {
   companion object {
@@ -174,10 +185,87 @@ class PinnedTailAnchor(private val threshold: Double = 24.0) {
     return Inset(maxOf(0.0, contentHeight - viewport), emit())
   }
 
+  /** A send (or another explicit "go to the end"): pin again and scroll to the tail. */
+  fun repin(contentHeight: Double, viewport: Double): Inset {
+    pinned = true
+    nearBottom = true
+    return Inset(maxOf(0.0, contentHeight - viewport), emit())
+  }
+
+  /** A jump to a row: stop following the tail until the user returns to it or the caller re-pins. */
+  fun unpin(): ScrollPositionEvent? {
+    pinned = false
+    return emit()
+  }
+
   private fun emit(): ScrollPositionEvent? {
     val current = ScrollPositionEvent(pinned, nearBottom)
     if (current == emitted) return null
     emitted = current
     return current
+  }
+}
+
+/**
+ * Where a tapped link goes: the shared markdown link rules (`crates/goat2-client-markdown/src/links.rs`, the TS
+ * `classifyFeedLink`). http(s) and mailto are web links, GOAT thread links open the thread, citation and context
+ * links go to the app, file paths keep their `:line` position, every other scheme is blocked. `value` is null
+ * only for `blocked`.
+ */
+data class FeedLinkTarget(val kind: String, val value: String?) {
+  companion object {
+    private val BLOCKED = FeedLinkTarget("blocked", null)
+    private val SCHEME = Regex("^[A-Za-z][A-Za-z0-9+.-]*$")
+    private val WINDOWS_DRIVE = Regex("^[A-Za-z]:[\\\\/]")
+
+    private fun isDigits(value: String) = value.isNotEmpty() && value.all { it in '0'..'9' }
+
+    private fun isPositionOnly(rest: String): Boolean {
+      val colon = rest.indexOf(':')
+      if (colon >= 0) return isDigits(rest.substring(0, colon)) && isDigits(rest.substring(colon + 1))
+      val dash = rest.indexOf('-')
+      if (dash >= 0) return isDigits(rest.substring(0, dash)) && isDigits(rest.substring(dash + 1))
+      return isDigits(rest)
+    }
+
+    private fun percentDecode(value: String): String =
+      try { java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") } catch (_: IllegalArgumentException) { value }
+
+    fun classify(raw: String, image: Boolean): FeedLinkTarget {
+      // Browsers drop tab and newline anywhere and C0 controls / spaces at both ends.
+      val cleaned = raw.filter { it != '\t' && it != '\n' && it != '\r' }.trim { it.code <= 0x20 }
+      if (cleaned.isEmpty()) return BLOCKED
+      val colon = cleaned.indexOf(':')
+      val windowsAbsolute = WINDOWS_DRIVE.containsMatchIn(cleaned) || cleaned.startsWith("\\\\")
+      val scheme = if (colon > 0 && !windowsAbsolute && SCHEME.matches(cleaned.substring(0, colon))) cleaned.substring(0, colon) else null
+      val lower = scheme?.lowercase()
+      if (image) return if (lower == "http" || lower == "https") FeedLinkTarget("media", cleaned) else BLOCKED
+      if (scheme != null && lower != null) {
+        val rest = cleaned.substring(colon + 1)
+        if (lower == "javascript" || lower == "vbscript" || lower == "data") return BLOCKED
+        // `main.rs:42` is a file position; `tel:123` is a scheme (a file name has an extension).
+        if (scheme.contains('.') && !rest.startsWith("//") && isPositionOnly(rest)) return FeedLinkTarget("file", cleaned)
+        return when (lower) {
+          "http", "https", "mailto" -> FeedLinkTarget("web", cleaned)
+          "goat-thread", "t3-thread" -> {
+            val id = if (rest.startsWith("//v1/")) rest.substring(5) else ""
+            val decoded = percentDecode(id)
+            val bad = id.isEmpty() || id.any { it in "/?#\\" || it.isWhitespace() || it.code < 0x20 || it.code == 0x7f } ||
+              decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\')
+            if (bad) BLOCKED else FeedLinkTarget("thread", id)
+          }
+          "goat-citation", "t3-citation", "goat-context", "t3-context" ->
+            if (rest.startsWith("//v1/")) FeedLinkTarget("goat", cleaned) else BLOCKED
+          "file" -> {
+            val path = if (rest.startsWith("//")) rest.substring(2) else rest
+            if (path.isEmpty()) BLOCKED else FeedLinkTarget("file", path)
+          }
+          else -> BLOCKED
+        }
+      }
+      // An in-document anchor has nowhere to go in a feed; a protocol-relative link leaves for an unknown origin.
+      if (cleaned.startsWith("#") || cleaned.startsWith("//")) return BLOCKED
+      return FeedLinkTarget("file", cleaned)
+    }
   }
 }
