@@ -7778,6 +7778,7 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
                 recommended: Some("sqlite".into()),
                 questions: Vec::new(),
                 expires_at: None,
+                non_blocking: None,
                 client_request_id: Some("dec-ask-1".into()),
             },
         )
@@ -8073,6 +8074,7 @@ async fn a_launcher_pages_through_more_remote_decisions_than_a_page_holds() {
                     recommended: None,
                     questions: Vec::new(),
                     expires_at: None,
+                    non_blocking: None,
                     client_request_id: Some(format!("page-ask-{n}")),
                 },
             )

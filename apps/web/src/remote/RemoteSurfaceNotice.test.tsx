@@ -24,7 +24,8 @@ import { V1GitActionsControl } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { __resetNewThreadDraftForTests, targetNewThreadMachine } from "../newThreadDraft";
 import { useComposerTriggerSources } from "../composer/useComposerTriggerSources";
-import { V1ThreadProjectScripts, V1ThreadTerminal } from "../V1ThreadTerminal";
+import { ProjectScripts } from "../test/projectScriptsHarness.tsx";
+import { V1ThreadTerminal } from "../V1ThreadTerminal";
 import { threadRefOf } from "../terminal/projectScriptRun";
 import { openThreadTuiInDrawer } from "../terminal/tuiHandoff";
 import { rightPanelThreadRef, V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
@@ -488,7 +489,7 @@ describe("Remote thread panels and local-only boundaries", () => {
       await act(async () => {
         root.render(
           <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-            <V1ThreadProjectScripts threadId={card.id} cwd={card.engine.cwd} />
+            <ProjectScripts threadId={card.id} cwd={card.engine.cwd} />
             <V1ThreadTerminal threadId={card.id} cwd={card.engine.cwd} />
           </HostProvider>,
         );

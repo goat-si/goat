@@ -67,6 +67,14 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub pool_on: std::sync::atomic::AtomicBool,
+    /// The Pool switch host start takes instead of `GOAT2_POOL` when it is set before start
+    /// ([pool::start]). Tests pin it so a test host never depends on the env it runs in;
+    /// production never sets it, so the host and its control node read the same switch.
+    pub pool_switch: std::sync::OnceLock<bool>,
+    /// The Pool role host start takes instead of `GOAT2_POOL_ROLE` when it is set before start
+    /// ([pool::remember_role_from_env]); `Some(None)` reads no role. Unit tests of this crate pin
+    /// it so a lane machine's role never changes them; production never sets it.
+    pub pool_role: std::sync::OnceLock<Option<pool::PoolRole>>,
     /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The Pool's brain for clients: who answers, the primary computer, failover ([pool_view]).
@@ -85,6 +93,10 @@ pub struct BotState {
     pub(crate) pool_sync: tokio::sync::Mutex<()>,
     /// A replication step is running ([pool_sync::kick]).
     pub(crate) pool_sync_running: std::sync::atomic::AtomicBool,
+    /// The one replication worker of this host is started ([pool_sync::kick]).
+    pub(crate) pool_sync_worker: std::sync::atomic::AtomicBool,
+    /// Wakes the replication worker ([pool_sync::kick]).
+    pub(crate) pool_sync_wake: tokio::sync::Notify,
     /// The snapshot this machine last built and which desktops have it ([pool_sync]).
     pub(crate) pool_publish: Mutex<pool_sync::PublishMemo>,
     /// On the main bot's own machine: whether a stand-in's replica waits to be taken in (None =
@@ -133,6 +145,8 @@ impl Default for BotState {
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
+            pool_switch: std::sync::OnceLock::new(),
+            pool_role: std::sync::OnceLock::new(),
             pool_main_view: Mutex::default(),
             pool_brain_view: Mutex::default(),
             pool_failover_seen: Mutex::default(),
@@ -141,6 +155,8 @@ impl Default for BotState {
             brain_permits: Mutex::default(),
             pool_sync: tokio::sync::Mutex::new(()),
             pool_sync_running: std::sync::atomic::AtomicBool::new(false),
+            pool_sync_worker: std::sync::atomic::AtomicBool::new(false),
+            pool_sync_wake: tokio::sync::Notify::new(),
             pool_publish: Mutex::default(),
             pool_absorb_pending: Mutex::default(),
             work: Mutex::default(),

@@ -1,7 +1,7 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { sessionHasLegacyPermissions } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import * as SecureStore from "expo-secure-store";
+import { nativeSecretStore } from "../../persistence/namespaced-secure-store";
 
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -27,7 +27,7 @@ const legacyPermissionEnvironmentsAtom = Atom.make((get) =>
 async function loadDismissedEnvironmentIds(): Promise<Set<string>> {
   try {
     await whenProtectedDataAvailable();
-    const raw = await SecureStore.getItemAsync(storageKey);
+    const raw = await nativeSecretStore.getItemAsync(storageKey);
     const value: unknown = raw === null ? [] : JSON.parse(raw);
     return new Set(
       Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [],
@@ -61,7 +61,7 @@ export function installPermissionUpdateNotice(): () => void {
     const dismiss = () => {
       known.add(environment.environmentId);
       showing = false;
-      void SecureStore.setItemAsync(storageKey, JSON.stringify([...known])).catch(() => {});
+      void nativeSecretStore.setItemAsync(storageKey, JSON.stringify([...known])).catch(() => {});
       presentNext();
     };
     Dialog.alert(

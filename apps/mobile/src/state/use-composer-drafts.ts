@@ -95,6 +95,7 @@ import {
 } from "./thread-outbox-model";
 import { flushThreadOutbox, threadOutboxManager } from "./thread-outbox";
 import { composerDraftEnvironmentId } from "../lib/composerAttachmentUploadQueue";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 export {
   readComposerDraftSelection,
@@ -678,7 +679,7 @@ export function decodePersistedComposerState(value: unknown): {
 }
 
 async function getComposerDraftsFile() {
-  const { Directory, File, Paths } = await import("expo-file-system");
+  const { Directory, File, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, COMPOSER_DRAFTS_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   return new File(directory, COMPOSER_DRAFTS_FILE);

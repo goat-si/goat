@@ -1,10 +1,12 @@
 // Zero-dependency, strongly-typed GOAT 2 Web i18n runtime for GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3
-// @916b5ccc, lifted to src/gt.config.json). English is bundled; every other catalog loads the first time its language
-// is chosen, as GOAT 1's runtime does (src/i18n/initializeI18n.ts loadTranslations).
+// @916b5ccc, lifted to src/gt.config.json). English is bundled: the core catalog with the entry (coreCatalog.ts) and each
+// lazy group (groups/*.ts) with the modules that name its keys (P14-4b); every other catalog loads the first time its
+// language is chosen, as GOAT 1's runtime does (src/i18n/initializeI18n.ts loadTranslations).
 // Stays reactively synchronized with V1I18n (which updates document.documentElement.lang when
 // Settings > General > Language changes) without going through the surfaces.ts barrel.
 import { useSyncExternalStore } from "react";
-import en from "./translations/en.ts";
+import coreCatalog from "./coreCatalog.ts";
+import type en from "./translations/en.ts";
 import { machineVars, namesMachine } from "./machine.ts";
 
 export type WebLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
@@ -30,7 +32,9 @@ const LOADERS: Readonly<Record<LoadedLocale, () => Promise<{ readonly default: u
 };
 
 const loaders: Partial<Record<LoadedLocale, () => Promise<{ readonly default: unknown }>>> = { ...LOADERS };
-const catalogs: Partial<Record<WebLocale, WebCatalog>> = { en };
+// English grows as lazy groups register (registerWebStrings); every other language is one whole catalog.
+const english: Partial<Record<WebTranslationKey, string>> = { ...coreCatalog };
+const catalogs: Partial<Record<WebLocale, Partial<WebCatalog>>> = { en: english };
 const pendingLoads = new Map<WebLocale, Promise<void>>();
 // A failed load (a missing chunk after an update, a transient read error) retries on its own after these delays,
 // then waits for the next explicit request (a language change), so a broken chunk never loops.
@@ -38,6 +42,26 @@ const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
 const failedAttempts = new Map<WebLocale, number>();
 // A retry waiting for its delay: renders and t() calls in between start no load of their own.
 const scheduledRetries = new Map<WebLocale, ReturnType<typeof setTimeout>>();
+
+/** Adds a lazy group's English strings (src/i18n/groups/*.ts, run when a module that names its keys imports it). */
+export function registerWebStrings(strings: Readonly<Record<string, string>>): void {
+  Object.assign(english, strings);
+}
+
+/** A key's English source text as written in the catalog (no placeholders filled), for code that keeps English. */
+export function englishWebText(key: WebTranslationKey): string {
+  return english[key] ?? missingWebString(key);
+}
+
+const missingReported = new Set<string>();
+/** A key with no English text: its group module was not imported (catalogGroups.test.ts prevents this). Says so once. */
+function missingWebString(key: string): string {
+  if (!missingReported.has(key)) {
+    missingReported.add(key);
+    console.error("GOAT 2 web i18n: no English text for " + key + "; its catalog group (src/i18n/groups) was not imported");
+  }
+  return key;
+}
 
 let localeOverride: WebLocale | null = null;
 const listeners = new Set<() => void>();
@@ -201,7 +225,8 @@ export function t(
   const activeLocale = locale ?? getWebLocale();
   const catalog = catalogs[activeLocale];
   if (!catalog) void ensureWebLocale(activeLocale);
-  const template = catalog?.[key] ?? en[key];
+  const template = catalog?.[key] ?? english[key];
+  if (template === undefined) return missingWebString(key);
   // Strings that name the machine ("this {machineNoun}") get its noun for this language and platform (machine.ts).
   const withMachine = namesMachine(template) ? { ...machineVars(catalog ? activeLocale : "en"), ...vars } : vars;
   return formatWebMessage(template, withMachine);

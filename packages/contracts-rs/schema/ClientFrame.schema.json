@@ -4307,6 +4307,65 @@
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
     },
+    "ProjectScript": {
+      "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
     "ProjectScriptIcon": {
       "anyOf": [
         {
@@ -4396,6 +4455,48 @@
         "query",
         "limit"
       ],
+      "type": "object"
+    },
+    "ProjectSecretBinding": {
+      "description": "One environment variable and the reference its value is read from. `Debug` shows the key only.",
+      "properties": {
+        "key": {
+          "description": "The variable's name: a letter or `_` first, then letters, digits and `_` (at most 128).",
+          "type": "string"
+        },
+        "reference": {
+          "description": "`op://...` or `aws://<region>/<secret-id>[#<json-key>]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "ProjectSecrets": {
+      "description": "The secrets a project's processes get on the machine that starts them, as environment variables,\nand the password-manager options their references read with.",
+      "properties": {
+        "awsProfile": {
+          "description": "AWS CLI profile for `aws://` references (else the CLI's default credentials).",
+          "type": "string"
+        },
+        "env": {
+          "items": {
+            "$ref": "#/$defs/ProjectSecretBinding"
+          },
+          "type": "array"
+        },
+        "onePasswordAccount": {
+          "description": "1Password account (sign-in address or id) for `op://` references.",
+          "type": "string"
+        },
+        "onePasswordVault": {
+          "description": "Vault an `op://<item>/<field>` reference (vault left out) reads from.",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "ProviderAuthBrowserAction": {
@@ -6942,6 +7043,41 @@
       "minLength": 23,
       "type": "string"
     },
+    "TaskFolderMemberInput": {
+      "additionalProperties": false,
+      "description": "One member as a client sends it in `project.update` / `update_project` (`memberRoots`). The host\nresolves the path to its real folder, keeps the id and label of a folder that already was a member,\nand records whether it is a git repository. Leaving every `primary` out makes the member at\n`workspaceRoot` primary (added when missing).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "secrets": {
+          "$ref": "#/$defs/ProjectSecrets"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -8808,6 +8944,13 @@
             "null"
           ]
         },
+        "memberRoots": {
+          "description": "The task folder's members ([crate::ProjectUpdateInput::member_roots]).",
+          "items": {
+            "$ref": "#/$defs/TaskFolderMemberInput"
+          },
+          "type": "array"
+        },
         "pinned": {
           "description": "Pinned projects lead project pickers.",
           "type": "boolean"
@@ -8839,6 +8982,17 @@
             "$ref": "#/$defs/ClosedProjectScript"
           },
           "type": "array"
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectSecrets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project's secrets, references only ([crate::ProjectUpdateInput::secrets]); null removes them."
         },
         "title": {
           "minLength": 1,

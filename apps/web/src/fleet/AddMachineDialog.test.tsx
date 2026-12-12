@@ -657,4 +657,132 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     expect(container.querySelector("[data-add-machine-tailnet-linked-toggle]")).toBeNull();
     act(() => root.unmount());
   });
+
+  it("P0-1: completes 6-digit code join from start -> verify -> confirm -> joined without self-cancelling on busy flip, and offers 1-click dispatch", async () => {
+    const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-42", code: "482913" } });
+    const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "joined", machines: 2 } });
+    const onJoined = vi.fn();
+    const onDispatchMachine = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const port = {
+      listHosts: async () => ({ ok: true as const, value: { hosts: [] } }),
+      listTailnetPeers: async () => ({
+        ok: true as const,
+        value: {
+          tailscale: "running" as const,
+          peers: [{ name: "office-mac", address: "100.64.0.21", goat: true, os: "macos" as const }],
+        },
+      }),
+      connect: async () => ({ ok: false as const, message: "unused" }),
+      codeJoinStart,
+      codeJoinFinish,
+    };
+    const renderWithFleet = (machines: Array<{ readonly nodeId: string; readonly name: string; readonly online: boolean }>) =>
+      act(() =>
+        root.render(
+          <AddMachineDialog
+            port={port}
+            fleet={{ machines, open: vi.fn() }}
+            identity={{ machines: Math.max(1, machines.length + 1), account: "anonymous" }}
+            onJoined={onJoined}
+            onDispatchMachine={onDispatchMachine}
+            onClose={() => {}}
+          />,
+        ),
+      );
+    renderWithFleet([]);
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tab="tailscale"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-add-machine-tailnet-peer="100.64.0.21"]')!.click());
+    await flush();
+
+    // P0-1 regression check: transitioning starting (busy=true) -> verify (busy=false) must NOT cancel the join.
+    expect(container.querySelector("[data-add-machine-sas-code]")?.textContent).toBe("482 913");
+    expect(codeJoinFinish).not.toHaveBeenCalled();
+
+    // Confirming calls codeJoinFinish(joinId, true) once and shows the joined confirmation with 1-click dispatch.
+    await act(async () => button(container, "Codes match").click());
+    await flush();
+    expect(codeJoinFinish).toHaveBeenCalledTimes(1);
+    expect(codeJoinFinish).toHaveBeenCalledWith("join-42", true);
+    expect(onJoined).toHaveBeenCalledTimes(1);
+    // Once the fleet feed includes the newly joined peer, the 1-click dispatch CTA targets it directly.
+    renderWithFleet([{ nodeId: "office-node", name: "office-mac", online: true }]);
+    expect(container.querySelector("[data-add-machine-pen-joined]")).not.toBeNull();
+    const dispatchBtn = button(container, "Start a thread on office-mac");
+    await act(async () => dispatchBtn.click());
+    expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "office-node", name: "office-mac" });
+    act(() => root.unmount());
+  });
+
+  it("cancels an unconfirmed code join exactly once when AddMachineDialog unmounts", async () => {
+    const codeJoinStart = vi.fn().mockResolvedValue({ ok: true, value: { joinId: "join-unmount", code: "112233" } });
+    const codeJoinFinish = vi.fn().mockResolvedValue({ ok: true, value: { outcome: "cancelled" } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            connect: async () => ({ ok: false, message: "unused" }),
+            codeJoinStart,
+            codeJoinFinish,
+          }}
+          identity={{ machines: 1, account: "anonymous" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>("[data-add-machine-join-input]")!, "100.64.0.99");
+    await act(async () => button(container, "Join").click());
+    await flush();
+    expect(container.querySelector("[data-add-machine-sas-code]")?.textContent).toBe("112 233");
+    expect(codeJoinFinish).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    expect(codeJoinFinish).toHaveBeenCalledTimes(1);
+    expect(codeJoinFinish).toHaveBeenCalledWith("join-unmount", false);
+  });
+
+  it("offers 1-click Start a thread CTA in the SSH connected footer", async () => {
+    const onDispatchMachine = vi.fn();
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <AddMachineDialog
+          initialTarget="devbox"
+          port={{
+            listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+            connect: async () => ({
+              ok: true,
+              value: {
+                target: "devbox",
+                outcome: "connected",
+                step: "done",
+                machine: { nodeId: "devbox-node", name: "devbox" },
+              },
+            }),
+          }}
+          onDispatchMachine={onDispatchMachine}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    const dispatchBtn = button(container, "Start a thread on devbox");
+    await act(async () => dispatchBtn.click());
+    expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "devbox-node", name: "devbox" });
+    act(() => root.unmount());
+  });
 });

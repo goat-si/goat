@@ -59,6 +59,7 @@ test("the printed goat_screen_run cell runs the matrix with real tab methods and
   const cells = matrixCells({ live: false, scenes: ["demo-fleet-rows"] });
   const code = goatCell(cells, "http://localhost:5733/");
   const calls: string[] = [];
+  let layoutWidth = 0;
   const allowed = new Set(["emulate", "reload", "waitFor", "network", "analyze", "evaluate", "screenshot", "close"]);
   const tab = new Proxy({}, {
     get: (_target, name: string) => {
@@ -66,10 +67,12 @@ test("the printed goat_screen_run cell runs the matrix with real tab methods and
       assert.ok(allowed.has(name), "tab." + name + " is not a method the cell may use");
       return async (arg: unknown) => {
         calls.push(name + (name === "emulate" ? JSON.stringify(arg) : ""));
+        const viewport = name === "emulate" ? (arg as { viewport?: { width: number } }).viewport : undefined;
+        if (viewport) layoutWidth = viewport.width;
         if (name === "waitFor") return { met: true };
         if (name === "network") return { entries: [] };
         if (name === "analyze") return { consoleErrors: 0, timing: {}, dom: {}, emulation: {} };
-        if (name === "evaluate") return { errorBoundary: false, text: "Full Mac 2 of 2 online" };
+        if (name === "evaluate") return { errorBoundary: false, text: "Full Mac 2 of 2 online", layoutWidth };
         if (name === "screenshot") return { imageRef: "img-1" };
         return { ok: true };
       };
@@ -85,4 +88,30 @@ test("the printed goat_screen_run cell runs the matrix with real tab methods and
   assert.equal(calls.filter((c) => c === "close").length, 4, "every tab is closed");
   assert.equal(calls.filter((c) => c === 'emulate{"reset":true}').length, 4, "every tab is reset");
   assert.ok(calls.includes('emulate{"viewport":{"width":390,"height":844,"isMobile":true,"hasTouch":true},"colorScheme":"dark","reducedMotion":"reduce"}'));
+});
+test("the goat_screen_run cell fails a phone cell that lays the page out wider than the phone", async () => {
+  const code = goatCell(matrixCells({ live: false, scenes: ["demo-home"] }), "http://localhost:5733/");
+  let viewport = { width: 0, isMobile: false };
+  const tab = new Proxy({}, {
+    get: (_target, name: string) => {
+      if (name === "then") return undefined;
+      return async (arg: unknown) => {
+        const emulated = name === "emulate" ? (arg as { viewport?: { width: number; isMobile: boolean } }).viewport : undefined;
+        if (emulated) viewport = emulated;
+        if (name === "waitFor") return { met: true };
+        if (name === "network") return { entries: [] };
+        if (name === "analyze") return { consoleErrors: 0, timing: {}, dom: {}, emulation: {} };
+        // A page without a width=device-width viewport: a phone lays it out 980px wide, a desktop at its width.
+        if (name === "evaluate") return { errorBoundary: false, text: "home", layoutWidth: viewport.isMobile ? 980 : viewport.width };
+        if (name === "screenshot") return { imageRef: "img-1" };
+        return { ok: true };
+      };
+    },
+  });
+  const screen = { openTab: async () => tab };
+  const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (...args: string[]) => (screen: unknown) => Promise<{ cells: Array<{ id: string; pass: boolean; problems: string[] }> }>;
+  const outcome = await new AsyncFunction("screen", code)(screen);
+  const failed = outcome.cells.filter((cell) => !cell.pass);
+  assert.ok(failed.length > 0 && failed.every((cell) => cell.id.endsWith("/mobile")), "only the phone cells fail");
+  assert.ok(failed.every((cell) => cell.problems.includes("laid out 980px wide in a 390px viewport")));
 });

@@ -201,6 +201,7 @@ for scenario, script in SCRIPTS.items():
 CLAUDE_SESSION = "claude-parity-1"
 CLAUDE_FOLLOWS = [
     "crates/goat2-engine-claude/src/launch/build.rs:214",
+    "crates/goat2-engine-claude/src/engine/inner_process.rs:416",
     "crates/goat2-engine-claude/src/engine/inner_messages.rs:6",
     "crates/goat2-engine-claude/src/engine/results.rs:6",
     "crates/goat2-engine-claude/src/engine/session.rs:426",
@@ -208,9 +209,10 @@ CLAUDE_FOLLOWS = [
 
 
 # GOAT's control requests, each with its own subtype and shape: initialize carries GOAT's
-# instructions, mcp_set_servers GOAT's MCP server over HTTP with its bearer, interrupt nothing else.
+# instructions and asks for next-prompt suggestions (on by default since #5496),
+# mcp_set_servers GOAT's MCP server over HTTP with its bearer, interrupt nothing else.
 CLAUDE_REQUESTS = {
-    "initialize": {"subtype": "initialize", "appendSystemPrompt": "<any>"},
+    "initialize": {"subtype": "initialize", "appendSystemPrompt": "<any>", "promptSuggestions": True},
     "mcp_set_servers": {"subtype": "mcp_set_servers", "servers": {"goat": {
         "type": "http", "url": "http://127.0.0.1:<any>/mcp", "headers": {"Authorization": "Bearer <any>"}, "timeout": "<any>"}}},
     "interrupt": {"subtype": "interrupt"},

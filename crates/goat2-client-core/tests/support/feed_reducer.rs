@@ -49,9 +49,22 @@ fn schema(kind: &str) -> (Fields, Fields) {
     match kind {
         "user" => (
             vec![],
-            vec![("pending", "boolean"), ("timestamp", "string")],
+            vec![
+                ("pending", "boolean"),
+                ("timestamp", "string"),
+                ("meta", "string"),
+                ("actions", "actions"),
+            ],
         ),
-        "assistant" => (vec![], vec![("streaming", "boolean"), ("model", "string")]),
+        "assistant" => (
+            vec![],
+            vec![
+                ("streaming", "boolean"),
+                ("model", "string"),
+                ("meta", "string"),
+                ("actions", "actions"),
+            ],
+        ),
         "reasoning" => (vec![], vec![("collapsed", "boolean"), ("label", "string")]),
         "tool" => (
             vec![("title", "string"), ("status", "status")],
@@ -201,6 +214,18 @@ fn field_valid(ty: &str, value: &Value) -> bool {
                     && item["id"].is_string()
                     && item["label"].is_string()
                     && matches!(item["kind"].as_str(), Some("image" | "video" | "file"))
+            })
+        }),
+        // A missing `symbol` is fine; a present one (null included) must be a string, as `=== undefined` in the TS.
+        "actions" => value.as_array().is_some_and(|a| {
+            a.iter().all(|item| {
+                item.as_object().is_some_and(|o| {
+                    o.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                        && o.get("label").is_some_and(Value::is_string)
+                        && o.get("symbol").is_none_or(Value::is_string)
+                })
             })
         }),
         other => unreachable!("field type {other}"),

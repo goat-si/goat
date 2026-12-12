@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "창 닫기",
+  "popout.dock": "메인 창으로 되돌리기",
+  "popout.failed.description": "이 스레드의 창을 열지 못했습니다. 스레드 메뉴에서 다시 시도하세요.",
+  "popout.failed.title": "스레드를 새 창으로 열지 못했습니다",
+  "popout.limit.description": "새 창으로는 스레드를 동시에 {limit}개까지 열 수 있습니다. 하나를 닫고 다시 여세요.",
+  "popout.limit.title": "새 창으로 연 스레드가 너무 많습니다",
+  "popout.loading": "스레드를 여는 중…",
+  "popout.menu.popOut": "스레드를 새 창으로 열기",
+  "popout.refused": "GOAT가 이 기기를 허용하지 않아 이 스레드를 표시할 수 없습니다.",
+  "popout.status.failed": "실패",
+  "popout.status.idle": "대기",
+  "popout.status.needsYou": "확인 필요",
+  "popout.status.queued": "대기열",
+  "popout.status.running": "실행 중",
+  "popout.unavailable": "이 스레드를 사용할 수 없습니다. 보관되었거나 삭제되었을 수 있습니다.",
+  "popout.windowTitle": "스레드"
+}

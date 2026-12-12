@@ -260,6 +260,9 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ["      <ViewedToolImages toolImages={row.toolImages} />\n", ""],
   ['import { SessionClearedDivider } from "../../timeline/SessionClearedDivider";\n', ""],
   ['  if (workEntry.id.startsWith("session_cleared:")) return <SessionClearedDivider entryId={workEntry.id} />;\n\n', ""],
+  // #5525: the row toggle ignores the Enter that confirms an IME composition.
+  ['import { isImeComposingEvent } from "~/ui-state/ime";\n', ""],
+  ["e.target === e.currentTarget && !isImeComposingEvent(e) && (e.key", "e.target === e.currentTarget && (e.key"],
 ];
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/), and

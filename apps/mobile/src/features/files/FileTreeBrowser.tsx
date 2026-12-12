@@ -199,7 +199,8 @@ export function FileTreeBrowser(props: {
   const renderItem = ({ item }: { readonly item: VisibleFileTreeNode }) => (
     <FileTreeRow
       item={item}
-      selected={item.node.kind === "file" && item.node.path === selectedPath}
+      // A folder is selected only right after New folder made it.
+      selected={item.node.path === selectedPath}
       expanded={expandedPaths.has(item.node.path)}
       loading={loadingDirectories.has(item.node.path)}
       onPressDirectory={toggleDirectory}

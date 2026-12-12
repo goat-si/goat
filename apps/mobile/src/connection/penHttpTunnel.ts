@@ -4,6 +4,8 @@ import type * as PenModule from "@goat/mobile-pen-native";
 import * as Option from "effect/Option";
 
 import { dialPenRelays, loadPenRelays } from "./penRelays";
+import { loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
+import type { SecretStore } from "../persistence/namespaced-secure-store";
 
 export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
@@ -403,16 +405,16 @@ export async function resolvePenTarget(
 }
 
 let penNativeModulesPromise: Promise<{
-  readonly secureStore: typeof import("expo-secure-store");
+  readonly secretStore: SecretStore;
   readonly Pen: typeof PenModule;
 }> | null = null;
 
 function loadPenNativeModules() {
   penNativeModulesPromise ??= Promise.all([
-    import("expo-secure-store"),
-    import("@goat/mobile-pen-native"),
+    import("../persistence/namespaced-secure-store"),
+    loadPenNative(),
   ]).then(
-    ([secureStore, Pen]) => ({ secureStore, Pen }),
+    ([{ nativeSecretStore }, Pen]) => ({ secretStore: nativeSecretStore, Pen }),
     (error) => {
       penNativeModulesPromise = null;
       throw error;
@@ -428,12 +430,12 @@ async function loadPenNodeOptions(
 ): Promise<{ readonly Pen: typeof PenModule; readonly node: PenModule.NodeOptions }> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
-  const [{ secureStore, Pen }, allowed] = await Promise.all([
+  const [{ secretStore, Pen }, allowed] = await Promise.all([
     loadPenNativeModules(),
     loadPenRelays(),
   ]);
   throwIfAborted(signal);
-  const noiseKey = await secureStore.getItemAsync(target.phoneKeyRef);
+  const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
   throwIfAborted(signal);
   if (noiseKey === null) {
     throw new Error("This device's connection key is unavailable.");
@@ -765,7 +767,7 @@ export function setPenMediaCacheLimitsForTests(limits?: {
 let expoFileSystemPromise: Promise<typeof import("expo-file-system")> | null = null;
 
 function loadExpoFileSystem() {
-  expoFileSystemPromise ??= import("expo-file-system").then(
+  expoFileSystemPromise ??= loadFileSystem().then(
     (mod) => {
       cachedFileCtor = mod.File;
       return mod;

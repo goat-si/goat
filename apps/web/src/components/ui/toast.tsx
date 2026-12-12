@@ -240,6 +240,8 @@ function ToastDescriptionAndExpandable({
 
   const toggle = () => setOpen((v) => !v);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Kit code cannot import ui-state/ime (shell); this is isImeComposingEvent's check for a React keydown.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       toggle();

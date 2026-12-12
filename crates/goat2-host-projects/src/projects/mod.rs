@@ -31,6 +31,7 @@ pub mod repository_identity;
 pub mod script_lifecycle;
 pub mod scripts;
 pub mod service;
+pub mod task_folder;
 
 pub use clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};
 pub use commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
@@ -50,5 +51,7 @@ mod clone_race_tests;
 mod clone_tests;
 #[cfg(test)]
 mod repository_identity_tests;
+#[cfg(test)]
+mod task_folder_tests;
 #[cfg(test)]
 mod tests;

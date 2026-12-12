@@ -127,3 +127,24 @@ it("resumes at machines when onboardingStartedAt is persisted and identity is al
   expect(readWelcomeOpen()).toBe(true);
   expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Machines next")).toBe(true);
 });
+
+it("shows signed-in greeting instead of 'Sign-in comes later' when identity is account-bound", async () => {
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <WelcomePopup
+        client={{} as HostClient}
+        identity={{ ...identity, account: "account" }}
+        save={save}
+        replay={false}
+        onClose={close}
+        onHome={home}
+      />,
+    );
+    await Promise.resolve();
+  });
+  expect(container.textContent).toContain("Your account is signed in");
+  expect(container.textContent).not.toContain("Sign-in comes later");
+  expect(container.textContent).not.toContain("Use without an account");
+  expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Continue")).toBe(true);
+});

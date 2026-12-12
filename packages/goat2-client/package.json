@@ -124,6 +124,10 @@
       "types": "./src/appState/notifications.ts",
       "import": "./src/appState/notifications.ts"
     },
+    "./new-folder": {
+      "types": "./src/appState/newFolder.ts",
+      "import": "./src/appState/newFolder.ts"
+    },
     "./browser-owners": {
       "types": "./src/appState/browserOwners.ts",
       "import": "./src/appState/browserOwners.ts"

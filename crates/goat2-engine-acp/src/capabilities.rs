@@ -117,7 +117,8 @@ pub fn negotiated_capabilities(
     caps.sessions.supports_model_switch_in_session = can_switch_model;
     caps.threads.can_read_thread_snapshot = init.load_session;
     // Native fork is backed by session/fork (src/engine/fork.rs) only when the agent advertises
-    // it and can reopen the forked session; ACP has no turn-level fork.
+    // it and can reopen the forked session; a fork from a turn also needs an agent that forks at
+    // its step messages ([offer_turn_fork], decided by the flavor).
     caps.threads.can_fork_thread = native_fork_backed(init);
     caps.threads.can_fork_from_turn = false;
     caps.turns.supports_active_steering = base.turns.supports_active_steering || steers_with_prompt;
@@ -131,6 +132,13 @@ pub fn negotiated_capabilities(
 /// the forked session later (session/load or session resume).
 pub fn native_fork_backed(init: &InitializeInfo) -> bool {
     init.session_fork && (init.load_session || init.session_resume)
+}
+
+/// A native fork that also forks from a turn: the turn is named to the agent by the step message
+/// it ended on, which GOAT keeps for each turn it ran (src/engine/fork.rs).
+pub fn offer_turn_fork(caps: &mut ProviderCapabilities) {
+    caps.threads.can_fork_from_turn = true;
+    caps.identity.native_turn_ids = goat2_contracts::NativeRefStrength::Strong;
 }
 
 /// v1 `ACP_PROMPT_ACTIVITY_UPDATES` (capabilities.ts:208-223).

@@ -17,6 +17,9 @@ use super::args::CliCommand;
 /// Marker embedded in every service definition written by GOAT 2.
 const SERVICE_MARKER: &str = "GOAT 2 server (goat2-host service)";
 
+mod unit_fields;
+use unit_fields::{native_unit, with_unit_fields};
+
 /// Supported user service manager platforms for `goat2 service`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServicePlatform {
@@ -132,6 +135,8 @@ async fn dispatch_via_host_binary(
 
 async fn dispatch_via_host_binary_exe(host_bin: &Path, verb: &str, abs_dir: &Path) -> CliOutcome {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let unit = native_unit(abs_dir);
+    let unit_existed = unit.as_ref().map(|(_, _, path)| path.exists());
     let mut cmd = tokio::process::Command::new(host_bin);
     cmd.no_console_window();
     cmd.args(["service", verb, "--data-dir"])
@@ -187,7 +192,7 @@ async fn dispatch_via_host_binary_exe(host_bin: &Path, verb: &str, abs_dir: &Pat
                 })
             })
         };
-        return CliOutcome::Applied(payload);
+        return CliOutcome::Applied(with_unit_fields(payload, verb, unit, unit_existed));
     }
 
     let code = output.status.code().unwrap_or(1);
@@ -856,7 +861,7 @@ mod tests {
     /// this process holds a writable fd to the executable inode; copying via `cp` creates a fresh
     /// inode in a child process that exits and closes it before returning.
     #[cfg(unix)]
-    fn write_executable_script(path: &Path, body: &str) {
+    pub(super) fn write_executable_script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
 
         let source = path.with_extension("src");
