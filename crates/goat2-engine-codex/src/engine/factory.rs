@@ -53,7 +53,40 @@ impl EngineFactory for CodexEngineFactory {
         true
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
+        start_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.auth.rejected),
+            None,
+        )
+        .await
+    }
+
+    fn supports_strict_mcp_session(&self) -> bool {
+        true
+    }
+
+    async fn start_strict_mcp_session(
+        &self,
+        mut spec: SessionSpec,
+        allowed_goat_mcp_tools: Vec<String>,
+    ) -> Result<EngineHandle, EngineError> {
+        if allowed_goat_mcp_tools.is_empty() {
+            return Err(EngineError::StartFailed(
+                "strict_mcp_session requires at least one allowed tool".into(),
+            ));
+        }
+        spec.external_mcp_servers.clear();
+        spec.skills = goat2_engine_api::SessionSkills::default();
+        spec.native_subagent_limit = Some(0);
+        spec.engine.runtime_mode = RuntimeMode::ApprovalRequired;
+        start_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.auth.rejected),
+            Some(allowed_goat_mcp_tools),
+        )
+        .await
     }
 
     /// `thread/fork` on a short-lived app-server of the target instance (src/engine/fork.rs).

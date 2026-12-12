@@ -279,6 +279,7 @@ pub struct MemoryService {
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
     dream_require_l1_approval: AtomicBool,
+    dream_model: Mutex<goat2_contracts::MemoryDreamModelConfig>,
     semantic_enabled: AtomicBool,
     episodic_retention: Mutex<MemoryEpisodicRetention>,
     ceilings: Mutex<HashMap<ThreadId, MemoryAccessCeiling>>,
@@ -549,13 +550,17 @@ impl MemoryService {
         initial_status.dream_stage = dream.current_stage().map(|s| s.as_str().to_owned());
 
         let initial_cursor = dream.cursor_store().load().unwrap_or_default();
-        let initial_pending_l1 = dream.pending_l1_approval().ok().flatten();
+        let initial_pending_l1_list = dream.pending_l1_approvals().ok().unwrap_or_default();
+        let initial_pending_l1 = initial_pending_l1_list.first().cloned();
+        let initial_dream_model = goat2_contracts::MemoryDreamModelConfig::default();
         initial_status.memory_root_path = root.display().to_string();
         initial_status.dream_leader_device = Some(sanitized_device.clone());
         initial_status.dream_pending_sessions = initial_cursor.completed_sessions_since_dream;
         initial_status.dream_last_run_at = initial_cursor.last_dream_at;
         initial_status.has_git_dir = root.join(".git").exists();
         initial_status.pending_l1_approval = initial_pending_l1;
+        initial_status.pending_l1_approvals = initial_pending_l1_list;
+        initial_status.dream_model = Some(initial_dream_model.clone());
         initial_status.tombstone_purge_progress =
             compute_tombstone_purge_progress(&root, &sanitized_device);
         let (status_tx, _) = watch::channel(initial_status);
@@ -586,6 +591,7 @@ impl MemoryService {
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
             dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
+            dream_model: Mutex::new(initial_dream_model),
             semantic_enabled: AtomicBool::new(semantic_enabled),
             episodic_retention: Mutex::new(episodic_retention),
             ceilings: Mutex::new(HashMap::new()),
@@ -613,6 +619,11 @@ impl MemoryService {
     pub fn set_auto_download_on_startup(&self, enabled: bool) {
         self.auto_download_on_startup
             .store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns a strong `Arc<MemoryService>` handle from this service's weak self-pointer.
+    pub fn upgrade_arc(&self) -> Option<Arc<Self>> {
+        self.self_weak.upgrade()
     }
 
     #[cfg(test)]

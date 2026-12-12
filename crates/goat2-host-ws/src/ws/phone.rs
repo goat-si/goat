@@ -1045,6 +1045,14 @@ async fn phone_connection(
                     .capabilities
                     .push("temporary_web_read_only".to_owned());
             }
+            if app.options.client_ws_zstd {
+                hello
+                    .capabilities
+                    .push(goat2_contracts::CLIENT_WS_ZSTD_CAP.to_owned());
+                hello
+                    .capabilities
+                    .push(goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP.to_owned());
+            }
             hello
         },
         environment_id,

@@ -893,6 +893,7 @@ pub fn run_import(
                 sanitized.memory_dream_enabled,
                 sanitized.memory_dream_require_l1_approval,
                 sanitized.memory_semantic_enabled,
+                sanitized.memory_dream_model.clone(),
             );
             // P0-01.8: an import that turns memory off revokes the frozen session memory
             // durably first, as the settings change does; when that cannot be recorded nothing
@@ -916,6 +917,7 @@ pub fn run_import(
                 host.inner.secrets.memory().update_settings_v2(
                     mem_cfg.0, mem_cfg.1, mem_cfg.2, mem_cfg.3, mem_cfg.4, mem_cfg.5,
                 );
+                host.inner.secrets.memory().update_dream_model(mem_cfg.6);
                 // P0-01.8: the policy moved; each live session that carries the withdrawn
                 // memory drops the engine's own copy of it. Messages only: the engine calls run on
                 // the actors' tasks, never under the memory send fence this import holds.

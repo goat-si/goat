@@ -380,3 +380,153 @@ async fn terminal_output_waits_for_s2_credit_while_control_frames_go_through() {
     write_frame(&mut ws, &Frame::ack(StreamId::VtDelta, last + 1000), false).await;
     assert_eq!(close_code(&mut ws).await, CloseCode::Protocol);
 }
+
+#[tokio::test]
+async fn client_ws_zstd_negotiates_compresses_bulk_and_bypasses_command_results() {
+    use super::client_compression::{
+        self, ClientWsZstdMode, HEADER_LEN, MAGIC, TAG_ZSTD_DICT, TAG_ZSTD_RAW,
+    };
+    use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP};
+
+    // Default host options: schema_binary = false, client_ws_zstd = true.
+    let (_dir, url) = serve_with(None, false).await;
+
+    // 1. Dict match grants client_ws.zstd/1 + dict:<sha256-16> and compresses bulk thread replay frames.
+    let mut ws = connect(&url).await;
+    let reply = negotiate(&mut ws, &[CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP]).await;
+    assert_eq!(
+        reply["granted"],
+        json!([CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP])
+    );
+
+    write(
+        &mut ws,
+        json!({"type": "subscribe_thread", "subId": "s1", "threadId": "t"}),
+    )
+    .await;
+    let mut saw_compressed = false;
+    let mut saw_caught_up = false;
+    for _ in 0..10 {
+        let msg = next(&mut ws, Duration::from_secs(5))
+            .await
+            .expect("frame during replay");
+        let value: Value = match msg {
+            ClientMessage::Binary(bytes) => {
+                assert_eq!(&bytes[0..2], &MAGIC);
+                assert_eq!(bytes[2], TAG_ZSTD_DICT);
+                saw_compressed = true;
+                let text = client_compression::decode_binary_envelope(
+                    &bytes,
+                    ClientWsZstdMode::Dict,
+                    limits::HOST_FRAME_MAX_BYTES,
+                )
+                .expect("decode host Z1 binary frame");
+                serde_json::from_str(&text).unwrap()
+            }
+            ClientMessage::Text(text) => serde_json::from_str(&text).unwrap(),
+            other => panic!("unexpected {other:?}"),
+        };
+        if value["type"] == "thread_caught_up" {
+            saw_caught_up = true;
+            break;
+        }
+    }
+    assert!(saw_caught_up, "thread_caught_up received");
+    assert!(
+        saw_compressed,
+        "at least one bulk replay frame arrived compressed under client_ws.zstd/1"
+    );
+
+    // 2. Mandatory secret-frame bypass on the live negotiated connection:
+    // a command_result (even for a large payload) ALWAYS arrives as plain Message::Text, never binary.
+    write(
+        &mut ws,
+        json!({
+            "type": "list_secrets",
+            "reqId": "sec_req_1",
+            "clientRequestId": "c_sec_1"
+        }),
+    )
+    .await;
+    let mut got_secret_reply_as_text = false;
+    for _ in 0..5 {
+        match next(&mut ws, Duration::from_secs(5))
+            .await
+            .expect("command_result frame")
+        {
+            ClientMessage::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == "sec_req_1" {
+                    got_secret_reply_as_text = true;
+                    break;
+                }
+            }
+            ClientMessage::Binary(bytes) => {
+                let text = client_compression::decode_binary_envelope(
+                    &bytes,
+                    ClientWsZstdMode::Dict,
+                    limits::HOST_FRAME_MAX_BYTES,
+                )
+                .unwrap();
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_ne!(
+                    value["type"], "command_result",
+                    "command_result must NEVER be compressed into a binary frame"
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(got_secret_reply_as_text);
+
+    // 3. Zip-bomb over Z1 closes with 1009 (declared > 8 MiB) and 1007 (lying length).
+    let bomb = zstd::bulk::compress(&vec![b'a'; 16 * 1024 * 1024], 3).unwrap();
+    let mut huge = Vec::with_capacity(HEADER_LEN + bomb.len());
+    huge.extend_from_slice(&MAGIC);
+    huge.push(TAG_ZSTD_RAW);
+    huge.push(0);
+    huge.extend_from_slice(&(16u32 * 1024 * 1024).to_be_bytes());
+    huge.extend_from_slice(&bomb);
+    ws.send(ClientMessage::Binary(huge.into())).await.unwrap();
+    assert_eq!(close_code(&mut ws).await, CloseCode::Size);
+
+    // 4. Dictionary hash mismatch falls back cleanly to identity UTF-8 JSON (0 binary frames).
+    let mut mismatch_ws = connect(&url).await;
+    let reply = negotiate(
+        &mut mismatch_ws,
+        &[CLIENT_WS_ZSTD_CAP, "dict:0000000000000000"],
+    )
+    .await;
+    assert_eq!(reply["granted"], json!([]));
+    assert_eq!(reply["dictMismatch"], json!(true));
+    write(
+        &mut mismatch_ws,
+        json!({"type": "subscribe_thread", "subId": "s2", "threadId": "t"}),
+    )
+    .await;
+    for _ in 0..10 {
+        match next(&mut mismatch_ws, Duration::from_secs(5))
+            .await
+            .expect("identity frame")
+        {
+            ClientMessage::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "thread_caught_up" {
+                    break;
+                }
+            }
+            ClientMessage::Binary(_) => {
+                panic!("mismatched dictionary must fall back to plain text JSON, never binary")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    // Sending a Z1 frame after mismatch (unnegotiated) closes with 1003.
+    mismatch_ws
+        .send(ClientMessage::Binary(
+            vec![b'Z', b'1', 0, 0, 0, 0, 0, 0].into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(close_code(&mut mismatch_ws).await, CloseCode::Unsupported);
+}

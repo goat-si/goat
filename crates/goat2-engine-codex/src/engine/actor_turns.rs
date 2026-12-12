@@ -398,6 +398,53 @@ impl Actor {
             .map(|o| o.ordinal)
             .unwrap_or(0);
         let now = now_ms();
+        if let Some(allowed_tools) = &self.strict_mcp_only_tools {
+            match request {
+                ServerRequest::CommandApproval(_) | ServerRequest::FileChangeApproval(_) => {
+                    let _ = self.conn.respond(&id, json!({ "decision": "decline" }));
+                }
+                ServerRequest::PermissionsApproval(_) => {
+                    let _ = self.conn.respond(&id, json!({ "permissions": {} }));
+                }
+                ServerRequest::UserInput(p) => {
+                    if let Some(answer) =
+                        approvals::strict_mcp_tool_approval_answer(&p.questions, allowed_tools)
+                    {
+                        let _ = self.conn.respond(&id, answer);
+                    } else {
+                        let ids: Vec<(String, String)> = p
+                            .questions
+                            .iter()
+                            .map(|q| (q.id.clone(), q.id.clone()))
+                            .collect();
+                        let _ = self
+                            .conn
+                            .respond(&id, approvals::user_input_answers(&Map::new(), &ids));
+                    }
+                }
+                ServerRequest::Elicitation(p) => {
+                    let msg = p.message.as_deref().unwrap_or("");
+                    let tool_ok = p.server_name == crate::protocol::client::GOAT_MCP_SERVER
+                        && p.mode.as_deref() != Some("url")
+                        && allowed_tools.iter().any(|tool| {
+                            !tool.is_empty()
+                                && (msg.contains(&format!("\"{tool}\""))
+                                    || msg.contains(&format!("`{tool}`"))
+                                    || msg.contains(&format!("mcp__goat__{tool}"))
+                                    || msg.contains(tool))
+                        });
+                    if tool_ok {
+                        let auto = approvals::elicitation::auto_approve(&p.raw);
+                        if auto["action"] == "accept" {
+                            let _ = self.conn.respond(&id, auto);
+                            return;
+                        }
+                    }
+                    let _ = self.conn.respond(&id, json!({ "action": "decline" }));
+                }
+            }
+            return;
+        }
         let (item, kind, pending_kind) = match request {
             ServerRequest::CommandApproval(p) => {
                 if approvals::full_access_accepts_command(mode.clone(), &p) {
