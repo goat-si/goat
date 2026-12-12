@@ -2,10 +2,28 @@
 
 use super::*;
 
-/// v1 http.ts:118-145 response headers for an inline asset.
+/// Cache-Control of an asset URL whose bytes never change ([AssetSource::is_content_addressed], P14-2): a year,
+/// and `immutable` so the browser does not ask again on reload either. `private` keeps shared caches out of
+/// a person's thread files.
+pub const IMMUTABLE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
+/// Cache-Control of an asset whose bytes can change under its URL (v1 http.ts:118-145): an hour, then the
+/// browser revalidates against the strong `ETag`.
+pub const REVALIDATED_CACHE_CONTROL: &str = "private, max-age=3600";
+
+/// The Cache-Control an opened local asset answers with.
+fn cache_control_for(immutable: bool) -> &'static str {
+    if immutable {
+        IMMUTABLE_CACHE_CONTROL
+    } else {
+        REVALIDATED_CACHE_CONTROL
+    }
+}
+
+/// v1 http.ts:118-145 response headers for an inline asset (with [REVALIDATED_CACHE_CONTROL]; the route
+/// answers [IMMUTABLE_CACHE_CONTROL] instead for a content-addressed source).
 pub fn response_headers(content_type: &str) -> Vec<(&'static str, String)> {
     let mut headers = vec![
-        ("cache-control", "private, max-age=3600".to_string()),
+        ("cache-control", REVALIDATED_CACHE_CONTROL.to_string()),
         ("x-content-type-options", "nosniff".to_string()),
     ];
     let base = content_type
@@ -143,6 +161,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         etag: Option<&str>,
         total: u64,
         partial: Option<(u64, u64)>,
+        cache_control: &'static str,
     ) -> Response {
         let content_length = match partial {
             Some((start, end)) => end - start + 1,
@@ -176,6 +195,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                     .insert(HeaderName::from_static(name), value);
             }
         }
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
         with_cors(response)
     }
 
@@ -200,12 +223,13 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
     }
 
-    fn build_not_modified_response(etag: Option<&str>) -> Response {
+    /// A 304 carries the same Cache-Control as the 200 it stands for, so it renews the stored copy as such.
+    fn build_not_modified_response(etag: Option<&str>, cache_control: &'static str) -> Response {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         let headers = response.headers_mut();
         headers.insert(
             axum::http::header::CACHE_CONTROL,
-            HeaderValue::from_static("private, max-age=3600"),
+            HeaderValue::from_static(cache_control),
         );
         headers.insert(
             axum::http::header::X_CONTENT_TYPE_OPTIONS,
@@ -251,8 +275,9 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         match opened {
             Ok(Ok(opened)) => {
                 drop(opened.file);
+                let cache_control = cache_control_for(opened.immutable);
                 if if_none_match_matches(if_none_match.as_deref(), opened.etag.as_deref()) {
-                    return build_not_modified_response(opened.etag.as_deref());
+                    return build_not_modified_response(opened.etag.as_deref(), cache_control);
                 }
                 build_asset_response(
                     axum::body::Body::empty(),
@@ -260,6 +285,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                     opened.etag.as_deref(),
                     opened.total,
                     opened.range,
+                    cache_control,
                 )
             }
             other => map_open_error(other),
@@ -305,9 +331,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         .await;
         match opened {
             Ok(Ok(opened)) => {
+                let cache_control = cache_control_for(opened.immutable);
                 if if_none_match_matches(if_none_match.as_deref(), opened.etag.as_deref()) {
                     drop(opened.file);
-                    return build_not_modified_response(opened.etag.as_deref());
+                    return build_not_modified_response(opened.etag.as_deref(), cache_control);
                 }
                 let (start, length) = match opened.range {
                     Some((start, end)) => (start, end - start + 1),
@@ -330,6 +357,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                     opened.etag.as_deref(),
                     opened.total,
                     opened.range,
+                    cache_control,
                 )
             }
             other => map_open_error(other),

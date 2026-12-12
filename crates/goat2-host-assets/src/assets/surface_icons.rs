@@ -3,8 +3,9 @@
 //!
 //! Every stored PNG is validated end-to-end through `IEND` (`app_icons::validate_png_dimensions`),
 //! capped in bytes and pixel dimensions, written atomically, and evicted by LRU/mtime. Serving
-//! always goes through `AssetService::mint` capability URLs (`Cache-Control: private, max-age=3600`,
-//! `O_NOFOLLOW`), never an unauthenticated content-hash HTTP endpoint.
+//! always goes through `AssetService::mint` capability URLs (content-addressed, so
+//! `Cache-Control: private, max-age=31536000, immutable`; `O_NOFOLLOW`), never an unauthenticated
+//! content-hash HTTP endpoint.
 
 use std::collections::HashMap;
 use std::fs;

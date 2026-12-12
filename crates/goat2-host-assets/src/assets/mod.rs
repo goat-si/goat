@@ -33,8 +33,10 @@ mod service;
 mod storage;
 #[cfg(test)]
 use http::stream_file_range;
+pub use http::{
+    IMMUTABLE_CACHE_CONTROL, REVALIDATED_CACHE_CONTROL, response_headers, router, upload_router,
+};
 use http::{refusal, with_cors};
-pub use http::{response_headers, router, upload_router};
 pub use storage::content_type_for_path;
 pub(crate) use storage::{
     create_owner_only_dir, create_owner_only_file, tighten_existing_dir, tighten_existing_file,
@@ -384,6 +386,31 @@ pub enum AssetSource {
     },
 }
 
+impl AssetSource {
+    /// Whether every URL minted for this source names bytes that never change (P14-2), so the browser keeps
+    /// them for a year without asking again ([IMMUTABLE_CACHE_CONTROL]) and a second mint may hand out the same
+    /// URL (its cached copy is then a hit):
+    /// - a thread blob (tool images, generated media, html.render pages, uploaded attachments): `assets.json`
+    ///   pins one SHA-256 per attachment id, other bytes under that id are a `Conflict`, `write_new_blob` never
+    ///   replaces a file, and a discarded upload keeps its id as a tombstone, so the id never names other bytes;
+    /// - a surface icon: named by the SHA-256 of its PNG;
+    /// - a native app icon: named by a SHA-256 over the bundle, its icon file, that file's size and mtime, so a
+    ///   changed icon gets a new name (a cached name is reused, never rewritten).
+    ///
+    /// Paths whose bytes can change in place (workspace, thread media, host media and thread-referenced files)
+    /// are not: they keep [REVALIDATED_CACHE_CONTROL] and revalidate against their strong `ETag`. The match has
+    /// no wildcard, so a new source has to choose.
+    pub fn is_content_addressed(&self) -> bool {
+        match self {
+            Self::ThreadBlob { .. } | Self::SurfaceIcon { .. } | Self::NativeAppIcon { .. } => true,
+            Self::ThreadMediaFile { .. }
+            | Self::WorkspaceFile { .. }
+            | Self::HostMediaFile { .. }
+            | Self::ThreadReferencedFile { .. } => false,
+        }
+    }
+}
+
 /// One served file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServedAsset {
@@ -570,7 +597,7 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
 }
 
 /// An asset file opened symlink-safely with its size, normalized content type, strong ETag,
-/// and parsed range.
+/// parsed range, and whether its source is content-addressed ([AssetSource::is_content_addressed]).
 struct OpenedAsset {
     file: std::fs::File,
     content_type: String,
@@ -578,6 +605,7 @@ struct OpenedAsset {
     total: u64,
     range: Option<(u64, u64)>,
     enforce_workspace_cap: bool,
+    immutable: bool,
 }
 
 /// Strong ETag from an already-opened descriptor (v1 http.ts:268-271 @916b5ccc1b2): the open fd
@@ -645,6 +673,9 @@ mod tests;
 
 #[cfg(test)]
 mod rc_doc_img_closure_matrix_tests;
+
+#[cfg(test)]
+mod cache_policy_tests;
 
 #[cfg(test)]
 mod xml_csp_regression_tests {

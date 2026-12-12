@@ -127,17 +127,12 @@ impl AssetService {
         let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
             .collect::<String>()
             .replace('+', "%20");
-        // Reuse a still-fresh claim when the exact source AND strong `file_revision` match
-        // (for deterministic icons, `file_revision` may be None; for mutable files/media,
-        // `file_revision` MUST be Some so any on-disk edit immediately mints a fresh URL).
-        let can_reuse = match &source {
-            AssetSource::NativeAppIcon { .. } | AssetSource::SurfaceIcon { .. } => true,
-            AssetSource::WorkspaceFile { .. }
-            | AssetSource::ThreadMediaFile { .. }
-            | AssetSource::HostMediaFile { .. }
-            | AssetSource::ThreadReferencedFile { .. } => file_revision.is_some(),
-            AssetSource::ThreadBlob { .. } => false,
-        };
+        // Reuse a still-fresh claim when the exact source AND strong `file_revision` match. A
+        // content-addressed source (icons, thread blobs) always may: its bytes never change, so the same
+        // URL is what lets a second mint (a reload, another window) hit the browser's immutable copy
+        // (P14-2). A mutable file or media path needs `file_revision` to be Some, so any on-disk edit
+        // immediately mints a fresh URL.
+        let can_reuse = source.is_content_addressed() || file_revision.is_some();
         if can_reuse {
             let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);
             let claims = self
@@ -259,6 +254,7 @@ impl AssetService {
             }
             claim.source.clone()
         };
+        let immutable = source.is_content_addressed();
         let (file, content_type, enforce_workspace_cap) = match source {
             AssetSource::ThreadMediaFile { thread_id, path } => {
                 let (file, mime) = self.open_thread_media_file(&thread_id, &path)?;
@@ -351,6 +347,7 @@ impl AssetService {
                 total,
                 range: Some((start, end)),
                 enforce_workspace_cap,
+                immutable,
             }),
             RangeAsk::Whole => {
                 if enforce_workspace_cap && total > MAX_WORKSPACE_FILE {
@@ -363,6 +360,7 @@ impl AssetService {
                     total,
                     range: None,
                     enforce_workspace_cap,
+                    immutable,
                 })
             }
         }

@@ -1,8 +1,8 @@
 use super::*;
 
 /// A user thread in `store` whose engine runs in `cwd`, as the streaming, mint and blob-mode
-/// tests need it.
-fn create_test_thread(
+/// tests (and cache_policy_tests) need it.
+pub(super) fn create_test_thread(
     store: &dyn crate::store::ThreadStore,
     thread_id: &ThreadId,
     title: &str,
@@ -688,7 +688,11 @@ async fn native_app_icon_mints_reuses_claim_and_serves_png_over_http() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["content-type"], "image/png");
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
-    assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
+    // Named by a hash of its source icon: a changed icon gets another name (P14-2).
+    assert_eq!(
+        resp.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), png64.as_slice());
 
     server.abort();
@@ -749,7 +753,11 @@ async fn surface_icon_mint_and_serve_private_capability_url() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["content-type"], "image/png");
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
-    assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
+    // Named by the SHA-256 of its PNG (P14-2).
+    assert_eq!(
+        resp.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
     assert_eq!(resp.bytes().await.unwrap().as_ref(), png32.as_slice());
 
     server.abort();

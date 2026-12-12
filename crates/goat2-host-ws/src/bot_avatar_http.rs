@@ -669,9 +669,10 @@ async fn handle_get(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, bytes.len())
+        // Each upload gets a new `av_<uuid>` name and a name is never rewritten: its bytes never change.
         .header(
             header::CACHE_CONTROL,
-            "private, max-age=31536000, immutable",
+            crate::http_wire::IMMUTABLE_CACHE_CONTROL,
         )
         .header(
             header::X_CONTENT_TYPE_OPTIONS,
