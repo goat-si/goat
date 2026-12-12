@@ -297,6 +297,25 @@ async fn a_sign_out_or_a_newer_sign_in_closes_the_waiting_listener_and_its_conne
     assert!(owner.codes().is_empty());
 }
 
+/// A sign-in request that goes away while it waits for the listener it replaces to close (the
+/// Settings window reloads, its fetch is aborted) leaves no slot behind to count against the caps.
+#[tokio::test]
+async fn a_sign_in_dropped_while_replacing_leaves_no_slot() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    armed(&listeners, "dropped", "linear", owner.clone()).await;
+    let mut retry = Box::pin(listeners.reserve("dropped", "linear"));
+    // One poll: the retry has taken the slot of the listener it replaces and waits for its task.
+    tokio::select! {
+        biased;
+        _ = &mut retry => panic!("the replaced listener's task closed before it was polled"),
+        () = std::future::ready(()) => {}
+    }
+    drop(retry);
+    assert_eq!(listeners.open_count(), 0);
+    assert!(owner.codes().is_empty());
+}
+
 /// Dropping the registry (the host's router state holds it; a process exit closes everything too)
 /// takes every listener and connection with it.
 #[tokio::test]
@@ -372,7 +391,8 @@ async fn a_server_gets_its_preferred_port_when_free_and_another_when_taken() {
 
 /// Signing in again while a sign-in waits replaces it and gets the same port back every time, on a
 /// runtime with several workers (where an aborted task's socket closes later on another thread),
-/// armed or not; the replaced sign-in never reaches the owner.
+/// whether the waiting one was armed (its owner answered) or still a live reservation (its owner
+/// call still running); the replaced sign-in never reaches the owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_retried_sign_in_gets_the_same_port_back() {
     const MACHINE: &str = "m-retry";
@@ -383,16 +403,22 @@ async fn a_retried_sign_in_gets_the_same_port_back() {
     let first = armed(&listeners, MACHINE, SERVER, owner.clone()).await;
     // Another program on this machine may hold the preferred port; the retries then get ports the
     // system picks, and only the replacement itself is checked.
+    let mut waiting: Option<Reservation> = None;
     for round in 0..40 {
         let again = listeners.reserve(MACHINE, SERVER).await.unwrap();
+        // The replaced live reservation going away now changes nothing for the newer one.
+        drop(waiting.take());
         if first == preferred {
             assert_eq!(port_of(&again), preferred, "round {round}");
         }
+        assert_eq!(listeners.open_count(), 1, "round {round}");
         if round % 2 == 0 {
             assert!(again.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
+        } else {
+            waiting = Some(again);
         }
     }
-    assert!(listeners.open_count() <= 1);
+    drop(waiting);
     assert!(owner.codes().is_empty());
 }
 

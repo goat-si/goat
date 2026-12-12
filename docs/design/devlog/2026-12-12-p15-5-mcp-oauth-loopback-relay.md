@@ -91,6 +91,21 @@ Review round 1 (C-Gate on `c70b0c916b`):
     everything). The test is renamed to what it proves (dropping the registry) and the module docs
     say so; the hard deadline bounds any listener that outlives a shutdown.
 
+Review round 2 (C-Gate on `e163930148`, both reviewers continued from round 1):
+- Codex `xai/grok-4.7` xhigh: APPROVE, no findings.
+- Codex `anthropic/claude-opus-5-5` xhigh: APPROVE; all five round-1 findings closed; two P3, both taken:
+  - A sign-in request dropped while `reserve` waited for the listener it replaces left its placeholder
+    slot counting against the caps. The reservation now exists from the moment its slot does, so its
+    drop frees the slot on every way out (RED first: `a_sign_in_dropped_while_replacing_leaves_no_slot`
+    failed with `left: 1, right: 0` on `e163930148`).
+  - `a_retried_sign_in_gets_the_same_port_back` now keeps every unarmed reservation alive until the
+    next retry replaces it, so both replacement kinds are port-checked.
+- Left as they are (reviewer agreed): two sign-ins of the same server started within the old
+  listener's cancel window can cost one extra client registration (the web store runs one sign-in
+  at a time); a newer sign-in closes the older one before its owner accepts it; a continuous local
+  connection flood can evict the browser's connection before its head is read (the state is not
+  taken, so reloading the callback tab still finishes the sign-in).
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
@@ -106,7 +121,7 @@ Observed on macOS, base `41e5670357`:
   test, run against the base `McpOAuthRow.tsx` swapped in for one run, failed with
   `Received: "Sign-in failed. Try again."`.
 - GREEN: `cargo test -p goat2-host-ws --lib mcp_oauth` 20 passed, 5 consecutive runs (round 1 head).
-- Fix round: 24 passed. Each new test was checked against a mutation of the fixed code (one temporary
+- Fix round 2: 25 passed, 5 consecutive runs. Fix round 1: 24 passed. Each new test was checked against a mutation of the fixed code (one temporary
   edit at a time, restored after): the 8 KiB head limit fails `a_large_cookie_header_still_reaches_the_owner`,
   never evicting fails `stalled_connections_make_room_for_the_browser`, closing on a refusal fails
   `stray_requests_never_end_a_waiting_sign_in`, and dropping the panic teardown makes

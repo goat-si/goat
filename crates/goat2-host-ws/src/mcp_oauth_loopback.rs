@@ -203,7 +203,7 @@ impl LoopbackListeners {
         machine: &str,
         server: &str,
     ) -> Result<Reservation, ListenerRefusal> {
-        let (id, replaced) = {
+        let (mut reservation, replaced) = {
             let mut registry = self.shared.lock();
             let same = registry.find(machine, server);
             let others = usize::from(same.is_some());
@@ -228,7 +228,17 @@ impl LoopbackListeners {
                 },
             );
             self.shared.open.send_replace(registry.slots.len());
-            (id, replaced)
+            // From here a call that goes away (the person's request was dropped while the replaced
+            // listener closes) still frees this slot: the reservation's drop removes it.
+            let reservation = Reservation {
+                shared: self.shared.clone(),
+                id,
+                machine: machine.to_owned(),
+                server: server.to_owned(),
+                port: 0,
+                armed: false,
+            };
+            (reservation, replaced)
         };
         if let Some(replaced) = replaced {
             replaced.held.close().await;
@@ -239,26 +249,23 @@ impl LoopbackListeners {
         {
             Ok(bound) => bound,
             Err(err) => {
-                self.shared.take(id);
                 tracing::warn!(kind = ?err.kind(), "could not open an MCP sign-in callback listener");
                 return Err(ListenerRefusal::Bind);
             }
         };
-        let mut registry = self.shared.lock();
-        let Some(slot) = registry.slots.get_mut(&id) else {
+        let stored = match self.shared.lock().slots.get_mut(&reservation.id) {
+            Some(slot) => {
+                slot.held = Held::Reserved(Some(listener));
+                true
+            }
             // Replaced or signed out while the old socket closed: this one closes here.
-            return Err(ListenerRefusal::Replaced);
+            None => false,
         };
-        slot.held = Held::Reserved(Some(listener));
-        drop(registry);
-        Ok(Reservation {
-            shared: self.shared.clone(),
-            id,
-            machine: machine.to_owned(),
-            server: server.to_owned(),
-            port,
-            armed: false,
-        })
+        if !stored {
+            return Err(ListenerRefusal::Replaced);
+        }
+        reservation.port = port;
+        Ok(reservation)
     }
 
     /// Closes the listener waiting for `server` on `machine`, if any (its sign-out), and waits until
