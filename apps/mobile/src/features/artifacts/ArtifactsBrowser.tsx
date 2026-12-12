@@ -632,7 +632,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         </View>
         {sheet === "share" && viewer.text.phase === "ready" ? (
           <Sheet title={gt("Share")} onClose={() => setSheet(null)}>
-            <View className="gap-4 p-4">
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-4 p-4">
               <Pressable testID="artifact-share-text" onPress={() => { if (viewer.text.phase === "ready") void Share.share({ message: viewer.text.text }).catch(() => setActionError(gt("Could not share artifact."))); }}><Text className="text-foreground">{gt("Share text")}</Text></Pressable>
               <Pressable testID="artifact-copy" onPress={() => { if (viewer.text.phase === "ready") void Clipboard.setStringAsync(viewer.text.text).catch(() => setActionError(gt("Could not copy text."))); }}><Text className="text-foreground">{gt("Copy")}</Text></Pressable>
               <Pressable testID="artifact-save-file" onPress={() => {
@@ -640,12 +640,12 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
                 void saveArtifactFile(viewer.artifact, viewer.text.text).catch(() => setActionError(gt("Could not save file.")));
               }}><Text className="text-foreground">{gt("Save file")}</Text></Pressable>
               {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
-            </View>
+            </ScrollView>
           </Sheet>
         ) : null}
         {sheet === "more" ? (
           <Sheet title={gt("More")} onClose={() => { setSheet(null); setRenameOpen(false); setConfirmDelete(false); }}>
-            <View className="gap-3 p-4">
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
               {renameOpen ? (
                 <View className="gap-2">
                   <TextInput testID="artifact-rename-input" value={renameValue} onChangeText={(value) => { setRenameValue(value); setRenameError(false); }} className="rounded-xl border border-border bg-card p-3 text-foreground" />
@@ -667,12 +667,12 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
                 </>
               )}
               {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
-            </View>
+            </ScrollView>
           </Sheet>
         ) : null}
         {sheet === "versions" ? (
           <Sheet title={gt("Versions")} onClose={() => setSheet(null)}>
-            <View className="gap-3 p-4">
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
               {versions.map((version) => (
                 <View key={version.versionId} className="flex-row flex-wrap items-center gap-3">
                   <Pressable onPress={() => void showVersion(viewer.artifact, viewer.detail, version.version)}><Text className="text-foreground">{"v" + version.version}</Text></Pressable>
@@ -683,7 +683,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
               {viewer.pinMessage ? <Text className="text-foreground">{viewer.pinMessage}</Text> : null}
               {actionError ? <Text testID="artifact-restore-error" className="text-foreground">{actionError}</Text> : null}
               {actionError && props.connected ? <Pressable onPress={() => { setActionError(null); void openArtifact(viewer.artifact); }}><Text className="text-foreground">{gt("Refresh")}</Text></Pressable> : null}
-            </View>
+            </ScrollView>
           </Sheet>
         ) : null}
       </View>

@@ -408,9 +408,10 @@ impl UnifiedBotChannelsManager {
     ) -> Result<BotChannelResult, UnifiedChannelError> {
         let req_id = non_empty(connection_id.as_deref()).unwrap_or("");
         let cb = resolve_callback_target(
+            plat,
             callback_origin.as_deref(),
             ctx.local_host_base_url.as_deref(),
-        )?;
+        );
         let (jwt, nid) = self.require_bridge_auth(ctx)?;
         let pkce = matches!(plat, ChannelPlatform::Slack | ChannelPlatform::Discord);
         let p = self
@@ -1336,33 +1337,87 @@ pub(super) fn make_ping(
     }
 }
 
+fn normalize_deep_link_callback(url: &url::Url) -> Option<String> {
+    let scheme = url.scheme();
+    if !matches!(scheme, "goat" | "goat2" | "goat2-dev" | "goat2-preview") {
+        return None;
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let valid_path = match url.host_str() {
+        Some("oauth") => matches!(url.path(), "/callback" | "/callback/"),
+        None => matches!(url.path(), "" | "/"),
+        _ => false,
+    };
+    valid_path.then(|| format!("{scheme}://oauth/callback"))
+}
+
+fn normalize_loopback_callback(url: &url::Url, base: Option<&str>) -> Option<String> {
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let port = url.port().filter(|&p| p >= 1024)?;
+    if !matches!(url.path(), "" | "/" | CHANNEL_OAUTH_CALLBACK_PATH) {
+        return None;
+    }
+    let host = match url.host()? {
+        url::Host::Ipv4(ip) if ip == std::net::Ipv4Addr::LOCALHOST => "127.0.0.1",
+        url::Host::Ipv6(ip) if ip == std::net::Ipv6Addr::LOCALHOST => "[::1]",
+        url::Host::Domain(d) if d.eq_ignore_ascii_case("localhost") => {
+            let base_is_v6 = base
+                .and_then(|b| url::Url::parse(b.trim()).ok())
+                .is_some_and(|b| {
+                    b.port() == Some(port)
+                        && matches!(b.host(), Some(url::Host::Ipv6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST)
+                });
+            if base_is_v6 { "[::1]" } else { "127.0.0.1" }
+        }
+        _ => return None,
+    };
+    Some(format!("http://{host}:{port}{CHANNEL_OAUTH_CALLBACK_PATH}"))
+}
+
+fn normalize_callback_candidate(raw: &str, base: Option<&str>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "manual" {
+        return Some("manual".to_owned());
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    normalize_deep_link_callback(&parsed).or_else(|| normalize_loopback_callback(&parsed, base))
+}
+
 fn resolve_callback_target(
+    platform: ChannelPlatform,
     cb: Option<&str>,
     base: Option<&str>,
-) -> Result<String, UnifiedChannelError> {
-    let Some(origin) = non_empty(cb).or_else(|| non_empty(base)) else {
-        return Ok("manual".into());
-    };
-    if origin == "manual" {
-        return Ok("manual".into());
+) -> String {
+    if platform == ChannelPlatform::Telegram {
+        return "manual".into();
     }
-    let ok = origin.starts_with("http://127.0.0.1")
-        || origin.starts_with("http://localhost")
-        || origin.starts_with("http://[::1]")
-        || origin.starts_with("goat://");
-    if !ok {
-        return Err(UnifiedChannelError::InvalidRequest(
-            "callback_origin must be loopback, goat://, or manual".into(),
-        ));
+    if let Some(target) = non_empty(cb).and_then(|raw| normalize_callback_candidate(raw, base)) {
+        return target;
     }
-    Ok(if origin.ends_with(CHANNEL_OAUTH_CALLBACK_PATH) {
-        origin.to_owned()
-    } else {
-        format!(
-            "{}{CHANNEL_OAUTH_CALLBACK_PATH}",
-            origin.trim_end_matches('/')
-        )
-    })
+    if let Some(target) = non_empty(base)
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|parsed| normalize_loopback_callback(&parsed, None))
+    {
+        return target;
+    }
+    "manual".into()
 }
 
 fn default_oauth_hint(p: ChannelPlatform) -> &'static str {

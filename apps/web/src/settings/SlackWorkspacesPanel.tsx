@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { ChannelConnectionConfig, ChannelOAuthStartResult } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { ErrorLine, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import {
   ChannelConnectionCard,
   ChannelNotice,
@@ -46,11 +46,11 @@ export function SlackWorkspacesPanel({
     setOauthError(null);
     setStatusNote(null);
     try {
-      const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+      const callbackOrigin = resolveWebOAuthCallbackOrigin();
       const result = await port.startOAuth({
         platform: "slack",
         ...(connectionId ? { connectionId } : {}),
-        ...(origin ? { callbackOrigin: origin } : {}),
+        ...(callbackOrigin ? { callbackOrigin } : {}),
         clientSurface: "web",
       });
       setPending(result);

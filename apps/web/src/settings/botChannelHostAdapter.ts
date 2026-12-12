@@ -94,6 +94,32 @@ const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 /** OAuth completion, BYOB verification, and pings talk to upstream platform APIs. */
 const BOT_CHANNEL_COMMAND_TIMEOUT_MS = 45_000;
 
+/**
+ * Returns a loopback HTTP origin (`http://127.0.0.1:<port>`, `http://localhost:<port>`, or
+ * `http://[::1]:<port>` with port 1024..65535) when the current web page is served from loopback.
+ * Desktop (`null`, `app://-`, `file://`, `goat2://app`) and Hosted Web (`https://*.trygoat.ai`)
+ * return `undefined` so the host uses its own loopback callback URL (or `"manual"`).
+ */
+export function resolveWebOAuthCallbackOrigin(rawOrigin?: string | null): string | undefined {
+  const candidate = (rawOrigin ?? (typeof window !== "undefined" ? window.location.origin : "")).trim();
+  if (!candidate || candidate === "null") return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return undefined;
+  if (!/^\d+$/.test(parsed.port)) return undefined;
+  const port = Number.parseInt(parsed.port, 10);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return undefined;
+  return `${parsed.protocol}//${host}:${port}`;
+}
+
 /** Resolves with the host's `botChannels` flag (false when absent, as older hosts send). */
 export function probeBotChannelsSupport(client: HostClient): Promise<boolean> {
   return new Promise<boolean>((resolve) => {

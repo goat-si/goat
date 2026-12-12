@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { DiscordSettingsPage, buildDiscordInviteUrl } from "./DiscordSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -126,7 +126,11 @@ describe("DiscordSettingsPage", () => {
     expect(host.querySelector('[data-discord-servers-empty]')).not.toBeNull();
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-connect-oauth]')?.click());
-    expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "discord" }));
+    expect(port.startOAuth).toHaveBeenCalledWith({
+      platform: "discord",
+      callbackOrigin: "http://localhost:3000",
+      clientSurface: "web",
+    });
     expect(host.querySelector('[data-channel-oauth-pending="discord"]')).not.toBeNull();
 
     const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');
@@ -185,5 +189,52 @@ describe("DiscordSettingsPage", () => {
         credentials: { botToken: "MTIzNDU2.fake.token", clearCredentials: false },
       }),
     );
+  });
+
+  it("omits callbackOrigin on Desktop and Hosted Web origins while keeping loopback origins", async () => {
+    expect(resolveWebOAuthCallbackOrigin("null")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("app://-")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("file://")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("goat2://app")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("https://nightly.app.trygoat.ai")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("https://app.trygoat.ai")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:80")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:3875")).toBe("http://127.0.0.1:3875");
+    expect(resolveWebOAuthCallbackOrigin("http://localhost:3875")).toBe("http://localhost:3875");
+    expect(resolveWebOAuthCallbackOrigin("http://[::1]:3875")).toBe("http://[::1]:3875");
+
+    const origLocation = window.location;
+    try {
+      for (const [origin, expected] of [
+        ["null", undefined],
+        ["app://-", undefined],
+        ["https://nightly.app.trygoat.ai", undefined],
+        ["http://127.0.0.1:3875", "http://127.0.0.1:3875"],
+      ] as const) {
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: { origin },
+        });
+        const port = makePort();
+        const host = await mount(
+          createElement(DiscordSettingsPage, {
+            port,
+            connections: [],
+            onUpsertConnection: vi.fn(),
+            onRemoveConnection: vi.fn(),
+          }),
+        );
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-connect-oauth]')?.click());
+        expect(port.startOAuth).toHaveBeenCalledWith({
+          platform: "discord",
+          ...(expected ? { callbackOrigin: expected } : {}),
+          clientSurface: "web",
+        });
+        cleanup?.();
+        cleanup = null;
+      }
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: origLocation });
+    }
   });
 });

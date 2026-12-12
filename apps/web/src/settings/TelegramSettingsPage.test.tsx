@@ -128,7 +128,7 @@ describe("TelegramSettingsPage", () => {
     expect(host.querySelector('[data-channel-capability="telegram"]')?.textContent).toContain("@BotFather");
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-connect-deeplink]')?.click());
-    expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "telegram" }));
+    expect(port.startOAuth).toHaveBeenCalledWith({ platform: "telegram", clientSurface: "web" });
     expect(host.querySelector('[data-channel-oauth-pending="telegram"]')).not.toBeNull();
 
     const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');

@@ -25,7 +25,8 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use crate::byos::{
-    ByosCliRunner, CliCommandSpec, find_and_read_generated_image, stage_reference_images,
+    ByosCliRunner, CliCommandSpec, contains_http_status_code, find_and_read_generated_image,
+    stage_reference_images,
 };
 use crate::error::MediaGenError;
 use crate::inputs::{AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime};
@@ -193,11 +194,7 @@ pub async fn run_image(
     let parsed = parse_grok_stream(&output.stdout);
 
     if !output.success() {
-        return Err(classify_grok_error(
-            &output.stderr,
-            &output.stdout,
-            parsed.tool_error.as_deref(),
-        ));
+        return Err(classify_grok_error(&output.stderr, &output.stdout, &parsed));
     }
 
     // Prefer the exact file reported by `GenerateImage` when confined under `workdir`.
@@ -225,17 +222,15 @@ pub async fn run_image(
         });
     }
 
-    Err(classify_grok_error(
-        &output.stderr,
-        &output.stdout,
-        parsed.tool_error.as_deref(),
-    ))
+    Err(classify_grok_error(&output.stderr, &output.stdout, &parsed))
 }
 
 #[derive(Default)]
 struct ParsedGrokStream {
     saved_path: Option<String>,
     tool_error: Option<String>,
+    result_error: Option<String>,
+    saw_json_events: bool,
 }
 
 fn parse_grok_stream(stdout: &str) -> ParsedGrokStream {
@@ -248,8 +243,38 @@ fn parse_grok_stream(stdout: &str) -> ParsedGrokStream {
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if val.get("type").and_then(Value::as_str) != Some("tool_call") {
-            continue;
+        parsed.saw_json_events = true;
+        match val.get("type").and_then(Value::as_str) {
+            Some("error") => {
+                if let Some(msg) = val
+                    .get("error")
+                    .and_then(|e| {
+                        e.as_str()
+                            .or_else(|| e.get("message").and_then(Value::as_str))
+                    })
+                    .or_else(|| val.get("message").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parsed.result_error = Some(msg.to_owned());
+                }
+                continue;
+            }
+            Some("result") => {
+                if val.get("is_error").and_then(Value::as_bool) == Some(true)
+                    && let Some(msg) = val
+                        .get("result")
+                        .or_else(|| val.get("error"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    parsed.result_error = Some(msg.to_owned());
+                }
+                continue;
+            }
+            Some("tool_call") => {}
+            _ => continue,
         }
         let Some(func) = val
             .get("tool_call")
@@ -426,8 +451,18 @@ fn build_grok_prompt(
     parts.join("\n")
 }
 
-fn classify_grok_error(stderr: &str, stdout: &str, tool_error: Option<&str>) -> MediaGenError {
-    let combined = format!("{}\n{}\n{}", tool_error.unwrap_or_default(), stderr, stdout);
+fn classify_grok_error(stderr: &str, stdout: &str, parsed: &ParsedGrokStream) -> MediaGenError {
+    // Only inspect structured error channels (`tool_error`, `result_error`, `stderr`, or plain
+    // non-JSON `stdout`). Scanning raw `stream-json` `stdout` causes false positives on `429`
+    // inside millisecond timestamps / UUIDs / token counts and on words echoed from the user's prompt.
+    let plain_stdout = if parsed.saw_json_events { "" } else { stdout };
+    let combined = format!(
+        "{}\n{}\n{}\n{}",
+        parsed.tool_error.as_deref().unwrap_or_default(),
+        parsed.result_error.as_deref().unwrap_or_default(),
+        stderr,
+        plain_stdout
+    );
     let lower = combined.to_ascii_lowercase();
     if lower.contains("not logged in")
         || lower.contains("unauthorized")
@@ -439,14 +474,18 @@ fn classify_grok_error(stderr: &str, stdout: &str, tool_error: Option<&str>) -> 
             "Grok CLI is not signed in. Run `grok login` and try again.".into(),
         );
     }
-    if lower.contains("429")
+    if contains_http_status_code(&lower, "429")
+        || lower.contains("too many requests")
+        || lower.contains("out of usage")
+        || lower.contains("usage limit")
+        || lower.contains("increase your limit")
         || lower.contains("quota")
         || lower.contains("rate limit")
         || lower.contains("rate_limit")
         || lower.contains("resource_exhausted")
     {
         return MediaGenError::QuotaExceeded(
-            "Grok CLI quota or rate limit was exceeded. Try again later or choose another provider."
+            "Grok CLI quota or usage limit was exceeded. Check `grok usage`, try again later, or choose another provider."
                 .into(),
         );
     }
@@ -456,15 +495,32 @@ fn classify_grok_error(stderr: &str, stdout: &str, tool_error: Option<&str>) -> 
             "Grok CLI declined the image request under content policy.".into(),
         );
     }
-    if let Some(err) = tool_error.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(err) = parsed
+        .tool_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let safe = goat2_secret_redaction::redact_text(err);
         let snippet: String = safe.chars().take(200).collect();
         return MediaGenError::Provider(format!(
-            "Grok CLI GenerateImage failed ({snippet}). Check your Grok subscription or try another provider."
+            "Grok CLI upstream GenerateImage tool returned an error ({snippet}). Check `grok usage` / subscription availability or try another provider."
         ));
+    }
+    if let Some(err) = parsed
+        .result_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let safe = goat2_secret_redaction::redact_text(err);
+        let snippet: String = safe.chars().take(240).collect();
+        return MediaGenError::Provider(format!("Grok CLI image generation failed: {snippet}"));
     }
     let raw = if !stderr.trim().is_empty() {
         stderr.trim()
+    } else if !plain_stdout.trim().is_empty() {
+        plain_stdout.trim()
     } else {
         "Grok CLI completed without producing a generated image file."
     };
