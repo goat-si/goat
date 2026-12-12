@@ -7,7 +7,7 @@ import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "
 import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
 import type { HistoryAddress } from "./projectThread.ts";
-import { OUTPUT_NOT_KEPT } from "../components/chat/OutputLoadError.tsx";
+import { OUTPUT_EMPTY, OUTPUT_NOT_KEPT, OUTPUT_OMITTED_DISK_PRESSURE, OUTPUT_OMITTED_TOO_LARGE } from "../components/chat/OutputLoadError.tsx";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -158,7 +158,15 @@ const decodeItem = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2Tu
 export class TurnItemDetailError extends Error {}
 
 /** What the person reads for a refused read (the host's own message is a note for logs, review P2 on 11c177e). */
-export function turnItemDetailErrorText(reason: string | undefined): string {
+export function turnItemDetailErrorText(reason: string | undefined, message?: string | undefined): string {
+  const lower = (message ?? "").toLowerCase();
+  if (reason === "output_empty") return OUTPUT_EMPTY;
+  if (reason === "payload_too_large" || lower.includes("too large") || lower.includes("size limit") || lower.includes("exceeds")) {
+    return OUTPUT_OMITTED_TOO_LARGE;
+  }
+  if (lower.includes("no space left") || lower.includes("enospc") || lower.includes("disk full") || lower.includes("disk_pressure")) {
+    return OUTPUT_OMITTED_DISK_PRESSURE;
+  }
   switch (reason) {
     case "not_available":
       // No blob and no engine copy: an older run's output was never kept (OutputLoadError shows it calmly).
@@ -183,7 +191,7 @@ export async function fetchTurnItemDetail(client: HostClient, threadId: string, 
   const { itemId, runId } = address ? { itemId: address.originalItemId, runId: address.originalRunId } : hostItemRef(key, view?.lines ?? []);
   const sourceThreadId = address?.sourceThreadId ?? threadId;
   const result = await client.command({ type: "get_turn_item", threadId: sourceThreadId, itemId, ...(runId !== null ? { runId } : {}) });
-  if (!result.ok) throw new TurnItemDetailError(turnItemDetailErrorText(result.error?.reason));
+  if (!result.ok) throw new TurnItemDetailError(turnItemDetailErrorText(result.error?.reason, result.error?.message));
   const raw = (result.value as { turnItem?: Record<string, unknown> } | undefined)?.turnItem;
   if (raw === undefined || raw === null) return { item: null };
   const exit = decodeItem({ ...raw, ...(key !== itemId ? { id: key } : {}), nodeId: null });

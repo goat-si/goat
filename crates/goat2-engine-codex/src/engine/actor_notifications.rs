@@ -83,6 +83,9 @@ impl Actor {
                         owned.hold = None;
                         owned.turn_id = turn.clone();
                         owned.started = true;
+                        owned.saw_user_message = false;
+                        owned.hook_block_reason = None;
+                        owned.answered_turn = None;
                         let host_turn = owned.host_turn.clone();
                         self.turn_aliases.push_back((turn, host_turn.clone()));
                         while self.turn_aliases.len() > TURN_ALIASES {
@@ -137,9 +140,15 @@ impl Actor {
                             TurnOutcome::Interrupted
                         }
                         Some(TurnStatusWire::Completed) => {
-                            // A turn that ran proves the instance's credentials work.
-                            let _ = self.rejected.report(&self.instance, owned.ticket, false);
-                            TurnOutcome::Done
+                            if let Some(reason) = owned.hook_block_reason.clone()
+                                && (!owned.saw_user_message || owned.answered_turn.is_none())
+                            {
+                                TurnOutcome::Failed { reason }
+                            } else {
+                                // A turn that ran proves the instance's credentials work.
+                                let _ = self.rejected.report(&self.instance, owned.ticket, false);
+                                TurnOutcome::Done
+                            }
                         }
                         Some(TurnStatusWire::Interrupted) => TurnOutcome::Interrupted,
                         Some(TurnStatusWire::Failed)
@@ -279,6 +288,13 @@ impl Actor {
                 if let Some(id) = n.item.id() {
                     self.file_change_kinds.remove(id);
                 }
+                if matches!(
+                    n.item,
+                    crate::protocol::server::ThreadItem::UserMessage { .. }
+                ) && let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id)
+                {
+                    owned.saw_user_message = true;
+                }
                 if let crate::protocol::server::ThreadItem::UserMessage {
                     client_id: Some(cid),
                     ..
@@ -317,7 +333,13 @@ impl Actor {
                     });
                 }
                 // What the command printed last streams before its completed item.
+                let mut had_streamed_output = false;
                 if let Some(id) = n.item.id().map(str::to_string) {
+                    had_streamed_output = self
+                        .owned
+                        .as_ref()
+                        .and_then(|o| o.outputs.get(&id))
+                        .is_some_and(crate::output::CommandOutput::has_sent);
                     self.finish_output(&n.turn_id, &id);
                     if let Some(owned) = self.owned.as_mut() {
                         owned.completed.insert(id);
@@ -352,6 +374,25 @@ impl Actor {
                     root: Some(self.cwd.as_str()),
                 };
                 if let Some(mut item) = items::completed_item(&n.item, &ctx) {
+                    if had_streamed_output
+                        && matches!(
+                            &n.item,
+                            crate::protocol::server::ThreadItem::CommandExecution {
+                                aggregated_output: None,
+                                ..
+                            }
+                        )
+                        && let goat2_contracts::TurnItemBody::CommandExecution {
+                            output,
+                            output_omitted,
+                            ..
+                        } = &mut item.body
+                    {
+                        // Older Codex versions can omit aggregatedOutput even when live output
+                        // deltas streamed; mark omitted so detail reads can still query the engine.
+                        *output = None;
+                        *output_omitted = Some(true);
+                    }
                     if reserved.is_none() {
                         owned.ordinal += 1;
                     }
@@ -611,6 +652,10 @@ impl Actor {
                         });
                     }
                 }
+            }
+            Notification::HookStarted(_) => {}
+            Notification::HookCompleted(n) => {
+                self.on_hook_completed(n);
             }
             Notification::ServerRequestResolved { request_id, .. } => {
                 let key = self
@@ -1049,6 +1094,146 @@ impl Actor {
             item_id: ItemId::new(item_id),
             stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
             text,
+        });
+    }
+
+    /// Surface blocked, stopped, or failed Codex lifecycle hooks (such as `UserPromptSubmit`) as
+    /// bounded, redacted `SystemNotice` items and record blocking reasons on the active turn so
+    /// an empty hook-blocked turn is never reported as a silent `completed` run (#5531).
+    pub(super) fn on_hook_completed(&mut self, n: crate::protocol::server::HookNotification) {
+        let Some(owned) = self.owned.as_mut() else {
+            return;
+        };
+        if let Some(turn_id) = n.turn_id.as_deref()
+            && turn_id != owned.turn_id
+        {
+            return;
+        }
+        let status = n.run.status.trim().to_ascii_lowercase();
+        let raw_event_name = if n.run.event_name.trim().is_empty() {
+            "hook"
+        } else {
+            n.run.event_name.trim()
+        };
+        let scrubbed_event = self
+            .output_redaction
+            .scrub_output_text(&self.redact.diagnostic(raw_event_name));
+        let clean_event: String = scrubbed_event
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let clean_event = clean_event.trim();
+        const MAX_HOOK_EVENT_NAME_CHARS: usize = 64;
+        let event_name = if clean_event.is_empty() {
+            "hook".to_owned()
+        } else if clean_event.chars().count() > MAX_HOOK_EVENT_NAME_CHARS {
+            let cut: String = clean_event
+                .chars()
+                .take(MAX_HOOK_EVENT_NAME_CHARS - 1)
+                .collect();
+            format!("{cut}…")
+        } else {
+            clean_event.to_owned()
+        };
+        let has_stop_entry = n.run.entries.iter().any(|entry| {
+            entry.kind.trim().eq_ignore_ascii_case("stop") && !entry.text.trim().is_empty()
+        });
+        let has_error_entry = n.run.entries.iter().any(|entry| {
+            entry.kind.trim().eq_ignore_ascii_case("error") && !entry.text.trim().is_empty()
+        });
+        let is_blocking = matches!(status.as_str(), "blocked" | "stopped")
+            || has_stop_entry
+            || (status == "failed" && event_name.eq_ignore_ascii_case("userPromptSubmit"));
+        let should_surface = is_blocking || status == "failed" || has_error_entry;
+        if !should_surface {
+            return;
+        }
+        let dedupe_id = if n.run.id.trim().is_empty() {
+            format!("hook:{event_name}:{status}")
+        } else {
+            n.run.id.clone()
+        };
+        if !owned.reported_hooks.insert(dedupe_id.clone()) {
+            return;
+        }
+
+        let mut parts: Vec<String> = Vec::new();
+        for kind in ["stop", "error", "feedback", "warning"] {
+            for entry in &n.run.entries {
+                if entry.kind.trim().eq_ignore_ascii_case(kind) {
+                    let text = entry.text.trim();
+                    if !text.is_empty() {
+                        parts.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        if parts.is_empty()
+            && let Some(msg) = n.run.status_message.as_deref().map(str::trim)
+            && !msg.is_empty()
+        {
+            parts.push(msg.to_owned());
+        }
+        let raw_detail = parts.join(" — ");
+        let scrubbed = self
+            .output_redaction
+            .scrub_output_text(&self.redact.diagnostic(&raw_detail));
+        let cleaned: String = scrubbed
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let cleaned = cleaned.trim();
+        const MAX_HOOK_REASON_CHARS: usize = 500;
+        let detail = if cleaned.chars().count() > MAX_HOOK_REASON_CHARS {
+            let cut: String = cleaned.chars().take(MAX_HOOK_REASON_CHARS - 1).collect();
+            format!("{cut}…")
+        } else {
+            cleaned.to_owned()
+        };
+
+        let verb = match status.as_str() {
+            "blocked" => "blocked the prompt",
+            "stopped" => "stopped the turn",
+            "failed" => "failed",
+            _ => "interrupted the turn",
+        };
+        let message = if detail.is_empty() {
+            format!("Codex hook ({event_name}) {verb}.")
+        } else {
+            format!("Codex hook ({event_name}) {verb}: {detail}")
+        };
+
+        if is_blocking && owned.hook_block_reason.is_none() {
+            owned.hook_block_reason = Some(message.clone());
+        }
+        let ordinal = owned.ordinal;
+        owned.ordinal += 1;
+        let turn_id = owned.turn_id.clone();
+        let now = now_ms();
+        let ts = items::rfc3339_ms(now);
+        let item = goat2_contracts::TurnItem {
+            id: ItemId::new(format!("hook:{dedupe_id}")),
+            thread_id: self.spec_thread.clone(),
+            run_id: owned.run_id.clone(),
+            provider_thread_id: Some(self.codex_thread.clone()),
+            provider_turn_id: Some(turn_id.clone()),
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal,
+            status: TurnItemStatus::Completed,
+            title: Some(format!("Codex hook ({event_name})")),
+            started_at: Some(ts.clone()),
+            completed_at: Some(ts.clone()),
+            updated_at: ts,
+            body: goat2_contracts::TurnItemBody::SystemNotice {
+                message,
+                severity: Some(goat2_contracts::NoticeSeverity::Warning),
+            },
+        };
+        self.emit(EngineEvent::ItemCompleted {
+            turn_id,
+            item: Box::new(item),
+            locator: None,
         });
     }
 }

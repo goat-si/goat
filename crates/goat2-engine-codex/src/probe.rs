@@ -442,6 +442,22 @@ async fn probe_layout_full(
     let program = options.program.clone();
     let binary_path = resolve_binary(&program, options);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let volume_key = instance_id.map_or("codex", |id| id.as_str());
+    if let Some(issue) = crate::state_volume::preflight_codex_state_volume(options, layout).await {
+        crate::state_volume::record_volume_issue(volume_key, &issue);
+        return ProbeOutcome {
+            probe: failure_after_version(
+                options,
+                &program,
+                &cwd,
+                checked_at,
+                binary_path,
+                issue.message,
+            )
+            .await,
+            usage: ProbeUsageUpdate::Unchanged,
+        };
+    }
     let deadline = Instant::now() + budget;
     let spawned_at_ms = now_ms();
     let mut launch = base_launch(options, &program, cwd.clone(), layout);
@@ -510,31 +526,50 @@ async fn probe_layout_full(
     conn.close_input();
     child.terminate_group().await;
     drain.abort();
+    let stderr = child.stderr_tail();
+    let stderr_brief = crate::state_volume::brief_stderr_cause(redact, &stderr);
     match outcome {
-        Err(_) => ProbeOutcome {
-            probe: failed(
-                checked_at,
-                true,
-                None,
-                None,
-                binary_path,
-                "Timed out while checking Codex app-server provider status.".into(),
-            ),
-            usage: ProbeUsageUpdate::Unchanged,
-        },
-        Ok(Err(error)) => ProbeOutcome {
-            probe: failure_after_version(
-                options,
-                &program,
-                &cwd,
-                checked_at,
-                binary_path,
-                format!("Codex app-server provider probe failed: {error}."),
-            )
-            .await,
-            usage: ProbeUsageUpdate::Unchanged,
-        },
+        Err(_) => {
+            if let Some((_, Some(issue))) = &stderr_brief {
+                crate::state_volume::record_volume_issue(volume_key, issue);
+            }
+            let message = match stderr_brief {
+                Some((cause, _)) => {
+                    format!("Timed out while checking Codex app-server provider status: {cause}")
+                }
+                None => "Timed out while checking Codex app-server provider status.".into(),
+            };
+            ProbeOutcome {
+                probe: failed(checked_at, true, None, None, binary_path, message),
+                usage: ProbeUsageUpdate::Unchanged,
+            }
+        }
+        Ok(Err(error)) => {
+            let message = match stderr_brief {
+                Some((_, Some(issue))) => {
+                    crate::state_volume::record_volume_issue(volume_key, &issue);
+                    issue.message
+                }
+                Some((cause, None)) => {
+                    format!("Codex app-server provider probe failed: {error}: {cause}.")
+                }
+                None => format!("Codex app-server provider probe failed: {error}."),
+            };
+            ProbeOutcome {
+                probe: failure_after_version(
+                    options,
+                    &program,
+                    &cwd,
+                    checked_at,
+                    binary_path,
+                    message,
+                )
+                .await,
+                usage: ProbeUsageUpdate::Unchanged,
+            }
+        }
         Ok(Ok(mut snapshot)) => {
+            crate::state_volume::clear_volume_issue(volume_key);
             if routes_away_from_openai(snapshot.effective_base_url.as_deref()) {
                 route.clone_from(&snapshot.effective_base_url);
             }

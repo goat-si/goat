@@ -28,6 +28,8 @@ pub enum Notification {
     TurnPlanUpdated(TurnPlanUpdated),
     ItemStarted(ItemNotification),
     ItemCompleted(ItemNotification),
+    HookStarted(HookNotification),
+    HookCompleted(HookNotification),
     AgentMessageDelta(Delta),
     PlanDelta(Delta),
     ReasoningSummaryDelta(Delta),
@@ -83,6 +85,7 @@ impl Notification {
             Self::TurnStarted(n) | Self::TurnCompleted(n) => Some(&n.turn.id),
             Self::TurnPlanUpdated(n) => Some(&n.turn_id),
             Self::ItemStarted(n) | Self::ItemCompleted(n) => Some(&n.turn_id),
+            Self::HookStarted(n) | Self::HookCompleted(n) => n.turn_id.as_deref(),
             Self::AgentMessageDelta(d)
             | Self::PlanDelta(d)
             | Self::ReasoningSummaryDelta(d)
@@ -139,6 +142,49 @@ pub struct ItemNotification {
     pub started_at_ms: Option<i64>,
     #[serde(default)]
     pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookNotification {
+    pub thread_id: String,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    pub run: HookRunSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookRunSummary {
+    pub id: String,
+    #[serde(default)]
+    pub event_name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_message: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<HookOutputEntry>,
+    #[serde(default)]
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookOutputEntry {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookPromptFragment {
+    #[serde(default)]
+    pub hook_run_id: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 /// A streamed text chunk.
@@ -214,6 +260,8 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
         methods::TURN_PLAN_UPDATED => decode(params).map(Notification::TurnPlanUpdated),
         methods::ITEM_STARTED => decode(params).map(Notification::ItemStarted),
         methods::ITEM_COMPLETED => decode(params).map(Notification::ItemCompleted),
+        methods::HOOK_STARTED => decode(params).map(Notification::HookStarted),
+        methods::HOOK_COMPLETED => decode(params).map(Notification::HookCompleted),
         methods::AGENT_MESSAGE_DELTA => decode(params).map(Notification::AgentMessageDelta),
         methods::PLAN_DELTA => decode(params).map(Notification::PlanDelta),
         methods::REASONING_SUMMARY_DELTA => decode(params).map(Notification::ReasoningSummaryDelta),
@@ -458,8 +506,11 @@ pub enum ThreadItem {
     ExitedReviewMode {
         id: String,
     },
+    #[serde(rename_all = "camelCase")]
     HookPrompt {
         id: String,
+        #[serde(default)]
+        fragments: Vec<HookPromptFragment>,
     },
     FunctionCallOutput {
         id: String,
@@ -489,7 +540,7 @@ impl ThreadItem {
             | Self::ContextCompaction { id }
             | Self::EnteredReviewMode { id }
             | Self::ExitedReviewMode { id }
-            | Self::HookPrompt { id }
+            | Self::HookPrompt { id, .. }
             | Self::FunctionCallOutput { id } => Some(id),
             Self::Unknown => None,
         }

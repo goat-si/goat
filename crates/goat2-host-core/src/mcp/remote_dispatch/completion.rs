@@ -760,6 +760,14 @@ pub(super) async fn deliver_local_wake(
     }
 }
 
+pub(super) fn active_project_roots(host: &Host) -> Vec<String> {
+    host.watch_projects()
+        .map(|rx| {
+            goat2_host_ports::mcp::remote_dispatch::collect_active_project_roots(&rx.borrow())
+        })
+        .unwrap_or_default()
+}
+
 pub(super) async fn completion_summary(
     host: &Host,
     thread_id: &ThreadId,
@@ -768,43 +776,24 @@ pub(super) async fn completion_summary(
     let store = host.inner.store.clone();
     let tid = thread_id.clone();
     let run_id = finished.run_id.clone();
-    let answer = tokio::task::spawn_blocking(move || {
-        store.read_after(&tid, 0).ok().and_then(|lines| {
-            lines.into_iter().rev().find_map(|line| match line.event {
-                LogEvent::ItemCompleted(item) if item.run_id == run_id => match item.item.body {
-                    TurnItemBody::AssistantMessage { text, .. } if !text.trim().is_empty() => {
-                        Some(text)
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
+    let scanned = tokio::task::spawn_blocking(move || {
+        store.read_after(&tid, 0).ok().map(|lines| {
+            goat2_host_ports::mcp::remote_dispatch::scan_run_completion_items(lines, &run_id)
         })
     })
     .await
     .ok()
     .flatten();
-    if let Some(text) = answer {
-        return text;
-    }
-    if let Some(reason) = finished
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return reason.to_owned();
-    }
-    if let Some(excerpt) = host
-        .inner
-        .store
-        .card(thread_id)
-        .map(|c| c.latest_answer_excerpt)
-        .filter(|s| !s.trim().is_empty())
-    {
-        return excerpt;
-    }
-    format!("Run {} finished ({:?})", finished.run_id, finished.outcome)
+    let (answer, notice, item_count) = scanned.unwrap_or((None, None, 0));
+    let card = host.inner.store.card(thread_id);
+    let roots = active_project_roots(host);
+    let cwd_note = card.as_ref().map(|c| {
+        goat2_host_ports::mcp::remote_dispatch::format_remote_cwd_context(c.resolved_cwd(), &roots)
+    });
+    let excerpt = card.map(|c| c.latest_answer_excerpt);
+    goat2_host_ports::mcp::remote_dispatch::format_remote_completion_summary(
+        finished, answer, notice, item_count, excerpt, cwd_note,
+    )
 }
 
 // ------------------------------------------------------------------ Helpers

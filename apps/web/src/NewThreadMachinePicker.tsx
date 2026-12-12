@@ -21,6 +21,7 @@ import { shortcutLabelForCommand } from "./keybindings";
 import { cn } from "./lib/utils";
 import { useFleetFeed } from "./fleet/useFleetFeed.ts";
 import { findLocalFleetMachine } from "./fleet/localMachine.ts";
+import { machineSample } from "./hostLoad.ts";
 import { useClient } from "./host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "./i18n/index.ts";
 import { useResolvedKeybindings } from "./keybindingsStore";
@@ -96,6 +97,11 @@ function MachineProjectsLine({ text }: { readonly text: string | null }) {
   </span>;
 }
 
+/** Delay before a slow remote options fetch shows an actionable waiting message instead of bare loading. */
+export const MACHINE_OPTIONS_SLOW_MS = 5000;
+/** Bounded automatic retries for retryable remote options errors (e.g. providers still loading). */
+export const MACHINE_OPTIONS_RETRY_DELAYS_MS: readonly number[] = [2000, 4000, 6000];
+
 export function NewThreadMachinePicker() {
   const client = useClient();
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -104,6 +110,8 @@ export function NewThreadMachinePicker() {
   const [retry, setRetry] = useState(0);
   const t = useWebT();
   const [error, setError] = useState<string | null>(null);
+  const [retryingReason, setRetryingReason] = useState<string | null>(null);
+  const [slowLoading, setSlowLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [recent, setRecent] = useState(readRecentNewThreadMachines);
@@ -114,18 +122,67 @@ export function NewThreadMachinePicker() {
   const machine = draft.machine;
   // ratchet-allow react-effect-hooks -- synchronize options with the selected remote host and discard stale replies
   useEffect(() => {
-    if (!machine) { setError(null); return; }
+    if (!machine) {
+      setError(null);
+      setRetryingReason(null);
+      setSlowLoading(false);
+      return;
+    }
     let active = true;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let slowTimer: ReturnType<typeof setTimeout> | undefined;
     setError(null);
+    setRetryingReason(null);
+    setSlowLoading(false);
     clearRemoteNewThreadOptions(machine);
-    void client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
-      if (!active) return;
-      const options = result.value?.machineNewThreadOptions;
-      if (!result.ok || !options) { setError((result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError")); return; }
-      setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds, options.addProject === true);
-      setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects), projects: options.projects.filter((p) => !p.archivedAt && !p.deletedAt) });
-    }).catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError")); });
-    return () => { active = false; };
+    const armSlowTimer = () => {
+      if (slowTimer !== undefined) clearTimeout(slowTimer);
+      slowTimer = setTimeout(() => {
+        if (active) setSlowLoading(true);
+      }, MACHINE_OPTIONS_SLOW_MS);
+    };
+    const fetchOptions = () => {
+      armSlowTimer();
+      void client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
+        if (!active) return;
+        if (slowTimer !== undefined) { clearTimeout(slowTimer); slowTimer = undefined; }
+        const options = result.value?.machineNewThreadOptions;
+        if (!result.ok || !options) {
+          const message = (result.error?.message ? localizeHostError(result.error.message) : null) ?? t("newThread.machineOptionsError");
+          const retryDelay = result.error?.retryable === true ? MACHINE_OPTIONS_RETRY_DELAYS_MS[attempt] : undefined;
+          if (retryDelay !== undefined) {
+            attempt += 1;
+            setRetryingReason(message);
+            setSlowLoading(false);
+            retryTimer = setTimeout(() => {
+              if (active) fetchOptions();
+            }, retryDelay);
+            return;
+          }
+          setRetryingReason(null);
+          setSlowLoading(false);
+          setError(message);
+          return;
+        }
+        setRetryingReason(null);
+        setSlowLoading(false);
+        setRemoteNewThreadOptions(machine, options.projects, options.providers, options.worktreeProjectIds, options.addProject === true);
+        setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(options.projects), projects: options.projects.filter((p) => !p.archivedAt && !p.deletedAt) });
+      }).catch((reason: unknown) => {
+        if (!active) return;
+        if (slowTimer !== undefined) { clearTimeout(slowTimer); slowTimer = undefined; }
+        setRetryingReason(null);
+        setSlowLoading(false);
+        setError(reason instanceof Error ? reason.message : t("newThread.machineOptionsError"));
+      });
+    };
+    fetchOptions();
+    return () => {
+      active = false;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (slowTimer !== undefined) clearTimeout(slowTimer);
+    };
   }, [client, machine?.nodeId, retry]);
   const rows = newThreadMachineRows(snapshot, live, findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null, t("newThread.thisMachine"));
   // The chosen machine left the fleet list: it stays shown (disabled) so the control never names another machine.
@@ -185,6 +242,16 @@ export function NewThreadMachinePicker() {
     setRecent(recordRecentNewThreadMachine(row.key));
     targetNewThreadMachine(row.machine as MachineRef | null);
   };
+  const selectedVolumeWarning = machineSample(snapshot, live, machine?.nodeId ?? null)?.foldersNotResponding?.[0] ?? null;
+  const selectedVolumeWarningText = selectedVolumeWarning
+    ? selectedVolumeWarning.hint.includes(selectedVolumeWarning.path)
+      ? `${chosen.name}: ${selectedVolumeWarning.hint}`
+      : t("newThread.machineVolumeWarning", {
+          machine: chosen.name,
+          path: selectedVolumeWarning.path,
+          hint: selectedVolumeWarning.hint,
+        })
+    : null;
   const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
   return <div ref={pickerRef} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
     <Combobox
@@ -252,7 +319,20 @@ export function NewThreadMachinePicker() {
         </ComboboxList>
       </ComboboxPopup>
     </Combobox>
-    {machine && error ? <span role="alert">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
-    {machine && !error && !draft.remoteProviders ? <span>{t("newThread.machineOptionsLoading")}</span> : null}
+    {machine && error ? <span role="alert" data-machine-options-error="">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
+    {machine && !error && !draft.remoteProviders ? (
+      retryingReason ? (
+        <span role="status" data-machine-options-retrying="">{t("newThread.machineOptionsRetrying", { reason: retryingReason })} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span>
+      ) : slowLoading ? (
+        <span role="status" data-machine-options-slow="">{t("newThread.machineOptionsSlow", { machine: chosen.name })} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span>
+      ) : (
+        <span>{t("newThread.machineOptionsLoading")}</span>
+      )
+    ) : null}
+    {selectedVolumeWarningText ? (
+      <span role="status" data-machine-volume-warning="" className="text-warning">
+        {selectedVolumeWarningText}
+      </span>
+    ) : null}
   </div>;
 }

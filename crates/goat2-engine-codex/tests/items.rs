@@ -53,8 +53,37 @@ fn command_execution() {
     assert_eq!(v["commandActions"][0]["path"], "a");
     assert_eq!(v["status"], "failed");
     assert_eq!(v["exitCode"], 1);
-    assert_eq!(v["outputOmitted"], true);
-    assert!(v.get("output").is_none());
+    // Missing/null aggregatedOutput on a completed command means empty stdout/stderr, not omitted (#5532).
+    assert!(v.get("outputOmitted").is_none(), "{v}");
+    assert_eq!(v["output"], "");
+}
+#[test]
+fn command_execution_empty_output_in_read_item_is_not_omitted() {
+    let raw = json!({
+        "type": "commandExecution",
+        "id": "c-empty",
+        "command": "mkdir -p /tmp/x && (echo ok > /tmp/x/out) &",
+        "status": "completed",
+        "exitCode": 0,
+        "aggregatedOutput": null
+    });
+    let item: ThreadItem = serde_json::from_value(raw.clone()).unwrap();
+    let thread = ThreadId::from("thread");
+    let ctx = ItemContext {
+        thread_id: &thread,
+        codex_thread_id: "codex-thread",
+        turn_id: "turn",
+        ordinal: 0,
+        started_at_ms: Some(0),
+        completed_at_ms: 1000,
+        root: None,
+    };
+    let read = serde_json::to_value(
+        goat2_engine_codex::items::read_item(&item, &raw, &ctx, None).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read["output"], "");
+    assert!(read.get("outputOmitted").is_none(), "{read}");
 }
 #[test]
 fn a_finished_command_carries_its_output_whole_or_not_at_all() {

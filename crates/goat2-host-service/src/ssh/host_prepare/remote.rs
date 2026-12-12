@@ -609,6 +609,58 @@ pub(super) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
+check_codex_state() {{\n\
+  codex_home=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
+  sqlite_home=\"${{CODEX_SQLITE_HOME:-}}\"\n\
+  if [ -z \"$sqlite_home\" ] && [ -f \"$codex_home/config.toml\" ]; then\n\
+    sqlite_home=$(awk -v sq=\"'\" '\n\
+      /^[[:space:]]*\\[/ {{ exit }}\n\
+      /^[[:space:]]*sqlite_home[[:space:]]*=/ {{\n\
+        sub(/^[^=]*=[[:space:]]*/, \"\")\n\
+        if (substr($0, 1, 1) == \"\\\"\") {{ sub(/^\\\"/, \"\"); sub(/\\\".*$/, \"\"); print; exit }}\n\
+        if (substr($0, 1, 1) == sq) {{ sub(sq, \"\"); idx = index($0, sq); if (idx > 0) print substr($0, 1, idx - 1); exit }}\n\
+      }}\n\
+    ' \"$codex_home/config.toml\" 2>/dev/null || true)\n\
+  fi\n\
+  for raw_dir in \"$sqlite_home\" \"$codex_home\"; do\n\
+    [ -n \"$raw_dir\" ] || continue\n\
+    case \"$raw_dir\" in\n\
+      '~/'*) dir=\"$HOME/${{raw_dir#~/}}\" ;;\n\
+      '~') dir=\"$HOME\" ;;\n\
+      *) dir=\"$raw_dir\" ;;\n\
+    esac\n\
+    case \"$dir\" in\n\
+      /Volumes/*)\n\
+        vol_rest=\"${{dir#/Volumes/}}\"\n\
+        vol_name=\"${{vol_rest%%/*}}\"\n\
+        vol_root=\"/Volumes/$vol_name\"\n\
+        if [ -n \"$vol_name\" ] && [ ! -d \"$vol_root\" ]; then\n\
+          printf 'state volume unavailable: %s (external volume locked or unmounted?)' \"$dir\"\n\
+          return 1\n\
+        fi\n\
+        if [ -n \"$vol_name\" ]; then\n\
+          vol_rc=0\n\
+          if command -v timeout >/dev/null 2>&1; then\n\
+            timeout 5 ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+          else\n\
+            ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+          fi\n\
+          if [ \"$vol_rc\" -ne 0 ]; then\n\
+            printf 'state folder permission denied or unresponsive: %s (allow goat2-host in macOS Privacy & Security > Removable Volumes or Full Disk Access)' \"$dir\"\n\
+            return 1\n\
+          fi\n\
+        fi\n\
+        ;;\n\
+    esac\n\
+    if [ -e \"$dir\" ]; then\n\
+      if [ ! -d \"$dir\" ] || [ ! -r \"$dir\" ] || [ ! -w \"$dir\" ]; then\n\
+        printf 'state folder inaccessible: %s (check permissions or macOS Privacy & Security)' \"$dir\"\n\
+        return 1\n\
+      fi\n\
+    fi\n\
+  done\n\
+  return 0\n\
+}}\n\
 for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
@@ -621,6 +673,15 @@ for cli in {cli_list}; do\n\
     line=$(printf '%s\\n' \"$out\" | head -n 1 | tr '\\t\\r\\n' '   ')\n\
     clean_p=$(printf '%s' \"$p\" | tr '\\t\\r\\n' '   ')\n\
     if [ \"$rc\" -eq 0 ]; then\n\
+      if [ \"$cli\" = \"codex\" ]; then\n\
+        state_rc=0\n\
+        state_err=$(check_codex_state 2>/dev/null) || state_rc=$?\n\
+        if [ \"$state_rc\" -ne 0 ]; then\n\
+          clean_err=$(printf '%s' \"$state_err\" | tr '\\t\\r\\n' '   ')\n\
+          printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\t%s\\n' \"$cli\" \"$clean_p\" \"$clean_err\"\n\
+          continue\n\
+        fi\n\
+      fi\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t1\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     else\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\texit %s: %s\\n' \"$cli\" \"$clean_p\" \"$rc\" \"$line\"\n\

@@ -1048,6 +1048,56 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
     assert_eq!(ocx.version.as_deref(), Some("ocx 9.9.9"));
 }
 
+#[cfg(unix)]
+#[test]
+fn provider_diagnosis_marks_codex_unhealthy_when_sqlite_home_volume_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    let codex_home = home.path().join(".codex");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let codex_bin = bin.join("codex");
+    std::fs::write(&codex_bin, "#!/bin/sh\necho 'codex-cli 0.177.3'\n").unwrap();
+    let mut perms = std::fs::metadata(&codex_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&codex_bin, perms).unwrap();
+    std::fs::write(
+        codex_home.join("config.toml"),
+        "sqlite_home = \"/Volumes/MissingExternalSSD_5526/codex-sqlite\"\n",
+    )
+    .unwrap();
+
+    let cmd = build_provider_diagnosis_command();
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&cmd)
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let diagnosed = parse_provider_diagnosis_output(&String::from_utf8_lossy(&out.stdout), None);
+    let codex = diagnosed.iter().find(|d| d.provider == "codex").unwrap();
+    assert!(codex.installed, "{codex:?}");
+    assert!(
+        !codex.healthy,
+        "codex must not report healthy when configured sqlite_home volume is missing: {codex:?}"
+    );
+    let detail = codex.detail.as_deref().unwrap_or("");
+    assert!(
+        detail.contains("state volume unavailable")
+            && detail.contains("/Volumes/MissingExternalSSD_5526/codex-sqlite"),
+        "{detail}"
+    );
+}
+
 /// The Nightly host feed (this build's release source, as fleet join over SSH sends it).
 const NIGHTLY_HOST_FEED: &str =
     "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json";

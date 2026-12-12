@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// Folders whose disk checks do not answer in time (fs_gate), as host_status shows them: oldest
-/// first, at most 32, each with the hint for this platform.
+/// Folders whose disk checks do not answer in time (fs_gate) plus provider state volumes that are
+/// unavailable or blocked by OS permissions (e.g. locked external SSD or macOS TCC), as
+/// host_status shows them: oldest first, at most 32, each with the hint for this platform.
 pub(crate) fn folders_not_responding() -> Vec<goat2_contracts::HostFolderNotResponding> {
     let macos = cfg!(target_os = "macos");
-    goat2_host_worktree::fs_gate::not_responding_folders()
+    let entries = goat2_host_worktree::fs_gate::not_responding_folders()
         .into_iter()
-        .take(32)
         .map(|folder| goat2_contracts::HostFolderNotResponding {
             path: folder.path.to_string_lossy().into_owned(),
             since: chrono::DateTime::<chrono::Utc>::from(folder.since)
@@ -16,7 +16,8 @@ pub(crate) fn folders_not_responding() -> Vec<goat2_contracts::HostFolderNotResp
             likely_macos_permission: macos,
             hint: folder_hint(macos).to_owned(),
         })
-        .collect()
+        .collect();
+    crate::engine::codex::merge_codex_volume_issues(entries)
 }
 
 /// What a person can do about a folder that does not answer. On macOS the usual cause is a privacy
@@ -49,14 +50,14 @@ impl Host {
     pub(crate) fn spawn_folder_status_watch(&self) {
         let weak = Arc::downgrade(&self.inner);
         let mut changes = goat2_host_worktree::fs_gate::watch_changes();
+        let mut volume_changes = crate::engine::codex::watch_codex_volume_issues();
         let task = tokio::spawn(async move {
-            let mut last: Vec<std::path::PathBuf> = Vec::new();
+            let mut last: Vec<(String, String)> = Vec::new();
             loop {
-                let listed: Vec<std::path::PathBuf> =
-                    goat2_host_worktree::fs_gate::not_responding_folders()
-                        .into_iter()
-                        .map(|folder| folder.path)
-                        .collect();
+                let listed: Vec<(String, String)> = folders_not_responding()
+                    .into_iter()
+                    .map(|folder| (folder.path, folder.hint))
+                    .collect();
                 if listed != last {
                     let Some(inner) = weak.upgrade() else {
                         return;
@@ -67,6 +68,7 @@ impl Host {
                 let recheck = Duration::from_secs(5);
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return },
+                    changed = volume_changes.changed() => if changed.is_err() { return },
                     _ = tokio::time::sleep(recheck) => {}
                 }
                 if weak.strong_count() == 0 {

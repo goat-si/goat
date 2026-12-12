@@ -115,6 +115,88 @@ struct IndexTurn {
     local_commits: Option<commit_cache::TurnCommits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     totals: Option<CheckpointFileTotals>,
+    /// Classified failure reason when `status == "error"` (e.g. `disk_pressure`,
+    /// `permission_denied`, `missing_file`), surfaced in `DiffList.message` (#5532).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_reason: Option<String>,
+}
+
+/// Classify a git/checkpoint failure message into a stable reason token so remote callers and UIs
+/// can explain why a checkpoint could not be captured or loaded (#5532).
+pub(crate) fn classify_checkpoint_error(detail: &str) -> &'static str {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("no space left")
+        || lower.contains("enospc")
+        || lower.contains("disk full")
+        || lower.contains("disk quota")
+        || lower.contains("disk_pressure")
+    {
+        "disk_pressure"
+    } else if lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+        || lower.contains("eperm")
+        || lower.contains("eacces")
+        || lower.contains("permission_denied")
+    {
+        "permission_denied"
+    } else if lower.contains("no such file")
+        || lower.contains("enoent")
+        || lower.contains("does not exist")
+        || lower.contains("not found")
+        || lower.contains("missing")
+    {
+        "missing_file"
+    } else {
+        "capture_failed"
+    }
+}
+
+pub(crate) fn checkpoint_unavailable_message(reason: Option<&str>) -> String {
+    match reason {
+        Some("disk_pressure") => {
+            "This turn's checkpoint could not be taken (disk_pressure: low disk space on host)."
+                .into()
+        }
+        Some("permission_denied") => {
+            "This turn's checkpoint could not be taken (permission_denied: folder access blocked)."
+                .into()
+        }
+        Some("missing_file") => {
+            "This turn's checkpoint could not be taken (missing_file: workspace or checkpoint file missing)."
+                .into()
+        }
+        _ => "This turn's checkpoint could not be taken.".into(),
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::{checkpoint_unavailable_message, classify_checkpoint_error};
+
+    #[test]
+    fn classifies_checkpoint_error_causes() {
+        assert_eq!(
+            classify_checkpoint_error("git write-tree failed: No space left on device (ENOSPC)"),
+            "disk_pressure"
+        );
+        assert_eq!(
+            classify_checkpoint_error("open /Volumes/SSD: Operation not permitted"),
+            "permission_denied"
+        );
+        assert_eq!(
+            classify_checkpoint_error("The checkpoint before this turn is missing."),
+            "missing_file"
+        );
+        assert_eq!(
+            classify_checkpoint_error("unexpected git exit 128"),
+            "capture_failed"
+        );
+        assert!(checkpoint_unavailable_message(Some("disk_pressure")).contains("disk_pressure"));
+        assert!(
+            checkpoint_unavailable_message(Some("permission_denied")).contains("permission_denied")
+        );
+        assert!(checkpoint_unavailable_message(Some("missing_file")).contains("missing_file"));
+    }
 }
 
 impl ThreadIndex {
@@ -471,6 +553,7 @@ impl IndexTurn {
             binary_stats: false,
             local_commits: None,
             totals: None,
+            error_reason: None,
         }
     }
 }
@@ -631,6 +714,7 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             binary_stats: false,
             local_commits: None,
             totals: None,
+            error_reason: None,
         });
     }
     index

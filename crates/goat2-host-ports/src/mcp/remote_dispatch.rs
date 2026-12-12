@@ -277,6 +277,181 @@ pub fn precheck_origin_report(args: &OriginReportArgs) -> Result<(), SurfaceResu
     Ok(())
 }
 
+/// Whether `cwd` points at the current user's `$HOME` directory.
+pub fn is_home_directory(cwd: &str) -> bool {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+    else {
+        return false;
+    };
+    let cwd_path = std::path::Path::new(trimmed);
+    let home_path = std::path::Path::new(&home);
+    if cwd_path == home_path {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(cwd_path),
+        std::fs::canonicalize(home_path),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Human-readable effective `cwd` note for remote task diagnostics, including configured project
+/// recommendations when the task landed implicitly in `$HOME` (#5531).
+pub fn format_remote_cwd_context(cwd: &str, project_roots: &[String]) -> String {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_home_directory(trimmed) {
+        let recs: Vec<&str> = project_roots
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && !is_home_directory(r))
+            .take(3)
+            .collect();
+        if recs.is_empty() {
+            format!(
+                "effective cwd: {trimmed} ($HOME; pass an explicit project cwd if hooks or permissions block $HOME)"
+            )
+        } else {
+            format!(
+                "effective cwd: {trimmed} ($HOME; pass an explicit cwd, e.g. {})",
+                recs.join(", ")
+            )
+        }
+    } else {
+        format!("effective cwd: {trimmed}")
+    }
+}
+
+/// Warning attached to a remote `task.create` response when `cwd` was omitted and landed in `$HOME`.
+pub fn home_cwd_warning(cwd: &str, project_roots: &[String]) -> Option<String> {
+    if !is_home_directory(cwd) {
+        return None;
+    }
+    let note = format_remote_cwd_context(cwd, project_roots);
+    Some(format!(
+        "No cwd was provided; task defaulted to remote home ({note})."
+    ))
+}
+
+/// Collect non-archived, non-deleted project workspace roots.
+pub fn collect_active_project_roots(projects: &[goat2_contracts::Project]) -> Vec<String> {
+    projects
+        .iter()
+        .filter(|p| p.archived_at.is_none() && p.deleted_at.is_none())
+        .map(|p| p.workspace_root.as_str().to_owned())
+        .collect()
+}
+
+/// Scan stored log lines for a run's final assistant message, latest system notice, and item count.
+pub fn scan_run_completion_items(
+    lines: Vec<goat2_contracts::LogLine>,
+    run_id: &goat2_contracts::RunId,
+) -> (Option<String>, Option<String>, usize) {
+    let (mut answer, mut notice, mut count) = (None, None, 0usize);
+    for line in lines.into_iter().rev() {
+        if let goat2_contracts::LogEvent::ItemCompleted(item) = line.event
+            && item.run_id == *run_id
+        {
+            count += 1;
+            match item.item.body {
+                goat2_contracts::TurnItemBody::AssistantMessage { text, .. }
+                    if answer.is_none() && !text.trim().is_empty() =>
+                {
+                    answer = Some(text);
+                }
+                goat2_contracts::TurnItemBody::SystemNotice { message, .. }
+                    if notice.is_none() && !message.trim().is_empty() =>
+                {
+                    notice = Some(message);
+                }
+                _ => {}
+            }
+        }
+    }
+    (answer, notice, count)
+}
+
+/// Format a remote run completion summary, preferring an assistant message, then an explicit run
+/// failure/block reason, then a system notice (e.g. Codex hook block), and including effective
+/// `cwd` context on failure or empty output (#5531).
+pub fn format_remote_completion_summary(
+    finished: &goat2_contracts::RunFinished,
+    answer: Option<String>,
+    notice: Option<String>,
+    item_count: usize,
+    excerpt: Option<String>,
+    cwd_note: Option<String>,
+) -> String {
+    if let Some(text) = answer {
+        return text;
+    }
+    let cwd_note = cwd_note.filter(|s| !s.is_empty());
+    if let Some(reason) = finished
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return match cwd_note {
+            Some(note) => format!("{reason} ({note})"),
+            None => reason.to_owned(),
+        };
+    }
+    if let Some(notice) = notice {
+        return match cwd_note {
+            Some(note) => format!("{notice} ({note})"),
+            None => notice,
+        };
+    }
+    if item_count > 0
+        && let Some(excerpt) = excerpt.filter(|s| !s.trim().is_empty())
+    {
+        return excerpt;
+    }
+    if finished.outcome == goat2_contracts::RunOutcome::Completed && item_count == 0 {
+        return match cwd_note {
+            Some(note) => format!(
+                "Run {} finished ({:?}) with no output ({note}; a provider hook or empty turn may have blocked execution)",
+                finished.run_id, finished.outcome
+            ),
+            None => format!(
+                "Run {} finished ({:?}) with no output (a provider hook or empty turn may have blocked execution)",
+                finished.run_id, finished.outcome
+            ),
+        };
+    }
+    match cwd_note {
+        Some(note) => format!(
+            "Run {} finished ({:?}) ({note})",
+            finished.run_id, finished.outcome
+        ),
+        None => format!("Run {} finished ({:?})", finished.run_id, finished.outcome),
+    }
+}
+
+/// Name pending provider instance(s) in `"providers are still loading"` / `providers_unavailable`
+/// messages (#5526).
+pub fn format_providers_loading_message(base: &str, pending: &[String]) -> String {
+    if pending.is_empty() {
+        base.to_owned()
+    } else if let Some(prefix) = base.strip_suffix('.') {
+        format!("{prefix} (waiting on: {}).", pending.join(", "))
+    } else {
+        format!("{base} (waiting on: {})", pending.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +509,71 @@ mod tests {
             branch: None,
         };
         assert!(check(None, None, None, Some(&blank)).is_some());
+    }
+
+    #[test]
+    fn remote_completion_summary_surfaces_hook_block_empty_turn_and_effective_cwd() {
+        let blocked = goat2_contracts::RunFinished {
+            run_id: goat2_contracts::RunId::new("run-1"),
+            outcome: goat2_contracts::RunOutcome::Failed,
+            reason: Some(
+                "Codex hook (userPromptSubmit) blocked the prompt: start the chat in a work folder"
+                    .into(),
+            ),
+            stopped_by: None,
+            token_usage: None,
+            model_unavailable: None,
+        };
+        let summary = format_remote_completion_summary(
+            &blocked,
+            None,
+            None,
+            1,
+            None,
+            Some(
+                "effective cwd: /Users/example ($HOME; pass an explicit cwd, e.g. /work/app)"
+                    .into(),
+            ),
+        );
+        assert!(
+            summary.contains("start the chat in a work folder"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("effective cwd: /Users/example"),
+            "{summary}"
+        );
+
+        let empty_done = goat2_contracts::RunFinished {
+            run_id: goat2_contracts::RunId::new("run-2"),
+            outcome: goat2_contracts::RunOutcome::Completed,
+            reason: None,
+            stopped_by: None,
+            token_usage: None,
+            model_unavailable: None,
+        };
+        let empty_summary = format_remote_completion_summary(
+            &empty_done,
+            None,
+            None,
+            0,
+            Some("stale answer from an earlier run".into()),
+            Some("effective cwd: /Users/example".into()),
+        );
+        assert!(empty_summary.contains("with no output"), "{empty_summary}");
+        assert!(empty_summary.contains("provider hook"), "{empty_summary}");
+        assert!(
+            !empty_summary.contains("stale answer"),
+            "empty follow-up run must not replay a stale excerpt: {empty_summary}"
+        );
+        assert!(
+            empty_summary.contains("effective cwd: /Users/example"),
+            "{empty_summary}"
+        );
+
+        assert_eq!(
+            format_providers_loading_message("providers are still loading", &["codex".into()]),
+            "providers are still loading (waiting on: codex)"
+        );
     }
 }
