@@ -823,6 +823,21 @@ jobs:
             node scripts/check-surface-parity.ts --no-diff
           fi
 
+      # Part 13 frontend lattice (scripts/check-frontend-layers.py; Python stdlib and Node built-ins only, about 5 s): its
+      # fixture tests, then the layer DAG over apps and packages. The allowlist, scripts/frontend-layers.json and the
+      # frozen exemption lists (lifted v1 package files, mobile lazy imports) are compared with the parent commit (the
+      # base on a pull request's merge commit), so they only shrink. pnpm check:ratchets runs the same full scan.
+      - name: Frontend lattice layers (scripts/check-frontend-layers.py)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test scripts/lib/frontend-layers.test.ts
+          if git rev-parse --verify -q 'HEAD^1' >/dev/null; then
+            python3 scripts/check-frontend-layers.py --changed 'HEAD^1'
+          else
+            python3 scripts/check-frontend-layers.py
+          fi
+
       # The Go reader of the golden node id vectors (pen/internal/ident/golden_test.go reads its in-module copy) runs
       # here when a pull request changes them or Pen's id rules; the Pen (Go) jobs are opt-in or full CI only.
       - name: Detect golden vector changes for Go

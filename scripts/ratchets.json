@@ -142,8 +142,8 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 79,
-      "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)"
+      "max": 109,
+      "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
       "max": 91,
@@ -152,6 +152,54 @@
     "goat2-client-impure-imports": {
       "max": 0,
       "description": "@goat2/client imports, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own files (vitest and node: in tests): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)"
+    },
+    "react-effect-hooks-justified": {
+      "max": 397,
+      "description": "React effect hooks in apps/web a reason comment takes out of react-effect-hooks: frozen, so comments cannot grow the effect count (Part 13 P13-0)"
+    },
+    "hot-map-subscriptions": {
+      "max": 31,
+      "description": "use*Store calls with no selector, an identity selector, a new object/array/collection or a whole by*/*ById/*Map/*Set/*List/entries member, not wrapped in useShallow (scripts/lib/ratchet-perf-safety.ts)"
+    },
+    "loop-string-concat": {
+      "max": 187,
+      "description": "String building with += or x = x + ... inside a loop or array-iteration callback (Hermes copies the string each time; scripts/lib/ratchet-perf-safety.ts)"
+    },
+    "ime-enter-guard-missing": {
+      "max": 30,
+      "description": "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain"
+    },
+    "mobile-unsafe-dynamic-imports": {
+      "max": 92,
+      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json"
+    },
+    "frontend-layer-violations": {
+      "max": 0,
+      "description": "Frontend layer violations not in scripts/frontend-layer-allowlist.json (or past its import sites), stale allowlist entries and workspace packages without a layer (scripts/check-frontend-layers.py)"
+    },
+    "frontend-layer-allowlist": {
+      "max": 1939,
+      "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
+    },
+    "web-runtime-overrides": {
+      "max": 64,
+      "description": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown"
+    },
+    "web-components-dir-files": {
+      "max": 713,
+      "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
+    },
+    "client-runtime-nonshim-prod-files": {
+      "max": 463,
+      "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
+    },
+    "deep-relative-package": {
+      "max": 71,
+      "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
+    },
+    "lifted-v1-package-stale-files": {
+      "max": 0,
+      "description": "Entries of scripts/lifted-v1-package-files.json whose file is gone: prune them so a deleted path cannot come back outside the code budget"
     }
   }
 }

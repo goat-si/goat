@@ -1,0 +1,231 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mobileLazyImportStaleFindings, perfSafetyFindings, type MobileLazyImportEntry } from "./ratchet-perf-safety.ts";
+import { deepRelativePackageFindings, isReexportShim, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
+import { analyzeSource, type RatchetId } from "./ratchets.ts";
+import { isBudgetedFile } from "./ratchet-source.ts";
+
+const lines = (ratchet: RatchetId, file: string, source: string) =>
+  perfSafetyFindings(file, source).filter((f) => f.ratchet === ratchet).map((f) => f.line);
+
+test("hot-map-subscriptions: whole-store, identity, new-collection and hot-map selectors without useShallow", () => {
+  const source = [
+    "export function A({ threadId }: { threadId: string }) {",
+    "  const all = useUiStateStore();",
+    "  const same = useUiStateStore((s) => s);",
+    "  const byKey = useRightPanelStore((state) => state.byThreadKey);",
+    "  const visited = useUiStateStore((s) => s.threadLastVisitedAtById);",
+    "  const entries = usePromptStashStore((state) => state.entries);",
+    "  const picked = useUiStateStore((s) => ({ a: s.a, b: s.b }));",
+    "  const values = useAgentCursorStore((s) => Object.values(s.items));",
+    "  const open = useUiStateStore((s) => s.list.filter(Boolean));",
+    "  const tabs = useBrowserSurfaceStore(function (s) { return s.activityByTabId; });",
+    "  const shallow = useUiStateStore(useShallow((s) => ({ a: s.a })));",
+    "  const setter = useChangesFilterStore((state) => state.setQuery);",
+    "  const one = useRightPanelStore((state) => state.byThreadKey[threadId]);",
+    "  const deep = useRightPanelStore((state) => state.byThreadKey.get(threadId));",
+    "  const external = useSyncExternalStore(subscribe, getSnapshot);",
+    "  const named = useUiStateStore(selectProjectOrder);",
+    "  const isOpenByDefault = useUiStateStore((s) => s.isOpenByDefault);",
+    "  const renamed = useUiStateStore(shallowly((s) => [s.a, s.b]));",
+    "  const fresh = useUiStateStore((s) => new Map(s.pairs));",
+    "  const either = useUiStateStore((s) => (threadId ? s.itemsById : s.fallback));",
+    "  return [all, same, byKey, visited, entries, picked, values, open, tabs, shallow, setter, one, deep, external, named, isOpenByDefault, renamed, fresh, either];",
+    "}",
+  ].join("\n");
+  const withImport = 'import { useShallow as shallowly } from "zustand/react/shallow";\n' + source;
+  assert.deepEqual(lines("hot-map-subscriptions", "apps/web/src/a/A.tsx", withImport), [3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21]);
+  assert.deepEqual(lines("hot-map-subscriptions", "apps/mobile/src/a/A.tsx", source).length, 12);
+  assert.deepEqual(lines("hot-map-subscriptions", "apps/web/src/a/A.test.tsx", withImport), []);
+  assert.deepEqual(lines("hot-map-subscriptions", "scripts/a.ts", source), []);
+  const declaration = "export function useSnoozeSettingsStore(): SnoozeStore {\n  return useSyncExternalStore(subscribe, get);\n}\n";
+  assert.deepEqual(lines("hot-map-subscriptions", "apps/web/src/a/store.ts", declaration), []);
+});
+
+test("loop-string-concat: += of a string binding or a string literal inside a loop or forEach callback", () => {
+  const source = [
+    "export function render(xs: string[], el: { textContent: string }, init: () => string, p: string) {",
+    '  let out = "";',
+    "  for (const x of xs) {",
+    "    out += x;",
+    "  }",
+    "  let n = 0;",
+    "  for (let i = 0; i < xs.length; i++) n += xs.length;",
+    '  while (n-- > 0) el.textContent += "a";',
+    "  let s: string = init();",
+    "  do { s += p; } while (s.length < 3);",
+    "  xs.forEach((x) => {",
+    "    out += x;",
+    "  });",
+    '  out += "tail";',
+    '  let shadow = "";',
+    "  for (const x of xs) {",
+    "    let shadow = 0;",
+    "    shadow += x.length;",
+    '    const later = () => { out += "never per iteration"; };',
+    "    later();",
+    "  }",
+    "  for (const x in el) p += \u0060$" + "{x}\\n\u0060;",
+    "  for (const x of xs) out = out + x;",
+    "  for (const x of xs) n = n + x.length;",
+    '  xs.map((x) => { out += x; return x; });',
+    "  return [out, s, shadow, p];",
+    "}",
+  ].join("\n");
+  assert.deepEqual(lines("loop-string-concat", "packages/client/src/render.ts", source), [4, 8, 10, 12, 22, 23, 25]);
+  assert.deepEqual(lines("loop-string-concat", "packages/client/src/render.test.ts", source), []);
+});
+
+test("ime-enter-guard-missing: Enter checks in DOM code need an IME composition guard in their function chain", () => {
+  const source = [
+    "export function Box({ submit }: { submit: () => void }) {",
+    '  const onA = (e: KeyboardEvent) => { if (e.key === "Enter") submit(); };',
+    '  const onB = (e: KeyboardEvent) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter") submit(); };',
+    '  const onC = (e: KeyboardEvent) => { if (e.key === "Enter" && !e.isComposing) submit(); };',
+    '  const onD = (e: KeyboardEvent) => { if (e.keyCode === 229) return; if ("Enter" === e.key) submit(); };',
+    "  const onE = (e: KeyboardEvent) => {",
+    "    switch (e.key) {",
+    '      case "Enter":',
+    "        submit();",
+    "    }",
+    "  };",
+    '  const onF = (e: KeyboardEvent) => { if ("Enter" !== e.key) return; submit(); };',
+    "  const onG = (e: KeyboardEvent) => {",
+    "    if (e.nativeEvent.isComposing) return;",
+    '    [1].forEach(() => { if (e.key === "Enter") submit(); });',
+    "  };",
+    '  const onH = (e: KeyboardEvent) => { if (e.key === "Escape") submit(); };',
+    '  const onI = (e: KeyboardEvent) => { if (e.code === "NumpadEnter") submit(); };',
+    "  const onJ = (e: KeyboardEvent) => { if (e.keyCode === 13) submit(); };",
+    '  const onK = ({ key }: KeyboardEvent) => { if (key === "Enter") submit(); };',
+    '  const onL = (e: { nativeEvent: KeyboardEvent }) => { if (e.nativeEvent.key === "Enter") submit(); };',
+    "  const onM = (e: KeyboardEvent) => { isImeComposingEvent; if (e.key === \"Enter\") submit(); };",
+    "  return [onA, onB, onC, onD, onE, onF, onG, onH, onI, onJ, onK, onL, onM];",
+    "}",
+  ].join("\n");
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", source), [2, 8, 12, 18, 19, 20, 21, 22]);
+  assert.deepEqual(lines("ime-enter-guard-missing", "packages/bot-face/src/Box.tsx", source).length, 8);
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/mobile/src/Box.tsx", source), []);
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.test.tsx", source), []);
+});
+
+test("mobile-unsafe-dynamic-imports: import() of react-native, expo and the app's own native packages", () => {
+  const source = [
+    "export async function load() {",
+    '  const fs = await import("expo-file-system");',
+    '  const rn = await import("react-native");',
+    '  const web = await import("react-native-webview");',
+    '  const net = await import("@react-native-community/netinfo");',
+    '  const core = await import("@react-native/assets-registry");',
+    '  const own = await import("@goat/mobile/native");',
+    '  const expo = await import("expo");',
+    '  const local = await import("./local");',
+    '  const other = await import("exponential-backoff");',
+    "  const dynamic = await import(\u0060expo-$" + "{name}\u0060);",
+    "  return [fs, rn, web, net, core, own, expo, local, other, dynamic];",
+    "}",
+    'export type Fs = typeof import("expo-file-system");',
+    'import { File } from "expo-file-system";',
+    "export const keep = File;",
+  ].join("\n");
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/lib/load.ts", source), [2, 3, 4, 5, 6, 7, 8, 11]);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/modules/goat-pen/src/load.ts", source).length, 8);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "packages/client-runtime/src/load.ts", source).length, 8);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/web/src/load.ts", source), []);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/lib/load.test.ts", source), []);
+
+  const allowlist: readonly MobileLazyImportEntry[] = [{ file: "apps/mobile/src/lib/load.ts", specifier: "expo-file-system", count: 1, reason: "fixture" }];
+  const allowed = perfSafetyFindings("apps/mobile/src/lib/load.ts", source, allowlist).filter((f) => f.ratchet === "mobile-unsafe-dynamic-imports");
+  assert.deepEqual(allowed.map((f) => f.line), [3, 4, 5, 6, 7, 8, 11]);
+  const twice = 'export const a = () => import("expo-file-system");\nexport const b = () => import("expo-file-system");\n';
+  assert.deepEqual(
+    perfSafetyFindings("apps/mobile/src/lib/load.ts", twice, allowlist).filter((f) => f.ratchet === "mobile-unsafe-dynamic-imports").map((f) => f.line),
+    [2],
+    "an entry covers only its count",
+  );
+  const read = (file: string) => (file === "apps/mobile/src/lib/load.ts" ? "export const x = 1;\n" : undefined);
+  assert.deepEqual(
+    mobileLazyImportStaleFindings([...allowlist, { file: "apps/mobile/src/gone.ts", specifier: "expo", count: 1, reason: "fixture" }], read).map((f) => [f.file, f.ratchet]),
+    [["apps/mobile/src/lib/load.ts", "mobile-unsafe-dynamic-imports"], ["apps/mobile/src/gone.ts", "mobile-unsafe-dynamic-imports"]],
+  );
+});
+
+test("react-effect-hooks-justified counts the effect hooks a reason comment takes out of react-effect-hooks", () => {
+  const source = [
+    "export function A() {",
+    "  // ratchet-allow react-effect-hooks -- subscribes to the window size",
+    "  useEffect(() => {}, []);",
+    "  useLayoutEffect(() => {}, []);",
+    "  // oxlint-disable-next-line goat/react-effect-budget -- measures layout",
+    "  React.useEffect(() => {}, []);",
+    "}",
+  ].join("\n");
+  const byRatchet = (file: string) => analyzeSource(file, source).filter((f) => f.ratchet.startsWith("react-effect-hooks")).map((f) => [f.ratchet, f.line]);
+  assert.deepEqual(byRatchet("apps/web/src/A.tsx"), [["react-effect-hooks-justified", 3], ["react-effect-hooks", 4], ["react-effect-hooks-justified", 6]]);
+  assert.deepEqual(byRatchet("apps/web/src/A.test.tsx"), []);
+});
+
+test("structural countdowns: runtime-overrides, components and non-shim client-runtime production files", () => {
+  const files = [
+    "apps/web/src/runtime-overrides/a.ts",
+    "apps/web/src/runtime-overrides/b.tsx",
+    "apps/web/src/runtime-overrides/b.test.tsx",
+    "apps/web/src/runtime-overrides/types.d.ts",
+    "apps/web/src/runtime-overrides/style.css",
+    "apps/web/src/components/ChatView.tsx",
+    "apps/web/src/components/ui/button.tsx",
+    "apps/web/src/components/__tests__/x.ts",
+    "packages/client-runtime/src/clock.ts",
+    "packages/client-runtime/src/real.ts",
+    "packages/client-runtime/src/barrel.ts",
+    "packages/client-runtime/src/real.test.ts",
+    "packages/client-runtime/package.json",
+  ];
+  const texts: Record<string, string> = {
+    "packages/client-runtime/src/clock.ts": 'export * from "@goat2/client/clock";\n',
+    "packages/client-runtime/src/real.ts": 'import { a } from "@goat2/client";\nexport const b = a + 1;\n',
+    "packages/client-runtime/src/barrel.ts": 'export * from "./real.ts";\n',
+  };
+  const found = structuralCountFindings(files, (file) => texts[file] ?? "export const x = 1;\n");
+  const byRatchet = (id: RatchetId) => found.filter((f) => f.ratchet === id).map((f) => f.file);
+  assert.deepEqual(byRatchet("web-runtime-overrides"), ["apps/web/src/runtime-overrides/a.ts", "apps/web/src/runtime-overrides/b.tsx"]);
+  assert.deepEqual(byRatchet("web-components-dir-files"), ["apps/web/src/components/ChatView.tsx", "apps/web/src/components/ui/button.tsx"]);
+  assert.deepEqual(byRatchet("client-runtime-nonshim-prod-files"), ["packages/client-runtime/src/real.ts", "packages/client-runtime/src/barrel.ts"]);
+  assert.equal(isReexportShim('/** Moved to @goat2/client. */\nexport { a, type B } from "@goat2/client/a";\nexport * from "@goat2/client/b";\n'), true);
+  assert.equal(isReexportShim('import { a } from "@goat2/client/a";\nexport { a };\n'), false);
+  assert.equal(isReexportShim('export type { A } from "@goat2/contracts-rs";\n'), true);
+  assert.equal(isReexportShim('export * from "./local";\n'), false);
+  assert.equal(isReexportShim('export * from "@goat2/client/a";\nexport const b = 1;\n'), false);
+  assert.equal(isReexportShim(""), false);
+});
+
+test("deep-relative-package: relative imports that reach into another package's or app's folder", () => {
+  const source = [
+    'import { a } from "../../../packages/shared/src/a";',
+    'export * from "../../../packages/contracts/src/b.ts";',
+    'import { c } from "./c";',
+    'import { d } from "@goat2/shared";',
+    'const e = () => import("../../../packages/client-runtime/src/e");',
+    'type F = typeof import("../../../packages/contracts-rs/src/f");',
+    'import { g } from "../../mobile/src/g";',
+    'import { h } from "../src/h";',
+  ].join("\n");
+  const found = (file: string, text = source) => deepRelativePackageFindings(file, text).map((f) => [f.line, f.detail]);
+  assert.deepEqual(found("apps/web/src/x.ts"), [
+    [1, "packages/shared"], [2, "packages/contracts"], [5, "packages/client-runtime"], [6, "packages/contracts-rs"], [7, "apps/mobile"],
+  ]);
+  assert.deepEqual(found("packages/shared/src/x/y.ts", 'import { a } from "../../../shared/src/a";\nimport { b } from "../../../client/src/b";\n'), [[2, "packages/client"]]);
+  assert.deepEqual(found("apps/web/src/x.test.ts"), []);
+  assert.deepEqual(found("scripts/x.ts"), []);
+});
+
+test("lifted v1 packages: only the frozen file list leaves the code budget; a new or split file is budgeted", () => {
+  assert.equal(isBudgetedFile("packages/client-runtime/src/state/archivedThreads.ts"), false);
+  assert.equal(isBudgetedFile("packages/shared/src/git.ts"), false);
+  assert.equal(isBudgetedFile("packages/client-runtime/src/state/archivedThreadsPart2.ts"), true);
+  assert.equal(isBudgetedFile("packages/contracts/src/brandNew.ts"), true);
+  assert.equal(isBudgetedFile("packages/pen-protocol/src/brandNew.ts"), true);
+  const stale = liftedPackageStaleFindings(new Set(["packages/shared/src/git.ts", "packages/shared/src/gone.ts"]), (file) => file !== "packages/shared/src/gone.ts");
+  assert.deepEqual(stale.map((f) => [f.ratchet, f.file]), [["lifted-v1-package-stale-files", "packages/shared/src/gone.ts"]]);
+});
+
