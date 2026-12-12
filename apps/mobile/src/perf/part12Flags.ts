@@ -82,6 +82,11 @@ function safeFlags(): Part12Flags {
   return Object.fromEntries(flagNames().map((name) => [name, PART12_FLAG_VALUES[name][0]])) as Part12Flags;
 }
 
+/** A flag's values, safe value first (Settings -> Labs offers the safe value and the experimental one). */
+export function part12FlagValues<Name extends Part12FlagName>(name: Name): (typeof PART12_FLAG_VALUES)[Name] {
+  return PART12_FLAG_VALUES[name];
+}
+
 /** Anything unreadable decodes to the safe record: corrupt JSON, unknown flags and unknown values are dropped. */
 function decodeRecord(raw: string | null): Part12Record {
   if (raw === null) return EMPTY_RECORD;
@@ -241,6 +246,14 @@ export function killPart12Flags(kv: Part12Kv = defaultHotShellKvStore): void {
 /** Lifts a manual or crash-loop kill and clears the pending streak; overrides apply again from the next launch. */
 export function restorePart12Flags(kv: Part12Kv = defaultHotShellKvStore): void {
   writeRecord(kv, { ...readPart12Record(kv), killed: null, pendingLaunches: 0 });
+}
+
+/**
+ * Settings -> Labs "Reset all": every flag back on its safe value from the next launch. Clears the overrides, any kill
+ * (nothing is left for it to hold off) and the pending streak; keeps the trace switch, which is not a Labs feature.
+ */
+export function clearPart12Overrides(kv: Part12Kv = defaultHotShellKvStore): void {
+  writeRecord(kv, { ...readPart12Record(kv), overrides: {}, killed: null, pendingLaunches: 0 });
 }
 
 /** Whether perf tracing turns itself on at the next launch. */

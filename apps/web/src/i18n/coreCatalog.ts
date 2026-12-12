@@ -7,12 +7,12 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "./translations/en/*.json",
     // groups/settings.ts
     "!./translations/en/settings.json",
+    "!./translations/en/settings.computerUse.json",
     "!./translations/en/settings.search.json",
     "!./translations/en/settings.sourceControl.json",
     "!./translations/en/passkeys.json",
     "!./translations/en/setupChecklist.json",
     "!./translations/en/settings.slack.json",
-    "!./translations/en/settings.computerUse.json",
     "!./translations/en/settings.devices.json",
     "!./translations/en/settings.permissions.json",
     "!./translations/en/routines.json",

@@ -35,12 +35,10 @@ export class PreviewUrlNormalizationError extends Error {
     readonly inputLength: number;
     readonly reason: "empty" | "parse" | "unsupported-protocol";
     readonly protocol?: string | undefined;
-    readonly cause?: unknown;
   }) {
     const protocol = input.protocol === undefined ? "" : `: ${input.protocol}`;
     super(
       `Invalid preview URL (${input.reason}${protocol}; input length ${input.inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173. With goat_preview_open, omit url when creating a new tab to open a blank tab.`,
-      input.cause === undefined ? undefined : { cause: input.cause },
     );
     this.name = "PreviewUrlNormalizationError";
     this.inputLength = input.inputLength;
@@ -72,6 +70,19 @@ const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "wss:",
 ]);
 
+export function stripPreviewUrlUserinfo(rawUrl: string): string {
+  if (!rawUrl.includes("@")) return rawUrl;
+  try {
+    const url = new URL(rawUrl);
+    if (!url.username && !url.password) return rawUrl;
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function normalizePreviewUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
@@ -101,12 +112,11 @@ export function normalizePreviewUrl(rawUrl: string): string {
   let parsed: URL;
   try {
     parsed = new URL(candidate);
-  } catch (cause) {
+  } catch {
     throw new PreviewUrlNormalizationError({
       inputLength: rawUrl.length,
       reason: "parse",
       protocol: previewUrlProtocol(candidate),
-      cause,
     });
   }
   // The server preview browser reports page URLs unredacted; a data: URL would put its
@@ -124,7 +134,9 @@ export function normalizePreviewUrl(rawUrl: string): string {
     normalizeHostname(parsed.hostname).endsWith(".localhost");
   // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
   if (!hasExplicitScheme && !useHttp && loopback) {
-    return new URL(`http://${trimmed}`).href;
+    parsed = new URL(`http://${trimmed}`);
   }
+  parsed.username = "";
+  parsed.password = "";
   return parsed.href;
 }

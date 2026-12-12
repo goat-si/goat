@@ -21,6 +21,7 @@ test-support = []
 
 [dependencies]
 goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
 goat2-mesh.workspace = true
 # SchemaBinary frames, negotiation and the S2 credit window (Part 9 P9-1).
