@@ -189,12 +189,23 @@ func (w roomKeyWire) parse(bounded bool) (*roomKeyState, error) {
 	}).clone(), nil
 }
 
+// roomKeyPeerSync is the newest successful exchange with one member: the sequence the exchange started with and the
+// account generation (roomKeyScope.gen) it ran under.
+type roomKeyPeerSync struct {
+	seq uint64
+	gen uint64
+}
+
 // roomKeyBook holds this node's replicated room key state. Lock order: acctSave -> roomKeyBook.mu.
 type roomKeyBook struct {
-	mu         sync.Mutex
-	st         *state.Store
-	cur        *roomKeyState
-	peerSyncAt map[string]time.Time
+	mu  sync.Mutex
+	st  *state.Store
+	cur *roomKeyState
+	// syncSeq numbers the room-key exchanges this node starts; it is never reset. peerSync holds each member's newest
+	// successful exchange by the sequence it started with, so an issuance counts a member only for an exchange that
+	// started after the issuance began, whatever the clock says (#5578: equal time.Now() samples on Windows).
+	syncSeq  uint64
+	peerSync map[string]roomKeyPeerSync
 	// broken: the state file exists but cannot be read. Its tombstones may matter, so nothing is
 	// minted, merged or served until sign-out, deletion or a mesh change clears it.
 	broken bool
@@ -205,7 +216,7 @@ var errRoomKeyStateUnreadable = errors.New("this machine's account room state is
 // loadRoomKeyBook reads account-room-state.json, migrating a single-node account-room-key.json key
 // as epoch 1. An unreadable state file leaves the book broken (fail closed) and stays in place.
 func loadRoomKeyBook(st *state.Store, selfNodeID string, logf func(string, ...any)) *roomKeyBook {
-	b := &roomKeyBook{st: st, peerSyncAt: map[string]time.Time{}}
+	b := &roomKeyBook{st: st, peerSync: map[string]roomKeyPeerSync{}}
 	if st == nil {
 		return b
 	}
@@ -275,7 +286,7 @@ func (b *roomKeyBook) clear() error {
 	defer b.mu.Unlock()
 	b.cur.zero()
 	b.cur = nil
-	clear(b.peerSyncAt)
+	clear(b.peerSync)
 	if err := b.saveLocked(); err != nil {
 		return err
 	}
@@ -310,9 +321,36 @@ func (b *roomKeyBook) memberRevokedLocked(v *mesh.View, m mesh.Member) bool {
 	return b.cur != nil && b.cur.RevokedMembers[m.SignPub]
 }
 
-// allPeersSyncedSinceLocked: every other non-revoked member exchanged state with this node at or
-// after since.
-func (b *roomKeyBook) allPeersSyncedSinceLocked(v *mesh.View, selfNodeID string, since time.Time) bool {
+// beginExchange numbers a room-key exchange this node starts now.
+func (b *roomKeyBook) beginExchange() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.syncSeq++
+	return b.syncSeq
+}
+
+// exchangeBoundary is the sequence of the newest exchange started so far: an exchange started from now on has a
+// greater one.
+func (b *roomKeyBook) exchangeBoundary() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.syncSeq
+}
+
+// markSynced records a successful exchange with nodeID that started with seq under account generation gen. The
+// newest exchange wins whatever order they finish in; generations only grow, so an older one never replaces a newer.
+func (b *roomKeyBook) markSynced(nodeID string, seq, gen uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cur, ok := b.peerSync[nodeID]; ok && (cur.gen > gen || (cur.gen == gen && cur.seq >= seq)) {
+		return
+	}
+	b.peerSync[nodeID] = roomKeyPeerSync{seq: seq, gen: gen}
+}
+
+// allPeersSyncedAfterLocked: every other non-revoked member answered an exchange this node started after boundary
+// since (exchangeBoundary), under account generation gen.
+func (b *roomKeyBook) allPeersSyncedAfterLocked(v *mesh.View, selfNodeID string, since, gen uint64) bool {
 	if v == nil {
 		return false
 	}
@@ -320,8 +358,8 @@ func (b *roomKeyBook) allPeersSyncedSinceLocked(v *mesh.View, selfNodeID string,
 		if m.NodeID == selfNodeID || b.memberRevokedLocked(v, m) {
 			continue
 		}
-		at, ok := b.peerSyncAt[m.NodeID]
-		if !ok || at.Before(since) {
+		got, ok := b.peerSync[m.NodeID]
+		if !ok || got.gen != gen || got.seq <= since {
 			return false
 		}
 	}
@@ -643,13 +681,6 @@ func (d *Daemon) syncRoomKeyPeers(ctx context.Context, sc roomKeyScope) bool {
 	return all
 }
 
-func (d *Daemon) markRoomKeyPeerSynced(nodeID string) {
-	b := d.roomKeys
-	b.mu.Lock()
-	b.peerSyncAt[nodeID] = d.now()
-	b.mu.Unlock()
-}
-
 var errRoomKeyPeerRevoked = errors.New("room key peer is revoked")
 
 // roomKeyFrameFor snapshots the key for peer in the same hold that checks the peer is not revoked,
@@ -699,6 +730,9 @@ func (d *Daemon) mergeRemoteRoomKey(sc roomKeyScope, w roomKeyWire, from mesh.Me
 }
 
 func (d *Daemon) syncRoomKeyWithPeer(ctx context.Context, sc roomKeyScope, peer mesh.Member) bool {
+	// Numbered before the dial: only what the peer answers to this exchange can count for an issuance that began
+	// before it started.
+	seq := d.roomKeys.beginExchange()
 	noise, err := ident.DecodeKey(peer.NoisePub)
 	if err != nil {
 		return false
@@ -740,7 +774,7 @@ func (d *Daemon) syncRoomKeyWithPeer(ctx context.Context, sc roomKeyScope, peer 
 	default:
 		return false
 	}
-	d.markRoomKeyPeerSynced(peer.NodeID)
+	d.roomKeys.markSynced(peer.NodeID, seq, sc.gen)
 	return true
 }
 
@@ -793,7 +827,8 @@ func (d *Daemon) serveAccountRoomKey(ctx context.Context, sec *session.Secure) {
 	if err != nil {
 		return
 	}
-	d.markRoomKeyPeerSynced(peer.NodeID)
+	// The peer is not marked as synced here: its frame may have been sent before an issuance on this node began, so
+	// only exchanges this node starts count for its freshness (#5578). Every issuance starts its own.
 	if !has {
 		zeroSecretBytes(frame)
 		none()
@@ -843,7 +878,7 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 	}
 	// No cached freshness: a revocation made on another member while this node was cut off must
 	// never let it hand out the old key, so every issuance exchanges state with every member first.
-	since := d.now()
+	since := b.exchangeBoundary()
 	if multi {
 		d.syncRoomKeyPeers(ctx, sc)
 	}
@@ -873,13 +908,13 @@ func (d *Daemon) AccountRoomKeyForPhone(ctx context.Context, callerNoisePub, cal
 			return AccountRoomKeyResult{}, err
 		}
 		if minted && multi {
-			since = d.now()
+			since = b.exchangeBoundary()
 			d.syncRoomKeyPeers(ctx, sc)
 		}
 	}
 	if multi {
 		b.mu.Lock()
-		synced := b.allPeersSyncedSinceLocked(d.view(), d.nodeID, since)
+		synced := b.allPeersSyncedAfterLocked(d.view(), d.nodeID, since, sc.gen)
 		b.mu.Unlock()
 		if !synced {
 			return AccountRoomKeyResult{}, ErrRevocationSyncRequired
