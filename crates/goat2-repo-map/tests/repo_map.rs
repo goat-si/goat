@@ -51,6 +51,10 @@ fn has_ref(tags: &FileTags, name: &str) -> bool {
     tags.refs.iter().any(|(n, c)| n == name && *c > 0)
 }
 
+fn has_member_ref(tags: &FileTags, name: &str) -> bool {
+    tags.member_refs.iter().any(|(n, c)| n == name && *c > 0)
+}
+
 const RUST: &str = r#"use std::fmt;
 
 /// Runs jobs.
@@ -291,7 +295,11 @@ fn rust_definitions_signatures_and_references() {
         "pub const MAX_JOBS: usize"
     );
     assert!(has_ref(&tags, "Mode"));
-    assert!(has_ref(&tags, "jobs"));
+    assert!(
+        has_member_ref(&tags, "jobs"),
+        "self.jobs is a member access"
+    );
+    assert!(!has_ref(&tags, "jobs"));
     assert!(
         !has_ref(&tags, "start"),
         "a definition's own name is not a reference"
@@ -446,6 +454,10 @@ fn python_definitions() {
     );
     assert_eq!(def(&tags, "API_SECRET").signature, "API_SECRET");
     assert!(has_ref(&tags, "Tool"));
+    assert!(
+        has_member_ref(&tags, "run"),
+        "Tool().run is a member access"
+    );
 }
 
 #[test]

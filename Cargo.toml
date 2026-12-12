@@ -128,7 +128,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # Repository map (crates/goat2-repo-map, MCP repo.map): the tree-sitter runtime and the grammars of GOAT's six core
 # languages, all MIT. The grammars are C parsers built by cc; no wasm, no bindgen, no dynamic loading.
-tree-sitter = { version = "0.27", default-features = false, features = ["std"] }
+tree-sitter = "0.27"
 tree-sitter-go = "0.25"
 tree-sitter-kotlin-ng = "1.1"
 tree-sitter-python = "0.25"

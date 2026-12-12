@@ -25,7 +25,7 @@ mod rank;
 mod render;
 mod walk;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -182,9 +182,327 @@ impl RepoMapper {
 
     /// Maps `request`, refusing what `deny` refuses on top of this crate's own rules.
     pub fn map(&self, request: &RepoMapRequest, deny: &DenyFn) -> Result<RepoMap, RepoMapError> {
-        let _ = (request, deny, &self.config, &self.cache, Instant::now());
-        Ok(RepoMap::default())
+        let started = Instant::now();
+        let budget = validate(request)?;
+        let root =
+            std::fs::canonicalize(&request.root).map_err(|e| RepoMapError::Io(e.to_string()))?;
+        if !root.is_dir() {
+            return Err(RepoMapError::Io(
+                "the workspace root is not a folder".into(),
+            ));
+        }
+        let (target, scope) = resolve_target(&root, &request.root, request.path.as_deref(), deny)?;
+        let (candidates, scan_truncated) = walk::walk(&root, &target, deny);
+
+        if let Some(dir) = &self.config.disk_dir
+            && self.lock().first_visit(&root)
+        {
+            let saved = cache::load(dir, &root);
+            let mut cache = self.lock();
+            for (path, stamp, tags) in saved {
+                cache.seed(path, stamp, tags);
+            }
+        }
+        let mut tags: Vec<Option<cache::Tags>> = {
+            let mut cache = self.lock();
+            candidates
+                .iter()
+                .map(|c| cache.get(&c.abs, c.stamp))
+                .collect()
+        };
+        let misses: Vec<usize> = (0..candidates.len())
+            .filter(|&i| tags[i].is_none())
+            .collect();
+        let parsed = parse_all(&candidates, &misses, self.config.threads);
+        {
+            let mut cache = self.lock();
+            for (i, parsed) in misses.iter().zip(parsed) {
+                cache.insert(
+                    candidates[*i].abs.clone(),
+                    candidates[*i].stamp,
+                    parsed.clone(),
+                );
+                tags[*i] = Some(parsed);
+            }
+        }
+        if !misses.is_empty()
+            && let Some(dir) = &self.config.disk_dir
+        {
+            let entries = candidates
+                .iter()
+                .zip(&tags)
+                .map(|(c, t)| (c.rel.clone(), c.stamp, t.clone().flatten()))
+                .collect();
+            cache::store(dir, &root, entries);
+        }
+
+        // Files the map reads, in walk order.
+        let files: Vec<(&walk::Candidate, Arc<FileTags>)> = candidates
+            .iter()
+            .zip(tags)
+            .filter_map(|(c, t)| Some((c, t.flatten()?)))
+            .collect();
+        let (focus, unmatched_focus_files) =
+            resolve_focus(&root, &request.root, &request.focus_files, &files);
+        let rank_files: Vec<rank::RankFile<'_>> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (c, t))| rank::RankFile {
+                rel: &c.rel,
+                tags: t,
+                focus: focus.contains(&i),
+            })
+            .collect();
+        let items = rank::rank(&rank_files, &request.focus_idents, request.exclude_unranked);
+
+        let render_files: Vec<render::RenderFile<'_>> = files
+            .iter()
+            .map(|(c, t)| render::RenderFile {
+                rel: &c.rel,
+                tags: t,
+            })
+            .collect();
+        let packed = render::pack(&render_files, &items, budget, request.max_files);
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(RepoMap {
+            scope,
+            map: packed.text,
+            tokens: packed.tokens,
+            budget_tokens: budget,
+            files_scanned: count(files.len()),
+            files_with_symbols: count(files.iter().filter(|(_, t)| !t.defs.is_empty()).count()),
+            files_shown: packed.files,
+            symbols_shown: packed.symbols,
+            truncated: packed.truncated,
+            scan_truncated,
+            unmatched_focus_files,
+            cache: CacheStats {
+                hits: count(candidates.len() - misses.len()),
+                misses: count(misses.len()),
+            },
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, cache::TagCache> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The checked budget of `request`.
+fn validate(request: &RepoMapRequest) -> Result<u32, RepoMapError> {
+    let invalid = |m: String| Err(RepoMapError::InvalidRequest(m));
+    let budget = request.budget_tokens.unwrap_or(DEFAULT_BUDGET_TOKENS);
+    if !(MIN_BUDGET_TOKENS..=MAX_BUDGET_TOKENS).contains(&budget) {
+        return invalid(format!(
+            "budgetTokens must be {MIN_BUDGET_TOKENS}..={MAX_BUDGET_TOKENS}"
+        ));
+    }
+    if request
+        .max_files
+        .is_some_and(|m| !(1..=MAX_FILES_LIMIT).contains(&m))
+    {
+        return invalid(format!("maxFiles must be 1..={MAX_FILES_LIMIT}"));
+    }
+    for (field, list) in [
+        ("focusFiles", &request.focus_files),
+        ("focusIdents", &request.focus_idents),
+    ] {
+        if list.len() > MAX_FOCUS_ENTRIES {
+            return invalid(format!("{field} takes at most {MAX_FOCUS_ENTRIES} entries"));
+        }
+        if list
+            .iter()
+            .any(|e| e.len() > MAX_PATH_BYTES || e.contains('\0'))
+        {
+            return invalid(format!("{field} has an entry that is too long or not text"));
+        }
+    }
+    if let Some(path) = &request.path
+        && (path.len() > MAX_PATH_BYTES || path.contains('\0'))
+    {
+        return invalid("path is too long or not text".into());
+    }
+    Ok(budget)
+}
+
+/// `.` and `..` folded without touching the disk.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The canonical folder or file `path` names under `root` (canonical; `given` is the root as the
+/// caller spelled it) and its root-relative scope. Refused: anything outside the root (also through
+/// a symlink), a sensitive component, anything `deny` refuses on the way down.
+fn resolve_target(
+    root: &Path,
+    given: &Path,
+    path: Option<&str>,
+    deny: &DenyFn,
+) -> Result<(PathBuf, String), RepoMapError> {
+    let Some(raw) = path.map(str::trim).filter(|p| !p.is_empty() && *p != ".") else {
+        return Ok((root.to_path_buf(), ".".into()));
+    };
+    let requested = Path::new(raw);
+    let joined = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        root.join(requested)
+    };
+    let folded = lexical(&joined);
+    let inside = folded.starts_with(root) || folded.starts_with(lexical(given));
+    let real = match std::fs::canonicalize(&joined) {
+        Ok(real) => real,
+        Err(_) if !inside => return Err(RepoMapError::OutsideRoot),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let named = folded
+                .strip_prefix(root)
+                .or_else(|_| folded.strip_prefix(lexical(given)));
+            if named.is_ok_and(|rel| {
+                rel.components()
+                    .any(|c| walk::sensitive_name(&c.as_os_str().to_string_lossy()))
+            }) {
+                return Err(RepoMapError::SensitivePath);
+            }
+            return Err(RepoMapError::NotFound);
+        }
+        Err(e) => return Err(RepoMapError::Io(e.to_string())),
+    };
+    let Ok(rel) = real.strip_prefix(root) else {
+        return Err(RepoMapError::OutsideRoot);
+    };
+    if rel
+        .components()
+        .any(|c| walk::sensitive_name(&c.as_os_str().to_string_lossy()))
+    {
+        return Err(RepoMapError::SensitivePath);
+    }
+    // The caller's policy, for every folder on the way down and the target itself.
+    let mut current = root.to_path_buf();
+    let parts: Vec<_> = rel.components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        current.push(part.as_os_str());
+        let is_dir = i + 1 < parts.len() || real.is_dir();
+        if deny(&current, is_dir) {
+            return Err(RepoMapError::SensitivePath);
+        }
+    }
+    let scope = rel_string(rel);
+    Ok((real, if scope.is_empty() { ".".into() } else { scope }))
+}
+
+/// Indexes (into `files`) of the focus files, and the entries that name no mapped file. Entries
+/// are matched lexically: a path outside the root is never looked up.
+fn resolve_focus(
+    root: &Path,
+    given: &Path,
+    entries: &[String],
+    files: &[(&walk::Candidate, Arc<FileTags>)],
+) -> (std::collections::HashSet<usize>, Vec<String>) {
+    let mut focus = std::collections::HashSet::new();
+    let mut unmatched = Vec::new();
+    for entry in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
+        let path = Path::new(entry);
+        let rel = if path.is_absolute() {
+            let folded = lexical(path);
+            folded
+                .strip_prefix(root)
+                .or_else(|_| folded.strip_prefix(lexical(given)))
+                .map(rel_string)
+                .ok()
+        } else {
+            let folded = lexical(&Path::new("/").join(path));
+            let escapes = path
+                .components()
+                .scan(0i32, |depth, c| {
+                    *depth += match c {
+                        Component::ParentDir => -1,
+                        Component::Normal(_) => 1,
+                        _ => 0,
+                    };
+                    Some(*depth)
+                })
+                .any(|depth| depth < 0);
+            (!escapes)
+                .then(|| folded.strip_prefix("/").map(rel_string).ok())
+                .flatten()
+        };
+        match rel.and_then(|rel| files.iter().position(|(c, _)| c.rel == rel)) {
+            Some(index) => {
+                focus.insert(index);
+            }
+            None => unmatched.push(entry.to_owned()),
+        }
+    }
+    (focus, unmatched)
+}
+
+/// Reads and extracts the files at `indexes` on up to `threads` threads, in `indexes` order.
+fn parse_all(
+    candidates: &[walk::Candidate],
+    indexes: &[usize],
+    threads: usize,
+) -> Vec<cache::Tags> {
+    let parse = |c: &walk::Candidate| -> cache::Tags {
+        let bytes = std::fs::read(&c.abs).ok()?;
+        if bytes.len() as u64 > MAX_FILE_BYTES || walk::unreadable(&bytes) {
+            return None;
+        }
+        Some(Arc::new(extract::extract_lang(c.lang, &bytes)))
+    };
+    let threads = threads.clamp(1, 16).min(indexes.len().div_ceil(8)).max(1);
+    if threads == 1 {
+        return indexes.iter().map(|i| parse(&candidates[*i])).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<(usize, cache::Tags)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(index) = indexes.get(at) else {
+                            break;
+                        };
+                        done.push((at, parse(&candidates[*index])));
+                    }
+                    done
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    });
+    results.sort_by_key(|(at, _)| *at);
+    // A worker that panicked left its files out: parse them here (a panic again surfaces).
+    let mut out = Vec::with_capacity(indexes.len());
+    let mut results = results.into_iter().peekable();
+    for (at, index) in indexes.iter().enumerate() {
+        match results.peek() {
+            Some((done, _)) if *done == at => {
+                if let Some((_, tags)) = results.next() {
+                    out.push(tags);
+                }
+            }
+            _ => out.push(parse(&candidates[*index])),
+        }
+    }
+    out
 }
 
 /// A root-relative path with forward slashes.
