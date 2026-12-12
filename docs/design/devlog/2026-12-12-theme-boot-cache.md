@@ -65,12 +65,14 @@ the kept colour until the default look paints; boot values are checked one prope
 
 
 
-## C-gate (Grok 4.7, review task `thr_28595a4a0671e67372f5ef7607ef9168`, stopped by a GOAT server restart before its verdict)
+## C-gate (Grok 4.7, review task `thr_28595a4a0671e67372f5ef7607ef9168`): PASS on `f5285eda0fd`
 
-Its notes raised one more P1: Electron reports a null theme colour at every navigation and reload, before the new page
+While it ran, its notes raised one more P1: Electron reports a null theme colour at every navigation and reload, before the new page
 sets its colour, so a page that then crashed or started in safe mode deleted `window-background.json`. Fixed:
 `rememberWindowBackground` ignores null and the default look reports its own background (so choosing Default still
 replaces a kept palette colour). Tests: "follows the page's theme colour ..." (desktop) and "reports the painted
 background as the page theme colour, the default look's included" (web). The same notes confirmed the
 `paletteDeclarations` extraction is equivalent (61 properties, same values and order; also checked by script) and the
-other two A-gate fixes. A fresh C-gate round reviewed the final head.
+other two A-gate fixes. The run then reviewed the final head `f5285eda0fd` with the fix: no P0/P1, PASS. P2 kept: the
+kept window colour is used only when the OS look matches; crash-loop safe mode may show the kept window colour until
+the default look paints; `color()` / `color-mix()` wait for the app. P3: one redundant environment-theme write.
