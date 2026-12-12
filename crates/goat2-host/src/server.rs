@@ -37,7 +37,7 @@ pub use goat2_host_service::host_process::{
 };
 // The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
 use goat2_host_assets::html_render::browser_install;
-use goat2_host_kit::data_dir::prepare_data_dir;
+use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
 
@@ -294,28 +294,8 @@ async fn start_inner(
         let (before, after) = raise_open_file_limit();
         tracing::info!(before, after, "open file limit");
     });
-    let data_dir = cfg.data_dir.clone();
-    prepare_data_dir(&data_dir).map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
-    #[cfg(windows)]
-    let data_dir = {
-        use std::os::windows::ffi::OsStrExt;
-
-        // Native SQLite opens its files by name. Leave room for a database name, its WAL
-        // suffix and the NUL in MAX_PATH. Canonicalize to a verbatim path after securing the dir.
-        if data_dir
-            .join("remote_cards.sqlite-wal")
-            .as_os_str()
-            .encode_wide()
-            .count()
-            >= 259
-        {
-            data_dir
-                .canonicalize()
-                .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?
-        } else {
-            data_dir
-        }
-    };
+    let data_dir = prepare_data_dir_for_storage(&cfg.data_dir)
+        .map_err(|e| format!("data dir {}: {e}", cfg.data_dir.display()))?;
     let host_json = data_dir.join("host.json");
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 

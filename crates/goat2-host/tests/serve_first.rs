@@ -52,6 +52,40 @@ async fn a_healthy_start_reports_operational_on_health() {
     running.shutdown().await;
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_host_reopens_databases_in_long_data_dirs() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = goat2_engine_api::verbatim::plain_path(dir.path()).join("데이터 [QA]");
+    let parent = root.join("a".repeat(112));
+    let parent_len = parent.as_os_str().encode_wide().count();
+    // At 234 units the root and the card index fit, but the scheduled-task WAL does not.
+    for length in [234, 298] {
+        let data_dir = parent.join("b".repeat(length - parent_len - 1));
+        assert_eq!(data_dir.as_os_str().encode_wide().count(), length);
+        let first = goat2_host::server::start(cfg(&data_dir)).await.unwrap();
+        let generation = first.ready.generation;
+        assert_eq!(
+            health_after_recovery(&first).await["startup"]["phase"],
+            "operational"
+        );
+        for filename in ["cards.sqlite", "search.sqlite", "scheduled-tasks.sqlite"] {
+            assert!(data_dir.join(filename).is_file(), "missing {filename}");
+        }
+        first.shutdown().await;
+
+        let second = goat2_host::server::start(cfg(&data_dir)).await.unwrap();
+        assert_eq!(
+            health_after_recovery(&second).await["startup"]["phase"],
+            "operational"
+        );
+        assert_eq!(second.ready.generation, generation + 1);
+        second.shutdown().await;
+    }
+}
+
 /// P4-B (a) and (b): recovery fails (the bot profiles folder is a file, so the main bot cannot be
 /// made), yet the server is up: `/health` answers with the failure, the cards read, and a write is
 /// refused with the recovery error instead of running before recovery.

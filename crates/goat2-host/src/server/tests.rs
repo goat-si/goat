@@ -1,3 +1,4 @@
+use goat2_host_kit::data_dir::prepare_data_dir;
 #[test]
 fn service_environment_configuration_errors_never_echo_values() {
     let secret = "config-secret-canary";
