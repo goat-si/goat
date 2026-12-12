@@ -1,9 +1,11 @@
 //! Revisioned change batches: what changed since the last drain, small enough for one UI frame.
 //!
 //! Every state change the core makes is queued as a [Change] with the next revision. Text changes for
-//! the same `(scope, item, lane)` coalesce into one queued change until any other change (a barrier:
-//! resync, clear, finish, reset, removal) is queued after it, so a completion is never reordered ahead
-//! of the text it ends. [ChangeQueue::drain] hands out changes in queue order within a byte budget.
+//! the same `(scope, item, lane)` coalesce into one queued change until a barrier for that item is
+//! queued after it (a resync, clear or finish of the item, or a reset or removal of its source thread
+//! or scope), so a completion is never reordered ahead of the text it ends. Text of another item may
+//! still fold into an earlier change across such a barrier: items are independent. [ChangeQueue::drain]
+//! hands out changes in queue order within a byte budget.
 //!
 //! A consumer that applies every batch in order rebuilds the core's snapshot exactly:
 //! - `TextReplaced`: the item's lane holds `{ base, text }` and `rev`.
@@ -115,7 +117,7 @@ impl Change {
 type TextKey = (StreamScope, ItemKey, StreamLane);
 
 /// Changes drained at once. `revision`: every change at or below it has been delivered (later
-/// changes may be partly visible already: coalescing moves a newer text revision forward).
+/// changes may be partly visible already: coalescing moves newer text of an item forward).
 /// `from_revision`: the previous batch's `revision` (0 before the first). `has_more`: changes are
 /// still queued.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +130,8 @@ pub struct ChangeBatch {
 
 #[derive(Debug)]
 struct Pending {
-    revision: u64,
+    /// The oldest revision folded into this change; it never changes, so queue order is ascending.
+    first: u64,
     change: Change,
     /// Text changes: stream offset just past the queued text.
     end: u64,
@@ -142,7 +145,7 @@ pub(crate) struct ChangeQueue {
     head: u64,
     revision: u64,
     delivered: u64,
-    /// The queued text change each key may still coalesce into (cleared by every barrier).
+    /// The queued text change each key may still coalesce into (closed by a barrier for that key).
     open_text: HashMap<TextKey, u64>,
 }
 
@@ -160,12 +163,11 @@ impl ChangeQueue {
         self.revision += 1;
         let revision = self.revision;
         let Some(key) = change.text_key() else {
-            self.open_text.clear();
-            let end = 0;
+            self.close_text(&change);
             self.pending.push_back(Pending {
-                revision,
+                first: revision,
                 change,
-                end,
+                end: 0,
             });
             return;
         };
@@ -176,10 +178,7 @@ impl ChangeQueue {
                 .and_then(|i| self.pending.get_mut(i as usize))
         {
             match coalesce(slot, change) {
-                None => {
-                    slot.revision = revision;
-                    return;
-                }
+                None => return,
                 Some(unmerged) => change = unmerged,
             }
         }
@@ -187,10 +186,32 @@ impl ChangeQueue {
         self.open_text.insert(key, at);
         let end = change.text_end();
         self.pending.push_back(Pending {
-            revision,
+            first: revision,
             change,
             end,
         });
+    }
+
+    /// Stop text of the items a barrier names from folding into changes queued before it.
+    fn close_text(&mut self, barrier: &Change) {
+        match barrier {
+            Change::ResyncNeeded { scope, item, lane }
+            | Change::ItemCleared { scope, item, lane } => {
+                self.open_text.remove(&(scope.clone(), item.clone(), *lane));
+            }
+            Change::ToolOutputFinished { scope, item, .. } => {
+                self.open_text
+                    .remove(&(scope.clone(), item.clone(), StreamLane::ToolOutput));
+            }
+            Change::SourceReset {
+                scope,
+                source_thread,
+            } => self
+                .open_text
+                .retain(|(s, item, _), _| !(s == scope && &item.source_thread == source_thread)),
+            Change::ScopeRemoved { scope } => self.open_text.retain(|(s, _, _), _| s != scope),
+            Change::TextAppended { .. } | Change::TextReplaced { .. } => {}
+        }
     }
 
     /// Take queued changes in order while their cost fits `byte_budget`. The first change always goes
@@ -216,10 +237,10 @@ impl ChangeQueue {
             }
             break;
         }
-        let revision = match self.pending.iter().map(|p| p.revision).min() {
-            Some(oldest) => oldest - 1,
-            None => self.revision,
-        };
+        let revision = self
+            .pending
+            .front()
+            .map_or(self.revision, |oldest| oldest.first - 1);
         self.delivered = revision;
         ChangeBatch {
             from_revision,

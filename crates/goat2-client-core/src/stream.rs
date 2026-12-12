@@ -354,7 +354,7 @@ pub(crate) struct ThreadStreams {
     source_thread: String,
     line_window: u64,
     lines: BTreeMap<u64, LineSummary>,
-    streaming: HashMap<String, LiveText>,
+    streaming: JsOrderedMap<LiveText>,
     outputs: JsOrderedMap<ToolOutputState>,
 }
 
@@ -364,7 +364,7 @@ impl ThreadStreams {
             source_thread: source_thread.to_owned(),
             line_window: line_window.max(1),
             lines: BTreeMap::new(),
-            streaming: HashMap::new(),
+            streaming: JsOrderedMap::default(),
             outputs: JsOrderedMap::default(),
         }
     }
@@ -490,9 +490,7 @@ impl ThreadStreams {
                 {
                     return;
                 }
-                let mut ids: Vec<String> = self.streaming.keys().cloned().collect();
-                ids.sort();
-                for id in ids {
+                for id in self.streaming.keys() {
                     if let Some(live) = self.streaming.remove(&id) {
                         out.push(Change::ItemCleared {
                             scope: scope.clone(),
@@ -635,33 +633,58 @@ impl ThreadStreams {
         );
         match decision {
             AppendDecision::Same => return AppendOutcome::Noop,
-            AppendDecision::Resync => return self.resync(scope, item, StreamLane::ToolOutput, out),
+            AppendDecision::Resync => return resync(scope, item, StreamLane::ToolOutput, out),
             _ => {}
         }
         let replaced = live_output && (frame.replace || frame.offset == 0);
-        let mut next = match held {
-            Some(o) => o.clone(),
-            None => ToolOutputState {
-                kind: frame
-                    .stream_kind
-                    .clone()
-                    .filter(StreamKind::is_tool_output)
-                    .unwrap_or(StreamKind::CommandOutput),
-                text: Utf16Text::default(),
-                rev: 0,
-                finished_run_id: None,
-                run_id: newest.clone(),
-            },
+        if live_output {
+            // Written in place: a failed decision returns before the held text is touched.
+            let Some(held) = self.outputs.get_mut(item_id) else {
+                return AppendOutcome::Noop;
+            };
+            let old_end = held.text.end();
+            let Some(suffix_at) = apply_decision(&mut held.text, decision, &frame.text) else {
+                return resync(scope, item, StreamLane::ToolOutput, out);
+            };
+            if held.kind == StreamKind::CommandOutput {
+                held.text.keep_tail(COMMAND_OUTPUT_TAIL_UTF16);
+            }
+            if replaced {
+                held.rev += 1;
+            }
+            let appended = !replaced && matches!(decision, AppendDecision::Append { .. });
+            out.push(text_change(
+                scope,
+                &item,
+                StreamLane::ToolOutput,
+                &held.kind,
+                &held.text,
+                held.rev,
+                appended.then(|| (old_end, &frame.text[suffix_at..])),
+            ));
+            return AppendOutcome::ToolOutput {
+                item,
+                kind: held.kind.clone(),
+                base: held.text.base(),
+                rev: held.rev,
+            };
+        }
+        let mut next = ToolOutputState {
+            kind: frame
+                .stream_kind
+                .clone()
+                .filter(StreamKind::is_tool_output)
+                .unwrap_or(StreamKind::CommandOutput),
+            text: Utf16Text::default(),
+            rev: 0,
+            finished_run_id: None,
+            run_id: newest,
         };
-        let old_end = next.text.end();
-        let Some(suffix_at) = apply_decision(&mut next.text, decision, &frame.text) else {
-            return self.resync(scope, item, StreamLane::ToolOutput, out);
-        };
+        if apply_decision(&mut next.text, decision, &frame.text).is_none() {
+            return resync(scope, item, StreamLane::ToolOutput, out);
+        }
         if next.kind == StreamKind::CommandOutput {
             next.text.keep_tail(COMMAND_OUTPUT_TAIL_UTF16);
-        }
-        if replaced {
-            next.rev += 1;
         }
         if let Some(old) = reused {
             out.push(Change::ItemCleared {
@@ -670,8 +693,6 @@ impl ThreadStreams {
                 lane: StreamLane::ToolOutput,
             });
         }
-        let appended =
-            live_output && !replaced && matches!(decision, AppendDecision::Append { .. });
         out.push(text_change(
             scope,
             &item,
@@ -679,7 +700,7 @@ impl ThreadStreams {
             &next.kind,
             &next.text,
             next.rev,
-            appended.then(|| (old_end, &frame.text[suffix_at..])),
+            None,
         ));
         let outcome = AppendOutcome::ToolOutput {
             item,
@@ -711,7 +732,7 @@ impl ThreadStreams {
         let item = self.key(run_id.as_deref(), item_id);
         match decision {
             AppendDecision::Same => return AppendOutcome::Noop,
-            AppendDecision::Resync => return self.resync(scope, item, StreamLane::Text, out),
+            AppendDecision::Resync => return resync(scope, item, StreamLane::Text, out),
             _ => {}
         }
         let first_delta = have.is_none();
@@ -720,17 +741,26 @@ impl ThreadStreams {
             .or_else(|| frame.stream_kind.clone())
             .unwrap_or(StreamKind::AssistantText);
         let kind_changed = have.is_none_or(|h| h.kind != kind);
-        let mut next = match have {
-            Some(h) => h.clone(),
-            None => LiveText {
-                text: Utf16Text::default(),
-                kind: kind.clone(),
-                run_id,
-            },
+        if first_delta {
+            self.streaming.insert(
+                item_id,
+                LiveText {
+                    text: Utf16Text::default(),
+                    kind: kind.clone(),
+                    run_id,
+                },
+            );
+        }
+        // Written in place: a failed decision returns before the held text is touched.
+        let Some(live) = self.streaming.get_mut(item_id) else {
+            return AppendOutcome::Noop;
         };
-        let old_end = next.text.end();
-        let Some(suffix_at) = apply_decision(&mut next.text, decision, &frame.text) else {
-            return self.resync(scope, item, StreamLane::Text, out);
+        let old_end = live.text.end();
+        let Some(suffix_at) = apply_decision(&mut live.text, decision, &frame.text) else {
+            if first_delta {
+                self.streaming.remove(item_id);
+            }
+            return resync(scope, item, StreamLane::Text, out);
         };
         let appended = !first_delta && matches!(decision, AppendDecision::Append { .. });
         out.push(text_change(
@@ -738,11 +768,10 @@ impl ThreadStreams {
             &item,
             StreamLane::Text,
             &kind,
-            &next.text,
+            &live.text,
             0,
             appended.then(|| (old_end, &frame.text[suffix_at..])),
         ));
-        self.streaming.insert(item_id.to_owned(), next);
         AppendOutcome::Streaming {
             item,
             kind,
@@ -751,33 +780,18 @@ impl ThreadStreams {
         }
     }
 
-    fn resync(
-        &self,
-        scope: &StreamScope,
-        item: ItemKey,
-        lane: StreamLane,
-        out: &mut Vec<Change>,
-    ) -> AppendOutcome {
-        out.push(Change::ResyncNeeded {
-            scope: scope.clone(),
-            item,
-            lane,
-        });
-        AppendOutcome::Resync
-    }
-
-    /// Live texts, by item id.
+    /// Live texts, in the key order JavaScript enumerates them.
     pub(crate) fn texts(&self) -> Vec<TextSnapshot> {
-        let mut ids: Vec<&String> = self.streaming.keys().collect();
-        ids.sort();
-        ids.into_iter()
-            .map(|id| {
-                let live = &self.streaming[id];
-                TextSnapshot {
-                    item: self.key(live.run_id.as_deref(), id),
+        self.streaming
+            .keys()
+            .into_iter()
+            .filter_map(|id| {
+                let live = self.streaming.get(&id)?;
+                Some(TextSnapshot {
+                    item: self.key(live.run_id.as_deref(), &id),
                     kind: live.kind.clone(),
                     text: live.text.as_str().to_owned(),
-                }
+                })
             })
             .collect()
     }
@@ -800,6 +814,20 @@ impl ThreadStreams {
             })
             .collect()
     }
+}
+
+fn resync(
+    scope: &StreamScope,
+    item: ItemKey,
+    lane: StreamLane,
+    out: &mut Vec<Change>,
+) -> AppendOutcome {
+    out.push(Change::ResyncNeeded {
+        scope: scope.clone(),
+        item,
+        lane,
+    });
+    AppendOutcome::Resync
 }
 
 /// The change one text write makes: the appended suffix when the slice only grew (and the tail cut

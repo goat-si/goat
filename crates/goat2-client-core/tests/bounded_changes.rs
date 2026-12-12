@@ -96,15 +96,16 @@ fn a_barrier_stops_coalescing_and_keeps_order() {
             other => format!("{other:?}"),
         })
         .collect();
+    // msg's text never crosses msg's own resync or completion; other's later text folds into its
+    // earlier change across them (items are independent).
     assert_eq!(
         kinds,
         [
             "replace msg a",
-            "replace other o",
+            "replace other op",
             "resync msg",
             "append msg b",
-            "clear msg",
-            "append other p"
+            "clear msg"
         ]
     );
 }
@@ -221,6 +222,62 @@ fn the_watermark_waits_for_an_older_revision_behind_a_merged_one() {
     assert_eq!(first.revision, 1, "rev 2 is still queued");
     let second = core.drain_changes(u64::MAX);
     assert_eq!((second.from_revision, second.revision), (1, 3));
+}
+
+#[test]
+fn the_watermark_counts_the_oldest_revision_folded_into_each_queued_change() {
+    // A r1, B r2, B r3 (folds into B), A r4 (folds into A): delivering only A must not report
+    // revision 2 as delivered, because B still carries it.
+    let mut core = core();
+    append(&mut core, "a", 0, "x", None);
+    append(&mut core, "b", 0, "y", None);
+    append(&mut core, "b", 1, "z", None);
+    append(&mut core, "a", 1, "w", None);
+    let first = core.drain_changes(CHANGE_OVERHEAD_BYTES + 2);
+    assert_eq!(first.changes.len(), 1);
+    assert_eq!(
+        first.revision, 1,
+        "revision 2 is still queued inside b's change"
+    );
+    let second = core.drain_changes(u64::MAX);
+    assert_eq!((second.from_revision, second.revision), (1, 4));
+}
+
+#[test]
+fn a_barrier_closes_only_its_own_item_for_coalescing() {
+    let mut core = core();
+    let scope = thread_scope("t");
+    append(&mut core, "a", 0, "1", None);
+    append(&mut core, "b", 0, "1", None);
+    append(&mut core, "b", 9, "gap", None); // resync of b: closes b only
+    append(&mut core, "a", 1, "2", None); // still folds into a's change
+    append(&mut core, "b", 1, "2", None); // a new change after b's barrier
+    assert_eq!(core.pending_changes(), 4);
+    core.reset_source(&scope, "t"); // closes every item of the source
+    append(&mut core, "a", 0, "3", None);
+    let names: Vec<String> = core
+        .drain_changes(u64::MAX)
+        .changes
+        .iter()
+        .map(|c| match c {
+            Change::TextReplaced { item, text, .. } => format!("replace {} {text}", item.item_id),
+            Change::TextAppended { item, text, .. } => format!("append {} {text}", item.item_id),
+            Change::ResyncNeeded { item, .. } => format!("resync {}", item.item_id),
+            Change::SourceReset { .. } => "reset".to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "replace a 12",
+            "replace b 1",
+            "resync b",
+            "append b 2",
+            "reset",
+            "replace a 3"
+        ]
+    );
 }
 
 #[test]

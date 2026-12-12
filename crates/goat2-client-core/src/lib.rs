@@ -8,8 +8,12 @@
 //! UTF-16 code units, as on the wire (`crates/goat2-host-ws/src/ws/streams.rs`).
 //!
 //! No I/O, clocks, threads or async: state changes only through [ClientCore] calls, and every change
-//! is queued as a revisioned [Change] the UI drains in batches ([ClientCore::drain_changes]). Public
-//! types are owned, flat data so a UniFFI wrapper can expose them as they are.
+//! is queued as a revisioned [Change] the UI drains in batches ([ClientCore::drain_changes]). The data
+//! types a client exchanges ([ThreadKey], [StreamScope], [ItemKey], [TextAppendInput], [LogEvent],
+//! [AppendOutcome], [Change], [ChangeBatch] and the snapshots) are owned, flat records and enums with
+//! fixed-width integers, ready for UniFFI; the binding layer (P12-8) holds [ClientCore] behind a lock
+//! and passes owned arguments. [Utf16Text] and [decide_append] are Rust-side helpers, not part of
+//! that interface.
 
 pub mod changes;
 pub mod cursor;
