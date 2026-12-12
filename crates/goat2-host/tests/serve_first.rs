@@ -89,6 +89,7 @@ async fn windows_host_reopens_databases_in_long_data_dirs() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_service_keeps_its_registered_long_junction_path() {
+    use goat2_engine_api::process::scrub_host_runtime_env;
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     use goat2_host::config::HostOwner;
     use goat2_host_service::host_process::service_host;
@@ -100,9 +101,11 @@ async fn windows_service_keeps_its_registered_long_junction_path() {
     let target = root.join("target");
     let junction = root.join("junction");
     std::fs::create_dir(&target).unwrap();
-    let linked = std::process::Command::new("cmd")
+    let mut command = std::process::Command::new("cmd");
+    scrub_host_runtime_env(&mut command);
+    let linked = command
         .no_console_window()
-        .args(["/C", "mklink", "/J"])
+        .args(["/D", "/C", "mklink", "/J"])
         .arg(&junction)
         .arg(&target)
         .output()
