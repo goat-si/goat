@@ -118,6 +118,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let wroteBigInline = false;
   /** Idle writes waiting on IndexedDB: their drafts are not in localStorage yet, so a lifecycle flush must still write. */
   let idleWritesInFlight = 0;
+  /** Bumped by reset(): an idle write started before it finishes without touching the new state. */
+  let generation = 0;
 
   const blobStore = (): Promise<DraftBlobStore | null> => {
     blobs ??= import("./composerDraftBlobs.ts").then((module) => module.openDraftBlobStore(), () => null);
@@ -136,6 +138,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     if (!storage) return false;
     const next = new Map<string, Written>();
     let bigInline = false;
+    let unspilled = false;
     for (const [key, entry] of Object.entries(options.snapshot())) {
       const meta = metaOf(entry);
       const kept = committed.get(key);
@@ -145,11 +148,19 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
         next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
       } else if (kept === entry) {
         next.set(key, { fragment: spillJson({ bytes: meta.bytes, updatedAt: entry.updatedAt }), updatedAt: entry.updatedAt, spilled: true });
-      } else if (kept !== undefined && kept.updatedAt >= (previous?.updatedAt ?? -1)) {
-        // The blob still holds the last committed version; the newer one is written by the next idle write.
-        next.set(key, { fragment: spillJson({ bytes: metaOf(kept).bytes, updatedAt: kept.updatedAt }), updatedAt: kept.updatedAt, spilled: true });
       } else {
-        next.set(key, previous ?? { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
+        // This version's blob has not committed: the next idle write puts it. Meanwhile storage keeps the newest
+        // version it can name: what it holds when that is at least as new as the blob, else the blob's version; when
+        // it is unknown (first write, or another tab rewrote the index), the draft itself, inline.
+        unspilled = true;
+        if (previous !== undefined && (kept === undefined || previous.updatedAt >= kept.updatedAt)) {
+          next.set(key, previous);
+        } else if (kept !== undefined && previous !== undefined) {
+          next.set(key, { fragment: spillJson({ bytes: metaOf(kept).bytes, updatedAt: kept.updatedAt }), updatedAt: kept.updatedAt, spilled: true });
+        } else {
+          bigInline = true;
+          next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
+        }
       }
     }
     for (const [key, ref] of pending) {
@@ -160,6 +171,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       else storage.setItem(options.storageKey, payloadOf(next));
       written = next;
       wroteBigInline = bigInline;
+      // A draft whose newest version is not in IndexedDB yet gets another idle write, even when a lifecycle flush
+      // already cleared the dirty flag.
+      if (unspilled) schedule(false);
       return true;
     } catch {
       return writeQuotaFallback(storage, next);
@@ -204,7 +218,11 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   }
 
   async function sweep(): Promise<void> {
-    const stale = [...blobKeys].filter((key) => !written.get(key)?.spilled && !pending.has(key) && !inflight.has(key));
+    let stale = [...blobKeys].filter((key) => !written.get(key)?.spilled && !pending.has(key) && !inflight.has(key));
+    if (stale.length === 0) return;
+    // Another tab may have written an index that names one of these since: keep what storage names now.
+    const named = spilledKeysInStorage();
+    stale = stale.filter((key) => !named.has(key));
     if (stale.length === 0) return;
     for (const key of stale) {
       blobKeys.delete(key);
@@ -214,16 +232,31 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     if (store !== null) await store.delete(stale);
   }
 
+  function spilledKeysInStorage(): Set<string> {
+    const named = new Set<string>();
+    try {
+      const raw = options.storage()?.getItem(options.storageKey);
+      const byKey = raw ? (JSON.parse(raw) as { byKey?: unknown }).byKey : null;
+      if (typeof byKey === "object" && byKey !== null) {
+        for (const [key, value] of Object.entries(byKey)) if (spillRefOf(value) !== null) named.add(key);
+      }
+    } catch {
+      // An unreadable index names nothing.
+    }
+    return named;
+  }
+
   async function writeIdle(): Promise<void> {
+    const started = generation;
     idleWritesInFlight += 1;
     try {
-      await writeIdleNow();
+      await writeIdleNow(started);
     } finally {
-      idleWritesInFlight -= 1;
+      if (started === generation) idleWritesInFlight -= 1;
     }
   }
 
-  async function writeIdleNow(): Promise<void> {
+  async function writeIdleNow(started: number): Promise<void> {
     const toPut: Array<readonly [string, ComposerDraftEntry]> = [];
     if (blobsUsable) {
       for (const [key, entry] of Object.entries(options.snapshot())) {
@@ -232,11 +265,13 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     }
     if (toPut.length > 0) {
       const store = await blobStore();
+      if (started !== generation) return;
       if (store === null) {
         blobsUsable = false;
       } else {
         for (const [key] of toPut) inflight.set(key, (inflight.get(key) ?? 0) + 1);
         const ok = await store.put(toPut.map(([key, entry]) => [key, metaOf(entry).json] as const));
+        if (started !== generation) return;
         for (const [key, entry] of toPut) {
           const left = (inflight.get(key) ?? 1) - 1;
           if (left === 0) inflight.delete(key);
@@ -410,6 +445,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     supersede: (key) => pending.delete(key),
     reset() {
       cancelScheduled();
+      generation += 1;
+      idleWritesInFlight = 0;
+      wroteBigInline = false;
       dirty = false;
       pending.clear();
       committed.clear();

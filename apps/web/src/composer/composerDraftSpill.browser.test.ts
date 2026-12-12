@@ -165,6 +165,49 @@ it("trusts none of its blobs after another tab rewrote the index, so it never wr
   clearComposerDraft(key + "-other");
 });
 
+it("never lets a blob that committed late replace newer text another tab's index write left unnamed", async () => {
+  const older = bigText("version B");
+  const newer = bigText("version C");
+  const put = IDBObjectStore.prototype.put;
+  let raced = false;
+  let olderAt = 0;
+  let newerAt = 0;
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+    const request = put.apply(this, args);
+    if (!raced) {
+      raced = true;
+      // While version B is on its way: the person types C, the tab is hidden (a synchronous write of C), and another
+      // tab rewrites the index.
+      setComposerDraftText(key, newer);
+      newerAt = getComposerDraft(key).updatedAt;
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Reflect.deleteProperty(document, "visibilityState");
+      window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY }));
+    }
+    return request;
+  });
+  // Every index write from here on, as this key's record.
+  const records: Array<{ text?: string; spill?: { bytes: number }; updatedAt?: number }> = [];
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((name: string, value: string) => {
+    if (name === COMPOSER_DRAFTS_STORAGE_KEY) records.push((JSON.parse(value) as { byKey: Record<string, (typeof records)[number]> }).byKey[key] ?? {});
+    setItem(name, value);
+  });
+  setComposerDraftText(key, older);
+  olderAt = getComposerDraft(key).updatedAt;
+  await expect.poll(() => raced, { timeout: 5_000 }).toBe(true);
+  await expect.poll(() => records.at(-1)?.spill !== undefined && records.at(-1)?.updatedAt === newerAt, { timeout: 5_000 }).toBe(true);
+  vi.restoreAllMocks();
+  expect(newerAt).toBeGreaterThan(olderAt);
+  // Once C was written, no later index write named the older blob (a crash in between would have reloaded B).
+  const firstNewer = records.findIndex((record) => record.text === newer);
+  expect(firstNewer).toBeGreaterThanOrEqual(0);
+  expect(records.slice(firstNewer).filter((record) => record.updatedAt === olderAt)).toEqual([]);
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(newer);
+});
+
 it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {
   vi.stubGlobal("indexedDB", undefined);
   __resetComposerDraftStoreForTests({ clearStorage: true });

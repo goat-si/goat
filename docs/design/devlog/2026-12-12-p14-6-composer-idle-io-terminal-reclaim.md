@@ -63,6 +63,19 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   while a put for that key is in flight. On a quota error the fallback keeps references to blobs that hold exactly the
   current draft, the unread references, and the newest draft's text.
 - **Hydration never clobbers typing.** Any change to a key whose spilled body is still loading supersedes that body.
+  Only a real change (or a discrete clear) does: the editor reporting unchanged chips or records on mount leaves the
+  body to load (A-gate finding, fixed with a test that failed before).
+- **A lifecycle flush during an idle write still writes.** The idle write clears its dirty flag before it awaits the
+  blob; a `pagehide` in that window used to find nothing dirty. It now also writes while an idle write is in flight
+  (A-gate finding, fixed with a test that failed before).
+- **A rebuilt terminal surface keeps the exit state** the last one synced (no reset to `closed`), so an exit during
+  the suspension is handled on show and an exit already handled gets its "Process exited" line back.
+- **A late blob never names older text.** When an idle write finds a draft whose newest version has no committed blob
+  yet, the index keeps what storage holds if it is at least as new as the blob, else the blob's version, and the draft
+  inline when storage's copy is unknown (another tab rewrote the index); another idle write then spills it. A test
+  that records every index write failed before (a reference to the older blob after the newer text was written).
+- **The sweep re-reads the index** before deleting and keeps any blob it names now (another tab's write), and a reset
+  (tests) bumps a generation so an idle write from before it changes nothing after it.
 - **Two tabs.** The store was last-writer-wins before P14-6. A storage event for the index makes a tab forget which
   blobs it trusts, so it puts its big drafts again instead of referencing a blob the other tab swept.
 - **IndexedDB code is lazy** (`composerDraftBlobs.ts`, `import()` on the first spill or a stored reference).
