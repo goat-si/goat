@@ -57,7 +57,9 @@ Batches, each its own commit (`git mv`, then only the lines a move needs):
 2. `providerWorkspaceRefreshKey` moves to `@goat2/client` (`src/shared/providerWorkspaceRefreshKey.ts`, subpath
    `./provider-workspace-refresh-key`, a structural `ProviderCatalogSource` with the five fields' contract types, same
    body); the `client-runtime` file becomes `export * from` it (the Cut 2B pattern), so mobile and the package's callers
-   keep their path and behavior. A test in `@goat2/client` pins the key and that the `client-runtime` path re-exports it.
+   keep their path and behavior. A unit test in `@goat2/client` pins the key; a test in `client-runtime` pins that its old
+   path re-exports the same function (`@goat2/client` may not import `client-runtime`, tests included:
+   `scripts/lib/ratchet-client-core.ts`).
 3. Providers (19) -> `lib/providers/<name>/` (`core`, `acp-registry`, `claude-cloud`, `cursor`, `devin-cloud`, `fx`,
    `grok`, `muse`, `opencode`, `pi`), same file names; the clients import `../core/client.ts`.
 4. Client-state seams -> `lib/`: `state/runtime` -> `atomCommands`, `state/assets` -> `assetUrl`, `state/attachments` ->
@@ -97,7 +99,17 @@ Acceptance and the command that proves each:
 
 ## A: design audit
 
-Pending: Codex `gpt-6.1-terra` xhigh on this plan before the build.
+Round 1 on `6f34755cf2` (Codex `gpt-6.1-terra` xhigh, read-only): FAIL, one P1. Dispositions:
+
+- P1 (fixed in the plan, item 2): the re-export test sat in `@goat2/client`, which may not import `@goat2/client-runtime`
+  even from tests (`scripts/lib/ratchet-client-core.ts:39-42`), and `client-runtime` already depends on `client`. The
+  helper's unit test stays in `@goat2/client`; the re-export identity test moves to `client-runtime`.
+- Verified by the gate (static): the `pullRequests` seam has one importer, which reads only the converter; no phone
+  feature or kit file imports `frame`/`stream`; the structural provider type keeps assignability when its optional fields
+  keep the contract's types; `v1-seam-pkg-v1-imports` counts files once, so 106 holds with the manifest moves; the
+  retired-path existence check catches any file in the folder.
+- Carried into the build: the GOAT 1 pin tests hash normalized source, so any pinned file whose import line changes gets
+  a narrow, documented normalization (checked by running every pin test).
 
 ## Open Gaps
 
