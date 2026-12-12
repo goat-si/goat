@@ -8,8 +8,9 @@ import { test } from "vitest";
 
 const require = NodeModule.createRequire(import.meta.url);
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+const { XML } = require("expo/config-plugins");
 
-test("Android network configuration trusts system and user CAs and keeps cleartext enabled", async () => {
+test("Android requires system-trusted HTTPS for shipped public services and keeps private host compatibility", async () => {
   const appConfig = NodeFS.readFileSync(NodePath.join(__dirname, "../app.config.ts"), "utf8");
   const pluginPath = appConfig.match(
     /\.\/plugins\/withAndroid(?:CleartextTraffic|NetworkSecurityConfig)\.cjs/,
@@ -29,13 +30,33 @@ test("Android network configuration trusts system and user CAs and keeps clearte
       "@xml/network_security_config",
     );
     await config.mods.android.dangerous({ modRequest });
-    const xml = NodeFS.readFileSync(
-      NodePath.join(root, "app/src/main/res/xml/network_security_config.xml"),
-      "utf8",
+    const configFile = await XML.parseXMLAsync(
+      NodeFS.readFileSync(
+        NodePath.join(root, "app/src/main/res/xml/network_security_config.xml"),
+        "utf8",
+      ),
     );
-    NodeAssert.match(xml, /<base-config\s+cleartextTrafficPermitted="true">/);
-    NodeAssert.match(xml, /<certificates\s+src="system"\s*\/>/);
-    NodeAssert.match(xml, /<certificates\s+src="user"\s*\/>/);
+    const policy = configFile["network-security-config"];
+    const [defaultPolicy] = policy["base-config"];
+    NodeAssert.equal(defaultPolicy.$.cleartextTrafficPermitted, "true");
+    NodeAssert.deepEqual(
+      defaultPolicy["trust-anchors"][0].certificates.map(({ $ }) => $.src),
+      ["system", "user"],
+    );
+
+    const [publicServicePolicy] = policy["domain-config"] ?? [];
+    NodeAssert.ok(publicServicePolicy, "shipped public services need a stricter Android policy");
+    NodeAssert.equal(publicServicePolicy.$.cleartextTrafficPermitted, "false");
+    NodeAssert.deepEqual(
+      publicServicePolicy["trust-anchors"][0].certificates.map(({ $ }) => $.src),
+      ["system"],
+    );
+    NodeAssert.deepEqual(publicServicePolicy.domain, [
+      { _: "trygoat.ai", $: { includeSubdomains: "true" } },
+      "goat2-pen-relay.pos090001.workers.dev",
+      "api.axiom.co",
+      "u.expo.dev",
+    ]);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
