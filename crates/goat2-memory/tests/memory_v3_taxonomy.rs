@@ -600,8 +600,8 @@ fn classifier_blocks_junk_playbooks_incidental_entities_and_operating_rule_tasks
     // Defect C: Incidental CLI invocation (`aside exec`) or late passing mention inside an
     // unrelated note must NOT hijack the note into `entities/aside.md`.
     for non_aside in [
-        "ECON336 economy midterm: `aside exec`로 슬라이드 받음",
-        "고려대 기말고사 메모: 인공지능경제분석은 범위가 넓고 국제무역론 드랍 검토 중이며 다음부터 aside exec 사용 예정",
+        "CS101 economy midterm: `aside exec`로 자료 받음",
+        "한빛대 기말고사 메모: 통계입문 범위가 넓고 경영학개론 수강 정정 검토 중이며 다음부터 aside exec 사용 예정",
     ] {
         let r = route(non_aside, &index);
         assert!(
@@ -629,15 +629,22 @@ fn classifier_blocks_junk_playbooks_incidental_entities_and_operating_rule_tasks
             "operating rule or causal phrase must not classify as Task for `{non_task}`, got {r:?}"
         );
     }
-    // Real commitments with deadlines still classify as Task.
-    assert_eq!(
-        route("Need to submit the grant report by 2026-12-20", &index),
-        Some((TaxonomyCategory::Task, "tasks/open.md".to_owned()))
-    );
-    assert_eq!(
-        route("졸업 논문 마감은 2026-12-30까지", &index),
-        Some((TaxonomyCategory::Task, "tasks/open.md".to_owned()))
-    );
+    // Real commitments with deadlines (including attached Korean suffixes `까지` / `해야`) still
+    // classify as Task.
+    for real_task in [
+        "Need to submit the grant report by 2026-12-20",
+        "졸업 논문 마감은 2026-12-30까지",
+        "금요일까지 보고서 제출해야 함",
+        "내일 보고서 확인해야 한다",
+        "월말까지 논문 마감",
+        "금요일까지 마감",
+    ] {
+        assert_eq!(
+            route(real_task, &index),
+            Some((TaxonomyCategory::Task, "tasks/open.md".to_owned())),
+            "real Korean/English task must classify as Task: `{real_task}`"
+        );
+    }
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

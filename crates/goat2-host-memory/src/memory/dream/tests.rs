@@ -4267,9 +4267,9 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
         "## 10:00 UTC · thread:t-defect-a\n",
         "<!-- e:01JDEFA0000000000000000001 src:user observed:2026-12-10 scope:shared -->\n",
         "- 2.\n",
-        "- 내장 브라우저는 이 턴에 쓸 수 없으니 다른 브라우저로 대신하지 않고 여기서 멈췄고, 띄워둔 개발 서버는 정리했습니다.\n",
-        "- 야 구현은 절대 그록으로하지말고 테라로 해\n",
-        "- ECON336 economy midterm: `aside exec`로 슬라이드 받음\n",
+        "- 내장 브라우저는 현재 턴에서 사용할 수 없어 여기서 멈췄고 테스트 서버를 정리했습니다.\n",
+        "- 야 구현은 절대 다른 모델로 하지말고 지정 모델로 해\n",
+        "- CS101 economy midterm: `aside exec`로 자료 받음\n",
         "- 안내 문서를 확인했습니다.\n",
         "- I prefer concise objective reports with exact command proofs.\n",
     );
@@ -4305,9 +4305,9 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
         "## 10:00 UTC · thread:t-defect-a2\n",
         "<!-- e:01JDEFA0000000000000000002 src:user observed:2026-12-11 scope:shared -->\n",
         "- 2.\n",
-        "- 내장 브라우저는 이 턴에 쓸 수 없으니 다른 브라우저로 대신하지 않고 여기서 멈췄고, 띄워둔 개발 서버는 정리했습니다.\n",
-        "- 야 구현은 절대 그록으로하지말고 테라로 해\n",
-        "- ECON336 economy midterm: `aside exec`로 슬라이드 받음\n",
+        "- 내장 브라우저는 현재 턴에서 사용할 수 없어 여기서 멈췄고 테스트 서버를 정리했습니다.\n",
+        "- 야 구현은 절대 다른 모델로 하지말고 지정 모델로 해\n",
+        "- CS101 economy midterm: `aside exec`로 자료 받음\n",
         "- I prefer concise objective reports with exact command proofs.\n",
     );
     write_episodic_shard(&svc, "2026-12-11", "hub-mac", shard2);
@@ -4335,8 +4335,8 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
     for forbidden in [
         "- [2026-12-11] 2.",
         "내장 브라우저는",
-        "그록으로하지말고",
-        "ECON336 economy midterm",
+        "다른 모델로 하지말고",
+        "CS101 economy midterm",
     ] {
         assert!(
             !user_md.contains(forbidden),
@@ -4421,5 +4421,104 @@ async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces
     assert!(
         paths.iter().any(|p| p == "projects/goat2.md"),
         "single-file topic page must be sent to Tier 1 semantic consolidator, saw {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn consecutive_pending_l1_approval_runs_near_2500_cap_preserve_prior_demotion_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+
+    // Seed MEMORY.md just below the 2,500-char cap with dream-owned bullets so Run 1 must demote
+    // an older bullet to L2 History while staging a PendingL1Approval.
+    let mut mem = String::from("# Global Operating Rules\n\n- Hand-written core invariant.\n\n");
+    for i in 0..20 {
+        let day = format!("2026-11-{:02}", (i % 28) + 1);
+        mem.push_str(&format!(
+            "<!-- dream:l1 observed:{day} -->\n- [{day}] Always check historical rule number {i:02} before releasing binaries.\n"
+        ));
+    }
+    svc.write_file(EditRequest {
+        path: "MEMORY.md".into(),
+        content: mem,
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "test".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+
+    // Run 1 (require_l1_approval = true): demotes oldest dream bullet(s) into L2 History and
+    // stages PendingL1Approval for MEMORY.md.
+    write_episodic_shard(
+        &svc,
+        "2026-12-10",
+        "hub-mac",
+        "# Episodic Log — 2026-12-10 (device: hub-mac)\n\n\
+         ## 10:00 UTC · thread:t-p1-r1\n\
+         <!-- e:01JP1L10000000000000000001 src:user observed:2026-12-10 scope:shared -->\n\
+         - Always verify Pen Hub dreaming leadership before starting consolidation.\n",
+    );
+    let r1 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r1.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(r1.entries_consumed, 1);
+    let pend1 = r1
+        .pending_l1_approval
+        .expect("Run 1 must stage PendingL1Approval");
+    assert!(pend1.proposed_content.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
+
+    // Run 2 (before Run 1's proposal is approved!): must union on-disk archive proofs so Stage 3
+    // claim gate accepts the extended proposal and consumes Run 2's episodic entry.
+    write_episodic_shard(
+        &svc,
+        "2026-12-11",
+        "hub-mac",
+        "# Episodic Log — 2026-12-11 (device: hub-mac)\n\n\
+         ## 10:00 UTC · thread:t-p1-r2\n\
+         <!-- e:01JP1L10000000000000000002 src:user observed:2026-12-11 scope:shared -->\n\
+         - Always record peer sync failures on sync.peers instead of discarding errors.\n",
+    );
+    let r2 = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(r2.report.status, MemoryDreamStatus::Completed);
+    assert!(
+        !r2.report
+            .conflicts
+            .iter()
+            .any(|c| c.resolution == "rejected_by_claim_gate"),
+        "Run 2 must not fail claim gate after prior demotion: {:?}",
+        r2.report.conflicts
+    );
+    assert_eq!(
+        r2.entries_consumed, 1,
+        "Run 2 must consume its MEMORY.md episodic entry without stalling"
+    );
+    let pend2 = r2
+        .pending_l1_approval
+        .expect("Run 2 must preserve extended PendingL1Approval");
+    assert!(pend2.proposed_content.chars().count() <= MEMORY_RULES_L1_MAX_CHARS);
+    assert!(
+        pend2
+            .proposed_content
+            .contains("Always record peer sync failures")
     );
 }

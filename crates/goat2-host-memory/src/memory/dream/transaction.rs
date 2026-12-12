@@ -503,11 +503,25 @@ impl MemoryDreamEngine {
         });
 
         // Also validate pending MEMORY.md approval through the same gate and optimistic SHA check.
+        // When extending a prior pending proposal, union with on-disk `<!-- demoted:... -->`
+        // archive proofs so bullets demoted in the earlier pending run remain archive-verified.
         if let Some(ref pending) = pending_l1 {
             let base_mem = match service.read_file("MEMORY.md".to_owned(), false).await {
                 Ok(doc) => doc.content,
                 Err(MemoryError::NotFound { .. }) => String::new(),
                 Err(e) => return Err(e),
+            };
+            let pending_gate_archived = if prior_pending_run_id.is_some() {
+                let root = self.memory_root.clone();
+                let mut combined = tokio::task::spawn_blocking(move || {
+                    collect_archived_demoted_keys_from_disk(&root)
+                })
+                .await
+                .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+                combined.extend(pending_l1_archived_keys.iter().cloned());
+                combined
+            } else {
+                pending_l1_archived_keys.clone()
             };
             if sha256_str_hex(&base_mem) != pending.base_sha256 {
                 skipped_paths.insert("MEMORY.md".to_owned());
@@ -525,7 +539,7 @@ impl MemoryDreamEngine {
                 &base_mem,
                 &pending.proposed_content,
                 &tombstones,
-                &pending_l1_archived_keys,
+                &pending_gate_archived,
             ) {
                 facts_rejected = facts_rejected.saturating_add(1);
                 skipped_paths.insert("MEMORY.md".to_owned());

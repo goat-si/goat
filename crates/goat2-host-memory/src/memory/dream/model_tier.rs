@@ -727,13 +727,15 @@ pub async fn execute_dream_text_generation(
             }
         })?
         .map_err(|err| {
+            let err_str = err.to_string();
+            let bounded: String = err_str.chars().take(200).collect();
             tracing::warn!(
                 provider = provider_instance_id,
-                error = %err,
+                error = %bounded,
                 "memory dream semantic generation failed"
             );
             DreamSemanticError::ModelFailure {
-                reason: format!("semantic_generation_failed:{err}"),
+                reason: format!("semantic_generation_failed:{bounded}"),
             }
         })
 }

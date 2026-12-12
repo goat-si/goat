@@ -322,8 +322,8 @@ impl PenLinks {
     /// Runs one bidirectional Pen 2 `/mesh/memory` sync round with a specific bound peer.
     ///
     /// Enforces `PeerCapability::MemorySync` fail-closed, short-circuits offline peers (recording
-    /// `MemorySyncPeerState::Offline`), bounds dial + round duration, and records + logs failures
-    /// instead of silently dropping them.
+    /// `MemorySyncPeerState::Idle` with `"peer is offline"`), bounds dial + round duration, and
+    /// records + logs failures instead of silently dropping them.
     pub async fn sync_memory_peer(
         self: &Arc<Self>,
         pen_node_id: &str,
@@ -475,6 +475,16 @@ impl PenLinks {
                 }
                 changed = state_rx.changed() => {
                     if changed.is_err() || !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+                        let msg = "memory sync aborted: peer state or authorization changed".to_owned();
+                        let _ = memory
+                            .set_peer_state(
+                                device_id.to_owned(),
+                                Some(pen_node_id.to_owned()),
+                                Some(peer_name.to_owned()),
+                                goat2_contracts::MemorySyncPeerState::Idle,
+                                Some(msg),
+                            )
+                            .await;
                         break refused();
                     }
                 }

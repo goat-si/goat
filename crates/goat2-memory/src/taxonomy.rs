@@ -406,7 +406,7 @@ impl Normalized {
     }
 
     /// ASCII terms match whole words (or a phrase of whole words); non-ASCII terms require a left
-    /// token boundary so Korean particles can still attach on the right (`김민수님`, `이완우에게`)
+    /// token boundary so Korean particles can still attach on the right (`김민수님`, `박민준에게`)
     /// without matching mid-word substrings (`브라우저는` matching `저는`, `안내` matching `내`).
     fn contains_term(&self, term: &str) -> bool {
         if term.is_empty() {
@@ -732,19 +732,23 @@ fn is_task(text: &Normalized, raw: &str) -> bool {
             return false;
         }
     }
+    let has_attached_ko_deadline = text.lower.contains("까지");
     let has_deadline = has_deadline_iso_date(raw)
         || text.contains_any(DEADLINE_WORDS)
+        || has_attached_ko_deadline
         || has_explicit_due_phrase(&text.lower);
     if !has_deadline {
         return false;
     }
-    // Standalone Korean deadline statement ("졸업 논문 마감은 2026-12-30까지") is a real task
-    // when it carries an explicit deadline date and is not a standing rule.
-    if text.contains_term("마감") && (has_deadline_iso_date(raw) || text.contains_term("까지"))
-    {
+    // Standalone Korean deadline statement ("졸업 논문 마감은 2026-12-30까지", "월말까지 논문 마감")
+    // is a real task when it carries an explicit deadline date or `까지` and is not a standing rule.
+    if text.contains_term("마감") && (has_deadline_iso_date(raw) || has_attached_ko_deadline) {
         return true;
     }
-    text.contains_any(TASK_COMMITMENT) || has_explicit_due_phrase(&text.lower)
+    let has_attached_ko_commitment = text.lower.contains("해야");
+    text.contains_any(TASK_COMMITMENT)
+        || has_attached_ko_commitment
+        || has_explicit_due_phrase(&text.lower)
 }
 
 const PLAYBOOK_PREFIXES: &[&str] = &[

@@ -383,8 +383,12 @@ where
     }
 
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
-    if session.peer_device_id().is_none() {
-        let msg = "peer closed before memory sync handshake completed".to_owned();
+    if session.peer_device_id().is_none() || !(outbound_caught_up && inbound_seen_or_idle) {
+        let msg = if session.peer_device_id().is_none() {
+            "peer closed before memory sync handshake completed".to_owned()
+        } else {
+            "memory sync stream closed before convergence".to_owned()
+        };
         let _ = service
             .set_peer_state(
                 expected_device_id.to_owned(),

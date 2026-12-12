@@ -53,7 +53,7 @@ impl MetaMatch {
 
 /// NFC, lowercase, non-alphanumeric separators (spaces, hyphens, underscores, parentheses,
 /// slashes, punctuation) collapsed to single spaces so parenthesized/punctuated titles like
-/// `Wanwoo Lee (이완우)` tokenize cleanly into `["wanwoo", "lee", "이완우"]`.
+/// `Minjun Park (박민준)` tokenize cleanly into `["minjun", "park", "박민준"]`.
 pub fn normalize_meta_text(s: &str) -> String {
     let lower = s.nfc().collect::<String>().to_lowercase();
     lower
@@ -289,15 +289,15 @@ mod tests {
 
     #[test]
     fn parenthesized_korean_frontmatter_title_matches_meta_and_hybrid_search() {
-        let doc = "---\nid: 01JMETA000000000000000001\nkind: person\ntitle: Wanwoo Lee (이완우)\n---\n\n## Current\n- Senior advisor on semiconductor strategy.\n";
+        let doc = "---\nid: 01JMETA000000000000000001\nkind: person\ntitle: Minjun Park (박민준)\n---\n\n## Current\n- Senior advisor on hardware architecture.\n";
         let m = parse_page_meta(doc).expect("meta");
-        assert_eq!(m.names, ["wanwoo lee 이완우"]);
+        assert_eq!(m.names, ["minjun park 박민준"]);
         assert_eq!(
-            match_page_meta(&m, &normalize_meta_text("이완우"), &toks(&["이완우"])),
+            match_page_meta(&m, &normalize_meta_text("박민준"), &toks(&["박민준"])),
             Some(MetaMatch::AllTokensInName)
         );
         assert_eq!(
-            match_page_meta(&m, &normalize_meta_text("Wanwoo"), &toks(&["wanwoo"])),
+            match_page_meta(&m, &normalize_meta_text("Minjun"), &toks(&["minjun"])),
             Some(MetaMatch::AllTokensInName)
         );
 
@@ -305,7 +305,7 @@ mod tests {
         let mut store = crate::MemoryStore::open(dir.path(), "dev-1").unwrap();
         store
             .write_file(crate::EditRequest {
-                path: "entities/wanwoo-lee.md".into(),
+                path: "entities/minjun-park.md".into(),
                 content: doc.into(),
                 base_revision: None,
                 require_base_if_exists: false,
@@ -317,14 +317,14 @@ mod tests {
         let res = store
             .search_v2(
                 crate::search::HybridSearchV2Request {
-                    query: "이완우".into(),
+                    query: "박민준".into(),
                     ..Default::default()
                 },
                 None,
             )
             .unwrap();
         assert!(
-            res.hits.iter().any(|h| h.path == "entities/wanwoo-lee.md"),
+            res.hits.iter().any(|h| h.path == "entities/minjun-park.md"),
             "frontmatter-only Korean name in parentheses must match hybrid search: {:?}",
             res.hits
         );

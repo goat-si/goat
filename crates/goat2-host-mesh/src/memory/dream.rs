@@ -124,17 +124,13 @@ fn resolve_host_dream_leader(
                     reason: "pen_hub_leader".to_owned(),
                 },
                 crate::pen_links::PenHubState::RemoteHubBound { device_id, .. } => {
-                    let is_leader = device_id == local_device_id;
-                    let reason = if is_leader {
-                        "pen_hub_leader".to_owned()
-                    } else {
-                        format!("queued_on_home:{device_id}")
-                    };
+                    // `RemoteHubBound` is produced strictly when `founder != self_id`, so this
+                    // node is never the Pen Hub leader even if a corrupted binding echoed our ID.
                     DreamLeaderStatus {
-                        is_leader,
+                        is_leader: false,
                         leader_device: Some(device_id.clone()),
                         raft_term: None,
-                        reason,
+                        reason: format!("queued_on_home:{device_id}"),
                     }
                 }
                 crate::pen_links::PenHubState::RemoteHubPendingBinding { pen_node_id } => {
