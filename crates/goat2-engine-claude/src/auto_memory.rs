@@ -425,7 +425,7 @@ impl Journal {
         };
         let previous = turn.files.remove(&relative);
         let freed = previous.as_ref().map_or(0, FileTrace::bytes);
-        let merged = match (previous, trace) {
+        let mut merged = match (previous, trace) {
             (None, trace) => trace,
             (Some(FileTrace::Untraceable), _) | (_, FileTrace::Untraceable) => {
                 FileTrace::Untraceable
@@ -434,6 +434,11 @@ impl Journal {
                 FileTrace::Traced { before, after }
             }
         };
+        // One turn never holds more than the whole journal may: past that its writes are kept.
+        let turn_bytes: usize = turn.files.values().map(FileTrace::bytes).sum();
+        if turn_bytes.saturating_add(merged.bytes()) > MAX_JOURNAL_BYTES {
+            merged = FileTrace::Untraceable;
+        }
         self.bytes = self
             .bytes
             .saturating_sub(freed)
@@ -691,8 +696,12 @@ fn place(from: &Path, to: &Path) -> std::io::Result<()> {
                 .write(true)
                 .create_new(true)
                 .open(to)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+            if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                // Never leave a cut copy at the memory's path; `from` still holds it all.
+                drop(file);
+                let _ = std::fs::remove_file(to);
+                return Err(error);
+            }
             let _ = std::fs::remove_file(from);
             Ok(())
         }

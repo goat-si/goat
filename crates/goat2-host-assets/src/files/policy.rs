@@ -545,7 +545,11 @@ pub fn is_sensitive_path(path: &Path, purpose: AccessPurpose) -> bool {
         {
             return true;
         }
-        if seg == ".config"
+        // `.config` or its 8.3 alias `CONFIG~1`.
+        let config_dir = seg == ".config"
+            || windows_short_name(seg)
+                .is_some_and(|(stem, ext)| stem == "config" && ext.is_empty());
+        if config_dir
             && parts
                 .get(i + 1)
                 .is_some_and(|next| SECRET_CONFIG_DIRS.contains(&next.as_str()))
@@ -882,6 +886,7 @@ mod tests {
             "/repo/GIT~2/config",
             "/other/ENV~1.LOC",
             "/other/ENV~1",
+            "/Users/u/CONFIG~1/gh/hosts.yml",
             "/tmp/SOMETH~1.PEM",
             "/tmp/LOGIN~1.KEY",
             "/tmp/VAULT~1.KDB",

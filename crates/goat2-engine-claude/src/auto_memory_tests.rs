@@ -534,3 +534,22 @@ fn rewriting_a_file_in_one_turn_counts_its_bytes_once() {
     }
     assert_eq!(journal.bytes, big.len());
 }
+
+/// Opus review: one turn writing many large files never pushes the journal past its budget (the
+/// newest turn is never trimmed); writes past it are kept, not traced.
+#[test]
+fn one_turn_cannot_exceed_the_journal_budget() {
+    let s = Scratch::new();
+    let mut journal = Journal::default();
+    journal.on_init(&s.init());
+    journal.begin_turn("p");
+    let big = "x".repeat(MAX_IMAGE_BYTES);
+    let files = MAX_JOURNAL_BYTES / MAX_IMAGE_BYTES + 4;
+    for n in 0..files {
+        journal.record_result(&write_result(&s.file(&format!("f{n}.md")), None, &big));
+    }
+    assert!(journal.bytes <= MAX_JOURNAL_BYTES, "{}", journal.bytes);
+    let (_, planned) = journal.plan("p").unwrap();
+    assert_eq!(planned.len(), files);
+    assert!(planned.iter().any(|f| f.after.is_none()));
+}
