@@ -11,8 +11,8 @@ const STORE = "drafts";
 export interface DraftBlobStore {
   /** Writes every pair in one transaction; false when it did not commit (quota, a closed database). */
   put(pairs: ReadonlyArray<readonly [key: string, json: string]>): Promise<boolean>;
-  /** The stored JSON of each key that has one. */
-  get(keys: ReadonlyArray<string>): Promise<Map<string, string>>;
+  /** The stored JSON of each key that has one; null when the read did not complete (a key may still exist). */
+  get(keys: ReadonlyArray<string>): Promise<Map<string, string> | null>;
   keys(): Promise<string[]>;
   delete(keys: ReadonlyArray<string>): Promise<boolean>;
 }
@@ -81,11 +81,19 @@ export async function openDraftBlobStore(): Promise<DraftBlobStore | null> {
       return done;
     },
     async get(keys) {
-      const found = new Map<string, string>();
       const tx = transaction("readonly");
-      if (tx === null) return found;
-      const store = tx.objectStore(STORE);
-      const values = await Promise.all(keys.map((key) => settle<unknown>(store.get(key))));
+      if (tx === null) return null;
+      const done = committed(tx);
+      let values: unknown[];
+      try {
+        const store = tx.objectStore(STORE);
+        values = await Promise.all(keys.map((key) => settle<unknown>(store.get(key))));
+      } catch {
+        return null;
+      }
+      // Only a read that completed says a key is missing; an aborted or failed one says nothing.
+      if (!(await done)) return null;
+      const found = new Map<string, string>();
       keys.forEach((key, index) => {
         const value = values[index];
         if (typeof value === "string") found.set(key, value);

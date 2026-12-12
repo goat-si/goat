@@ -269,6 +269,57 @@ it("keeps a reference to the committed blob when the newest version does not fit
   expect(await blobsOf(key)).toContain(firstBlob);
 });
 
+it("keeps the references when reading the blobs back fails, so a later page still finds the drafts", async () => {
+  const big = bigText("read failed once");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  const blob = stored().byKey[key]?.spill?.id;
+  // The next page's read is aborted (a transient IndexedDB failure).
+  const get = IDBObjectStore.prototype.get;
+  let aborted = false;
+  vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, query: IDBValidKey | IDBKeyRange) {
+    const request = get.call(this, query);
+    if (!aborted) {
+      aborted = true;
+      this.transaction.abort();
+    }
+    return request;
+  });
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => aborted, { timeout: 5_000 }).toBe(true);
+  // That page edits another draft, which writes the index.
+  setComposerDraft(key + "-other", { text: "other draft" });
+  await expect.poll(() => stored().byKey[key + "-other"]?.text, { timeout: 5_000 }).toBe("other draft");
+  vi.restoreAllMocks();
+  expect(stored().byKey[key]?.spill?.id).toBe(blob);
+  // A later page reads it.
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  clearComposerDraft(key + "-other");
+});
+
+it("names a read-back blob in a quota fallback after another tab rewrote the index", async () => {
+  const big = bigText("read back, then the index changed");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  const blob = stored().byKey[key]?.spill?.id;
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  // Another tab writes the index; then this tab closes with another draft unsaved and localStorage full.
+  window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY }));
+  setComposerDraftText(key + "-other", "unsaved");
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((name: string, value: string) => {
+    if (value.length > 4_096) throw new DOMException("full", "QuotaExceededError");
+    setItem(name, value);
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  vi.restoreAllMocks();
+  // The complete draft stays named rather than being cut to its text.
+  expect(stored().byKey[key]?.spill?.id).toBe(blob);
+  clearComposerDraft(key + "-other");
+});
+
 it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {
   vi.stubGlobal("indexedDB", undefined);
   __resetComposerDraftStoreForTests({ clearStorage: true });
