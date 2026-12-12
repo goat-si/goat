@@ -22,7 +22,7 @@ use crate::control::fleet_http::{
 };
 use crate::core::{Host, HostOptions};
 use crate::engine::EngineFactory;
-use crate::engine::claude::claude_factory;
+use crate::engine::claude::claude_engine;
 use crate::engine::codex::codex_factory;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;

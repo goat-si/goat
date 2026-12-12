@@ -1,0 +1,7 @@
+{
+  "type": "phone_invite_ended",
+  "subId": "phones",
+  "inviteId": "AAAAAAAAAAAAAAAA",
+  "reason": "replaced",
+  "qr": "goat2://pair?pen=secret"
+}

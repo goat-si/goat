@@ -21,6 +21,7 @@ import type { RuntimeMode } from "@goat2/contracts";
 import { selectUsage, type UsageSelection } from "../agents/usageSelection.ts";
 import { deriveComposerUsageThreshold } from "./usageThreshold.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { composerStopActions } from "../ui-state/escapeStack.ts";
 import { useProviderEntries, useProviderFeed } from "../providers/context.tsx";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
 import { ComposerSurface } from "../components/chat/ComposerSurface";
@@ -148,6 +149,7 @@ export function V1ThreadComposer(props: {
   readonly input: ReactNode;
   readonly picker: ReactNode;
   readonly send: ReactNode;
+  readonly onShortcutStop?: (() => void) | undefined;
   readonly banner?: ReactNode;
   /** Attached GOAT 1 ComposerBanner.Column content (ComposerBannerStack, Tasks tab/drawer) docked above the composer seam. */
   readonly bannerDock?: ReactNode;
@@ -250,6 +252,15 @@ export function V1ThreadComposer(props: {
   const usageThreshold = deriveComposerUsageThreshold(resolvedUsage);
 
   const formRef = useRef<HTMLDivElement | null>(null);
+  const { onShortcutStop } = props;
+  const setFormRef = (form: HTMLDivElement | null) => {
+    formRef.current = form;
+    if (form && onShortcutStop) composerStopActions.set(form, onShortcutStop);
+    return () => {
+      formRef.current = null;
+      if (form) composerStopActions.delete(form);
+    };
+  };
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isHtmlThreadDragOver, setIsHtmlThreadDragOver] = useState(false);
@@ -449,7 +460,7 @@ export function V1ThreadComposer(props: {
           <ComposerSurface.Host>
             <div className="relative z-10">
               <div
-                ref={formRef}
+                ref={setFormRef}
                 className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
                 data-chat-composer-form="true"
               >

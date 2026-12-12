@@ -9,10 +9,13 @@ pub mod args;
 pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
+mod entry;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
 pub mod update_cmd;
+
+pub use entry::{CLI_STACK_BYTES, run_main};
 
 #[cfg(test)]
 mod tests;

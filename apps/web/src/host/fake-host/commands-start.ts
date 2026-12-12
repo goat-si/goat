@@ -32,7 +32,7 @@ export type StartCommandType =
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "proactive_action" | "import_from_dev"
-  | "dismiss_dev_import_offer";
+  | "dismiss_dev_import_offer" | "import_goat1_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
 
@@ -834,6 +834,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         };
         return this.ok({ devImport: { ...report } });
       }
+      // The demo host has no GOAT 1 data folder to import from (#5518).
+      case "import_goat1_threads":
+        return this.unavailable("not_available", "unavailable", "There is no GOAT 1 data folder in this demo.");
       case "dismiss_dev_import_offer": {
         if (this.devImportStatus === null) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

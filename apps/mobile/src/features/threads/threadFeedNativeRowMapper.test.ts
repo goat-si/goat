@@ -14,7 +14,6 @@ import {
   nativeThreadFeedBlocker,
   overlayLiveTexts,
   planRowBatch,
-  shouldUseNativeThreadFeed,
   supportsNativeThreadFeed,
   type NativeRowMapperContext,
 } from "./threadFeedNativeRowMapper";
@@ -212,14 +211,6 @@ describe("supportsNativeThreadFeed", () => {
       { id: "m3", meta: undefined, actions: undefined },
       { id: "u2", meta: "Pending", actions: [{ id: "edit", label: "Edit", symbol: "pencil" }, copy] },
     ]);
-  });
-});
-
-describe("shouldUseNativeThreadFeed", () => {
-  it("uses the native feed only when the flag is native and the module is linked", () => {
-    expect(shouldUseNativeThreadFeed("native", true)).toBe(true);
-    expect(shouldUseNativeThreadFeed("native", false)).toBe(false);
-    expect(shouldUseNativeThreadFeed("rn", true)).toBe(false);
   });
 });
 

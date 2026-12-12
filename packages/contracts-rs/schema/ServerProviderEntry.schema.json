@@ -541,6 +541,13 @@
         },
         {
           "properties": {
+            "acceptsCallback": {
+              "description": "True when the terminal login flow also captured a loopback OAuth callback URL and\naccepts manual or relayed completion via `provider_auth_complete`.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -713,6 +720,17 @@
               "type": "null"
             }
           ]
+        },
+        "loopbackRelay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderLoopbackRelayState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stamped by the home host when relaying a remote provider's loopback OAuth flow."
         },
         "message": {
           "type": [
@@ -1072,6 +1090,26 @@
         "error"
       ],
       "type": "string"
+    },
+    "ProviderLoopbackRelayState": {
+      "description": "Status of the home host's automatic loopback OAuth callback relay for a remote provider sign-in.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "Home host bound an ephemeral single-use loopback listener on the browser's machine.",
+          "type": "string"
+        },
+        {
+          "const": "portBusy",
+          "description": "The callback port is already occupied on the home host; paste the localhost URL manually.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "Automatic relay is unavailable for this client (for example a remote web or mobile viewer).",
+          "type": "string"
+        }
+      ]
     },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",

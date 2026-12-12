@@ -33,7 +33,7 @@ import {
 } from "./slackSettingsStyles.ts";
 
 /** Least-privilege Discord bot permissions: View Channels, Send Messages, Send in Threads, Read History, Attach Files. */
-const DISCORD_MIN_PERMISSIONS = "274877975552";
+const DISCORD_MIN_PERMISSIONS = "274878008320";
 
 export function buildDiscordInviteUrl(rawApplicationId: string): string | null {
   const appId = rawApplicationId.trim();

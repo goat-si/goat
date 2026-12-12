@@ -50,8 +50,20 @@ describe("desktop boot bundle", async () => {
       "app/restartAttachedHost.ts",
       // Reached only through Settings › Notifications' status row and its Open settings button (mainIpcHandlers.ts).
       "notifications/desktopNotificationStatus.ts",
+      // Reached only through Help › Copy Diagnostics (app/startupDiagnostics.ts loads it with import()).
+      "app/desktopDiagnostics.ts",
     ]) {
       assert.equal(boot.modules.has(lazy), false, lazy + " is in the boot chunk again");
+    }
+  });
+
+  it("keeps @goat2/secret-redaction out of the boot chunk", () => {
+    // An external package the boot chunk imports loads before main.ts runs: a broken copy would stop main.ts before it
+    // can show any dialog (#5639), and every launch would pay for it.
+    for (const file of boot.files) {
+      const chunk = output.output.find((item) => item.type === "chunk" && item.fileName === file);
+      assert.ok(chunk !== undefined && chunk.type === "chunk");
+      assert.doesNotMatch(chunk.code, /\bfrom\s*["']@goat2\/secret-redaction["']/u, file + " imports @goat2/secret-redaction");
     }
   });
 

@@ -204,6 +204,8 @@ struct App {
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     /// Shared temporary web session registry for real-time Desktop UI alerts.
     temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
+    /// Host-shared home-side OAuth loopback relay for remote provider sign-in.
+    provider_oauth_relay: Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
     /// Tests only ([WriterPause]); None in a served router.
     pause: Option<Arc<WriterPause>>,
 }
@@ -483,6 +485,7 @@ fn router_inner(
             locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
             temp_web_sessions,
+            provider_oauth_relay: Arc::default(),
             pause,
         })
 }
@@ -567,6 +570,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         ws_tickets: None,
         temp_web_sessions: None,
         pause: None,
+        provider_oauth_relay: Arc::new(crate::provider_oauth_relay::ProviderOAuthRelay::new()),
     }
 }
 

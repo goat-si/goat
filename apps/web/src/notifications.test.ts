@@ -782,6 +782,7 @@ describe("notification preferences (P5-N)", () => {
     const prefs = new NotificationPrefs(storage);
     expect(prefs.get()).toEqual({
       mode: "notification",
+      modeIsExplicit: false,
       soundPresets: { completed: "chime", needsInput: "bell" },
       threadAlerts: "needs_you",
       botAlerts: "needs_you",

@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useNavigation } from "@react-navigation/native";
+import { useEffect, useState } from "react";
 import { ScrollView } from "react-native";
 
 import { useSafeGT } from "../i18n/safeGT";
-import { newFolderNameProblem } from "../lib/newFolder";
+import { newFolderNameProblem, newFolderNameReady } from "../lib/newFolder";
+import { useStableCallback } from "../lib/useStableCallback";
 import { AppText as Text, AppTextInput as TextInput } from "./ui/AppText";
 import { Button } from "./ui/Button";
 import { Sheet } from "./ui/Sheet";
@@ -11,6 +13,7 @@ import { Sheet } from "./ui/Sheet";
  * New folder (Files viewer and Add project, #5382): one name field. Create sends the trimmed name; an empty one closes
  * the sheet. A refusal stays under the field until the name changes, so it can be fixed. The caller closes the sheet
  * once the folder exists. `nested` takes `a/b` (Files viewer); Add project takes one plain name.
+ * The sheet belongs to its screen: when that screen loses focus (a deep link opens another screen), it closes (#5648).
  */
 export function NewFolderSheet(props: {
   readonly location: string;
@@ -21,16 +24,25 @@ export function NewFolderSheet(props: {
   readonly onClose: () => void;
 }) {
   const gt = useSafeGT();
+  const navigation = useNavigation();
   const [name, setName] = useState(props.initialName);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const trimmed = name.trim();
+  const close = useStableCallback(props.onClose);
+  // A screen-local native sheet stays presented over whatever the navigator shows next, so it follows its screen.
+  // oxlint-disable-next-line goat/react-effect-budget -- subscribes to the hosting screen's blur event
+  useEffect(() => navigation.addListener("blur", close), [navigation, close]);
+  const ready = newFolderNameReady(name, props.nested, props.initialName);
   // The keyboard's return sends the text the native field holds, composed (IME) text included.
   const submit = async (typed: string) => {
     if (busy) return;
     const folder = typed.trim();
     if (!folder) {
       props.onClose();
+      return;
+    }
+    if (!newFolderNameReady(folder, props.nested, props.initialName)) {
+      setError(gt("Type the new folder's name after {path}.", { path: props.initialName.trim() }));
       return;
     }
     const problem = newFolderNameProblem(folder, props.nested, gt);
@@ -91,7 +103,7 @@ export function NewFolderSheet(props: {
           tone="primary"
           fullWidth
           loading={busy}
-          disabled={!trimmed}
+          disabled={!ready}
           onPress={() => void submit(name)}
         />
       </ScrollView>

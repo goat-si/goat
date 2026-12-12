@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Zum Anheften hierher ziehen",
   "nav.expandNeedsYou": "„Eingriff nötig“ ausklappen",
   "nav.fleet": "Geräteflotte",
+  "nav.history.back": "Zurück",
+  "nav.history.forward": "Vorwärts",
   "nav.inbox": "Posteingang",
   "nav.inboxWaitingAria": "Posteingang, {count} warten auf dich",
   "nav.inboxWaitingTitle": "Posteingang · {count} warten auf dich",

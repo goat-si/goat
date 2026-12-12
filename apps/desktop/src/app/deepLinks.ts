@@ -52,10 +52,74 @@ export interface DesktopAppDeepLink {
   readonly url: string;
 }
 
+/**
+ * #5621: `<own scheme>://settings[/<page>...]`, or an app link to `/settings[/<page>...]` with no query or fragment.
+ * Opens Settings in the running page at `path` (the renderer's resolveSettingsRoute maps `/settings` to General).
+ */
+export interface DesktopSettingsDeepLink {
+  readonly kind: "settings";
+  readonly path: string;
+  readonly url: string;
+}
+
 export type ClassifiedIncomingLink =
   | DesktopThreadDeepLink
   | DesktopOAuthCallbackDeepLink
+  | DesktopSettingsDeepLink
   | DesktopAppDeepLink;
+
+/** What main hands the renderer on goat2:deep-link, queued until the page says it listens (DEEP_LINK_READY). */
+export type DesktopRendererDeepLink = DesktopThreadDeepLink | DesktopSettingsDeepLink;
+
+/** The schemes GOAT 2 desktop apps serve their page from; a settings link must use the running app's own one. */
+const DESKTOP_APP_SCHEMES: ReadonlySet<string> = new Set(["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"]);
+const SETTINGS_PAGE_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_SETTINGS_SEGMENTS = 3;
+
+/** The settings link `rawUrl` names for the app served at `applicationUrl`; null when it is not one. */
+export function parseSettingsDeepLink(rawUrl: string, applicationUrl: string): DesktopSettingsDeepLink | null {
+  // Page names are plain: no encoded characters and no dot segments the URL parser would fold away.
+  if (CONTROL_OR_WHITESPACE.test(rawUrl) || rawUrl.includes("%") || /\/\.{1,2}(?:[/?#]|$)/.test(rawUrl)) return null;
+  let parsed: URL;
+  let app: URL;
+  try {
+    parsed = new URL(rawUrl);
+    app = new URL(applicationUrl);
+  } catch {
+    return null;
+  }
+  const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+  if (!DESKTOP_APP_SCHEMES.has(scheme) || scheme !== app.protocol.slice(0, -1).toLowerCase()) return null;
+  if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "" || parsed.search !== "" || parsed.hash !== "") {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  let rest: string;
+  if (host === "settings") {
+    rest = pathname;
+  } else if (host === app.hostname.toLowerCase() && (pathname === "/settings" || pathname.startsWith("/settings/"))) {
+    rest = pathname.slice("/settings".length);
+  } else {
+    return null;
+  }
+  const segments = rest.split("/").slice(1);
+  if (segments.at(-1) === "") segments.pop();
+  if (segments.length > MAX_SETTINGS_SEGMENTS || !segments.every((segment) => SETTINGS_PAGE_SEGMENT.test(segment))) {
+    return null;
+  }
+  return { kind: "settings", path: ["/settings", ...segments].join("/"), url: rawUrl };
+}
+
+/** A link this app does not open, named by scheme and host only (its path or query may carry a token). */
+export function describeIncomingLink(rawUrl: string | undefined): string {
+  try {
+    const parsed = new URL(rawUrl ?? "");
+    return parsed.protocol + "//" + parsed.hostname;
+  } catch {
+    return "an unreadable link";
+  }
+}
 
 /**
  * Parses `goat-thread://v1/<threadId>`, preserving exact threadId as written (v1 threadLinks.ts:33-38).
@@ -191,6 +255,10 @@ export function classifyIncomingDeepLink(
   const oauthCallback = parseOAuthCallbackDeepLink(rawUrl);
   if (oauthCallback !== null) {
     return oauthCallback;
+  }
+  const settings = parseSettingsDeepLink(rawUrl, applicationUrl);
+  if (settings !== null) {
+    return settings;
   }
   if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: rawUrl })) {
     return { kind: "app", url: rawUrl };

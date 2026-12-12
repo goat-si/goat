@@ -60,6 +60,10 @@ impl Terminal {
         self.0.reader()
     }
 
+    pub fn pid(&self) -> u32 {
+        0
+    }
+
     pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
         self.0.write(data)
     }

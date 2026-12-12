@@ -7,8 +7,6 @@ export function reportPreviewAddressError(error: unknown) {
     title: t("Could not open this address"),
     description: isPreviewUrlNormalizationError(error)
       ? t("Enter an http or https URL.")
-      : error instanceof Error
-        ? error.message
-        : t("An error occurred."),
+      : t("An error occurred."),
   });
 }

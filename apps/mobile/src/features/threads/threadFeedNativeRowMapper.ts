@@ -205,11 +205,6 @@ export function supportsNativeThreadFeed(
   return nativeThreadFeedBlocker(rows, context) === null;
 }
 
-/** The native feed renders only when the flag asks for it and the native view is linked into this build. */
-export function shouldUseNativeThreadFeed(flag: "rn" | "native", moduleAvailable: boolean): boolean {
-  return flag === "native" && moduleAvailable;
-}
-
 function activityStatus(activity: Pick<ThreadFeedActivity, "live" | "status" | "lifecycleStatus">) {
   if (activity.live === true || activity.lifecycleStatus === "inProgress") return "running" as const;
   if (activity.status === "failure" || activity.lifecycleStatus === "failed") return "failed" as const;

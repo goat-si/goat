@@ -39,13 +39,64 @@ describe("deepLinks", () => {
       threadId: "thr_42",
       url: "goat-thread://v1/thr_42",
     });
+    // #5621: an app link to Settings opens Settings in the running page; other app pages load as before.
     assert.deepEqual(classifyIncomingDeepLink("goat2-dev://app/settings/providers", appUrl), {
-      kind: "app",
+      kind: "settings",
+      path: "/settings/providers",
       url: "goat2-dev://app/settings/providers",
+    });
+    assert.deepEqual(classifyIncomingDeepLink("goat2-dev://app/inbox", appUrl), {
+      kind: "app",
+      url: "goat2-dev://app/inbox",
     });
     assert.equal(classifyIncomingDeepLink("goat://app/settings", appUrl), null);
     assert.equal(classifyIncomingDeepLink("https://evil.example/goat-thread", appUrl), null);
     assert.equal(classifyIncomingDeepLink(undefined, appUrl), null);
+  });
+
+  // #5621: goat2-nightly://settings launched the app and opened nothing.
+  it("classifies the app's own settings links, and app links to Settings, as Settings at the page they name", () => {
+    const appUrl = "goat2-nightly://app/";
+    const settings = (url: string) => classifyIncomingDeepLink(url, appUrl);
+    assert.deepEqual(settings("goat2-nightly://settings"), { kind: "settings", path: "/settings", url: "goat2-nightly://settings" });
+    assert.deepEqual(settings("goat2-nightly://settings/"), { kind: "settings", path: "/settings", url: "goat2-nightly://settings/" });
+    assert.deepEqual(settings("goat2-nightly://settings/computer-use"), {
+      kind: "settings",
+      path: "/settings/computer-use",
+      url: "goat2-nightly://settings/computer-use",
+    });
+    assert.deepEqual(settings("GOAT2-NIGHTLY://Settings/Providers/"), {
+      kind: "settings",
+      path: "/settings/providers",
+      url: "GOAT2-NIGHTLY://Settings/Providers/",
+    });
+    assert.deepEqual(settings("goat2-nightly://app/settings"), { kind: "settings", path: "/settings", url: "goat2-nightly://app/settings" });
+    // Another channel's scheme is never this app's: Nightly does not take Stable's or Dev's links.
+    assert.equal(settings("goat2://settings"), null);
+    assert.equal(settings("goat2-dev://settings/providers"), null);
+    // Only plain page names, at most three deep, and nothing else in the link.
+    for (const refused of [
+      "goat2-nightly://settings/pro viders",
+      "goat2-nightly://settings/%2e%2e/x",
+      "goat2-nightly://settings/a/b/c/d",
+      "goat2-nightly://settings/-x",
+      "goat2-nightly://settings/" + "x".repeat(65),
+      "goat2-nightly://settings?tab=x",
+      "goat2-nightly://settings#x",
+      "goat2-nightly://user@settings",
+      "goat2-nightly://settings:9/x",
+    ]) {
+      assert.equal(settings(refused), null, refused);
+    }
+    // An app link with a query or fragment (OAuth's resume page) still loads as a page, untouched.
+    assert.deepEqual(settings("goat2-nightly://app/settings/channels#state=s&channel_oauth=h"), {
+      kind: "app",
+      url: "goat2-nightly://app/settings/channels#state=s&channel_oauth=h",
+    });
+    // An OAuth callback is still an OAuth callback.
+    assert.equal(settings("goat2://oauth/callback?state=s&handoff=h")?.kind, "oauth_callback");
+    // A desktop served from a dev server (http) has no settings scheme of its own.
+    assert.equal(classifyIncomingDeepLink("http://settings/providers", "http://localhost:5733/"), null);
   });
 
   it("classifies and routes valid goat2://oauth/callback links and rejects invalid schemes, paths, or duplicate params", () => {

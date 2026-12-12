@@ -471,6 +471,7 @@ mod part2_tests {
             methods: None,
             interaction: None,
             credential_owner: None,
+            loopback_relay: None,
         };
         assert!(serde_json::to_value(&state).is_err());
     }

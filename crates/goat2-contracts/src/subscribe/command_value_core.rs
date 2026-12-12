@@ -202,6 +202,11 @@ macro_rules! command_value_core {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub auth_state: Option<ProviderAuthState>,
+            /// True when `provider_auth_start` started a brand-new flow; false when returning an
+            /// already-running flow on that instance.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub auth_flow_created: Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub accepted: Option<bool>,

@@ -69,7 +69,11 @@ export class PastedTextViewerModel {
   readonly #createWorker: () => Worker;
   #worker: Worker | null = null;
   #scroller: HTMLElement | null = null;
-  #charWidth = 7.2;
+  /**
+   * The match whose sideways scroll waits for its row to be drawn: a glyph is not one ASCII advance (Hangul, CJK and
+   * tabs are wider), so the list scrolls to where the match is drawn, measured once its mark is in the DOM (#5629).
+   */
+  #pendingReveal: { readonly row: number; readonly column: number } | null = null;
   /** Chunks answered for the current body; the others still show the last body's rows until theirs arrive. */
   #fresh = new Set<number>();
   #pending = new Set<number>();
@@ -123,8 +127,6 @@ export class PastedTextViewerModel {
     if (!node) return undefined;
     this.#endWorker();
     this.#scroller = node;
-    const probe = node.querySelector<HTMLElement>("[data-pasted-text-char-probe]");
-    if (probe && probe.getBoundingClientRect().width > 0) this.#charWidth = probe.getBoundingClientRect().width / 10;
     const worker = this.#createWorker();
     this.#worker = worker;
     worker.addEventListener("message", this.#onMessage);
@@ -147,6 +149,7 @@ export class PastedTextViewerModel {
       stopResize();
       node.removeEventListener("wheel", onWheel);
       if (this.#scroller === node) this.#scroller = null;
+      this.#pendingReveal = null;
       if (this.#copiedTimer !== null) clearTimeout(this.#copiedTimer);
       this.#copiedTimer = null;
       for (const copy of this.#copies.values()) copy.reject(new Error("closed"));
@@ -200,6 +203,7 @@ export class PastedTextViewerModel {
     const text = this.#state.chunks.get(chunk)?.texts[row % PASTED_TEXT_CHUNK_LINES];
     if (text === undefined) return;
     // The editor sits at the list's left edge, as wide as the list.
+    this.#pendingReveal = null;
     if (this.#scroller) this.#scroller.scrollLeft = 0;
     this.#set({ editing: { row, text } });
   }
@@ -246,6 +250,7 @@ export class PastedTextViewerModel {
     this.#edit = null;
     this.#text = text;
     const doc = this.#state.doc + 1;
+    this.#pendingReveal = null;
     this.#fresh = new Set();
     this.#pending = new Set();
     // The row count stays until the worker's meta for this body, so the view does not jump.
@@ -310,6 +315,7 @@ export class PastedTextViewerModel {
   #startSearch(query: string, reveal: boolean): void {
     const generation = this.#state.search.generation + 1;
     this.#revealLanding = reveal;
+    this.#pendingReveal = null;
     const first = pastedTextViewport(this.#state.rowCount, this.#state.viewportHeight, this.#state.scrollTop).first;
     this.#set({ search: { generation, count: 0, done: query.length === 0, capped: false, current: -1, active: null } });
     // An empty query is posted too: it ends the worker's running search at once.
@@ -347,11 +353,32 @@ export class PastedTextViewerModel {
     if (match.row <= view.first || match.row >= view.last - 2) {
       node.scrollTop = pastedTextScrollTopForRow(rowCount, viewportHeight, match.row);
     }
-    const x = ROW_TEXT_LEFT_PX + match.column * this.#charWidth;
-    if (x < node.scrollLeft + ROW_TEXT_LEFT_PX || x + match.length * this.#charWidth > node.scrollLeft + node.clientWidth) {
-      node.scrollLeft = Math.max(0, x - node.clientWidth / 3);
-    }
     this.setViewport(node.scrollTop, node.clientHeight || viewportHeight);
+    this.#pendingReveal = { row: match.row, column: match.column };
+    this.#revealDrawnMatch();
+  }
+
+  /** Ref callback of every match mark: a mark drawn after its match landed (its row's chunk arrived) finishes the reveal. */
+  readonly onMatchMark = (node: HTMLElement | null): void => {
+    if (node && this.#pendingReveal) this.#revealDrawnMatch();
+  };
+
+  /** Scrolls sideways to the pending match once its mark is drawn, so it sits a third into the text area. */
+  #revealDrawnMatch(): void {
+    const pending = this.#pendingReveal;
+    const node = this.#scroller;
+    if (!pending || !node) return;
+    const mark = node.querySelector<HTMLElement>(
+      '[data-pasted-text-row="' + String(pending.row) + '"] [data-pasted-text-match-start="' + String(pending.column) + '"]',
+    );
+    if (!mark) return;
+    this.#pendingReveal = null;
+    const box = node.getBoundingClientRect();
+    const rect = mark.getBoundingClientRect();
+    const left = rect.left - box.left - node.clientLeft + node.scrollLeft;
+    if (left < node.scrollLeft + ROW_TEXT_LEFT_PX || left + rect.width > node.scrollLeft + node.clientWidth) {
+      node.scrollLeft = Math.max(0, left - node.clientWidth / 3);
+    }
   }
 
   readonly #onWorkerError = (): void => {
