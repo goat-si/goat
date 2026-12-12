@@ -108,3 +108,72 @@ are C2/C3. Independent A-gate before building; dual C-gate review before the PR.
 - P2 deadline: covered by the bounded waits above.
 - #5611 single label over 32 bytes: hard cut, trailing separators trimmed. #5587: tests for userinfo, path, port,
   Unicode and malformed input; Pen's ValidTempWebOrigin untouched.
+
+## Build (2026-12-13)
+
+Commits on top of a08afd3be7, each with a regression test that failed before its fix:
+
+| Commit | Issue | RED on the old code | GREEN |
+|---|---|---|---|
+| 61f50f5923 | #5591 #5613 | DesktopShellEnvironment.test.ts: 8 of 33 fail (incl. real zsh and bash capturing a lowercase name) | 33/33 |
+| 8823ea35fb | #5611 | goat2-fleet naming test and goat2-host-mesh EC2 identity test fail; Go TestNodeNameFromHost shows "ip-172-16-255-2.us-west-2.comput" | pass |
+| 174475c976 | #5612 | 4 new vitest cases fail | pass |
+| 17fa249788 | #5616 | 3 WelcomeShell vitest cases fail; Playwright "keyboard Continue" fails ("Tab after Continue left the welcome dialog") | pass |
+| 7f720b7e3f | #5588 | host limiter tests fail without the reservation; Go device-start 429 returns the raw body | pass |
+| 908fa25885 | #5587 (client half) | builder sends "https://NIGHTLY..." unchanged | pass |
+| 47a153b9ca | C-gate follow-ups | restart-provider and failed-restart cases fail; slot-release case fails | pass |
+
+## C-gate (dual review, read-only, on 908fa25885)
+
+- xai/grok-4.7 xhigh: PASS, no P0/P1. P2: a failed restart showed the dead code as "Signing in"; restart always used
+  Google. P3: a service 429 loses Retry-After through Pen; a slow shell misses a new export within the 2 s grace.
+- anthropic/claude-opus-5-5 xhigh: PASS, no P0/P1. P2: restart provider; the 2 s grace and no hint for a late
+  answer. P3: Pen-unavailable starts spend budget; background layers mounted after the dialog count as above it;
+  __MISE_DIFF is cached (pre-existing); Unicode case folding in the origin helper; Bedrock/Vertex env family; devlog
+  receipts.
+- Folded in 47a153b9ca: restart with the expired code's provider, keep the expired state and show the start error,
+  release a start Pen never took, fold case for printable ASCII only. The rest is listed under follow-ups.
+
+## Check (fresh, code at 47a153b9ca)
+
+- pnpm -r typecheck: exit 0. pnpm lint:oxlint: exit 0 (warnings only in untouched files).
+- pnpm check:ratchets: exit 0. pnpm check:i18n: 9 languages, 0 missing keys, 0 problems.
+- pnpm check:frontend --changed origin/goat2: exit 0. node scripts/check-discipline.ts origin/goat2: 0 findings.
+- pnpm check:parity: 0 findings.
+- apps/desktop node --test "src/**/*.test.ts": 1794 tests, 1787 pass, 6 skipped, 1 fail (compileCache, below).
+- apps/web vitest src/settings src/auth src/hosted src/onboarding: 933 tests, 931 pass; the 2 failures are timeouts
+  in untouched files that pass alone (39/39).
+- apps/web Playwright e2e/welcome-popup.spec.ts: 10 passed.
+- cargo test -p goat2-fleet: 101 passed. cargo test -p goat2-host-ws --lib: 414 passed, 1 ignored.
+- cargo test -p goat2-host-mesh (skipping the pen_dial hang below): 287 passed, 1 ignored.
+- cargo clippy -p goat2-fleet -p goat2-host-mesh -p goat2-host-ws --all-targets -- -D warnings: clean.
+  cargo fmt --check on the same crates: clean.
+- go test ./internal/login/ ./internal/cli/ (pen): ok; go vet and gofmt clean.
+
+Failures that reproduce on origin/goat2 sources on this machine (not caused by this change):
+
+- apps/desktop src/runtime/compileCache.test.ts "a launch uses the shipped entry as it is": fails with base sources.
+- crates/goat2-host-ws tests/wire_budget.rs wire_budget_30_scenarios: flaky, 2 of 4 base runs and 1 of 3 head runs fail.
+- crates/goat2-host-mesh pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once: hangs past 60 s on base
+  and head. control_plane hub_ops three_voter_cluster test failed once under load and passes alone.
+
+Local toolchain notes: the Command Line Tools linker here cannot read the newest macOS SDK's stubs, so cargo ran
+with SDKROOT set to the 26.5 SDK per command; Go 1.26.12 ran from a lane scratch folder. Nothing global changed.
+
+NOT RUN: fish and nu real login-shell probes (not installed); their command builders are unit-tested.
+NOT RUN: a packaged-app Finder launch (manual MAC-19 / MAC-W01); covered by fake and real zsh/bash shell tests.
+NOT RUN: an EC2 Mac first run; covered by naming, identity and Pen tests.
+NOT RUN: goat-cloud changes for #5587 and #5588 (other repository).
+NOT RUN: Windows and Linux runs of the desktop and host changes.
+NOT RUN: ci:* opt-in jobs, per the coordinator's 2026-12-13 instruction (fast CI plus these local receipts).
+
+## Follow-ups
+
+- goat-cloud #5587: compare the canonical return_to origin (lowercase ASCII host, https, no userinfo/path/query/fragment).
+- goat-cloud #5588: a server-side /v1/device/start limit with Retry-After; Pen could carry that Retry-After to the host.
+- Claude Bedrock/Vertex/Foundry variables (CLAUDE_CODE_USE_* and the cloud credentials they need) and Codex's
+  OPENAI_API_KEY are not imported from the login shell yet.
+- __MISE_DIFF is cached as before; mise [env] values inside it can include credentials.
+- A first login-shell answer that arrives after a cached host start gives no restart hint.
+- The focus guard treats a background dialog, menu or listbox that mounts after the welcome dialog as a layer above it.
+- The host's own 429 message is English only.
