@@ -124,6 +124,35 @@ budgeted files, and its baseline only goes down), and no tool reads it by path. 
 - Moved code is the same bytes apart from import specifiers and the `URL` declarations (`git diff -M` shows renames).
 - `goat2-client-impure-imports` stays 0; no ratchet max goes up.
 
+## Plan audit (A-Gate, on efec52fe43)
+
+Codex `xai/grok-4.7` xhigh: FAIL; codex `anthropic/claude-opus-5-5` xhigh: FAIL. Both read the plan and the base; opus
+also applied the 57-file move to a scratch copy of the base and ran the gates. Answers:
+
+- New unwired-seams orphans (both, P1): moving a file onto the code budget brings it into the orphan audit, and 11 exports
+  only tests read would have taken `ts-orphan-exports-and-stubs` from 254 to 265. The build had already met this in its
+  own `check:ratchets` run: the 8 files that hold them stay behind (batch 57 -> 49); no baseline rows were added.
+- `runtime/storageMigration.test.ts` constructs `DOMException` (both, P1/P2): a module-local declaration in the test;
+  `DOMException` stays off the Zone B list.
+- `export * as ns from "<module>"` is invisible to `ts.preProcessFile` (opus, P1): both zones also read every
+  `export ... from` specifier from the AST; Zone A had no such finding today.
+- Zone tsconfig and globals (both, P2): only ECMAScript libs, include/files inside the zone, no `paths`, `baseUrl`,
+  `typeRoots`, `customConditions`, `jsx` or `jsxImportSource`; Zone B globals only from `runtime/webGlobals.d.ts`,
+  with a pinned member list and no `extends`; Zone A `.d.ts` files and scripts may declare no global; Zone B production
+  code may not declare a global locally or read `globalThis` (Zone A keeps its per-file `declare const URL` convention).
+- `src/goldenFixtures.test.ts` reads `../fixtures/golden/*.json` (opus, P2): tests may read `fixtures/`.
+- Surface parity roots (opus, P2): `packages/goat2-client/runtime/` joins `sharedCore.scanRoots`,
+  `capabilities.shared`, `exhaustive.roots` and the shared member of the `wire-frames` paired domain (0 findings).
+- Edge rules (opus, P3): `.`/`..` segments in package specifiers and export targets outside `./src/` and
+  `./runtime/` are findings. The README and the Zone A ratchet description no longer say "only @goat2/contracts-rs".
+- Rename claim (opus, P3): forwarders keep each old path, so the moves show as copies with `git diff -B -M` (or
+  `-C`); plain `-M` shows adds.
+- Not taken: named forwarders that spell each orphan export (grok's alternative to holding the 8 files back) would hide
+  test-only exports from the audit rather than remove or wire them.
+- Confirmed by both: every resolver (tsc NodeNext, Vite, Metro 0.87 self-references and `*` patterns, the mobile graph
+  tests) follows the forwarders, `./runtime/*` and the self-imports; module singletons (`threadUndo`,
+  `viewedEnvironment`, `templateDraft`, `storageMigration`) keep one instance; the CI step passes actionlint 1.7.11.
+
 ## Verification (on the final head)
 
 `pnpm lint:oxlint`; `pnpm --filter @goat2/oxlint-plugin test`; `pnpm check:ratchets`;

@@ -137,6 +137,33 @@ test('goat2-client-runtime-zone-impure-imports allows only Zone B packages, @goa
     [[3, 'imports @effect/vitest'], [4, 'imports @goat2/shared']],
   );
   assert.equal(runtimeZoneSourceFindings('packages/goat2-client/runtime/x.ts', source).every((f) => f.ratchet === 'goat2-client-runtime-zone-impure-imports'), true);
+  assert.deepEqual(
+    lines(
+      'packages/goat2-client/runtime/state/y.ts',
+      [
+        'export * as React from "react";',
+        'import { x } from "@goat2/client/runtime/../../client-runtime/src/state/models";',
+        'declare const document: { title: string };',
+        'declare const URL: { new (input: string): { href: string } };',
+        'const storage = (globalThis as unknown as { localStorage: unknown }).localStorage;',
+        'const g = globalThis;',
+        'export const title = () => document.title;',
+      ].join('\n'),
+    ),
+    [
+      [1, 'imports react'],
+      [1, 'export * from react: Zone B has no barrels'],
+      [2, 'imports @goat2/client/runtime/../../client-runtime/src/state/models'],
+      [3, 'declares document: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
+      [5, 'reads globalThis: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
+      [6, 'reads globalThis: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
+    ],
+  );
+  // Tests run in Node and may declare what they construct there (runtime/storageMigration.test.ts: DOMException).
+  assert.deepEqual(
+    lines('packages/goat2-client/runtime/y.test.ts', 'import { it } from "vitest";\ndeclare const DOMException: new (m: string, n: string) => Error;\nconst g = globalThis;'),
+    [],
+  );
 });
 
 test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and declared globals off the allowlist', () => {
@@ -286,7 +313,35 @@ test('goat2-client-impure-imports keeps src/ inside src/, without lib references
     [[2, 'imports ../../runtime/goatBot/home.ts, outside packages/goat2-client/src/']],
   );
   assert.deepEqual(lines('packages/goat2-client/src/globals.d.ts', 'declare var URL: unknown;'), [[1, 'declares global URL']]);
+  // TypeScript's pre-processor skips export * as ns from: the AST reads it.
+  assert.deepEqual(
+    lines(
+      'packages/goat2-client/src/forge-definitions/x.ts',
+      [
+        'export * as github from "./github.ts";',
+        'export * as React from "react";',
+        'export * as v1 from "../../../client-runtime/src/state/models.ts";',
+        'export type * as Contracts from "@goat2/contracts";',
+        'import { a } from "@goat2/contracts-rs/../shared/x";',
+      ].join('\n'),
+    ),
+    [
+      [2, 'imports react'],
+      [3, 'imports ../../../client-runtime/src/state/models.ts, outside packages/goat2-client/src/'],
+      [4, 'imports @goat2/contracts'],
+      [5, 'imports @goat2/contracts-rs/../shared/x'],
+    ],
+  );
   // The manifest may name Zone B's packages; src/ still may not import them (above).
+  assert.deepEqual(
+    goat2ClientManifestFindings(
+      JSON.stringify({
+        exports: { '.': './src/index.ts', './oracle': { import: './oracle/cli.ts' }, './golden': './fixtures/golden/phone-hello.json', './runtime/*': './runtime/*.ts' },
+      }),
+      JSON.stringify({ compilerOptions: { lib: ['ESNext'], types: [] }, include: ['src'] }),
+    ).map((f) => f.detail),
+    ['export ./oracle targets ./oracle/cli.ts: exports reach only ./src/ and ./runtime/', 'export ./golden targets ./fixtures/golden/phone-hello.json: exports reach only ./src/ and ./runtime/'],
+  );
   assert.deepEqual(
     goat2ClientManifestFindings(
       JSON.stringify({ dependencies: { '@goat2/contracts-rs': 'workspace:*', '@goat2/contracts': 'workspace:*', effect: 'catalog:', '@goat2/shared': 'workspace:*' } }),

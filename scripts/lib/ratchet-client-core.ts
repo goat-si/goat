@@ -83,6 +83,8 @@ interface Zone {
   /** Names a declaration file or a script (no imports or exports) may add to the zone's globals. */
   readonly globals: ReadonlySet<string>;
   readonly barrels: boolean;
+  /** Production files may neither declare a global locally (declare const document) nor read globalThis. */
+  readonly onlyListedGlobals: boolean;
 }
 
 const ZONE_A: Zone = {
@@ -91,6 +93,7 @@ const ZONE_A: Zone = {
   allowsPackage: (specifier) => isPackage(specifier, "@goat2/contracts-rs"),
   globals: new Set(),
   barrels: true,
+  onlyListedGlobals: false,
 };
 
 const ZONE_B: Zone = {
@@ -101,6 +104,7 @@ const ZONE_B: Zone = {
     specifier.startsWith("@goat2/client/"),
   globals: RUNTIME_ZONE_GLOBALS,
   barrels: false,
+  onlyListedGlobals: true,
 };
 
 function memberName(member: ts.TypeElement, source: ts.SourceFile): string {
@@ -159,19 +163,30 @@ function zoneSourceFindings(zone: Zone, filePath: string, text: string): Ratchet
   const push = (line: number, detail: string) => findings.push({ ratchet: zone.ratchet, file, line, detail });
   const lineAt = (pos: number) => countLines(text.slice(0, pos + 1));
   const { importedFiles, libReferenceDirectives, typeReferenceDirectives, referencedFiles } = ts.preProcessFile(text, true, true);
-  for (const { fileName, pos } of importedFiles) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const specifiers = importedFiles.map(({ fileName, pos }) => ({ fileName, line: lineAt(pos) }));
+  const seen = new Set(specifiers.map(({ fileName, line }) => `${line} ${fileName}`));
+  for (const statement of source.statements) {
+    // TypeScript's pre-processor skips export * as ns from "<module>" (scripts/lib/ratchet-lattice.ts says so too).
+    if (!ts.isExportDeclaration(statement) || statement.moduleSpecifier === undefined || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const entry = { fileName: statement.moduleSpecifier.text, line: lineAt(statement.moduleSpecifier.getStart(source)) };
+    if (!seen.has(`${entry.line} ${entry.fileName}`)) specifiers.push(entry);
+  }
+  for (const { fileName, line } of specifiers) {
     if (fileName.startsWith("./") || fileName.startsWith("../")) {
       const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), fileName));
       if (target.startsWith(zone.dir) || (testFile && target.startsWith(GOAT2_CLIENT_FIXTURES))) continue;
-      push(lineAt(pos), `imports ${fileName}, outside ${zone.dir}`);
-    } else if (!zone.allowsPackage(fileName) && !(testFile && isTestSpecifier(fileName))) {
-      push(lineAt(pos), `imports ${fileName}`);
+      push(line, `imports ${fileName}, outside ${zone.dir}`);
+    } else if (
+      fileName.split("/").some((segment) => segment === "." || segment === "..") ||
+      (!zone.allowsPackage(fileName) && !(testFile && isTestSpecifier(fileName)))
+    ) {
+      push(line, `imports ${fileName}`);
     }
   }
   for (const [kind, references] of [["lib", libReferenceDirectives], ["types", typeReferenceDirectives], ["path", referencedFiles]] as const) {
     for (const { fileName, pos } of references) push(lineAt(pos), `references ${kind} ${fileName}`);
   }
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, scriptKindFor(file));
   // A declaration file, or a script with no import or export, puts its top-level names in the zone's global scope.
   const addsGlobals = DECLARATION_PATTERN.test(file) || !ts.isExternalModule(source);
   for (const statement of source.statements) {
@@ -192,7 +207,15 @@ function zoneSourceFindings(zone: Zone, filePath: string, text: string): Ratchet
       push(line, `declare module ${statement.name.text}`);
       continue;
     }
-    if (!addsGlobals) continue;
+    if (!addsGlobals) {
+      const ambient = ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword) === true;
+      if (zone.onlyListedGlobals && !testFile && ambient) {
+        for (const name of declaredNames(statement)) {
+          if (!zone.globals.has(name)) push(line, `declares ${name}: Zone B reads only the globals of ${RUNTIME_ZONE_GLOBALS_FILE}`);
+        }
+      }
+      continue;
+    }
     // Zone B takes globals from runtime/webGlobals.d.ts only, so no second file can merge members into an allowed name.
     const globalsFile = zone.globals.size > 0 && file === RUNTIME_ZONE_GLOBALS_FILE;
     for (const name of declaredNames(statement)) {
@@ -200,6 +223,16 @@ function zoneSourceFindings(zone: Zone, filePath: string, text: string): Ratchet
       else if (!zone.globals.has(name)) push(line, `declares global ${name}`);
     }
     if (globalsFile) globalsFileFindings(statement, source, (detail) => push(line, detail));
+  }
+  if (zone.onlyListedGlobals && !testFile) {
+    const visit = (node: ts.Node): void => {
+      const isName = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
+      if (ts.isIdentifier(node) && node.text === "globalThis" && !isName) {
+        push(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, `reads globalThis: Zone B reads only the globals of ${RUNTIME_ZONE_GLOBALS_FILE}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(source, visit);
   }
   return findings.sort((a, b) => a.line - b.line);
 }
@@ -243,6 +276,18 @@ export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: s
     for (const name of Object.keys(manifest[field] ?? {})) {
       if (ALLOWED_DEPENDENCIES.has(name)) continue;
       findings.push({ ratchet: "goat2-client-impure-imports", file: `${GOAT2_CLIENT}/package.json`, line: 1, detail: `${field} names ${name}` });
+    }
+  }
+  const exportsMap = manifest.exports !== null && typeof manifest.exports === "object" ? (manifest.exports as Record<string, unknown>) : {};
+  for (const [key, value] of Object.entries(exportsMap)) {
+    for (const target of new Set(exportTargets(value))) {
+      if (target.startsWith("./src/") || target.startsWith("./runtime/")) continue;
+      findings.push({
+        ratchet: "goat2-client-impure-imports",
+        file: `${GOAT2_CLIENT}/package.json`,
+        line: 1,
+        detail: `export ${key} targets ${target}: exports reach only ./src/ and ./runtime/`,
+      });
     }
   }
   return [...findings, ...zoneTsconfigFindings(ZONE_A, `${GOAT2_CLIENT}/tsconfig.json`, tsconfigJson)];
