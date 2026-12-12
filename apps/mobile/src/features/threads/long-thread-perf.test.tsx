@@ -83,7 +83,6 @@ import {
   makeLongThreadHostDouble,
 } from "../../../../../packages/client-runtime/src/goat2/testing/longThreadFixture.ts";
 import { getGoat2ChildCards } from "../../../../../packages/client-runtime/src/goat2/threadRegistry.ts";
-import type { ThreadCard } from "@goat2/contracts-rs";
 import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
 import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/client-runtime/src/state/threadDetail.ts";
 import {
@@ -114,6 +113,7 @@ import { splitCodexArtifactTemplateMarkdown } from "@goat2/shared/codexMarkdownD
 import { splitLiveVisualBlocks } from "./AssistantMarkdownBlocks";
 
 const ENV = EnvironmentId.make("env-long-perf");
+type ThreadCard = ReturnType<typeof makeLongThreadHostDouble>["log"]["childCards"][number];
 /** Child lanes under the coordinator: a 47-lane fan-out, every one ticking in the same host push window. */
 const CHILD_LANES = 47;
 
@@ -449,17 +449,23 @@ async function runSingleLongThreadMeasure(options: {
       // settles past the 150 ms child snapshot window before it is counted, and nothing here asserts a duration.
       const bottomItem = () => {
         const items = Option.getOrNull(state.data)?.visibleTurnItems ?? [];
-        return { id: items.length > 0 ? String(items[items.length - 1]!.id) : null, count: items.length };
+        return { id: items.length > 0 ? String(items[items.length - 1]!.sourceItemId) : null, count: items.length };
       };
       const settleRound = Effect.gen(function* () {
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+        // Past the 150 ms child snapshot window, so a round's snapshot (if any) is emitted when its cards arrive.
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 200))); // discipline-allow: test-fixed-sleep waits out the 150 ms child snapshot coalescing window; no deadline and no duration is asserted
         yield* Effect.promise(() => flushMicrotasks(4));
         yield* drainAvailable;
       });
-      const pushChildRound = (cards: ReadonlyArray<ThreadCard>) =>
+      const pushChildRound = (cards: ReadonlyArray<ThreadCard>, expectSnapshot: boolean) =>
         Effect.gen(function* () {
           const before = snapshotsDuringLive;
           expect(fixture.pushStep({ atMs: 0, kind: "child_card_changed", target: "cards", frame: { type: "cards_changed", cards } })).toBe(true);
+          // A round that changes the coordinator's children waits (bounded) for its snapshot before it is counted.
+          for (let poll = 0; expectSnapshot && poll < 200 && snapshotsDuringLive === before; poll++) {
+            yield* Effect.promise(() => flushMicrotasks(2));
+            yield* drainAvailable;
+          }
           yield* settleRound;
           return snapshotsDuringLive - before;
         });
@@ -484,6 +490,7 @@ async function runSingleLongThreadMeasure(options: {
       childStatusRoundSnapshots.push(
         yield* pushChildRound(
           laneRound((_, index) => ({ status: "running", activeRunId: `run_tick_${index + 1}`, latestRunOutcome: null })),
+          true,
         ),
       );
       // Rounds 2-6: running lanes only stream excerpts; the coordinator's projection does not change.
@@ -495,6 +502,7 @@ async function runSingleLongThreadMeasure(options: {
             latestRunOutcome: null,
             latestAnswerExcerpt: `Lane ${index + 1} streaming excerpt ${round + 1}`,
           })),
+          false,
         );
       }
       expect(getGoat2ChildCards(wire, coordinatorThreadId)[0]?.latestAnswerExcerpt).toBe("Lane 1 streaming excerpt 5");
@@ -511,12 +519,14 @@ async function runSingleLongThreadMeasure(options: {
               cardSeq: laneSeq,
             }) as ThreadCard,
         ),
+        false,
       );
       coordinatorChildListReused = getGoat2ChildCards(wire, coordinatorThreadId) === coordinatorLanes;
       // Last round: every lane completes.
       childStatusRoundSnapshots.push(
         yield* pushChildRound(
           laneRound(() => ({ status: "idle", activeRunId: undefined, latestRunOutcome: "completed" })),
+          true,
         ),
       );
       childTickTargetsMapChanges = turnThreadTargetsMapChanges - targetsBefore;
