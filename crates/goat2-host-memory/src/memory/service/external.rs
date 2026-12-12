@@ -99,6 +99,8 @@ fn index_one(memory_root: &Path, state: &ExternalState, src: &ExternalSource) {
             {
                 Ok(())
             }
+            // index_source recorded this one itself and kept the last report (#5758).
+            Err(e) if e.code == "external_source_unreadable" => Err(e),
             Err(e) => {
                 let _ = idx.record_error(&src.id, e.code);
                 Err(e)

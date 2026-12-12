@@ -139,12 +139,13 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
   vcsDiffFileContents(input: VcsRequestInput<"vcs_diff_file_contents">): Promise<DiffFileContents> { return this.vcsRead("vcs_diff_file_contents", input); }
 
-  /** Every diff read waits its turn in the client's gate and is asked again while the host answers busy (#5672); each
-   * attempt is a new request, sent only if the connection is open then. */
+  /** Every diff read waits its turn in the gate of the machine that serves it and is asked again while that machine
+   * answers busy (#5672); each attempt is a new request, sent only if the connection is open then. */
   private vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
-    return readWithBusyRetry(this.vcsReads, this.timers, async () => {
-      const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
-      const frame = vcsRequestFrame(type, input, this.resolveThreadTarget(scope.threadId, scope.machine), newId());
+    const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
+    const target = this.resolveThreadTarget(scope.threadId, scope.machine);
+    return readWithBusyRetry(this.vcsReads.for(target.machine?.nodeId), this.timers, async () => {
+      const frame = vcsRequestFrame(type, input, target, newId());
       const answer = await requestVcs({
         connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
         remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,

@@ -385,7 +385,7 @@
   "settings.memory.v3.errorOverlap": "Dieser Ordner überlappt den Speicherdatenordner.",
   "settings.memory.v3.errorSymlink": "Wählen Sie einen Ordner, der kein symbolischer Link ist.",
   "settings.memory.v3.errorUnknown": "Diese Quelle existiert nicht mehr.",
-  "settings.memory.v3.errorUnreadable": "GOAT kann diesen Ordner nicht lesen. Die indizierten Dateien bleiben erhalten; prüfe die Berechtigungen des Ordners und aktualisiere dann.",
+  "settings.memory.v3.errorUnreadable": "GOAT kann diesen Ordner nicht lesen. Die indizierten Dateien bleiben erhalten; prüfen Sie die Berechtigungen des Ordners und aktualisieren Sie dann.",
   "settings.memory.v3.external": "Externe Quellen",
   "settings.memory.v3.fileCount": "{count}-Dateien",
   "settings.memory.v3.journal": "Tägliche Notizen",

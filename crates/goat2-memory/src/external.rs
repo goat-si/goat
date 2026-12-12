@@ -657,7 +657,9 @@ impl ExternalIndex {
     /// Re-validates the root, walks it and brings the cache up to date (incremental by size, mtime
     /// and sha256). A root that moved, became a symlink or is now denied indexes nothing (state
     /// `missing`); its earlier rows stay until the person removes or refreshes it. A root that
-    /// cannot be listed keeps its rows too (state `error`, code `external_source_unreadable`).
+    /// cannot be listed keeps its rows and last report too (state `error`, code
+    /// `external_source_unreadable`). Rows under a subfolder or file that cannot be read stay
+    /// searchable while the source reads Ready (its skipped count says so) until a pass reads them.
     pub fn index_source(
         &mut self,
         source: &ExternalSource,
@@ -697,16 +699,23 @@ impl ExternalIndex {
         let mut skipped = MemoryExternalSkipCounts::default();
         let Ok(Walk {
             files: walked,
-            incomplete,
+            mut incomplete,
         }) = walk(&root, &mut skipped)
         else {
             // The folder is there but cannot be listed (permissions): keep every row and say so,
-            // never an empty Ready pass (#5758).
-            self.record_state(
-                &source.id,
-                &ExternalIndexReport::default(),
-                Some("external_source_unreadable"),
-            )?;
+            // never an empty Ready pass (#5758). The last report stays, so its counts still show.
+            let last: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT report FROM source_state WHERE source_id = ?1",
+                    params![source.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let last: ExternalIndexReport = last
+                .and_then(|report| serde_json::from_str(&report).ok())
+                .unwrap_or_default();
+            self.record_state(&source.id, &last, Some("external_source_unreadable"))?;
             return Err(ExternalError::new(
                 "external_source_unreadable",
                 "the folder could not be read",
@@ -765,6 +774,12 @@ impl ExternalIndex {
             }
             let Some(bytes) = read_verified_file(&root, &file.abs, EXTERNAL_MAX_FILE_BYTES)? else {
                 skipped.unreadable += 1;
+                // There but not readable (permissions): its row stays until a pass can read it.
+                if fs::File::open(&file.abs)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                {
+                    incomplete.push(file.rel.clone());
+                }
                 continue;
             };
             let sha = sha256_hex(&bytes);

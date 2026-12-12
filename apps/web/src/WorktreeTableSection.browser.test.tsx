@@ -6,6 +6,7 @@ import { HostProvider, loadHostFromLocation } from "./host/HostProvider";
 import { loadWebLocale, setWebLocaleForTest, webT } from "./i18n/index";
 import type { FakeHost } from "./host/fakeHost";
 import { WorktreeTableSection } from "./settings/storage/WorktreeTableSection";
+import { removalDescription } from "./WorktreeTableSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 for (const theme of ["light", "dark"] as const) {
@@ -183,3 +184,18 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+it("picks removal copy that matches what the host does for each kind of worktree (#5739)", () => {
+  const t = webT as never;
+  const base = { path: "/repo/wt", repository: "/repo", branch: "wt", main: false, missing: false, managed: true, threads: [], dirtyCount: 0, aheadCount: 0, projectId: "p", sizeBytes: 1, lastUsedAt: null, cleanup: null };
+  const thread = { threadId: "t-1", title: "Work", status: "idle", archived: false, busy: false };
+  const row = (patch: Record<string, unknown>) => ({ ...base, ...patch }) as never;
+  const key = (k: string, params?: Record<string, unknown>) => webT(k as never, params as never);
+  // A missing folder: no move and no snapshot in either step; the forced step warns that unheld commits are not saved.
+  expect(removalDescription(row({ missing: true, dirtyCount: null, threads: [thread] }), false, t)).toBe(key("settings.storage.worktrees.confirmMissing", { path: "/repo/wt" }));
+  expect(removalDescription(row({ missing: true, dirtyCount: null, aheadCount: 2 }), true, t)).toBe(key("settings.storage.worktrees.confirmMissingUnsaved", { path: "/repo/wt" }));
+  // Refused with no uncommitted change: the commits no branch or remote holds, never "0 uncommitted changes".
+  expect(removalDescription(row({ aheadCount: 1, threads: [thread] }), true, t)).toBe(key("settings.storage.worktrees.confirmUnheldCommits"));
+  expect(removalDescription(row({ aheadCount: 1 }), true, t)).toBe(key("settings.storage.worktrees.confirmUnheldCommitsNoThread"));
+  expect(removalDescription(row({ dirtyCount: 2 }), true, t)).toBe(key("settings.storage.worktrees.confirmDirtyCountNoThread", { count: 2 }));
+  expect(removalDescription(row({ dirtyCount: 2, threads: [thread] }), true, t)).toBe(key("settings.storage.worktrees.confirmDirtyCount", { count: 2 }));
+});

@@ -1,13 +1,15 @@
-// Diff reads (vcs_commits, vcs_diff, vcs_patch, vcs_diff_file_contents) share one budget on the host:
-// VCS_READS_IN_FLIGHT per connection (crates/goat2-host-ws/src/ws/outgoing.rs) and PEER_VCS_READS for every peer of
-// a machine together (crates/goat2-host-core/src/ws/remote_panel/mod.rs). A read past it is refused `busy`, which
-// the Diff surface showed as a hard error (#5672). Every read goes through one gate per client and asks again later.
+// Diff reads (vcs_commits, vcs_diff, vcs_patch, vcs_diff_file_contents) have a budget on each machine that serves them:
+// this host allows VCS_READS_IN_FLIGHT per connection (crates/goat2-host-ws/src/ws/outgoing.rs), and a peer machine
+// allows PEER_VCS_READS for all of its viewers together (crates/goat2-host-core/src/ws/remote_panel/mod.rs); reads for a
+// peer are forwarded outside this host's per-connection budget. A read past a budget is refused `busy`, which the Diff
+// surface showed as a hard error (#5672). Each machine's reads go through their own gate and are asked again later.
 import type { TimerPort } from "./ports.ts";
 
-/** Diff reads one client keeps in flight: the host's per-connection VCS_READS_IN_FLIGHT. */
+/** Diff reads one client keeps in flight per machine: the host's per-connection VCS_READS_IN_FLIGHT. */
 export const VCS_READS_IN_FLIGHT = 4;
-/** The waits before each new attempt of a read the host refused as busy; still refused after the last, it fails. */
-export const VCS_BUSY_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500, 1000, 2000];
+/** The waits before each new attempt of a read the host refused as busy; still refused after the last, it fails. Callers
+ * with a longer patience (checkpointRollback.ts) wait again on top of these. */
+export const VCS_BUSY_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500, 1000];
 
 /** The host refused a diff read only because too many were in flight (error code `busy`): asking again later succeeds. */
 export class VcsBusyError extends Error {
@@ -35,6 +37,21 @@ export class VcsReadGate {
       if (next) next();
       else this.active--;
     }
+  }
+}
+
+/** One gate per machine that serves the reads (`""` for this host), made on first use. */
+export class VcsReadGates {
+  private readonly gates = new Map<string, VcsReadGate>();
+
+  for(machineNodeId: string | undefined): VcsReadGate {
+    const key = machineNodeId ?? "";
+    let gate = this.gates.get(key);
+    if (!gate) {
+      gate = new VcsReadGate();
+      this.gates.set(key, gate);
+    }
+    return gate;
   }
 }
 

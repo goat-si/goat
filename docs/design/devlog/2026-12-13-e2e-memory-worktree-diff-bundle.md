@@ -38,11 +38,11 @@ Baseline `origin/goat2` at `dda50f1b05` (2026-12-13). Root causes, read on that 
 3. #5739, web: the confirmation picks thread-aware copy. A row without threads gets new strings that say the
    snapshot is kept as a Git ref under `refs/goat/snapshots/` in its repository and that it cannot be restored
    from a thread (`confirmDescriptionNoThread`, `confirmDirtyNoThread`, `confirmDirtyCountNoThread`, 9 locales).
-4. #5672, `packages/goat2-client`: one gate per client allows 4 diff reads in flight (the host's
-   `VCS_READS_IN_FLIGHT`) and queues the rest in order. A `busy` error frame becomes a typed busy error, and
+4. #5672, `packages/goat2-client`: one gate per serving machine allows 4 diff reads in flight (the host's
+   `VCS_READS_IN_FLIGHT`; a peer's reads are forwarded outside it and limited by that peer) and queues the rest in order. A `busy` error frame becomes a typed busy error, and
    `vcsRead` retries it a bounded number of times with backoff on the client's timers. Every other error, a closed
-   connection and a timeout fail at once. All callers (Changes surface, inline diffs, totals, timeline, rollback) go
-   through `vcsRead`, so none of them sees the refusal unless a peer host stays busy through every retry.
+   connection and a timeout fail at once. All web and desktop callers (Changes surface, inline diffs, totals, timeline,
+   rollback) go through `vcsRead`, so none of them sees the refusal unless a peer host stays busy through every retry.
 
 ## Verification plan
 
@@ -71,7 +71,25 @@ targeted `@goat2/client` and `@goat2/web` unit and browser tests.
 - #5745 and #5751 stay with PR #5760 (coordinator decision, 2026-12-13).
 - #5736 lists the bad file instead of hiding it: an omitted file would need a new warning field on the wire
   contract, and a listed file shows the person what to fix.
-- #5672 is fixed in `@goat2/client`, the one path every diff read takes; the host keeps its limits.
+- #5672 is fixed in `@goat2/client`, the one path every web and desktop diff read takes; the host keeps its limits.
+  Mobile reads diffs through `packages/client-runtime` (`goat2/gitMethods.ts`, `prMethods.ts`) and is not covered.
+- A-gate (independent review, Codex `gpt-6.1-terra` xhigh, on the plan at `9c781311aa`): PASS, no P0/P1. P2s folded:
+  the walk also keeps rows under a folder whose entries or an entry's metadata could not be read; a missing worktree
+  gets its own copy (only Git's record goes, no snapshot), and the unlinked copy says files Git ignores are left out.
+- C-gate (two independent reviews of `e721f0f123`, Codex `xai/grok-4.7` and `anthropic/claude-opus-5-5`, xhigh):
+  both PASS, no P0/P1. Folded: one gate per serving machine (a peer's slow reads no longer hold back this host's);
+  quick busy retries live in the client only (`backgroundDiff` no longer retries, checkpoint rollback keeps its
+  slower outer wait); the gate test now fails without the gate (six sends, none resent) and a test pins per-machine
+  gates; a listed external file that cannot be opened keeps its row; a root read failure keeps the last report; a
+  damaged episodic shard no longer fails the list; a missing worktree gets missing-folder copy in both steps (its
+  forced step says unheld commits are not saved), a refusal with no uncommitted change gets copy about commits no
+  branch or remote holds, and the German strings were corrected.
+- The gate is first come, first served. Interactive reads keep a slot because the timeline's `backgroundDiff`
+  already holds run-scoped background reads to three of the four. A read waiting in the gate or in backoff while the
+  connection is down fails as not connected when its turn comes; one that wakes after a reconnect is sent on the new
+  connection, which is harmless for a read.
+- Dream maintenance still stops on a listed file it cannot decode (`crates/goat2-host-memory/src/memory/dream/maintenance.rs:152`);
+  before this change it stopped earlier, at `list_files`. Left as an open gap.
 
 ## Active Branches/SHAs
 
@@ -81,9 +99,37 @@ targeted `@goat2/client` and `@goat2/web` unit and browser tests.
 
 ## Verification Proofs
 
-NOT RUN: plan stage, no code yet.
+RED on `dda50f1b05`, GREEN on the fix (each test run with only its fix reverted):
+
+| Issue | Test | RED on base | GREEN |
+|---|---|---|---|
+| #5758 | `cargo test -p goat2-memory --test memory_v3_external unreadable_folder` | `removed: 1` after a pass with an unreadable subfolder | pass |
+| #5736 | `cargo test -p goat2-memory --test store_core invalid_utf8` | `list_files` fails: `InvalidData, stream did not contain valid UTF-8` | pass |
+| #5736 | `vitest --project unit MemorySettingsPage.regressions.test.tsx` (list failure) | empty state rendered under the error | pass |
+| #5758 | `vitest --project unit MemoryExternalSources.test.tsx` (unreadable code) | generic message | pass |
+| #5739 | `vitest --project browser WorktreeTableSection.browser.test.tsx` (light, dark) | unlinked row shows the thread-restore copy | pass |
+| #5672 | `vitest --project unit src/host/client.vcsReads.test.ts` (3 tests) | two of six reads rejected busy; busy read not retried | pass |
+
+Gates on `e721f0f123`: `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --locked -- -D warnings`
+exit 0; `cargo test --locked -p goat2-memory -p goat2-host-memory` 453 passed, 0 failed; `pnpm -r typecheck` exit 0;
+`pnpm check:ratchets` exit 0 (`host-core-src-lines` 119652 / 119810, untouched); `pnpm check:i18n` 9 languages, 0 missing;
+`pnpm check:frontend --changed origin/goat2` exit 0; `pnpm check:parity` 0 findings;
+`node scripts/check-discipline.ts origin/goat2` 0 findings; `pnpm --filter @goat2/client test` 2190 passed;
+web unit (`src/host src/timeline src/state src/changes src/settings/memory src/forge src/components/chat` and storage
+settings) 1977 passed; web browser (`src/changes`, checkpoint rollback dialog, worktree table and settings) 31 passed.
+
+NOT RUN: `cargo test -p goat2-host-core` (`list_files` callers there only gain the listed file; workspace clippy covers
+the build). NOT RUN: packaged-app E2E on macOS or Windows.
 
 ## Open Gaps
 
+- Dream maintenance and task archiving stop on a listed memory file that is not valid UTF-8 (they did before too,
+  one step earlier); isolating that file there is a separate change.
+- Rows under an external subfolder or file that stays unreadable remain searchable while the source reads Ready (its
+  skipped count shows it); they go once a pass can read that path or the source is removed.
+- Mobile diff reads (`packages/client-runtime/src/goat2/gitMethods.ts`, `prMethods.ts`) do not go through the new
+  gate; a follow-up should give them the same busy handling.
+- Removing a missing worktree runs a repository-wide `git worktree prune` (`crates/goat2-host-core/src/worktree/remove_host.rs:430`);
+  the copy now says so, and per-entry removal on the host is a separate change.
 - Rows beyond the external walk caps (`EXTERNAL_MAX_FILES`, `EXTERNAL_MAX_SOURCE_BYTES`) are still removed on a
   truncated pass; out of scope here.

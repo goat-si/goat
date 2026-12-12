@@ -23,18 +23,18 @@ const refusalKey = {
   default_branch: "settings.storage.worktrees.refusal.defaultBranch",
 } as const satisfies Record<WorktreeRefusal, WebTranslationKey>;
 
-/** The removal confirmation's text: a worktree no thread uses cannot be restored from a thread, and a missing one has
- * no folder or changes to save, so neither is promised one (#5739; remove_host.rs takes the snapshot under the thread
- * segment "worktree" when no thread is linked and only prunes a missing worktree). */
-function removalDescription(row: WorktreeInventoryRow, force: boolean, t: ReturnType<typeof useWebT>): string {
+/** The removal confirmation's text, true to what the host does (#5739): a worktree no thread uses cannot be restored
+ * from a thread (remove_host.rs snapshots it under the thread segment "worktree"); a missing one has no folder to move
+ * or snapshot, so only Git's records go (remove_host.rs prunes; its unheld commits are not saved); a forced removal
+ * with no uncommitted change was refused for commits no branch or remote holds (inventory_core.rs unsaved_work). */
+export function removalDescription(row: WorktreeInventoryRow, force: boolean, t: ReturnType<typeof useWebT>): string {
   const linked = row.threads.length > 0;
-  if (force) {
-    if (row.dirtyCount === null) return t(linked ? "settings.storage.worktrees.confirmDirty" : "settings.storage.worktrees.confirmDirtyNoThread");
-    const key = linked ? "settings.storage.worktrees.confirmDirtyCount" : "settings.storage.worktrees.confirmDirtyCountNoThread";
-    return t(key, { count: row.dirtyCount });
-  }
-  if (row.missing) return t("settings.storage.worktrees.confirmMissing", { path: row.path });
-  return t(linked ? "settings.storage.worktrees.confirmDescription" : "settings.storage.worktrees.confirmDescriptionNoThread", { path: row.path });
+  if (row.missing) return t(force ? "settings.storage.worktrees.confirmMissingUnsaved" : "settings.storage.worktrees.confirmMissing", { path: row.path });
+  if (!force) return t(linked ? "settings.storage.worktrees.confirmDescription" : "settings.storage.worktrees.confirmDescriptionNoThread", { path: row.path });
+  if (row.dirtyCount === 0) return t(linked ? "settings.storage.worktrees.confirmUnheldCommits" : "settings.storage.worktrees.confirmUnheldCommitsNoThread");
+  if (row.dirtyCount === null) return t(linked ? "settings.storage.worktrees.confirmDirty" : "settings.storage.worktrees.confirmDirtyNoThread");
+  const key = linked ? "settings.storage.worktrees.confirmDirtyCount" : "settings.storage.worktrees.confirmDirtyCountNoThread";
+  return t(key, { count: row.dirtyCount });
 }
 
 /** P5-09: more .dSYM bundles than this in a worktree's target/ means a dev build writes debug info (AGENTS.md section 1). */

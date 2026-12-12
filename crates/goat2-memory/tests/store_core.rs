@@ -558,10 +558,22 @@ fn invalid_utf8_file_is_listed_without_hiding_the_others() {
         .unwrap();
     let bad: &[u8] = b"# Invalid UTF8\n\n- before \xff\xfe after\n";
     fs::write(dir.path().join("projects/invalid-utf8.md"), bad).unwrap();
+    // A damaged episodic shard must not fail the list either.
+    fs::create_dir_all(dir.path().join("episodic/2026-12-01")).unwrap();
+    fs::write(
+        dir.path().join("episodic/2026-12-01/dev-b.md"),
+        b"- \xff broken shard\n",
+    )
+    .unwrap();
 
     let listed = store.list_files(None, false).unwrap();
     let paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
-    for path in ["USER.md", "projects/alpha.md", "projects/invalid-utf8.md"] {
+    for path in [
+        "USER.md",
+        "projects/alpha.md",
+        "projects/invalid-utf8.md",
+        "episodic/2026-12-01.md",
+    ] {
         assert!(paths.contains(&path), "{path} missing from {paths:?}");
     }
     let entry = listed

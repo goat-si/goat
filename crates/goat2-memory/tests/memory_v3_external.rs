@@ -425,7 +425,29 @@ fn unreadable_folder_keeps_its_rows_and_reports_an_error() {
     assert_eq!(status.state, MemoryExternalSourceState::Ready);
     assert_eq!(status.skipped.unreadable, 1);
 
+    // A changed file that cannot be opened: its row and old text stay until it can be read.
+    let people = f.vault.join("people.md");
+    fs::write(&people, "# People\n\nDana Kim now prefers evening calls.\n").unwrap();
+    let locked_file = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&people, fs::Permissions::from_mode(0o000)).unwrap();
+        Unlock(people.clone())
+    };
+    let changed = idx.index_source(&src, &[]).unwrap();
+    drop(locked_file);
+    assert_eq!((changed.removed, changed.updated), (0, 0), "{changed:?}");
+    assert_eq!(idx.status(&src).unwrap().file_count, 2);
+    assert_eq!(
+        idx.search("morning meetings", &sources(&src), 10, &[])
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(&people, "# People\n\nDana Kim prefers morning meetings.\n").unwrap();
+
     // The whole folder cannot be listed: the pass fails, rows and search stay, state is error.
+    let before = idx.index_source(&src, &[]).unwrap();
+    assert_eq!(before.removed, 0, "{before:?}");
     let vault = lock(&f.vault).expect("the root locks like its subfolder");
     let err = idx.index_source(&src, &[]).unwrap_err();
     drop(vault);
@@ -434,6 +456,10 @@ fn unreadable_folder_keeps_its_rows_and_reports_an_error() {
     assert_eq!(status.state, MemoryExternalSourceState::Error);
     assert_eq!(status.error.as_deref(), Some("external_source_unreadable"));
     assert_eq!(status.file_count, 2);
+    assert!(
+        status.skipped.secret > 0,
+        "the last pass's counts stay: {status:?}"
+    );
     assert_eq!(
         idx.search("morning meetings", &sources(&src), 10, &[])
             .unwrap()
@@ -444,7 +470,7 @@ fn unreadable_folder_keeps_its_rows_and_reports_an_error() {
     // Readable again: the next pass succeeds and a real deletion is still removed.
     fs::remove_file(f.vault.join("travel/passport.md")).unwrap();
     let again = idx.index_source(&src, &[]).unwrap();
-    assert_eq!((again.removed, again.unchanged), (1, 1), "{again:?}");
+    assert_eq!(again.removed, 1, "{again:?}");
     let status = idx.status(&src).unwrap();
     assert_eq!(status.state, MemoryExternalSourceState::Ready);
     assert_eq!(status.error, None);

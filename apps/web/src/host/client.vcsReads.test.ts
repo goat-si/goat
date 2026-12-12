@@ -11,12 +11,14 @@ type VcsDiffFrame = Extract<ClientFrame, { type: "vcs_diff" }>;
 
 class ScriptedTransport implements Transport {
   state: ConnectionState = "closed";
+  readonly sent: ClientFrame[] = [];
   readonly diffs: VcsDiffFrame[] = [];
   onDiff: (frame: VcsDiffFrame) => void = () => {};
   private frameCb: ((f: HostFrame) => void) | null = null;
   private stateCb: ((s: ConnectionState) => void) | null = null;
 
   send(frame: ClientFrame) {
+    this.sent.push(frame);
     if (frame.type !== "vcs_diff") return;
     this.diffs.push(frame);
     queueMicrotask(() => this.onDiff(frame));
@@ -80,6 +82,27 @@ describe("diff reads and the host's busy limit (#5672)", () => {
     expect(settled.map((r) => r.status)).toEqual(Array(6).fill("fulfilled"));
     expect(settled.map((r) => (r.status === "fulfilled" ? (r.value as { threadId?: string }).threadId : null))).toEqual(["t-0", "t-1", "t-2", "t-3", "t-4", "t-5"]);
     expect(peak).toBeLessThanOrEqual(4);
+    // Six sends in all: no read was refused and sent again, so the client itself held the fifth and sixth back.
+    expect(transport.diffs).toHaveLength(6);
+    client.close();
+  });
+
+  it("gives each machine its own four: reads waiting on a peer never hold back this host's reads", async () => {
+    const { transport, client } = connect();
+    const status = transport.sent.find((f) => f.type === "subscribe_host_status");
+    if (!status || status.type !== "subscribe_host_status") throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: status.subId, remotePanels: true } as never);
+    const peer = { nodeId: "peer-node", name: "Peer" };
+    const held: VcsDiffFrame[] = [];
+    transport.onDiff = (frame) => {
+      if (frame.machine) held.push(frame);
+      else transport.answer(frame);
+    };
+    const peerReads = Array.from({ length: 4 }, (_, i) => client.vcsDiff({ threadId: `t-peer-${i}`, scope: "uncommitted", ignoreWhitespace: true, machine: peer }));
+    await vi.waitFor(() => expect(held).toHaveLength(4));
+    await expect(read(client, "t-local")).resolves.toMatchObject({ threadId: "t-local" });
+    for (const frame of held) transport.answer(frame);
+    await expect(Promise.all(peerReads)).resolves.toHaveLength(4);
     client.close();
   });
 
@@ -111,7 +134,8 @@ describe("diff reads and the host's busy limit (#5672)", () => {
     const outcome = read(client, "t-busy").then(() => "answered", (error: Error) => error.message);
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(outcome).resolves.toBe(BUSY);
-    expect(transport.diffs).toHaveLength(6);
+    // The first attempt and four retries (100, 250, 500 and 1000 ms), then the busy error is final.
+    expect(transport.diffs).toHaveLength(5);
     client.close();
   });
 });
