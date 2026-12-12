@@ -154,3 +154,14 @@ Final verification after the C-gate fixes is recorded below.
 
 NOT RUN: iOS/Android target builds (targets not installed; owner-only). NOT RUN: Kotlin compile (no kotlinc/JDK on
 mac-studio). NOT RUN: Expo glue compile (`GoatPenRsModule.swift` needs ExpoModulesCore; not autolinked until P12-9).
+
+## C gate round 2
+
+Grok 4.7 confirmed the key-cursor paging (a same-id recreate or a `SourceReset` between pages converges through the
+queued barrier and replace) and the engine's wake rules. One P1, fixed: Swift `close()` did not take the lifecycle lock,
+so a `close()` racing `start()` could miss the ids `start()` was about to publish and leave a closed bridge installed as
+the change listener for good (every wake throws and re-arms, a replacement gets `ChangeListenerTaken`). `close()` now
+takes the lock; `start()`'s failure path calls the unlocked `shutdown()`. RED -> GREEN: the smoke test races
+`start()` against `close()` 500 times; without the lock it failed within 1-10 rounds on each of three runs, with it all
+500 pass. P2 taken: Kotlin `close()` skips waiting for the worker when called from the worker (`onBatch`/`onError`).
+Kotlin `start()`/`close()` already share one monitor. Review rounds are used up (two); later findings fix forward.

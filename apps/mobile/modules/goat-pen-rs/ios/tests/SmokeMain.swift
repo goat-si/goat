@@ -127,6 +127,23 @@ struct SmokeMain {
     bridge.close()
     let stats = try engine.stats()
     expect(!stats.changeListener && stats.activityListeners == 0, "close unsubscribes: \(stats)")
+
+    // close() racing start() never leaves a closed bridge installed as the engine's change listener.
+    for round in 0..<500 {
+      let racer = GoatClientCoreBridge(
+        engine: engine, onBatch: { _ in }, onActivity: { _ in }, onError: { collected.fail($0) })
+      DispatchQueue.concurrentPerform(iterations: 2) { lane in
+        if lane == 0 { try? racer.start() } else { racer.close() }
+      }
+      let after = try engine.stats()
+      if after.changeListener || after.activityListeners != 0 {
+        // start() won the race after close(): a later close() must still clean up.
+        racer.close()
+        let cleaned = try engine.stats()
+        expect(!cleaned.changeListener && cleaned.activityListeners == 0, "round \(round): close after a lost race")
+        expect(false, "round \(round): start() published a subscription after close()")
+      }
+    }
     // A closed bridge refuses a wake, so the engine re-arms it instead of losing it.
     expect((try? bridge.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 1))) == nil, "closed bridge throws")
     expect(collected.errorCount == 0, "no bridge errors")

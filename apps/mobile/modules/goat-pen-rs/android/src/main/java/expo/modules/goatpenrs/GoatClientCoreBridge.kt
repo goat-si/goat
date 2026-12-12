@@ -29,9 +29,14 @@ class GoatClientCoreBridge(
   private val onActivity: (TransportActivity) -> Unit,
   private val onError: (Throwable) -> Unit,
 ) : ChangeListener, ActivityListener, AutoCloseable {
+  @Volatile private var workerThread: Thread? = null
   private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "goat-client-core").apply { isDaemon = true }
+    Thread(runnable, "goat-client-core").apply {
+      isDaemon = true
+      workerThread = this
+    }
   }
+  // start() holds it across engine.subscribe and close() takes it for the ids, so a close() racing start() sees them.
   private val lock = Any()
   @Volatile private var closed = false
   private var changeId: ULong? = null
@@ -52,7 +57,10 @@ class GoatClientCoreBridge(
     }
   }
 
-  /** Unsubscribe and stop the worker thread, waiting briefly for a drain in progress so the engine can be closed. */
+  /**
+   * Unsubscribe and stop the worker thread, waiting briefly for a drain in progress so the engine can be closed (not
+   * when called from the worker itself, from onBatch or onError).
+   */
   override fun close() {
     val ids = synchronized(lock) {
       closed = true
@@ -69,7 +77,7 @@ class GoatClientCoreBridge(
       }
     }
     worker.shutdown()
-    worker.awaitTermination(2, TimeUnit.SECONDS)
+    if (Thread.currentThread() !== workerThread) worker.awaitTermination(2, TimeUnit.SECONDS)
   }
 
   override fun onChangesAvailable(signal: ChangeSignal) {

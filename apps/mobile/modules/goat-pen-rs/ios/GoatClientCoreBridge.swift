@@ -15,8 +15,8 @@ public final class GoatClientCoreBridge: ChangeListener, ActivityListener, @unch
   private let onBatch: (@Sendable (ChangeBatch) -> Void)?
   private let onActivity: @Sendable (TransportActivity) -> Void
   private let onError: @Sendable (Error) -> Void
-  // Serializes start() and close(). Held across engine.subscribe, which may call onChangesAvailable synchronously:
-  // that path takes only `stateLock`.
+  // Serializes start() and close(), so a close() racing start() always sees the ids start() publishes. Held across
+  // engine.subscribe, which may call onChangesAvailable synchronously: that path takes only `stateLock`.
   private let lifecycleLock = NSLock()
   // Guards `closed` and the subscription ids.
   private let stateLock = NSLock()
@@ -65,13 +65,20 @@ public final class GoatClientCoreBridge: ChangeListener, ActivityListener, @unch
       changeId = change
       stateLock.unlock()
     } catch {
-      close()
+      shutdown()
       throw error
     }
   }
 
   /// Unsubscribe and stop. A drain already queued finds the bridge closed and does nothing.
   public func close() {
+    lifecycleLock.lock()
+    defer { lifecycleLock.unlock() }
+    shutdown()
+  }
+
+  /// close() with `lifecycleLock` already held.
+  private func shutdown() {
     stateLock.lock()
     closed = true
     let ids = [changeId, activityId].compactMap { $0 }
