@@ -240,6 +240,58 @@ function sameApartFromStreamedText(
 }
 
 /**
+ * Whether GOAT Bot's timeline reads nothing from this streamed text change but the reply's own
+ * text, which its row reads live. A reply's first words or a blank turn add or remove its row and
+ * answer the reading indicator; a task's reply is quoted by the activity footer; a reply without a
+ * start time is dated by `updatedAt`, which streaming moves. Reasoning text is never shown.
+ */
+function quietForGoatBot(before: VisibleTurnItem, after: VisibleTurnItem): boolean {
+  if (before.item.type !== "assistant_message" || after.item.type !== "assistant_message") {
+    return true;
+  }
+  return (
+    (before.item.text.trim() === "") === (after.item.text.trim() === "") &&
+    after.item.startedAt !== null &&
+    after.item.channel?.taskId === undefined
+  );
+}
+
+/** sameApartFromStreamedText, for the text GOAT Bot's timeline does not read (quietForGoatBot). */
+function sameApartFromGoatBotStreamedText(
+  previous: OrchestrationV2ThreadProjection["visibleTurnItems"],
+  next: OrchestrationV2ThreadProjection["visibleTurnItems"],
+): boolean {
+  return sameProjectionArray(
+    previous,
+    next,
+    (before, after) =>
+      before === after ||
+      (isStreamingTextItem(before) &&
+        isStreamingTextItem(after) &&
+        sameVisibleTurnItemStructure(before, after) &&
+        quietForGoatBot(before, after)),
+  );
+}
+
+/**
+ * Holds visible turn items while only text GOAT Bot's timeline does not read streams in, so the
+ * timeline is built again on structure; a streaming reply's row reads its text through
+ * assistantMessageTextAtom. Each condition compares consecutive inputs for equality, so the held
+ * value relates to the newest input the same way.
+ */
+export function createGoatBotTimelineHold(): (
+  next: OrchestrationV2ThreadProjection["visibleTurnItems"],
+) => OrchestrationV2ThreadProjection["visibleTurnItems"] {
+  let previousInput = EMPTY_VISIBLE_TURN_ITEMS;
+  let previous = EMPTY_VISIBLE_TURN_ITEMS;
+  return (next) => {
+    if (!sameApartFromGoatBotStreamedText(previousInput, next)) previous = next;
+    previousInput = next;
+    return previous;
+  };
+}
+
+/**
  * Whether `previous` and `next` have the same ThreadStructure: they differ
  * only by text streamed into existing assistant and reasoning items or by a
  * visit mark. The same items exist, with the same status, and every other
@@ -396,6 +448,15 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(
       Atom.setIdleTTL(0),
       Atom.withLabel(`environment-thread-timeline-visible-turn-items:${key}`),
+    );
+  });
+
+  // GOAT Bot's timeline holds through reply text it does not read (createGoatBotTimelineHold).
+  const goatBotTimelineVisibleTurnItemsAtomFamily = Atom.family((key: string) => {
+    const hold = createGoatBotTimelineHold();
+    return Atom.make((get) => hold(get(visibleTurnItemsAtomFamily(key)))).pipe(
+      Atom.setIdleTTL(0),
+      Atom.withLabel(`environment-thread-goat-bot-timeline-visible-turn-items:${key}`),
     );
   });
 
@@ -733,6 +794,8 @@ export function createEnvironmentThreadDetailAtoms<E>(
       quietVisibleTurnItemsAtomFamily(threadKey(ref)),
     timelineVisibleTurnItemsAtom: (ref: ScopedThreadRef) =>
       timelineVisibleTurnItemsAtomFamily(threadKey(ref)),
+    goatBotTimelineVisibleTurnItemsAtom: (ref: ScopedThreadRef) =>
+      goatBotTimelineVisibleTurnItemsAtomFamily(threadKey(ref)),
     assistantMessageTextAtom: (ref: ScopedThreadRef, sourceThreadId: string, itemId: string) =>
       assistantMessageTextAtomFamily(`${threadKey(ref)}\u0000${sourceThreadId}\u0000${itemId}`),
     reasoningTextAtom: (ref: ScopedThreadRef, sourceThreadId: string, itemId: string) =>
