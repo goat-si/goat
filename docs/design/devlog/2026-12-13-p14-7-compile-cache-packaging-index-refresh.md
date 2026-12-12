@@ -115,3 +115,12 @@ NOT RUN: `cargo fmt --all --check` on Windows (os error 206, command line too lo
 2. P3: prepare the `dist/node_modules` ESM modules too (5 small modules today), which needs nested module paths in the
    manifest.
 3. P3: the boot chunk `dist/main.js` is still not cached (Perf-R1 gap 2).
+4. P2 (C-Gate review 1): under an AppImage the cache stays off, as before this slice. GOAT 1 seeds a per-launch
+   portable folder there and removes it at exit (`scripts/lib/server-compile-cache.ts` @ 916b5ccc1b2). GOAT 2 ships
+   no AppImage today; do the same if one ships.
+
+## C-Gate
+
+- Review 1, Codex `xai/grok-4.7` xhigh on `30229c1f46`: PASS, no P0/P1. P3 fixed: `finishPreparedCompileCache`
+  refuses a runtime folder that is not directly inside `<resources>/node-compile-cache` before it removes it, and
+  seeding links or copies only a regular shipped file (tests added). P2 AppImage recorded as gap 4.

@@ -22,9 +22,9 @@
 //   exit. =prepare (packaged app only): the same into <resources>/node-compile-cache, then lay it out as a prepared
 //   cache. Capped at 60 s. No window, tray or host starts.
 import * as nodeModule from "node:module";
-import { constants as fsConstants, copyFileSync, existsSync, linkSync, readFileSync, symlinkSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync } from "node:fs";
 import { copyFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cachedDataVersionTag } from "node:v8";
 import { crc32 } from "node:zlib";
@@ -236,6 +236,8 @@ export interface SeedFs {
   /** Throws when the file is missing. */
   readFile(path: string): string;
   exists(path: string): boolean;
+  /** True only for a regular file (not a link or folder). */
+  isRegularFile(path: string): boolean;
   /** A link at path to target: a symbolic link, a hard link on Windows. */
   link(target: string, path: string): void;
   /** Copies source to a new path (fails when path exists). */
@@ -287,6 +289,11 @@ export function seedPreparedCompileCache(input: {
       continue;
     }
     const source = join(input.preparedDir, entry.file);
+    // Only a plain shipped file is linked or copied: never a link or folder put at its name.
+    if (!input.fs.isRegularFile(source)) {
+      failed += 1;
+      continue;
+    }
     try {
       input.fs.link(source, target);
       linked += 1;
@@ -325,6 +332,8 @@ export async function finishPreparedCompileCache(input: {
   readonly fs: PreparedFs;
 }): Promise<{ readonly ok: true; readonly entries: number } | { readonly ok: false; readonly reason: string }> {
   const preparedDir = join(input.resourcesDir, COMPILE_CACHE_DIR_NAME);
+  // Node's runtime folder is removed below: only ever the one directly inside the prepared folder.
+  if (dirname(resolve(input.activeDir)) !== resolve(preparedDir)) return { ok: false, reason: "the cache folder is not inside " + preparedDir };
   const distRelative = relative(input.resourcesDir, input.distDir).split(sep).join("/") + "/";
   if (distRelative !== PREPARED_DIST_PREFIX) return { ok: false, reason: "the chunks are not loaded from " + PREPARED_DIST_PREFIX };
   if (input.chunks.length === 0) return { ok: false, reason: "no chunk was loaded" };
@@ -481,6 +490,7 @@ const realFs: PruneFs = {
 export const nodeSeedFs = (platform: NodeJS.Platform): SeedFs => ({
   readFile: (path) => readFileSync(path, "utf8"),
   exists: (path) => existsSync(path),
+  isRegularFile: (path) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true,
   // A hard link needs no symlink privilege on Windows; elsewhere a symbolic link also crosses volumes.
   link: (target, path) => (platform === "win32" ? linkSync(target, path) : symlinkSync(target, path)),
   copy: (source, path) => copyFileSync(source, path, fsConstants.COPYFILE_EXCL),

@@ -167,7 +167,7 @@ describe("seeding from a prepared compile cache", () => {
   });
   const keyOf = (chunk: string) => join(active, compileCacheKey(active, join(dist, chunk)));
 
-  function fakeSeedFs(opts: { manifest?: string; present?: string[]; linkFails?: boolean; copyFails?: boolean } = {}) {
+  function fakeSeedFs(opts: { manifest?: string; present?: string[]; notRegular?: string[]; linkFails?: boolean; copyFails?: boolean } = {}) {
     const ops: Array<[string, string, string]> = [];
     const fs: SeedFs = {
       readFile: (path) => {
@@ -175,6 +175,7 @@ describe("seeding from a prepared compile cache", () => {
         return opts.manifest;
       },
       exists: (path) => (opts.present ?? []).includes(path),
+      isRegularFile: (path) => !(opts.notRegular ?? []).includes(path),
       link: (target, path) => {
         if (opts.linkFails === true) throw new Error("EXDEV");
         ops.push(["link", target, path]);
@@ -223,6 +224,12 @@ describe("seeding from a prepared compile cache", () => {
     assert.equal(seed(fakeSeedFs().fs).skipped, "none shipped");
     assert.equal(seed(fakeSeedFs({ manifest: "{" }).fs).skipped, "manifest.json is not JSON");
   });
+
+  it("links or copies only a plain shipped file, never a link or folder put at its name", () => {
+    const { fs, ops } = fakeSeedFs({ manifest: manifestText, notRegular: [join(prepared, "0000000b")] });
+    assert.deepEqual(seed(fs), { linked: 1, copied: 0, present: 0, failed: 1 });
+    assert.deepEqual(ops, [["link", join(prepared, "0000000a"), keyOf("a.js")]]);
+  });
 });
 
 describe("finishing a prepared compile cache", () => {
@@ -239,8 +246,8 @@ describe("finishing a prepared compile cache", () => {
     };
     return { fs, ops };
   }
-  const finish = (fs: PreparedFs, over: { distDir?: string; chunks?: string[] } = {}) =>
-    finishPreparedCompileCache({ activeDir: active, resourcesDir: resources, distDir: over.distDir ?? dist, chunks: over.chunks ?? ["b.js", "a.js"], runtime: RUNTIME, versionKey: "1.0.0-abc", fs });
+  const finish = (fs: PreparedFs, over: { distDir?: string; chunks?: string[]; activeDir?: string } = {}) =>
+    finishPreparedCompileCache({ activeDir: over.activeDir ?? active, resourcesDir: resources, distDir: over.distDir ?? dist, chunks: over.chunks ?? ["b.js", "a.js"], runtime: RUNTIME, versionKey: "1.0.0-abc", fs });
 
   it("copies every chunk's entry up, removes Node's subfolder, and writes manifest.json last", async () => {
     const { fs, ops } = fakePreparedFs(() => true);
@@ -270,6 +277,10 @@ describe("finishing a prepared compile cache", () => {
     const { fs, ops } = fakePreparedFs(() => true);
     assert.deepEqual(await finish(fs, { distDir: join("/elsewhere", "dist") }), { ok: false, reason: "the chunks are not loaded from app.asar/dist/" });
     assert.deepEqual(await finish(fs, { chunks: [] }), { ok: false, reason: "no chunk was loaded" });
+    // Node's folder is removed at the end: one outside <resources>/node-compile-cache is never touched.
+    for (const activeDir of [join(resources, "elsewhere"), resources, join(resources, COMPILE_CACHE_DIR_NAME, "a", "b")]) {
+      assert.deepEqual(await finish(fs, { activeDir }), { ok: false, reason: "the cache folder is not inside " + join(resources, COMPILE_CACHE_DIR_NAME) });
+    }
     assert.deepEqual(ops, []);
   });
 });
