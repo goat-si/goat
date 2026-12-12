@@ -311,6 +311,25 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(container.querySelector("[data-add-machine-tailnet-unavailable]")?.textContent).toContain("Tailscale is not running.");
   });
 
+  it("distinguishes a logged-out Tailscale daemon from a missing installation", async () => {
+    const listTailnetPeers = vi.fn<NonNullable<AddMachinePort["listTailnetPeers"]>>()
+      .mockResolvedValueOnce({ ok: true, value: { tailscale: "stopped", needsLogin: true, peers: [] } })
+      .mockResolvedValueOnce({ ok: true, value: { tailscale: "missing", peers: [] } });
+    const { container, unmount } = mount({
+      listHosts: async () => ({ ok: true, value: { hosts: [] } }),
+      listTailnetPeers,
+      connect: async () => ({ ok: false, message: "unused" }),
+    });
+    await flush();
+    expect(container.textContent).toContain("Sign in to Tailscale to connect your machines.");
+    expect(container.textContent).not.toContain("Turn it on");
+    await act(async () => button(container, "Rescan").click());
+    await flush();
+    expect(container.querySelector('a[href="https://tailscale.com/download"]')?.textContent).toBe("Install");
+    expect(container.textContent).not.toContain("Sign in to Tailscale");
+    unmount();
+  });
+
   // TS-2: in direct mode off a fleet member publishes no tailnet address, so the host's member filter lets it through
   // and it would read as a computer to add over SSH again. Already-linked machines move into the collapsible
   // "Already in your fleet" section and open that machine instead of connecting over SSH again.
