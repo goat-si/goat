@@ -80,8 +80,8 @@ function NotificationsMount({ ui }: { ui: UiStore }) {
 }
 
 /** One provider port per host client: the GOAT 2 provider screens read it from context, the lifted v1 seam from
- * installProviderPort (docs/part2/provider-wire.md). */
-function WithProviders({ children }: { children: ReactNode }) {
+ * installProviderPort (docs/part2/provider-wire.md). A desktop thread popout (popout/ThreadPopoutRoute.tsx) mounts it too. */
+export function WithProviders({ children }: { children: ReactNode }) {
   const client = useClient();
   const [port, setPort] = useState<HostProviderPort | null>(null);
   useEffect(() => {

@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "关闭窗口",
+  "popout.dock": "放回主窗口",
+  "popout.failed.description": "GOAT 无法为此线程打开窗口。请从线程菜单重试。",
+  "popout.failed.title": "无法在新窗口中打开线程",
+  "popout.limit.description": "最多可同时在独立窗口中打开 {limit} 个线程。请先关闭一个再打开新的。",
+  "popout.limit.title": "独立窗口中的线程过多",
+  "popout.loading": "正在打开线程…",
+  "popout.menu.popOut": "在新窗口中打开线程",
+  "popout.refused": "GOAT 未接受此设备，因此无法显示此线程。",
+  "popout.status.failed": "失败",
+  "popout.status.idle": "空闲",
+  "popout.status.needsYou": "需要你处理",
+  "popout.status.queued": "排队中",
+  "popout.status.running": "运行中",
+  "popout.unavailable": "此线程不可用，可能已被归档或删除。",
+  "popout.windowTitle": "线程"
+}

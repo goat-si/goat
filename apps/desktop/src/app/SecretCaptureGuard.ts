@@ -24,6 +24,19 @@ export class SecretCaptureGuard {
   private readonly tracked = new WeakSet<Electron.BrowserWindow>();
   private nextId = 0;
 
+  /**
+   * Wires a window's own cleanup (closed, destroyed contents, navigation, crash) before its page can reveal anything.
+   * Every app window has its own holds: a reveal in a thread popout protects that popout, never the main window.
+   */
+  register(win: Electron.BrowserWindow): void {
+    if (!win.isDestroyed()) this.track(win);
+  }
+
+  /** Whether a reveal in the window holds its content protection on now. */
+  isProtected(win: Electron.BrowserWindow): boolean {
+    return (this.holds.get(win)?.holders.size ?? 0) > 0;
+  }
+
   acquire(win: Electron.BrowserWindow, token = `local-${this.nextId++}`): void {
     if (win.isDestroyed()) return;
     this.track(win);

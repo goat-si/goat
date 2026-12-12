@@ -54,6 +54,9 @@ export { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
 export { handleTrayStopComputerUse, resolveHostEmergencyStopTarget, stopComputerUseOnHost } from "./tray/stopComputerUse.ts";
 export { parseTrayMenuPayload } from "./tray/trayMenuPayload.ts";
 export { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
+// P15: thread popout windows open only on a renderer's request.
+export { installThreadPopouts } from "./window/threadPopouts.ts";
+export { parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
 export {
   buildEarlyDesktopSubsystems,
   buildLateDesktopSubsystems,

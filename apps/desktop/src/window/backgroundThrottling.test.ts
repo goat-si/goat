@@ -1,9 +1,43 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  backgroundThrottlingHoldReasons,
   createBackgroundThrottlingController,
+  holdBackgroundThrottlingOff,
+  type BackgroundThrottlingWebContentsLike,
   type BackgroundThrottlingWindowLike,
 } from "./backgroundThrottling.ts";
+
+function makeFakeContents() {
+  let destroyed = false;
+  let throttled = true;
+  let failNextSetError: Error | null = null;
+  const calls: boolean[] = [];
+  const contents: BackgroundThrottlingWebContentsLike = {
+    isDestroyed: () => destroyed,
+    getBackgroundThrottling: () => throttled,
+    setBackgroundThrottling: (allowed) => {
+      calls.push(allowed);
+      if (failNextSetError !== null) {
+        const err = failNextSetError;
+        failNextSetError = null;
+        throw err;
+      }
+      throttled = allowed;
+    },
+  };
+  return {
+    contents,
+    calls,
+    isThrottled: () => throttled,
+    destroy: () => {
+      destroyed = true;
+    },
+    failNextSet: (err: Error) => {
+      failNextSetError = err;
+    },
+  };
+}
 
 function makeFakeWindow(initialThrottling = true) {
   let destroyed = false;
@@ -45,6 +79,91 @@ function makeFakeWindow(initialThrottling = true) {
     },
   };
 }
+
+describe("holdBackgroundThrottlingOff", () => {
+  it("keeps throttling off while frame-capture and thread-popouts overlap, until every reason releases", () => {
+    const wc = makeFakeContents();
+
+    holdBackgroundThrottlingOff(wc.contents, "frame-capture", true);
+    holdBackgroundThrottlingOff(wc.contents, "thread-popouts", true);
+    assert.equal(wc.isThrottled(), false);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["frame-capture", "thread-popouts"]);
+
+    // Ending the capture leaves the popouts' hold in force.
+    holdBackgroundThrottlingOff(wc.contents, "frame-capture", false);
+    assert.equal(wc.isThrottled(), false);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["thread-popouts"]);
+
+    holdBackgroundThrottlingOff(wc.contents, "thread-popouts", false);
+    assert.equal(wc.isThrottled(), true);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
+    assert.equal(wc.calls.at(-1), true);
+  });
+
+  it("counts a reason once however often it is held, and releasing it once ends it", () => {
+    const wc = makeFakeContents();
+    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", true);
+    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", true);
+    holdBackgroundThrottlingOff(wc.contents, "cua-stage", true);
+    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", false);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["cua-stage"]);
+    assert.equal(wc.isThrottled(), false);
+    holdBackgroundThrottlingOff(wc.contents, "cua-stage", false);
+    assert.equal(wc.isThrottled(), true);
+  });
+
+  it("never touches destroyed web contents and forgets their reasons", () => {
+    const wc = makeFakeContents();
+    holdBackgroundThrottlingOff(wc.contents, "thread-popouts", true);
+    const callsBefore = wc.calls.length;
+    wc.destroy();
+
+    assert.doesNotThrow(() => holdBackgroundThrottlingOff(wc.contents, "frame-capture", true));
+    assert.doesNotThrow(() => holdBackgroundThrottlingOff(wc.contents, "thread-popouts", false));
+    assert.equal(wc.calls.length, callsBefore);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
+  });
+
+  it("rolls back a reason whose unthrottle call failed", () => {
+    const wc = makeFakeContents();
+    wc.failNextSet(new Error("renderer gone"));
+    assert.throws(() => holdBackgroundThrottlingOff(wc.contents, "frame-capture", true), /renderer gone/);
+    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
+    assert.equal(wc.isThrottled(), true);
+  });
+
+  it("a frame-capture controller release leaves the main window unthrottled while thread popouts hold it", () => {
+    const controller = createBackgroundThrottlingController();
+    const main = makeFakeWindow(true);
+    controller.attachWindow(main.window);
+
+    const releaseCapture = controller.acquire("preview-frame-capture");
+    holdBackgroundThrottlingOff(main.window.webContents, "thread-popouts", true);
+    releaseCapture();
+    assert.equal(main.isThrottled(), false, "closing the screencast must not throttle the window popouts rely on");
+
+    // Revealing the window reconciles without undoing the popouts' hold.
+    main.window.webContents.setBackgroundThrottling(true);
+    controller.reconcile(main.window);
+    assert.equal(main.isThrottled(), false);
+
+    holdBackgroundThrottlingOff(main.window.webContents, "thread-popouts", false);
+    assert.equal(main.isThrottled(), true);
+    controller.reconcile(main.window);
+    assert.equal(main.isThrottled(), true);
+  });
+
+  it("releaseAll on quit keeps the thread-popouts hold until the popouts release it", () => {
+    const controller = createBackgroundThrottlingController();
+    const main = makeFakeWindow(true);
+    controller.attachWindow(main.window);
+    controller.acquire("recording:tab-1");
+    holdBackgroundThrottlingOff(main.window.webContents, "thread-popouts", true);
+    controller.releaseAll();
+    assert.equal(main.isThrottled(), false);
+    assert.deepEqual(backgroundThrottlingHoldReasons(main.window.webContents), ["thread-popouts"]);
+  });
+});
 
 describe("createBackgroundThrottlingController", () => {
   it("keeps throttling enabled by default and disables it only while holds are active", () => {

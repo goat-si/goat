@@ -133,6 +133,7 @@ import {
   zoomMain as zoomMainWindow,
 } from "./window/attachMainWindow.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
+import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
@@ -287,7 +288,8 @@ const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !w
 // P4-A: every app window loads the moment it is created; the host's authenticated endpoint reaches its page over
 // goat2:host-endpoint-changed (only a page on the app's origin, in the window's top frame, gets it), never a reload.
 const windowLoader = createAppWindowLoader<BrowserWindow>({
-  windows: liveAppWindows,
+  // Thread popouts (P15) are app windows on their own page: they get endpoint changes the same way.
+  windows: () => [...liveAppWindows(), ...mainIpc.threadPopoutWindows()],
   applicationUrl,
   isTrusted: (win) => !win.webContents.isDestroyed() && isAppUrl(win.webContents.getURL()),
   sendEndpoint: (win, endpoint) => win.webContents.send(IPC_CHANNELS.HOST_ENDPOINT_CHANGED, endpoint),
@@ -607,6 +609,8 @@ function createWindow(): BrowserWindow {
     appWindows.delete(win);
     backgroundThrottling.detachWindow(win);
     powerGuard.releaseOwner(contentsId);
+    // P15: thread popouts never outlive the main window (the next one starts without them).
+    mainIpc.closeThreadPopouts();
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,
@@ -694,25 +698,13 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
   };
 });
 
-// P5-N notifications & trusted desktop bridges. Match preview/ipc.ts:279-301:
-// only a live app window's own current top frame on the app's origin is trusted.
-const trustedInvoke = (event: {
-  readonly sender: Electron.WebContents;
-  readonly senderFrame: Electron.WebFrameMain | null;
-}): boolean => {
-  try {
-    const sender = event.sender;
-    if (sender.isDestroyed()) return false;
-    const win = BrowserWindow.fromWebContents(sender);
-    if (win === null || win.isDestroyed() || !appWindows.has(win) || win.webContents !== sender) {
-      return false;
-    }
-    const frame = event.senderFrame;
-    return frame !== null && frame === sender.mainFrame && isAppUrl(frame.url);
-  } catch {
-    return false;
-  }
-};
+// P5-N notifications & trusted desktop bridges: only a live app window's (the main window's or a thread popout's) own
+// current top frame on the app's origin is trusted (window/appWindowTrust.ts).
+const trustedInvoke = createTrustedInvoke({
+  windowOf: (contents) => BrowserWindow.fromWebContents(contents),
+  isAppWindow: (win) => appWindows.has(win) || mainIpc.isThreadPopout(win),
+  isAppUrl,
+});
 // Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
   sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
@@ -738,6 +730,8 @@ const mainIpc = createMainIpcHandlers({
   mainWindow,
   createWindow,
   windowLoader: () => windowLoader,
+  threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
+    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined },
   reveal,
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
@@ -753,6 +747,7 @@ ipcMain.handle(PREVIEW_PERMISSION_RESPOND_CHANNEL, (event, payload) => mainIpc.r
 ipcMain.handle(PREVIEW_PERMISSION_LIST_CHANNEL, (event) => mainIpc.listPermissions(event));
 ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => mainIpc.revealWindowIpc(event));
 mainIpc.installNotificationIpc(ipcMain);
+mainIpc.installThreadPopoutIpc(ipcMain);
 ipcMain.on(IPC_CHANNELS.DEEP_LINK_READY, (event) => mainIpc.onDeepLinkReady(event));
 ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => mainIpc.onOpenFileReady(event));
 ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, (event) => mainIpc.getAvailableEditors(event));

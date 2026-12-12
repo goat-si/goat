@@ -4,6 +4,69 @@ export interface BackgroundThrottlingWebContentsLike {
   getBackgroundThrottling?(): boolean;
 }
 
+/**
+ * Why a web contents must keep running at full speed while it is hidden or covered: a frame capture or recording of the
+ * built-in browser, open thread popout windows (the main window keeps the host stream, notifications and the dock-back
+ * target live behind them), a live phone view, or a computer-use stage.
+ */
+export type BackgroundThrottleReason = "frame-capture" | "thread-popouts" | "phone-live-view" | "cua-stage";
+
+const heldReasons = new WeakMap<BackgroundThrottlingWebContentsLike, Set<BackgroundThrottleReason>>();
+
+function contentsDestroyed(contents: BackgroundThrottlingWebContentsLike): boolean {
+  try {
+    return contents.isDestroyed?.() === true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The single writer of a web contents' background throttling. Each reason holds throttling off on its own; the contents
+ * is throttled again only once no reason holds it, so ending a screencast never throttles a window that open popouts or
+ * a live phone view still need. Destroyed contents are left alone. A hold whose unthrottle call throws is rolled back
+ * and the error rethrown; a release drops its reason before the call, so a failed restore can be retried as is.
+ */
+export function holdBackgroundThrottlingOff(
+  contents: BackgroundThrottlingWebContentsLike,
+  reason: BackgroundThrottleReason,
+  held: boolean,
+): void {
+  if (contentsDestroyed(contents)) {
+    heldReasons.delete(contents);
+    return;
+  }
+  let reasons = heldReasons.get(contents);
+  if (held) {
+    if (reasons === undefined) {
+      reasons = new Set();
+      heldReasons.set(contents, reasons);
+    }
+    const added = !reasons.has(reason);
+    reasons.add(reason);
+    try {
+      contents.setBackgroundThrottling(false);
+    } catch (error) {
+      if (added) reasons.delete(reason);
+      if (reasons.size === 0) heldReasons.delete(contents);
+      throw error;
+    }
+    return;
+  }
+  if (reasons !== undefined) {
+    reasons.delete(reason);
+    if (reasons.size === 0) heldReasons.delete(contents);
+  }
+  contents.setBackgroundThrottling((reasons?.size ?? 0) === 0);
+}
+
+/** The reasons holding throttling off on the contents, in the order they were first held. */
+export function backgroundThrottlingHoldReasons(
+  contents: BackgroundThrottlingWebContentsLike,
+): readonly BackgroundThrottleReason[] {
+  return [...(heldReasons.get(contents) ?? [])];
+}
+
 export interface BackgroundThrottlingWindowLike {
   isDestroyed(): boolean;
   readonly webContents: BackgroundThrottlingWebContentsLike;
@@ -19,6 +82,8 @@ export interface BackgroundThrottlingControllerOptions {
   /** Number of additional retries when restoring background throttling to true (default: 2). */
   readonly restoreRetries?: number;
   readonly log?: (line: string) => void;
+  /** The reason every hold of this controller counts under on its windows (default: "frame-capture"). */
+  readonly reason?: BackgroundThrottleReason;
 }
 
 export interface BackgroundThrottlingController {
@@ -64,12 +129,13 @@ function applyThrottling(
   window: BackgroundThrottlingWindowLike,
   allowed: boolean,
   retries: number,
+  reason: BackgroundThrottleReason,
   log?: (line: string) => void,
 ): void {
   if (!isWindowLive(window)) return;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      window.webContents.setBackgroundThrottling(allowed);
+      holdBackgroundThrottlingOff(window.webContents, reason, !allowed);
       return;
     } catch (error) {
       if (attempt >= retries) {
@@ -86,12 +152,15 @@ function applyThrottling(
 /**
  * Coordinates Electron BrowserWindow `backgroundThrottling` so windows stay throttled by default
  * and only disable throttling while an explicit frame capture / recording hold is active.
+ * Its holds count as one reason (holdBackgroundThrottlingOff) on each window: releasing the last of them throttles a
+ * window again only when no other reason (thread popouts, a live phone view) still holds it.
  */
 export function createBackgroundThrottlingController(
   options: BackgroundThrottlingControllerOptions = {},
 ): BackgroundThrottlingController {
   const restoreRetries = Math.max(0, options.restoreRetries ?? 2);
   const log = options.log;
+  const reason = options.reason ?? "frame-capture";
   const windows = new Set<BackgroundThrottlingWindowLike>();
   const holds = new Map<symbol, string>();
 
@@ -113,13 +182,13 @@ export function createBackgroundThrottlingController(
     const applied: BackgroundThrottlingWindowLike[] = [];
     for (const win of live) {
       try {
-        applyThrottling(win, allowed, retries, log);
+        applyThrottling(win, allowed, retries, reason, log);
         applied.push(win);
       } catch (error) {
         // Roll back any windows already flipped to unthrottled if another window failed.
         if (!allowed) {
           for (const prev of applied) {
-            applyThrottling(prev, true, restoreRetries, log);
+            applyThrottling(prev, true, restoreRetries, reason, log);
           }
         }
         throw error;
@@ -128,7 +197,9 @@ export function createBackgroundThrottlingController(
   };
 
   const detachWindow = (window: BackgroundThrottlingWindowLike): void => {
-    windows.delete(window);
+    if (!windows.delete(window) || holds.size === 0) return;
+    // A live window leaving the controller drops this controller's reason, so no hold outlives its owner.
+    applyThrottling(window, true, restoreRetries, reason, log);
   };
 
   const attachWindow = (
@@ -144,12 +215,12 @@ export function createBackgroundThrottlingController(
       });
     }
     if (holds.size > 0) {
-      applyThrottling(window, false, 0, log);
+      applyThrottling(window, false, 0, reason, log);
     } else if (
       typeof window.webContents.getBackgroundThrottling === "function" &&
       !window.webContents.getBackgroundThrottling()
     ) {
-      applyThrottling(window, true, restoreRetries, log);
+      applyThrottling(window, true, restoreRetries, reason, log);
     }
   };
 
@@ -158,14 +229,18 @@ export function createBackgroundThrottlingController(
       windows.delete(window);
       return;
     }
-    const desiredAllowed = holds.size === 0;
+    const held = holds.size > 0;
+    const reasons = backgroundThrottlingHoldReasons(window.webContents);
+    const inSync = reasons.includes(reason) === held;
+    // Another reason (thread popouts, a live phone view) keeps the window unthrottled after this controller lets go.
+    const desiredAllowed = !held && reasons.every((other) => other === reason);
     const current =
       typeof window.webContents.getBackgroundThrottling === "function"
         ? window.webContents.getBackgroundThrottling()
         : undefined;
-    if (current === desiredAllowed) return;
+    if (inSync && current === desiredAllowed) return;
     try {
-      applyThrottling(window, desiredAllowed, desiredAllowed ? restoreRetries : 0, log);
+      applyThrottling(window, !held, held ? 0 : restoreRetries, reason, log);
     } catch (error) {
       log?.(`background throttling reconcile failed: ${String(error)}`);
     }

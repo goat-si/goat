@@ -1,0 +1,290 @@
+// P15 thread popout windows: one thread in its own window, beside the main window. This module is the pure registry
+// main uses for them (no Electron import; window/threadPopouts.ts builds the real BrowserWindow). It keeps:
+// - at most MAX_THREAD_POPOUTS windows; asking for a thread that already has one focuses that window instead,
+// - the main window unthrottled while any popout is open ("thread-popouts", holdBackgroundThrottlingOff): the main page
+//   keeps the host stream, OS notifications and the dock-back target live while the person works in a popout,
+// - each popout registered with the shared SecretCaptureGuard, so a secret revealed in a popout protects that popout,
+// - the cards key the web client uses for a thread (threadOpenKey), so a notification click finds a popped-out thread.
+import {
+  holdBackgroundThrottlingOff,
+  type BackgroundThrottleReason,
+  type BackgroundThrottlingWebContentsLike,
+} from "./backgroundThrottling.ts";
+
+export const MAX_THREAD_POPOUTS = 8;
+/** The web route a popout loads (apps/web/src/popout); the thread id is one encoded path segment. */
+export const THREAD_POPOUT_ROUTE = "/popout/thread/";
+export const THREAD_POPOUT_DEFAULT_SIZE = { width: 560, height: 760 } as const;
+export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
+/** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
+export const THREAD_POPOUT_CASCADE = 28;
+
+export interface ThreadPopoutRef {
+  readonly threadId: string;
+  /** The machine (mesh node id) the thread lives on; null for a thread on this machine. */
+  readonly machineId: string | null;
+}
+export interface ThreadPopoutBounds {
+  readonly x?: number;
+  readonly y?: number;
+  readonly width: number;
+  readonly height: number;
+}
+export interface ThreadPopoutRequest extends ThreadPopoutRef {
+  readonly bounds?: ThreadPopoutBounds;
+}
+export type ThreadPopoutOpenResult =
+  | { readonly ok: true; readonly focused: boolean }
+  | { readonly ok: false; readonly reason: "limit"; readonly limit: number }
+  | { readonly ok: false; readonly reason: "unavailable" };
+
+interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+// A thread id or node id travels in a URL path segment or query: printable, no separators, never "." or "..".
+const REF_ID = /^[^\s\u0000-\u001f\u007f/\\?#%]+$/u;
+const validId = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length <= max && value !== "." && value !== ".." && REF_ID.test(value);
+
+/** A renderer's thread reference, or null when any field is off. */
+export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const { threadId, machineId } = raw as Record<string, unknown>;
+  if (!validId(threadId, 256)) return null;
+  if (machineId === undefined || machineId === null) return { threadId, machineId: null };
+  return validId(machineId, 128) ? { threadId, machineId } : null;
+}
+
+const finite = (value: unknown, min: number, max: number): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+
+/** A renderer's open request: the thread and, optionally, where the window should go. Null when any field is off. */
+export function parseThreadPopoutRequest(raw: unknown): ThreadPopoutRequest | null {
+  const ref = parseThreadPopoutRef(raw);
+  if (ref === null) return null;
+  const bounds = (raw as Record<string, unknown>)["bounds"];
+  if (bounds === undefined || bounds === null) return ref;
+  if (typeof bounds !== "object" || Array.isArray(bounds)) return null;
+  const { x, y, width, height } = bounds as Record<string, unknown>;
+  if (!finite(width, 1, 16_384) || !finite(height, 1, 16_384)) return null;
+  const hasPosition = x !== undefined || y !== undefined;
+  if (hasPosition && (!finite(x, -100_000, 100_000) || !finite(y, -100_000, 100_000))) return null;
+  return {
+    ...ref,
+    bounds: {
+      width: Math.round(width),
+      height: Math.round(height),
+      ...(hasPosition ? { x: Math.round(x as number), y: Math.round(y as number) } : {}),
+    },
+  };
+}
+
+/** One popout per thread: the registry key of a thread reference. */
+export function threadPopoutKey(ref: ThreadPopoutRef): string {
+  return JSON.stringify([ref.machineId ?? "", ref.threadId]);
+}
+
+/**
+ * The web client's cards key for a thread (@goat2/client threadIdentity threadKey: a remote thread's key names its
+ * machine). Notifications and deep links carry this key; threadPopoutWindow.test.ts pins the two together.
+ */
+export function threadOpenKey(ref: ThreadPopoutRef): string {
+  return ref.machineId === null ? ref.threadId : ":remote:" + JSON.stringify([ref.machineId, ref.threadId]);
+}
+
+/** The page a popout loads: the app's own origin at THREAD_POPOUT_ROUTE, the machine as a query parameter. */
+export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): string {
+  const url = new URL(THREAD_POPOUT_ROUTE + encodeURIComponent(ref.threadId), applicationUrl);
+  url.search = ref.machineId === null ? "" : "?" + new URLSearchParams({ machine: ref.machineId }).toString();
+  url.hash = "";
+  return url.toString();
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
+const centerIn = (rect: Rect, area: Rect) =>
+  rect.x + rect.width / 2 >= area.x &&
+  rect.x + rect.width / 2 < area.x + area.width &&
+  rect.y + rect.height / 2 >= area.y &&
+  rect.y + rect.height / 2 < area.y + area.height;
+
+/**
+ * Where a popout opens: the requested bounds when their centre is on a display, else centred over the main window
+ * (or the first display), each further popout THREAD_POPOUT_CASCADE further down and right. Always inside one work
+ * area and never smaller than THREAD_POPOUT_MIN_SIZE or larger than that area.
+ */
+export function threadPopoutBounds(input: {
+  readonly requested?: ThreadPopoutBounds | undefined;
+  readonly index: number;
+  readonly anchor?: Rect | undefined;
+  readonly workAreas: ReadonlyArray<Rect>;
+}): Rect {
+  const fallbackArea: Rect = { x: 0, y: 0, width: 1440, height: 900 };
+  const requested = input.requested;
+  const positioned =
+    requested?.x !== undefined && requested.y !== undefined
+      ? { x: requested.x, y: requested.y, width: requested.width, height: requested.height }
+      : null;
+  const area =
+    (positioned ? input.workAreas.find((candidate) => centerIn(positioned, candidate)) : undefined) ??
+    (input.anchor ? input.workAreas.find((candidate) => centerIn(input.anchor as Rect, candidate)) : undefined) ??
+    input.workAreas[0] ??
+    fallbackArea;
+  const width = clamp(requested?.width ?? THREAD_POPOUT_DEFAULT_SIZE.width, THREAD_POPOUT_MIN_SIZE.width, area.width);
+  const height = clamp(requested?.height ?? THREAD_POPOUT_DEFAULT_SIZE.height, THREAD_POPOUT_MIN_SIZE.height, area.height);
+  const base = positioned && centerIn(positioned, area)
+    ? { x: positioned.x, y: positioned.y }
+    : (() => {
+        const over = input.anchor && centerIn(input.anchor, area) ? input.anchor : area;
+        const step = (input.index % MAX_THREAD_POPOUTS) * THREAD_POPOUT_CASCADE;
+        return { x: over.x + Math.round((over.width - width) / 2) + step, y: over.y + Math.round((over.height - height) / 2) + step };
+      })();
+  return {
+    x: clamp(base.x, area.x, area.x + area.width - width),
+    y: clamp(base.y, area.y, area.y + area.height - height),
+    width,
+    height,
+  };
+}
+
+export interface ThreadPopoutWindowLike {
+  isDestroyed(): boolean;
+  isMinimized(): boolean;
+  restore(): void;
+  show(): void;
+  focus(): void;
+  close(): void;
+  once(event: "closed", listener: () => void): unknown;
+}
+
+export interface ThreadPopoutManagerDeps<W extends ThreadPopoutWindowLike> {
+  /** Builds the popout's window and starts loading its page; index is the number of popouts already open. */
+  readonly createWindow: (request: ThreadPopoutRequest, index: number) => W;
+  /** The main window's web contents, held unthrottled while any popout is open. */
+  readonly mainContents: () => BackgroundThrottlingWebContentsLike | undefined;
+  /** The app's SecretCaptureGuard: each popout gets its own holds and cleanup. */
+  readonly secretCapture: { register(win: W): void };
+  /** Test seam; production uses holdBackgroundThrottlingOff. */
+  readonly holdThrottling?: (contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason, held: boolean) => void;
+  readonly log?: (line: string) => void;
+}
+
+export interface ThreadPopoutManager<W extends ThreadPopoutWindowLike> {
+  /** Opens the thread in its own window, or focuses the window it already has. */
+  open(request: ThreadPopoutRequest): ThreadPopoutOpenResult;
+  /** Closes the thread's popout; false when it has none. */
+  close(ref: ThreadPopoutRef): boolean;
+  /** Focuses the popout showing the thread with this cards key (a notification's threadId); false when none does. */
+  focusThread(openKey: string): boolean;
+  /** Whether the window is one of the open popouts. */
+  isPopout(win: unknown): boolean;
+  /** The thread a popout window shows. */
+  refOf(win: unknown): ThreadPopoutRef | null;
+  list(): ThreadPopoutRef[];
+  windows(): W[];
+  /** Closes every popout (the main window closed or the app quits). */
+  closeAll(): void;
+}
+
+export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
+  deps: ThreadPopoutManagerDeps<W>,
+): ThreadPopoutManager<W> {
+  const hold = deps.holdThrottling ?? holdBackgroundThrottlingOff;
+  const entries = new Map<string, { readonly ref: ThreadPopoutRef; readonly win: W }>();
+  const keyOfWindow = new Map<W, string>();
+  let heldMain: BackgroundThrottlingWebContentsLike | undefined;
+
+  // The main window's "thread-popouts" hold follows whether any popout is open; the release goes to the contents that
+  // was held, even when the main window changed since.
+  const syncMainHold = (): void => {
+    if (entries.size > 0 && heldMain === undefined) {
+      const contents = deps.mainContents();
+      if (contents === undefined) return;
+      try {
+        hold(contents, "thread-popouts", true);
+        heldMain = contents;
+      } catch (error) {
+        deps.log?.("thread popouts: main window stays throttled, unthrottle failed: " + String(error));
+      }
+    } else if (entries.size === 0 && heldMain !== undefined) {
+      const contents = heldMain;
+      heldMain = undefined;
+      try {
+        hold(contents, "thread-popouts", false);
+      } catch (error) {
+        deps.log?.("thread popouts: main window throttling restore failed: " + String(error));
+      }
+    }
+  };
+  const forget = (win: W): void => {
+    const key = keyOfWindow.get(win);
+    if (key === undefined) return;
+    keyOfWindow.delete(win);
+    if (entries.get(key)?.win === win) entries.delete(key);
+    syncMainHold();
+  };
+  const focus = (win: W): void => {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  const live = () => [...entries.values()].filter((entry) => !entry.win.isDestroyed());
+
+  return {
+    open(request) {
+      const key = threadPopoutKey(request);
+      const existing = entries.get(key);
+      if (existing !== undefined) {
+        if (!existing.win.isDestroyed()) {
+          focus(existing.win);
+          return { ok: true, focused: true };
+        }
+        forget(existing.win);
+      }
+      for (const entry of [...entries.values()]) if (entry.win.isDestroyed()) forget(entry.win);
+      if (entries.size >= MAX_THREAD_POPOUTS) return { ok: false, reason: "limit", limit: MAX_THREAD_POPOUTS };
+      let win: W;
+      try {
+        win = deps.createWindow(request, entries.size);
+      } catch (error) {
+        deps.log?.("thread popout not opened: " + String(error));
+        return { ok: false, reason: "unavailable" };
+      }
+      entries.set(key, { ref: { threadId: request.threadId, machineId: request.machineId }, win });
+      keyOfWindow.set(win, key);
+      deps.secretCapture.register(win);
+      win.once("closed", () => forget(win));
+      syncMainHold();
+      return { ok: true, focused: false };
+    },
+    close(ref) {
+      const entry = entries.get(threadPopoutKey(ref));
+      if (entry === undefined) return false;
+      if (entry.win.isDestroyed()) forget(entry.win);
+      else entry.win.close();
+      return true;
+    },
+    focusThread(openKey) {
+      const entry = live().find((candidate) => threadOpenKey(candidate.ref) === openKey);
+      if (entry === undefined) return false;
+      focus(entry.win);
+      return true;
+    },
+    isPopout: (win) => keyOfWindow.has(win as W),
+    refOf(win) {
+      const key = keyOfWindow.get(win as W);
+      return key === undefined ? null : (entries.get(key)?.ref ?? null);
+    },
+    list: () => live().map((entry) => entry.ref),
+    windows: () => live().map((entry) => entry.win),
+    closeAll() {
+      for (const entry of [...entries.values()]) {
+        if (entry.win.isDestroyed()) forget(entry.win);
+        else entry.win.close();
+      }
+    },
+  };
+}

@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Закрыть окно",
+  "popout.dock": "Вернуть в главное окно",
+  "popout.failed.description": "GOAT не смог открыть окно для этого треда. Попробуйте ещё раз из меню треда.",
+  "popout.failed.title": "Не удалось открыть тред в отдельном окне",
+  "popout.limit.description": "В отдельных окнах можно держать до {limit} тредов одновременно. Закройте один, чтобы открыть другой.",
+  "popout.limit.title": "Слишком много тредов в отдельных окнах",
+  "popout.loading": "Открываем тред…",
+  "popout.menu.popOut": "Открыть тред в отдельном окне",
+  "popout.refused": "GOAT не принял это устройство, поэтому тред нельзя показать.",
+  "popout.status.failed": "Ошибка",
+  "popout.status.idle": "Ожидает",
+  "popout.status.needsYou": "Нужен ответ",
+  "popout.status.queued": "В очереди",
+  "popout.status.running": "Выполняется",
+  "popout.unavailable": "Этот тред недоступен. Возможно, он был архивирован или удалён.",
+  "popout.windowTitle": "Тред"
+}

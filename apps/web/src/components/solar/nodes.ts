@@ -35,6 +35,7 @@ export const CONTEXT_MENU_ICONS: Readonly<Record<string, IconNode>> = {
   "folder-tree": solar.folderTree,
   "text-search": solar.fileSearch,
   trash: solar.trashBinMinimalistic,
+  "external-link": solar.squareArrowRightUp,
 };
 
 /** Static SVG markup for surfaces that inject HTML, such as inline composer chips. */

@@ -23,6 +23,25 @@ export interface DesktopThreadDeepLink {
   readonly url: string;
 }
 
+/** P15: a thread the desktop app can show in its own window (apps/desktop/src/window/threadPopoutWindow.ts). */
+export interface DesktopThreadPopoutRef {
+  readonly threadId: string;
+  /** The machine (mesh node id) of a remote thread; null for a thread on this machine. */
+  readonly machineId: string | null;
+}
+export type DesktopThreadPopoutOpenResult =
+  | { readonly ok: true; readonly focused: boolean }
+  | { readonly ok: false; readonly reason: "limit"; readonly limit: number }
+  | { readonly ok: false; readonly reason: "unavailable" };
+export interface DesktopThreadPopoutsBridge {
+  /** Opens the thread in its own window, or focuses the window it already has. */
+  open(request: DesktopThreadPopoutRef & { readonly bounds?: { readonly x?: number; readonly y?: number; readonly width: number; readonly height: number } }): Promise<DesktopThreadPopoutOpenResult>;
+  close(ref: DesktopThreadPopoutRef): Promise<{ readonly closed: boolean }>;
+  /** Closes the thread's popout, if any, and shows the thread in the main window. */
+  dock(ref: DesktopThreadPopoutRef): Promise<{ readonly closed: boolean }>;
+  list(): Promise<DesktopThreadPopoutRef[]>;
+}
+
 export interface DesktopPermissionGuideTarget {
   readonly bundlePath?: string;
   readonly name?: string;
@@ -340,6 +359,8 @@ export interface Goat2DesktopBridge {
   /** Perf-R1: tells main this page released a view or a stream changed state; given only to a page main trusts. */
   noteRendererActivity?(kind: DesktopRendererActivity): void;
   setSecretCapture?: (active: boolean, token: string) => Promise<{ applied: boolean }>;
+  /** P15: thread popout windows; given only to a page main trusts. */
+  readonly threadPopouts?: DesktopThreadPopoutsBridge;
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;

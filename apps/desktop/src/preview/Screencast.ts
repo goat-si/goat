@@ -41,6 +41,7 @@ import type { RecordingInputOptions } from "./Recording.ts";
 import type { TabStore } from "./TabLife.ts";
 import {
   createBackgroundThrottlingController,
+  holdBackgroundThrottlingOff,
   type BackgroundThrottlingController,
 } from "../window/backgroundThrottling.ts";
 
@@ -229,8 +230,9 @@ export const createScreencast = (deps: {
   };
   const setFrameCaptureWebContentsBackgroundThrottling = (wc: Electron.WebContents, enabled: boolean): void => {
     if (wc.isDestroyed() || typeof wc.setBackgroundThrottling !== "function") return;
+    // The guest's frame-capture reason: ending a capture throttles it again only if nothing else holds it.
     attempt({ operation: "frameCapture.setBackgroundThrottling", webContentsId: wc.id }, () =>
-      wc.setBackgroundThrottling(enabled),
+      holdBackgroundThrottlingOff(wc, "frame-capture", !enabled),
     );
   };
   const restoreFrameCaptureWebContentsBackgroundThrottling = (

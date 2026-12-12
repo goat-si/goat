@@ -40,6 +40,7 @@ import { formatShortTimestamp } from "../timestampFormat.ts";
 import { getClientSettings } from "../hooks/useSettings.ts";
 import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 import { webT } from "../i18n/index.ts";
+import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
@@ -235,17 +236,23 @@ export function threadMenuItems(
     icon: "rotate-ccw",
     ...(card.machine && options.remoteThreadCommands !== true ? { disabled: true } : {}),
   };
-  return { items: arrangeThreadMenu([...served, clearItem]), snoozePresets };
+  // P15: the desktop app shows the thread in its own window (a local or a remote thread alike).
+  const popOutItem: ContextMenuItem<ThreadActionMenuId> | null = threadPopoutsBridge()
+    ? { id: THREAD_MENU_POP_OUT_ID, label: webT("popout.menu.popOut"), icon: "external-link" }
+    : null;
+  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : [])]), snoozePresets };
 }
 
 /** The id of the row menu's "More" submenu (a container: it never comes back from the menu as a pick). */
 export const THREAD_MENU_MORE_ID = "more" as ThreadActionMenuId;
+/** The desktop app's "Pop out thread" (P15), offered only where window.goat2Desktop.threadPopouts exists. */
+export const THREAD_MENU_POP_OUT_ID = "pop-out" as ThreadActionMenuId;
 
 // GOAT 2 row menu layout (owner 2026-12-11: "too T3"; replaces the 16-row v1 list and the first-class Copy thread of
 // 2026-12-10). Four groups, every row with a 14px icon: quick state, working with the chat (secondary actions in More),
 // utilities, lifecycle. An item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
 const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
-const WORK: ReadonlyArray<ReadonlyArray<string>> = [["find"], ["fork", "fork:current"]];
+const WORK: ReadonlyArray<ReadonlyArray<string>> = [["find"], ["fork", "fork:current"], ["pop-out"]];
 const MORE_ORDER: ReadonlyArray<string> = ["new-thread-on-branch", "regenerate-title", "mark-unread", "filter-by-project", "auto-settle", "project-settings"];
 const UTILITIES: ReadonlyArray<ReadonlyArray<string>> = [["copy"], ["clear-session"]];
 const LIFECYCLE: ReadonlyArray<ReadonlyArray<string>> = [["archive"], ["delete"]];
@@ -424,6 +431,7 @@ export function runThreadMenuPick(
     case "fork:current": return actions.fork?.("current");
     case "fork:worktree": return actions.fork?.("worktree");
     case "clear-session": return actions.clearSession?.();
+    case "pop-out": return void popOutThread(threadPopoutRefOf(card));
     case "new-thread-on-branch": {
       const branch = card.workspace?.branch?.trim();
       if (branch) actions.newThreadOnBranch?.(branch);

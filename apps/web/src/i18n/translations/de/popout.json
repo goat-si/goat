@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Fenster schließen",
+  "popout.dock": "Zurück ins Hauptfenster",
+  "popout.failed.description": "GOAT konnte kein Fenster für diesen Thread öffnen. Versuche es erneut über das Thread-Menü.",
+  "popout.failed.title": "Thread konnte nicht ausgelagert werden",
+  "popout.limit.description": "Bis zu {limit} Threads können gleichzeitig ausgelagert sein. Schließe einen, um einen weiteren auszulagern.",
+  "popout.limit.title": "Zu viele ausgelagerte Threads",
+  "popout.loading": "Thread wird geöffnet…",
+  "popout.menu.popOut": "Thread in eigenem Fenster öffnen",
+  "popout.refused": "GOAT hat dieses Gerät nicht akzeptiert, daher kann dieser Thread nicht angezeigt werden.",
+  "popout.status.failed": "Fehlgeschlagen",
+  "popout.status.idle": "Inaktiv",
+  "popout.status.needsYou": "Braucht dich",
+  "popout.status.queued": "In Warteschlange",
+  "popout.status.running": "Läuft",
+  "popout.unavailable": "Dieser Thread ist nicht verfügbar. Er wurde möglicherweise archiviert oder gelöscht.",
+  "popout.windowTitle": "Thread"
+}
