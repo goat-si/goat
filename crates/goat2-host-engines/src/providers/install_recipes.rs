@@ -512,13 +512,13 @@ impl RecipeInstalls {
             command.process_group(0);
         }
         #[cfg(windows)]
-        super::install_recipes_windows::windows_prepare_suspended(&mut command);
+        windows::windows_prepare_suspended(&mut command);
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|_| format!("Could not start removing {name}."))?;
         #[cfg(windows)]
-        let _job = super::install_recipes_windows::windows_own_and_resume(&mut child, name)?;
+        let _job = windows::windows_own_and_resume(&mut child, name).await?;
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
         let mut stderr = child.stderr.take();

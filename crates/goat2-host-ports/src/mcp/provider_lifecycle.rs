@@ -268,7 +268,7 @@ fn has_static_api_key_pattern(value: &str) -> bool {
         return true;
     }
     lower
-        .split(|c: char| c.is_whitespace() || matches!(c, '=' | '&' | '?' | ':' | ','))
+        .split(|c: char| c.is_whitespace() || matches!(c, '=' | '&' | '?' | ':' | ',' | '/' | '#'))
         .any(|token| {
             !token.is_empty()
                 && STATIC_API_KEY_PREFIXES

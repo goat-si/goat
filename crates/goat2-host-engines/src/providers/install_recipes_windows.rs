@@ -601,22 +601,20 @@ pub(super) fn windows_prepare_suspended(command: &mut std::process::Command) {
 }
 
 #[cfg(windows)]
-pub(super) fn windows_own_and_resume(
+pub(super) async fn windows_own_and_resume(
     child: &mut tokio::process::Child,
     name: &str,
-) -> Result<goat2_engine_api::windows_job::Job, String> {
-    let pid = child
-        .id()
-        .ok_or_else(|| format!("Could not start removing {name}."))?;
-    let job = goat2_engine_api::windows_job::own(pid).ok_or_else(|| {
-        let _ = child.start_kill();
-        format!("Could not start removing {name}.")
-    })?;
-    if !goat2_engine_api::windows_job::resume_suspended(pid) {
-        let _ = child.start_kill();
-        return Err(format!("Could not start removing {name}."));
+) -> Result<std::os::windows::io::OwnedHandle, String> {
+    match goat2_engine_api::windows_job::own(child)
+        .and_then(|job| goat2_engine_api::windows_job::resume_suspended(child).map(|()| job))
+    {
+        Ok(job) => Ok(job),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(format!("Could not start removing {name}."))
+        }
     }
-    Ok(job)
 }
 
 #[cfg(test)]
