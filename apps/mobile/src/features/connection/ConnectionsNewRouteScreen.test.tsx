@@ -47,6 +47,10 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       scrollTo: vi.fn(),
       scrollToEnd: vi.fn(),
       clipboardText: "",
+      /** Overrides the clipboard read, e.g. with a promise that waits on the iOS paste prompt. */
+      clipboardRead: null as (() => Promise<string>) | null,
+      /** What hasStringAsync reports; defaults to whether clipboardText is non-empty. */
+      clipboardHasText: null as boolean | null,
       isDevice: true,
       appVariant: "production" as string | undefined,
       notificationStatus: "enabled" as "checking" | "enabled" | "disabled" | "unsupported",
@@ -59,7 +63,8 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
 });
 
 vi.mock("expo-clipboard", () => ({
-  getStringAsync: vi.fn(async () => harness.clipboardText),
+  getStringAsync: vi.fn(() => harness.clipboardRead?.() ?? Promise.resolve(harness.clipboardText)),
+  hasStringAsync: vi.fn(async () => harness.clipboardHasText ?? harness.clipboardText.length > 0),
 }));
 vi.mock("expo-constants", () => ({
   default: {
@@ -115,6 +120,7 @@ vi.mock("react-native", () => ({
   ),
   Linking: { openSettings: (...args: unknown[]) => harness.openSettings(...args) },
   Keyboard: { dismiss: () => harness.dismissKeyboard() },
+  // The react project compiles screens for iOS, inlining Platform.OS; Android paths are covered by unit tests.
   Platform: { OS: "ios" },
   StyleSheet: { absoluteFill: {} },
 }));
@@ -343,6 +349,8 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.scrollProps = null;
   harness.headerHeight = undefined;
   harness.clipboardText = "";
+  harness.clipboardRead = null;
+  harness.clipboardHasText = null;
   harness.isDevice = true;
   harness.appVariant = appVariant;
   harness.notificationStatus = "enabled";
@@ -1261,6 +1269,72 @@ it("renders simulator no-camera recovery with 1-tap Paste pairing link and never
     await Promise.resolve();
   });
   expect(pairFn).toHaveBeenCalledWith("goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-");
+});
+
+const PASTED_PEN_LINK = "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+const CLIPBOARD_UNREADABLE = "Could not read the clipboard. Paste the link manually under Advanced.";
+const CLIPBOARD_NOT_PASTED =
+  "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced.";
+
+function pasteButtonIn(container: HTMLElement) {
+  const button = Array.from(container.querySelectorAll("button")).find((el) =>
+    el.textContent?.includes("Paste pairing link"),
+  );
+  if (!button) throw new Error("Missing Paste pairing link button");
+  return button;
+}
+
+it("accepts a pasted link however long the person takes to answer the iOS paste prompt (#5652)", async () => {
+  vi.useFakeTimers();
+  try {
+    using screen = setup({ intent: "hub" }, false);
+    const pairFn = vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" }));
+    harness.createMobilePenPairing.mockResolvedValue({
+      pair: pairFn,
+      identified: vi.fn(async () => "completed" as const),
+    });
+    // iOS holds UIPasteboard reads until the person answers "Allow Paste".
+    const prompt = Promise.withResolvers<string>();
+    harness.clipboardRead = () => prompt.promise;
+    harness.clipboardHasText = true;
+
+    await act(async () => {
+      pasteButtonIn(screen.container).click();
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(screen.container.textContent).not.toContain(CLIPBOARD_UNREADABLE);
+
+    await act(async () => {
+      prompt.resolve(PASTED_PEN_LINK);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(pairFn).toHaveBeenCalledWith(PASTED_PEN_LINK);
+    expect(screen.container.textContent).not.toContain("Pairing failed");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("says no link was pasted, not that the clipboard is empty, when iOS returns no text for a clipboard that has some (#5652)", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  // "Don't Allow Paste" (or a clipboard without plain text) reads as "" although hasStrings is true.
+  harness.clipboardText = "";
+  harness.clipboardHasText = true;
+  await act(async () => {
+    pasteButtonIn(screen.container).click();
+    await Promise.resolve();
+  });
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain(CLIPBOARD_NOT_PASTED);
+  expect(screen.container.textContent).not.toContain("Clipboard is empty");
+
+  // A clipboard that really is empty still says so.
+  harness.clipboardHasText = false;
+  await act(async () => {
+    pasteButtonIn(screen.container).click();
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Clipboard is empty");
 });
 
 it("rejects wrong-channel goat2-dev:// links on a production build and non-GOAT QRs before dialing", async () => {

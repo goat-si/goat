@@ -550,7 +550,11 @@ export function ConnectionsNewRouteScreen({
         if (!result.ok) {
           setPenPairingView(null);
           setPenPairingError(
-            gt("Could not read the clipboard. Paste the link manually under Advanced."),
+            result.reason === "not-pasted"
+              ? gt(
+                  "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced.",
+                )
+              : gt("Could not read the clipboard. Paste the link manually under Advanced."),
           );
           setAdvancedExpanded(true);
           revealPairingCardAtTop();
