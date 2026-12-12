@@ -53,7 +53,7 @@ Baseline `6561eb7f60` (origin/goat2, 2026-12-13). Observed by reading code at th
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/d5be6414 | this lane | #5677 #5679 #5650 | f3fd38c061 (#5650), 38437cb64a (#5677), 09348d360a (#5679), ad354e1245, a62fd80eff (2026-12-13) |
+| goat/d5be6414 | this lane | #5677 #5679 #5650 | f3fd38c061 (#5650), 38437cb64a (#5677), 09348d360a (#5679), then test, review-fold and devlog commits; pushed as `goat2_linux_host_bundle_5677_5679_5650` (2026-12-13) |
 
 ## Verification Proofs
 
@@ -82,6 +82,11 @@ extracted to a scratch folder and passed in through a wrapper):
 - UI evidence: Settings > Computer use on a Linux desktop with the driver ready and AT-SPI needing action, before
   and after (uploaded to `pr-assets`, linked from the PR).
 
+- Dual C-gate on `352820a8b9` (read-only): claude-opus-5-5 xhigh PASS, grok-4.7 xhigh PASS, 0 P0/P1. Folded after:
+  git < 2.31 refused with "git 2.31 or newer is needed" (new test), status-mode wording ("does not report the version
+  it runs", "did not report a running host"), the no-bridge hint per platform, and a driver version never overriding
+  the host's `driverState` (new assertions). The final-head receipts are in the PR description.
+
 NOT RUN: a live Add a machine over SSH against an Ubuntu 22.04 VM (no VM on this machine; the scratch-HOME shell
 tests run the real probe, install and health scripts); Windows and macOS runs; `ci:*` opt-in CI jobs (owner brief).
 
@@ -97,3 +102,8 @@ tests run the real probe, install and health scripts); Windows and macOS runs; `
 4. The Linux card still titles its diagnostic box "Helper diagnostic" (not part of #5679).
 5. On git before 2.36 every listing starts three git processes (the refused `-z`, the line form, `rev-parse`); a
    per-`Git` "no `-z`" cache would save one (C-gate opus P3, follow-up).
+6. `goat2-host-mesh` `vcs_refs.rs` (and `goat2-host-forge` `git_actions/branches.rs`) already fell back to the line form
+   before this change, without the registered-path acceptance check added here; they only read branch-to-path pairs.
+   Next: route them through `list_worktrees` (C-gate grok P3).
+7. The upgrade tests answer the health step with scripted `HTTP_STATUS=200` output, so they do not pin which health
+   command an unset port uses; the scratch-HOME tests and `wait_for_remote_health` test cover it (C-gate P3).
