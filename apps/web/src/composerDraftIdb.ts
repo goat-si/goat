@@ -388,11 +388,18 @@ async function adoptRemoteWrite(host: PersistenceHost, message: DraftWriteMessag
   if (newerLocalWrite()) return;
   const record = await readPersistedDraft(message.key);
   if (record === undefined || newerLocalWrite()) return;
-  const entries = record === null ? [] : reviveEntries(record);
-  for (const client of host.clients) {
+  const observingClients = [...host.clients].filter((client) => {
     const held = host.drafts.get(client);
-    const observesKey = held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
-    if (!observesKey) continue;
+    return held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
+  });
+  if (observingClients.length === 0) {
+    localWriteRevision.set(message.key, message.updatedAt);
+    return;
+  }
+  // Reviving image and previewed file entries creates object URLs; only an observing composer owns and revokes them.
+  const entries = record === null ? [] : reviveEntries(record);
+  for (const client of observingClients) {
+    const held = host.drafts.get(client);
     const previous = held?.drafts.get(message.key) ?? [];
     if (entries.length === 0) {
       if (!host.remove(client, message.key)) continue;
