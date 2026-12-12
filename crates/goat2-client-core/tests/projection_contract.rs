@@ -352,3 +352,15 @@ fn validation_matches_the_feed() {
         assert!(validate_row(&json).is_none(), "port accepts row {i}");
     }
 }
+
+/// The public projector surface is owned, thread-safe data, as the UniFFI facade (P12-8) needs.
+#[test]
+fn the_public_surface_is_owned_and_thread_safe() {
+    fn owned<T: Send + Sync + 'static>() {}
+    owned::<goat2_client_core::RowProjector>();
+    owned::<goat2_client_core::FeedEntry>();
+    owned::<goat2_client_core::ProjectionError>();
+    owned::<goat2_client_core::projection::RowBatch>();
+    owned::<goat2_client_core::projection::FollowTitle>();
+    owned::<goat2_client_core::projection::InvalidRowReason>();
+}

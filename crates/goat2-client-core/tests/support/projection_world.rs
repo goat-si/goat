@@ -73,6 +73,8 @@ pub struct World {
     pub core_budget: u64,
     pub batches: Vec<String>,
     pub keep_batches: bool,
+    /// The last structural list handed to the projector.
+    pub entries: Vec<FeedEntry>,
     /// Compare every row after every n-th pump (1: always); the feed still applies and accepts every batch.
     pub check_every: u64,
     pumps: u64,
@@ -93,6 +95,7 @@ impl World {
             core_budget: 1 << 20,
             batches: Vec::new(),
             keep_batches: false,
+            entries: Vec::new(),
             check_every: 1,
             pumps: 0,
             seq: 0,
@@ -104,6 +107,7 @@ impl World {
     }
 
     pub fn set(&mut self, entries: Vec<FeedEntry>) {
+        self.entries = entries.clone();
         self.proj
             .set_entries(entries, &self.indexes)
             .expect("entries are valid");
@@ -354,4 +358,25 @@ pub fn first_difference(
         return out;
     }
     "no difference".to_owned()
+}
+
+impl World {
+    /// An independent check of the card-backed rows: a fresh projector given only the same structural list and
+    /// indexes must show the same child and follow rows (no cached card state can hide a stale row).
+    pub fn check_cards_from_scratch(&self, options: ProjectorOptions) {
+        let mut fresh = RowProjector::with_options(self.scope.clone(), options);
+        fresh
+            .set_entries(self.entries.clone(), &self.indexes)
+            .expect("the same list");
+        let cards = |rows: Vec<goat2_client_core::FeedRow>| -> Vec<goat2_client_core::FeedRow> {
+            rows.into_iter()
+                .filter(|row| row.id.starts_with("child:") || row.id.starts_with("follow:"))
+                .collect()
+        };
+        assert_eq!(
+            cards(self.proj.rows()),
+            cards(fresh.rows()),
+            "card rows equal a fresh projection"
+        );
+    }
 }

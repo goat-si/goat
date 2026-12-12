@@ -334,41 +334,41 @@ impl RowBody {
     }
 
     /// Why the native feed would reject these fields (`validateRow`), if it would.
-    pub fn invalid_reason(&self) -> Option<&'static str> {
+    pub fn invalid_reason(&self) -> Option<InvalidRowReason> {
         match self {
             Self::Approval {
                 decisions, labels, ..
             } => {
                 if decisions.is_empty() {
-                    return Some("approval needs at least one decision");
+                    return Some(InvalidRowReason::NoDecisions);
                 }
                 for (i, d) in decisions.iter().enumerate() {
                     if decisions[..i].contains(d) {
-                        return Some("approval decisions repeat");
+                        return Some(InvalidRowReason::RepeatedDecision);
                     }
                 }
-                (labels.len() != decisions.len()).then_some("approval needs one label per decision")
+                (labels.len() != decisions.len()).then_some(InvalidRowReason::LabelPerDecision)
             }
             Self::Diff {
                 additions,
                 deletions,
                 ..
             } => (*additions > MAX_SAFE_INTEGER || *deletions > MAX_SAFE_INTEGER)
-                .then_some("diff counts past the largest safe integer"),
+                .then_some(InvalidRowReason::UnsafeInteger),
             Self::HtmlRender { uri, height, .. } => {
                 if !is_http_url(uri) {
-                    Some("htmlRender uri is not an http(s) URL")
+                    Some(InvalidRowReason::NotHttpUrl)
                 } else {
-                    (*height == 0).then_some("htmlRender height must be positive")
+                    (*height == 0).then_some(InvalidRowReason::ZeroHeight)
                 }
             }
             Self::McpApp {
                 app_uri, height, ..
             } => {
                 if !is_http_url(app_uri) {
-                    Some("mcpApp appUri is not an http(s) URL")
+                    Some(InvalidRowReason::NotHttpUrl)
                 } else {
-                    (*height == 0).then_some("mcpApp height must be positive")
+                    (*height == 0).then_some(InvalidRowReason::ZeroHeight)
                 }
             }
             _ => None,
@@ -399,26 +399,26 @@ impl FeedRow {
 
     /// `validateRow`: a non-empty id, lanes only where the kind has them, and the kind's own field rules.
     pub fn validate(&self) -> Result<(), InvalidRow> {
-        let fail = |reason: &'static str| {
+        let fail = |reason: InvalidRowReason| {
             Err(InvalidRow {
                 id: self.id.clone(),
                 reason,
             })
         };
         if self.id.is_empty() {
-            return fail("row id is empty");
+            return fail(InvalidRowReason::EmptyId);
         }
         let kind = self.kind();
         if self.text.is_some() && !kind.has_lane(TextLaneName::Text) {
-            return fail("kind has no text lane");
+            return fail(InvalidRowReason::LaneNotOnKind);
         }
         if self.output.is_some() && !kind.has_lane(TextLaneName::Output) {
-            return fail("kind has no output lane");
+            return fail(InvalidRowReason::LaneNotOnKind);
         }
         for lane in [&self.text, &self.output].into_iter().flatten() {
             let end = lane.base.checked_add(crate::cursor::utf16_len(&lane.value));
             if end.is_none_or(|end| end > MAX_SAFE_INTEGER) {
-                return fail("lane offsets past the largest safe integer");
+                return fail(InvalidRowReason::UnsafeInteger);
             }
         }
         match self.body.invalid_reason() {
@@ -435,12 +435,43 @@ pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidRow {
     pub id: String,
-    pub reason: &'static str,
+    pub reason: InvalidRowReason,
+}
+
+/// Why the native feed would refuse a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InvalidRowReason {
+    EmptyId,
+    /// A text or output lane on a kind that has none.
+    LaneNotOnKind,
+    /// A lane offset or a count past [MAX_SAFE_INTEGER].
+    UnsafeInteger,
+    NoDecisions,
+    RepeatedDecision,
+    /// An approval needs one localized label per decision.
+    LabelPerDecision,
+    NotHttpUrl,
+    ZeroHeight,
+}
+
+impl InvalidRowReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyId => "row id is empty",
+            Self::LaneNotOnKind => "lane on a kind that has none",
+            Self::UnsafeInteger => "number past the largest safe integer",
+            Self::NoDecisions => "approval needs at least one decision",
+            Self::RepeatedDecision => "approval decisions repeat",
+            Self::LabelPerDecision => "approval needs one label per decision",
+            Self::NotHttpUrl => "not an http(s) URL",
+            Self::ZeroHeight => "height must be positive",
+        }
+    }
 }
 
 impl fmt::Display for InvalidRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "row {:?}: {}", self.id, self.reason)
+        write!(f, "row {:?}: {}", self.id, self.reason.as_str())
     }
 }
 

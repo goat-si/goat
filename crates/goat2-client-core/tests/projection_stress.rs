@@ -11,13 +11,11 @@ mod world;
 
 use goat2_client_core::indexes::child_list_key;
 use goat2_client_core::projection::{
-    ProjectorOptions, RowBody, TextLane, WorkStatus, child_row_id, named_row_id,
+    FollowTitle, ProjectorOptions, RowBody, TextLane, WorkStatus, child_row_id, named_row_id,
 };
-use goat2_client_core::{
-    ChildCard, EntryRow, FeedEntry, FollowedThread, FollowedThreadKey, StreamKind,
-};
+use goat2_client_core::{ChildCard, EntryRow, FeedEntry, FollowedThread, StreamKind};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use workload::{Event, Workload};
 use world::{World, bot_scope, thread_scope};
 
@@ -101,22 +99,17 @@ fn thread_entries(w: &Workload, tools: &[ToolState]) -> Vec<FeedEntry> {
 }
 
 fn bot_entries(w: &Workload) -> Vec<FeedEntry> {
-    let mut titles = BTreeMap::new();
-    titles.insert(
-        FollowedThreadKey {
-            environment_id: ENV.into(),
-            thread_id: w.thread_id.clone(),
-        },
-        "Coordinator".to_owned(),
-    );
+    let mut titles = vec![FollowTitle {
+        environment_id: ENV.into(),
+        thread_id: w.thread_id.clone(),
+        title: "Coordinator".into(),
+    }];
     for child in &w.children {
-        titles.insert(
-            FollowedThreadKey {
-                environment_id: ENV.into(),
-                thread_id: child.id.clone(),
-            },
-            child.title.clone(),
-        );
+        titles.push(FollowTitle {
+            environment_id: ENV.into(),
+            thread_id: child.id.clone(),
+            title: child.title.clone(),
+        });
     }
     vec![
         EntryRow::new(

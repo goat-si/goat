@@ -6,12 +6,11 @@ mod world;
 
 use goat2_client_core::indexes::child_list_key;
 use goat2_client_core::projection::{
-    ProjectionError, ProjectorOptions, RowBody, StatusTone, TextLane, WorkStatus, child_row_id,
-    follow_row_id, named_row_id,
+    FollowTitle, ProjectionError, ProjectorOptions, RowBody, StatusTone, TextLane, WorkStatus,
+    child_row_id, follow_row_id, named_row_id,
 };
 use goat2_client_core::{
-    EntryRow, FeedEntry, FollowedThread, FollowedThreadKey, IndexNotifications, LogEvent,
-    StreamKind, TextAppendInput,
+    EntryRow, FeedEntry, FollowedThread, IndexNotifications, LogEvent, StreamKind, TextAppendInput,
 };
 use std::collections::BTreeMap;
 use world::{World, bot_scope, card, delta, thread_scope};
@@ -42,9 +41,13 @@ fn reply(
     committed: &str,
     streaming: Option<bool>,
 ) -> EntryRow {
-    EntryRow::new(key, assistant(streaming))
-        .with_text(committed)
-        .with_live(source, item, None)
+    // An empty committed text means it is not known yet (None).
+    let row = EntryRow::new(key, assistant(streaming)).with_live(source, item, None);
+    if committed.is_empty() {
+        row
+    } else {
+        row.with_text(committed)
+    }
 }
 
 fn separator(key: &str, label: &str) -> FeedEntry {
@@ -593,14 +596,11 @@ fn followed_threads_show_as_bot_activity() {
             follow("t1", "k9", Some("completed")),
         ],
     );
-    let mut titles = BTreeMap::new();
-    titles.insert(
-        FollowedThreadKey {
-            environment_id: "env-local".into(),
-            thread_id: "t1".into(),
-        },
-        "Fix CI".to_owned(),
-    );
+    let titles = vec![FollowTitle {
+        environment_id: "env-local".into(),
+        thread_id: "t1".into(),
+        title: "Fix CI".into(),
+    }];
     w.set(vec![FeedEntry::FollowedThreads {
         bot_id: "bot1".into(),
         titles,
@@ -726,7 +726,7 @@ fn bad_entries_change_nothing() {
     );
     assert!(matches!(
         w.proj.set_entries(vec![html.into()], &w.indexes),
-        Err(ProjectionError::InvalidRow(_))
+        Err(ProjectionError::InvalidRow { .. })
     ));
     let lane_on_diff = EntryRow::new(
         "d",
@@ -740,7 +740,7 @@ fn bad_entries_change_nothing() {
     .with_text("x");
     assert!(matches!(
         w.proj.set_entries(vec![lane_on_diff.into()], &w.indexes),
-        Err(ProjectionError::InvalidRow(_))
+        Err(ProjectionError::InvalidRow { .. })
     ));
     assert_eq!(w.pump(), 0);
     assert_eq!(w.ids(), [id("a")]);
@@ -961,6 +961,7 @@ fn random_interleavings_are_always_accepted() {
             }
         }
         w.pump();
+        w.check_cards_from_scratch(opts);
         assert_eq!(w.proj.stats().queued_ops, 0);
         assert!(w.feed.batches > 0, "seed {seed}");
         for (op, n) in &w.feed.ops_by_kind {
@@ -1208,7 +1209,7 @@ fn numbers_past_the_largest_safe_integer_are_refused() {
     ] {
         assert!(matches!(
             w.proj.set_entries(bad, &w.indexes),
-            Err(ProjectionError::InvalidRow(_))
+            Err(ProjectionError::InvalidRow { .. })
         ));
     }
     assert_eq!(w.pump(), 0);
@@ -1376,6 +1377,106 @@ fn late_refusals_never_let_a_stale_batch_apply() {
             }
         }
         w.check();
+        w.check_cards_from_scratch(opts);
         let _ = corrupted;
     }
+}
+
+#[test]
+fn an_empty_final_text_replaces_the_draft() {
+    let mut w = World::thread("t1");
+    streamed(&mut w, "secret draft");
+    w.item_completed("t1", "run1", "item1");
+    w.pump();
+    let mut row = reply("a1", "t1", "item1", "", None);
+    row.text = Some(TextLane::new(0, ""));
+    w.set(vec![row.into()]);
+    w.pump();
+    assert_eq!(
+        w.text_of(&id("a1")),
+        "",
+        "committed text, even empty, is newer than the settled stream"
+    );
+}
+
+#[test]
+fn a_projector_opened_mid_stream_must_seed_first() {
+    let mut w = World::thread("t1");
+    w.run_started("t1", "run1");
+    w.say("t1", "r1", "already said");
+    let missed = w.core.drain_changes(1 << 20);
+    assert!(missed.revision > 0);
+    w.say("t1", "r1", " more");
+    let next = w.core.drain_changes(1 << 20);
+    assert_eq!(
+        w.proj.apply_change_batch(&next),
+        Err(ProjectionError::ChangeGap {
+            expected: 0,
+            got: missed.revision
+        })
+    );
+}
+
+#[test]
+fn seeding_mid_stream_shows_live_and_hidden_rows_and_recovers_from_a_mismatch() {
+    let opts = ProjectorOptions {
+        show_unlisted_replies: true,
+        ..Default::default()
+    };
+    let mut w = World::new(thread_scope("t1"), opts);
+    w.run_started("t1", "run1");
+    w.say("t1", "r1", "visible reply");
+    w.say("t1", "r2", "   ");
+    while w.core.drain_changes(1 << 20).has_more {}
+    w.proj.seed_streams(&w.core).unwrap();
+    w.set(vec![
+        user("u", "q"),
+        reply("slot", "t1", "r2", "", Some(true))
+            .hidden_while_blank()
+            .into(),
+    ]);
+    w.pump();
+    assert_eq!(
+        w.ids().len(),
+        2,
+        "the blank slot stays hidden, the unlisted reply shows: {:?}",
+        w.ids()
+    );
+    assert_eq!(w.text_of(&w.ids()[1]), "visible reply");
+    w.say("t1", "r2", "now it speaks");
+    w.pump();
+    assert_eq!(w.ids()[1], id("slot"));
+    // A change that does not continue the held text: refused, the stream dropped; a re-seed at a drained cut recovers.
+    use goat2_client_core::{Change, ChangeBatch, ItemKey, StreamLane};
+    let item = ItemKey {
+        source_thread: "t1".into(),
+        run_id: Some("run1".into()),
+        item_id: "r2".into(),
+    };
+    let bad = Change::TextAppended {
+        scope: thread_scope("t1"),
+        item,
+        lane: StreamLane::Text,
+        kind: StreamKind::AssistantText,
+        offset: 999,
+        text: "?".into(),
+        base: 0,
+        rev: 0,
+    };
+    let revision = w.core.revision();
+    let batch = ChangeBatch {
+        from_revision: revision,
+        revision,
+        changes: vec![bad],
+        has_more: false,
+    };
+    assert!(matches!(
+        w.proj.apply_change_batch(&batch),
+        Err(ProjectionError::TextMismatch { .. })
+    ));
+    w.pump_feed();
+    w.proj.seed_streams(&w.core).unwrap();
+    w.say("t1", "r2", "!");
+    w.pump();
+    assert_eq!(w.text_of(&id("slot")), "   now it speaks!");
 }

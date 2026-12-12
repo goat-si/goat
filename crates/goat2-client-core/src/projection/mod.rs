@@ -41,12 +41,13 @@ mod row;
 
 pub use ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
 pub use projector::{
-    EntryRow, FeedEntry, LiveBinding, OpCounts, ProjectionError, ProjectorOptions, ProjectorStats,
-    RowProjector, card_work_status, child_card_body, follow_work_status, followed_thread_body,
+    EntryRow, FeedEntry, FollowTitle, LiveBinding, OpCounts, ProjectionError, ProjectorOptions,
+    ProjectorStats, RowProjector, card_work_status, child_card_body, follow_work_status,
+    followed_thread_body,
 };
 pub use queue::{OP_OVERHEAD_BYTES, op_cost};
 pub use row::{
-    ApprovalDecision, FeedRow, FeedRowKind, InvalidRow, MAX_SAFE_INTEGER, MediaItem, MediaItemKind,
-    PlanItem, PlanItemState, RowBatch, RowBody, RowOp, StatusTone, TextLane, TextLaneName,
-    WorkStatus, is_http_url,
+    ApprovalDecision, FeedRow, FeedRowKind, InvalidRow, InvalidRowReason, MAX_SAFE_INTEGER,
+    MediaItem, MediaItemKind, PlanItem, PlanItemState, RowBatch, RowBody, RowOp, StatusTone,
+    TextLane, TextLaneName, WorkStatus, is_http_url,
 };

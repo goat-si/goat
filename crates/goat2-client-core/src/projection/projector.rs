@@ -10,7 +10,8 @@
 use super::ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
 use super::queue::OpQueue;
 use super::row::{
-    FeedRow, FeedRowKind, InvalidRow, RowBatch, RowBody, RowOp, TextLane, TextLaneName, WorkStatus,
+    FeedRow, FeedRowKind, InvalidRowReason, RowBatch, RowBody, RowOp, TextLane, TextLaneName,
+    WorkStatus,
 };
 use crate::ClientCore;
 use crate::changes::{Change, ChangeBatch};
@@ -98,8 +99,9 @@ impl EntryRow {
 
 /// One entry of the structural list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI records cannot hold a Box; entries are built once per structural change
 pub enum FeedEntry {
-    Row(Box<EntryRow>),
+    Row(EntryRow),
     /// Every child card listed under `parent_thread_id` ([CardIndexes::child_cards], in its order), except cards
     /// placed by a [FeedEntry::ChildCard] entry. `steer_label`: the localized Steer title for running children.
     ChildCards {
@@ -117,22 +119,33 @@ pub enum FeedEntry {
     /// title: `titles` names the threads the caller knows, the rest show `fallback_title`.
     FollowedThreads {
         bot_id: String,
-        titles: BTreeMap<FollowedThreadKey, String>,
+        titles: Vec<FollowTitle>,
         fallback_title: String,
     },
 }
 
 impl From<EntryRow> for FeedEntry {
     fn from(row: EntryRow) -> Self {
-        Self::Row(Box::new(row))
+        Self::Row(row)
     }
+}
+
+/// A followed thread's title, as the caller knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowTitle {
+    pub environment_id: String,
+    pub thread_id: String,
+    pub title: String,
 }
 
 /// Why a projector call was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectionError {
     /// A row the native feed would reject.
-    InvalidRow(InvalidRow),
+    InvalidRow {
+        id: String,
+        reason: InvalidRowReason,
+    },
     /// Two entries make the same row id.
     DuplicateRow { id: String },
     /// Two section entries for the same child list or bot.
@@ -150,7 +163,7 @@ pub enum ProjectionError {
 impl fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRow(row) => write!(f, "invalid {row}"),
+            Self::InvalidRow { id, reason } => write!(f, "invalid row {id:?}: {}", reason.as_str()),
             Self::DuplicateRow { id } => write!(f, "duplicate row id {id:?}"),
             Self::DuplicateSection { key } => write!(f, "duplicate section {key:?}"),
             Self::ChangeGap { expected, got } => {
@@ -484,6 +497,8 @@ pub struct RowProjector {
     group: u64,
     dirty: BTreeSet<String>,
     structure: bool,
+    /// The core revision the next change batch must start from: 0 until seeded (a projector opened after the core
+    /// delivered changes must seed first).
     change_revision: Option<u64>,
     inert: bool,
     markdown: HashMap<String, MarkdownStream>,
@@ -519,7 +534,7 @@ impl RowProjector {
             group: 0,
             dirty: BTreeSet::new(),
             structure: false,
-            change_revision: None,
+            change_revision: Some(0),
             inert: false,
             markdown: HashMap::new(),
             mirrors: HashMap::new(),
@@ -648,7 +663,6 @@ impl RowProjector {
         for entry in entries {
             match entry {
                 FeedEntry::Row(row) => {
-                    let row = *row;
                     let id = named_row_id(&row.key);
                     claim(&id, &mut ids)?;
                     FeedRow {
@@ -658,15 +672,17 @@ impl RowProjector {
                         output: row.output.clone(),
                     }
                     .validate()
-                    .map_err(ProjectionError::InvalidRow)?;
-                    // Empty committed text never replaces streamed text (a row that adopts a reply before its text).
-                    let empty =
-                        |lane: &Option<TextLane>| lane.as_ref().is_none_or(|l| l.value.is_empty());
+                    .map_err(|row| ProjectionError::InvalidRow {
+                        id: row.id,
+                        reason: row.reason,
+                    })?;
+                    // A row without committed text (None: not known yet, say a row that adopts a reply before its
+                    // text) never replaces streamed text; committed text, even empty, is newer than the stream.
                     let committed_tick = match self.listed.get(&id) {
                         Some(old) if old.text == row.text && old.output == row.output => {
                             old.committed_tick
                         }
-                        _ if empty(&row.text) && empty(&row.output) => 0,
+                        _ if row.text.is_none() && row.output.is_none() => 0,
                         _ => tick,
                     };
                     let committed_nonblank = row.text.as_ref().is_some_and(|t| nonblank(&t.value));
@@ -745,6 +761,16 @@ impl RowProjector {
                     if !sections.insert(format!("follows:{bot_id}")) {
                         return Err(ProjectionError::DuplicateSection { key: bot_id });
                     }
+                    let titles: BTreeMap<FollowedThreadKey, String> = titles
+                        .into_iter()
+                        .map(|t| {
+                            let key = FollowedThreadKey {
+                                environment_id: t.environment_id,
+                                thread_id: t.thread_id,
+                            };
+                            (key, t.title)
+                        })
+                        .collect();
                     let rows =
                         Self::follow_rows(indexes, &bot_id, &titles, &fallback_title, &mut listed);
                     for id in &rows {

@@ -12,7 +12,6 @@ use goat2_client_core::projection::{
 };
 use goat2_client_core::{EntryRow, FeedEntry, FollowedThread, StreamKind};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use world::feed_reducer::{FeedState, apply_row_batch, summarize_rows};
 use world::{World, bot_scope, card, thread_scope};
 
@@ -261,7 +260,7 @@ fn bot_scenario() -> World {
         ];
         out.push(FeedEntry::FollowedThreads {
             bot_id: "bot1".into(),
-            titles: BTreeMap::new(),
+            titles: Vec::new(),
             fallback_title: "Followed".into(),
         });
         out
