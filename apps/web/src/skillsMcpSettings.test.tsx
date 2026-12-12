@@ -2,7 +2,15 @@
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientFrame, FleetSnapshot, GlobalSkillEntry, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type {
+  ClientFrame,
+  FleetSnapshot,
+  GlobalSkillEntry,
+  HostFrame,
+  HostSettingsReadIssue,
+  MachineRef,
+  McpServerConfig,
+} from "@goat2/contracts-rs";
 import { HostClient } from "./host/client.ts";
 import { demoWorld } from "./host/demoWorld.ts";
 import { FakeHost } from "./host/fakeHost.ts";
@@ -326,7 +334,11 @@ describe("SkillsMcpSettingsScreen", () => {
   // screen names the MCP entries it could not read beside the servers it could, or says the whole file is unread,
   // and never claims "No external MCP servers configured" for a file it could not read.
   it("#5720 shows what of the settings file the host could not read instead of an empty server list", async () => {
-    const cases = [
+    const cases: ReadonlyArray<{
+      readonly issue: HostSettingsReadIssue;
+      readonly servers: Record<string, McpServerConfig>;
+      readonly expected: readonly string[];
+    }> = [
       {
         issue: { kind: "mcp_servers", mcpServers: ["bad"] },
         servers: { good: { transport: "stdio", enabled: true, command: "npx", args: [], env: {} } },
@@ -334,7 +346,7 @@ describe("SkillsMcpSettingsScreen", () => {
       },
       { issue: { kind: "unreadable" }, servers: {}, expected: ["settings.json"] },
       { issue: { kind: "newer" }, servers: {}, expected: ["newer version of GOAT"] },
-    ] as const;
+    ];
     for (const { issue, servers, expected } of cases) {
       const fake = new FakeHost(demoWorld());
       const transport: Transport = {
