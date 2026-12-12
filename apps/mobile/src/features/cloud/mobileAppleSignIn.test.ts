@@ -36,14 +36,14 @@ it("passes the Apple nonce to native exchange and returns a verified account pay
   mocks.nativeExchange.mockResolvedValueOnce(JSON.stringify({
     accountId: "acct_fixture", provider: "apple", assertionJson: "{}", members: null,
   }));
-  const result = await signInWithApple({ noiseKey: "fixture", deviceName: "iPhone" });
+  const result = await signInWithApple({ noiseKey: "fixture", deviceName: "iPhone", loginUrl: "https://auth.example.test" });
   expect(mocks.nativeExchange.mock.calls[0]?.[0].nonce === nonce).toBe(true);
   expect(result).toMatchObject({ accountId: "acct_fixture", provider: "apple", members: [] });
 });
 
 it("refuses an Apple result without a matching state before native exchange", async () => {
   mocks.signIn.mockResolvedValueOnce({ state: "mismatch", identityToken: "fixture" });
-  await expect(signInWithApple({ noiseKey: "fixture", deviceName: "iPhone" }))
+  await expect(signInWithApple({ noiseKey: "fixture", deviceName: "iPhone", loginUrl: "https://auth.example.test" }))
     .rejects.toThrow("Apple sign-in could not be verified.");
   expect(mocks.nativeExchange).not.toHaveBeenCalled();
 });

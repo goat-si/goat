@@ -207,6 +207,11 @@ export function sanitizeLoginBaseUrl(raw: string | undefined): string {
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
 }
 
+export async function signInWithNativeApple(options: { readonly noiseKey: string; readonly deviceName: string }) {
+  const { signInWithApple } = await import("./mobileAppleSignIn");
+  return signInWithApple({ ...options, loginUrl: sanitizeLoginBaseUrl(undefined) });
+}
+
 /** Generates a fresh RFC 7636 PKCE `S256` verifier/challenge pair and 192-bit CSPRNG `state`. */
 export async function createMobilePkceSession(deps?: {
   readonly getRandomBytes?: (byteCount: number) => Uint8Array;

@@ -1,9 +1,13 @@
 import { requireOptionalNativeModule } from "expo";
 import * as apple from "expo-apple-authentication";
 import { loadCrypto } from "../../native/lazyNativeModules";
-import { sanitizeLoginBaseUrl, type MobileDeviceTokenPayload } from "./mobileOAuth";
+import type { MobileDeviceTokenPayload } from "./mobileOAuth";
 
-export async function signInWithApple(options: { readonly noiseKey: string; readonly deviceName: string }): Promise<MobileDeviceTokenPayload> {
+export async function signInWithApple(options: {
+  readonly noiseKey: string;
+  readonly deviceName: string;
+  readonly loginUrl: string;
+}): Promise<MobileDeviceTokenPayload> {
   const native = requireOptionalNativeModule<{
     exchange(options: Readonly<Record<string, string>>): Promise<string>;
   }>("GoatPenAppleSignIn");
@@ -23,7 +27,6 @@ export async function signInWithApple(options: { readonly noiseKey: string; read
   }
   const raw = await native.exchange({
     ...options,
-    loginUrl: sanitizeLoginBaseUrl(undefined),
     identityToken: credential.identityToken,
     authorizationCode: credential.authorizationCode ?? "",
     nonce,

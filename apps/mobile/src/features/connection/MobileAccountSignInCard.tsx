@@ -25,6 +25,7 @@ import {
   redeemMobileOAuthHandoff,
   resolveMobileOAuthScheme,
   sanitizeMobileAuthError,
+  signInWithNativeApple,
   startSignedMobileDeviceLogin,
   type MobileDeviceLoginStart,
   type MobileDeviceTokenPayload,
@@ -514,13 +515,12 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     mobileCloudSession.setSigningIn();
     await runWithFinally(async () => {
       try {
-        const [{ signInWithApple }, deviceName, { noiseKey }] = await Promise.all([
-          import("../cloud/mobileAppleSignIn"),
+        const [deviceName, { noiseKey }] = await Promise.all([
           resolveMobileDeviceName(),
           mobileCloudSession.ensurePhoneIdentity(),
         ]);
         if (signInFlowGenRef.current !== flowGen) return;
-        const payload = await signInWithApple({ deviceName, noiseKey });
+        const payload = await signInWithNativeApple({ deviceName, noiseKey });
         if (signInFlowGenRef.current !== flowGen) return;
         await finishSignIn(payload);
       } catch (error) {
