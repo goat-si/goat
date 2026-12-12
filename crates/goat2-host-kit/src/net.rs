@@ -133,13 +133,11 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncReadExt;
-
     /// The host's sockets are made under the spawn lock: macOS has no SOCK_CLOEXEC, so socket2
     /// sets FD_CLOEXEC in a second call, and a child spawned on another thread in between kept the
     /// guard or listener socket (and the port) after the host closed it. Seen as AddrInUse in
-    /// `the_port_binds_again_while_the_closed_connection_lingers` beside the keep_awake tests'
-    /// spawns (3 of 20 suite runs on macOS, none with one test thread).
+    /// `the_port_binds_again_while_the_closed_connection_lingers` (now `tests/port_rebind.rs`)
+    /// beside the keep_awake tests' spawns (3 of 20 suite runs on macOS, none with one test thread).
     #[test]
     fn the_listener_sockets_are_made_while_no_guarded_spawn_runs() {
         use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -188,28 +186,5 @@ mod tests {
             .expect("binds once the spawn is done");
         binder.join().unwrap();
         assert_ne!(port, 0);
-    }
-
-    /// fuck-powershell case tcp-tcb-survives-listener: a host that restarts right after it closed its connections
-    /// gets its port back. The server side closes first, so its end of the connection still lingers (FIN_WAIT_2 or
-    /// TIME_WAIT) when the new host binds.
-    #[tokio::test]
-    async fn the_port_binds_again_while_the_closed_connection_lingers() {
-        let (listener, guard) = super::bind_exclusive(0).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let (accepted, _) = listener.accept().await.unwrap();
-        drop(accepted);
-        assert_eq!(
-            client.read(&mut [0u8; 1]).await.unwrap(),
-            0,
-            "server closed first"
-        );
-        drop((client, listener, guard));
-        let (again, _guard) =
-            super::bind_exclusive(port).expect("the restarted host binds its port");
-        assert_eq!(again.local_addr().unwrap().port(), port);
     }
 }
