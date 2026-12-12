@@ -7,12 +7,17 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    HandoffError, HandoffManifest, HandoffRefusal, MAX_HANDOFF_PACK_BYTES, OP, PACK_TIMEOUT,
-    SensitivePathPolicy, VerifiedPack, commit_exists, git_answer, hardening, invalid, run_git,
-    single_line, validate,
+    HANDOFF_STAGING_TTL, HandoffError, HandoffManifest, HandoffRefusal, MAX_HANDOFF_PACK_BYTES, OP,
+    PACK_TIMEOUT, SensitivePathPolicy, VerifiedPack, commit_exists, git_answer, hardening, invalid,
+    run_git, single_line, validate,
 };
 use crate::worktree::carry::materialize;
-use crate::worktree::git::{Git, GitOptions, STDOUT_CAP, WORKTREE_ADD_STALL, complete};
+use crate::worktree::git::{Git, GitOptions, WORKTREE_ADD_STALL, complete};
+
+/// The checked range packs again to about the size it arrived in; this bounds what enters the
+/// repository's store (deltas may come out a little differently).
+const MAX_ADMITTED_PACK_BYTES: usize = 2 * MAX_HANDOFF_PACK_BYTES;
+const QUARANTINE_PREFIX: &str = "incoming-handoff-";
 
 /// Where the carried work lands on the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +159,8 @@ impl Quarantine {
                 "The repository's object folder cannot hold a quarantine.",
             ));
         }
-        let dir = format!("{objects}/incoming-handoff-{}", uuid::Uuid::new_v4());
+        sweep_quarantines(Path::new(&objects));
+        let dir = format!("{objects}/{QUARANTINE_PREFIX}{}", uuid::Uuid::new_v4());
         std::fs::create_dir(&dir).map_err(|e| {
             HandoffError::new(
                 HandoffRefusal::Failed,
@@ -179,6 +185,28 @@ impl Quarantine {
 impl Drop for Quarantine {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Removes quarantine folders a crashed restore left (older than the staging TTL, so one in use
+/// by another restore is left alone).
+fn sweep_quarantines(objects: &Path) {
+    let Ok(entries) = std::fs::read_dir(objects) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(QUARANTINE_PREFIX))
+            && entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| {
+                now.duration_since(at)
+                    .is_ok_and(|age| age > HANDOFF_STAGING_TTL)
+            });
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -279,13 +307,20 @@ async fn admit(
             GitOptions {
                 stdin: Some(revs),
                 raw_stdout: true,
+                max_stdout: Some(MAX_ADMITTED_PACK_BYTES),
                 timeout: Some(PACK_TIMEOUT),
                 ..Default::default()
             },
         )
         .await?;
+    if out.stdout_truncated {
+        return Err(HandoffError::new(
+            HandoffRefusal::PackTooLarge,
+            format!("The carried history packs to more than {MAX_ADMITTED_PACK_BYTES} bytes here."),
+        ));
+    }
     complete(OP, cwd, &out)?;
-    let max_input = format!("--max-input-size={STDOUT_CAP}");
+    let max_input = format!("--max-input-size={MAX_ADMITTED_PACK_BYTES}");
     run_git(
         &hardened.validate,
         cwd,

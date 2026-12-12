@@ -123,30 +123,37 @@ fn normalize_segment(raw: &str) -> String {
 }
 
 /// [`normalize_segment`], with every segment another name could alias on a case-insensitive,
-/// normalization-insensitive or 8.3 file system replaced by [`ALIAS`].
+/// normalization-insensitive or 8.3 file system, or that holds a `\` (a separator on Windows,
+/// an ordinary character elsewhere), replaced by [`ALIAS`].
 fn fold(raw: &str) -> String {
     let segment = normalize_segment(raw);
     let short_name = segment
         .split_once('~')
         .is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()));
-    if !segment.is_ascii() || short_name {
+    if !segment.is_ascii() || short_name || raw.contains('\\') {
         ALIAS.to_owned()
     } else {
         segment
     }
 }
 
+/// The symlinks a carried range touches: those its commits add or change, as (path, blob), and
+/// the paths of every symlink on either side of a change (one deleted on the way counts too).
+pub(super) struct RangeLinks {
+    pub(super) changed: Vec<(String, String)>,
+    pub(super) names: Vec<String>,
+}
+
 /// Every path a commit in `snapshot`'s history since `prerequisites` adds or changes (against
 /// each of its parents, so merges and history that later deletes a file count too) is allowed by
 /// `policy`; gitlinks are refused. The range holds at most [`MAX_HANDOFF_COMMITS`] commits.
-/// Returns the symlinks those commits add or change, as (path, blob).
 pub(super) async fn check_range(
     git: &Git,
     cwd: &Path,
     snapshot: &str,
     prerequisites: &[String],
     policy: &SensitivePathPolicy,
-) -> Result<Vec<(String, String)>, HandoffError> {
+) -> Result<RangeLinks, HandoffError> {
     let max = format!("--max-count={}", MAX_HANDOFF_COMMITS + 1);
     let mut args = vec!["rev-list", max.as_str(), snapshot, "--not"];
     args.extend(prerequisites.iter().map(String::as_str));
@@ -187,7 +194,10 @@ pub(super) async fn check_range(
         },
     )
     .await?;
-    let mut links = Vec::new();
+    let mut links = RangeLinks {
+        changed: Vec::new(),
+        names: Vec::new(),
+    };
     for entry in parse_diff(cwd, &diff.stdout_bytes)? {
         if entry.mode != "000000" && policy.blocks(&entry.path) {
             return Err(HandoffError::new(
@@ -198,25 +208,34 @@ pub(super) async fn check_range(
                 ),
             ));
         }
-        if entry.mode == "120000" && !links.contains(&(entry.path.clone(), entry.oid.clone())) {
-            links.push((entry.path, entry.oid));
+        if (entry.mode == "120000" || entry.old_mode == "120000")
+            && !links.names.contains(&entry.path)
+        {
+            links.names.push(entry.path.clone());
+        }
+        if entry.mode == "120000"
+            && !links
+                .changed
+                .contains(&(entry.path.clone(), entry.oid.clone()))
+        {
+            links.changed.push((entry.path, entry.oid));
         }
     }
     Ok(links)
 }
 
-/// No symlink of the trees of `trees`, nor any in `changed` (the symlinks the carried commits add
-/// or change), leaves the worktree or reaches a `.git` folder. Targets are resolved lexically
-/// from the link's folder and may not pass through another symlink of those trees (matched with
-/// case and NTFS folding, and any possibly aliased name counting as a match), so the result does
-/// not depend on how the destination's file system compares names.
+/// No symlink of the trees of `trees`, nor any the carried range adds or changes, leaves the
+/// worktree or reaches a `.git` folder. Targets are resolved lexically from the link's folder and
+/// may not pass through another symlink of those trees or of the range (matched with case and
+/// NTFS folding, any possibly aliased name counting as a match), so the result does not depend on
+/// how the destination's file system compares names or which carried commit is checked out.
 pub(super) async fn check_symlinks(
     git: &Git,
     cwd: &Path,
     trees: &[&str],
-    changed: &[(String, String)],
+    range: &RangeLinks,
 ) -> Result<(), HandoffError> {
-    let mut links: Vec<(String, String)> = changed.to_vec();
+    let mut links: Vec<(String, String)> = range.changed.clone();
     for tree in trees {
         let listing = run_git(
             git,
@@ -253,7 +272,12 @@ pub(super) async fn check_symlinks(
         return Err(invalid("The carried trees hold too many symlinks."));
     }
     let targets = read_blobs(git, cwd, &links).await?;
-    let link_paths = LinkPaths::new(links.iter().map(|(path, _)| path.as_str()));
+    let link_paths = LinkPaths::new(
+        links
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .chain(range.names.iter().map(String::as_str)),
+    );
     for ((path, _), target) in links.iter().zip(&targets) {
         if escapes(&link_paths, path, target) {
             return Err(HandoffError::new(
@@ -344,8 +368,9 @@ async fn read_blobs(
 }
 
 /// Whether the symlink at `link` with `target` escapes: an absolute, drive or UNC target, a
-/// malformed one, `..` above the root, a `.git` (or possibly aliased) segment, or a segment that
-/// is another symlink with more of the target after it.
+/// malformed one, one holding a `\` (a separator only on Windows), `..` above the root, a `.git`,
+/// possibly aliased or dots-and-spaces segment, or a segment that is another symlink with more
+/// of the target after it.
 pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
     let Ok(target) = std::str::from_utf8(target) else {
         return true;
@@ -353,8 +378,8 @@ pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
     let bytes = target.as_bytes();
     if target.is_empty()
         || target.contains('\0')
+        || target.contains('\\')
         || bytes[0] == b'/'
-        || bytes[0] == b'\\'
         || (bytes.len() >= 2 && bytes[1] == b':')
     {
         return true;
@@ -362,7 +387,7 @@ pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
     let mut at: Vec<String> = link.split('/').map(fold).collect();
     at.pop();
     let parts: Vec<&str> = target
-        .split(['/', '\\'])
+        .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
     for (i, part) in parts.iter().enumerate() {
@@ -373,7 +398,8 @@ pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
             continue;
         }
         let segment = fold(part);
-        if segment == ".git" || segment == "git~1" || segment == ALIAS {
+        // `...` or `.. `: Windows may read what trims to nothing as a parent or this folder.
+        if segment.is_empty() || segment == ".git" || segment == "git~1" || segment == ALIAS {
             return true;
         }
         at.push(segment);
@@ -384,23 +410,32 @@ pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
     false
 }
 
-/// Refuses when a path of `tree` has a `filter` attribute naming a driver the user's git runs
-/// (an encryption or LFS filter): the hardened capture hashed those files without it, so their
-/// content would leave unconverted (plaintext, full LFS content). Attributes are read the way
-/// the user's git reads them, which runs nothing.
+/// Refuses when a file the capture would take (the index and every untracked file that is not
+/// ignored) has a `filter` attribute naming a driver the user's git runs (an encryption or LFS
+/// filter): the hardened capture would hash it without that filter, so its content would leave
+/// unconverted (plaintext, full LFS content). Runs before the capture, so no such blob is even
+/// written on the source. Attributes are read the way the user's git reads them, running nothing.
 pub(super) async fn refuse_filtered_paths(
     hardened: &super::hardening::Hardened,
     cwd: &Path,
-    tree: &str,
 ) -> Result<(), HandoffError> {
     let drivers = super::hardening::user_filter_drivers(&hardened.user, cwd).await?;
     if drivers.is_empty() {
         return Ok(());
     }
+    // Both lists below are relative to the checkout's top folder.
+    let top = super::single_line(&hardened.run, cwd, &["rev-parse", "--show-toplevel"]).await?;
+    let cwd = Path::new(&top);
     let listing = run_git(
-        &hardened.validate,
+        &hardened.run,
         cwd,
-        &["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree],
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
         GitOptions {
             raw_stdout: true,
             ..Default::default()
@@ -411,7 +446,7 @@ pub(super) async fn refuse_filtered_paths(
         return Ok(());
     }
     let paths = String::from_utf8(listing.stdout_bytes)
-        .map_err(|_| invalid("Non-UTF-8 path in a carried tree."))?;
+        .map_err(|_| invalid("Non-UTF-8 path in the checkout."))?;
     let attrs = run_git(
         &hardened.user,
         cwd,

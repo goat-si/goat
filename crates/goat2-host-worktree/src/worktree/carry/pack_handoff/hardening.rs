@@ -151,7 +151,14 @@ pub async fn harden(
     config.extend(pairs(&HARDENED_CONFIG));
     let mut quiet = pairs(&NON_INTERACTIVE_ENV);
     quiet.push(("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned()));
-    let user = git.hardened(profile(&config, &quiet, keep.clone()));
+    // The user runner only reads settings and attributes, which runs no filter; it keeps the
+    // user's own filter settings so `user_filter_drivers` sees them (LFS included).
+    let reads: Vec<(String, String)> = config
+        .iter()
+        .filter(|(key, _)| !key.starts_with("filter."))
+        .cloned()
+        .collect();
+    let user = git.hardened(profile(&reads, &quiet, keep.clone()));
     config.extend(user_content_settings(&user, cwd).await?);
     let mut env = pairs(&HARDENED_ENV);
     env.extend(pairs(&NON_INTERACTIVE_ENV));

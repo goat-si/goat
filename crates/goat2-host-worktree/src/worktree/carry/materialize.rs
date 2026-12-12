@@ -15,6 +15,8 @@ pub(super) struct Entry {
     pub(super) oid: String,
     /// The path did not exist on the old side.
     pub(super) added: bool,
+    /// The old side's mode (`000000` when added).
+    pub(super) old_mode: String,
 }
 
 fn invalid(cwd: &Path, detail: impl Into<String>) -> GitCommandError {
@@ -81,6 +83,7 @@ pub(super) fn parse_diff(cwd: &Path, bytes: &[u8]) -> Result<Vec<Entry>, GitComm
             mode: parts[1].into(),
             oid: parts[3].into(),
             added: parts[4] == "A",
+            old_mode: parts[0].into(),
         });
     }
     Ok(entries)
@@ -479,6 +482,7 @@ mod tests {
             mode: "100644".into(),
             oid: oid.trim().into(),
             added: false,
+            old_mode: "100644".into(),
         };
         verify(&Git::default(), dir.path(), &[entry]).await.unwrap();
         fs::write(dir.path().join("modified"), b"wrong").unwrap();
@@ -487,6 +491,7 @@ mod tests {
             mode: "100644".into(),
             oid: oid.trim().into(),
             added: false,
+            old_mode: "100644".into(),
         };
         assert!(verify(&Git::default(), dir.path(), &[entry]).await.is_err());
         let deleted = Entry {
@@ -494,6 +499,7 @@ mod tests {
             mode: "000000".into(),
             oid: "0".repeat(40),
             added: false,
+            old_mode: "100644".into(),
         };
         assert!(
             verify(&Git::default(), dir.path(), &[deleted])

@@ -414,6 +414,7 @@ pub async fn capture_pack(
     if !haves.iter().all(|h| hex_valid(h, oid_len)) {
         return Err(invalid("A destination commit id is malformed."));
     }
+    validate::refuse_filtered_paths(&hardened, source).await?;
     let mut snapshot = capture::capture_snapshot(&hardened.run, source).await?;
     let packed = pack_snapshot(
         &hardened,
@@ -441,7 +442,6 @@ async fn pack_snapshot(
 ) -> Result<PackOffer, HandoffError> {
     let prerequisites =
         common_ancestors(&hardened.run, source, tip, request.destination_haves).await?;
-    validate::refuse_filtered_paths(hardened, source, snapshot).await?;
     let links = validate::check_range(
         &hardened.validate,
         source,

@@ -639,9 +639,44 @@ async fn symlinks_leaving_the_worktree_are_refused_on_both_sides() {
     assert!(error.detail.starts_with("Symlink x "), "{error}");
 }
 
+#[tokio::test]
+async fn a_backslash_in_a_link_name_is_refused() {
+    // One name here, two folders' worth of path on Windows: "y" leaves the worktree on a disk
+    // where "a\b" is a single name.
+    let f = fixture();
+    fs::create_dir(f.src.join("e")).unwrap();
+    symlink("..", f.src.join("e/a\\b")).unwrap();
+    symlink("e/a\\b/..", f.src.join("y")).unwrap();
+    git_in(&f.src, &["add", "e", "y"]);
+    git_in(&f.src, &["commit", "-qm", "backslash"]);
+    let error = capture_with(&f, &haves(&f)).await.err().unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::SymlinkEscape, "{error}");
+    assert!(error.detail.starts_with("Symlink y "), "{error}");
+}
+
+#[tokio::test]
+async fn a_link_deleted_on_the_way_still_counts_for_the_links_after_it() {
+    let f = fixture();
+    // Both sides share a folder link; the carried history adds a link through it (in another
+    // case) and deletes the folder link before its tip.
+    fs::create_dir(f.src.join("d")).unwrap();
+    symlink("..", f.src.join("d/up")).unwrap();
+    git_in(&f.src, &["add", "d"]);
+    git_in(&f.src, &["commit", "-qm", "shared link"]);
+    git_in(&f.dst, &["pull", "-q", "--ff-only"]);
+    symlink("D/UP/..", f.src.join("x")).unwrap();
+    git_in(&f.src, &["add", "x"]);
+    git_in(&f.src, &["commit", "-qm", "through it"]);
+    git_in(&f.src, &["rm", "-rq", "d"]);
+    git_in(&f.src, &["commit", "-qm", "drop the folder link"]);
+    let error = capture_with(&f, &haves(&f)).await.err().unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::SymlinkEscape, "{error}");
+    assert!(error.detail.starts_with("Symlink x "), "{error}");
+}
+
 #[test]
 fn symlink_targets_may_not_leave_or_pass_through_another_symlink() {
-    let targets: [(&str, &[u8]); 17] = [
+    let targets: [(&str, &[u8]); 22] = [
         ("ok", b"tracked.txt"),
         ("dir/ok", b"../tracked.txt"),
         ("dir/hop", b".."),
@@ -660,6 +695,12 @@ fn symlink_targets_may_not_leave_or_pass_through_another_symlink() {
         ("\u{212A}", b"."),
         ("kv", b"k/.."),
         ("uni", "caf\u{e9}/x".as_bytes()),
+        // A backslash is part of a name on macOS and Linux, a separator on Windows.
+        ("d/a\\b", b".."),
+        ("xb", b"d/a\\b/.."),
+        ("e\\f/y", b"../.."),
+        ("dots", b".../x"),
+        ("spaces", b"x/.. /y"),
     ];
     let links = validate::LinkPaths::new(targets.iter().map(|(path, _)| *path));
     let escaping: BTreeSet<&str> = targets
@@ -670,7 +711,8 @@ fn symlink_targets_may_not_leave_or_pass_through_another_symlink() {
     assert_eq!(
         escaping,
         BTreeSet::from([
-            "dir/esc", "up", "abs", "win", "unc", "gitdir", "bad", "x", "kv", "uni"
+            "dir/esc", "up", "abs", "win", "unc", "gitdir", "bad", "x", "kv", "uni", "xb",
+            "e\\f/y", "dots", "spaces"
         ])
     );
 }
@@ -1080,6 +1122,24 @@ async fn files_behind_a_filter_the_user_runs_are_refused_at_capture() {
     assert_eq!(error.refusal, HandoffRefusal::FilteredContent, "{error}");
     assert!(error.detail.starts_with("secret.txt "), "{error}");
     assert_eq!(snapshot_refs(&f.src), "");
+    // Refused before the capture: the plain text never became an object here either.
+    let plain = git_in(&f.src, &["hash-object", "--no-filters", "secret.txt"]);
+    assert!(
+        !plain_git(&f.src, &["cat-file", "-e", &plain])
+            .status
+            .success()
+    );
+
+    // A driver named lfs counts like any other.
+    let g = fixture();
+    git_in(&g.src, &["config", "filter.lfs.clean", "cat"]);
+    git_in(&g.src, &["config", "filter.lfs.smudge", "cat"]);
+    git_in(&g.src, &["config", "filter.lfs.process", "cat"]);
+    write(&g.src.join(".gitattributes"), b"*.bin filter=lfs\n");
+    write(&g.src.join("model.bin"), &noise(4096, 9));
+    let error = capture_with(&g, &haves(&g)).await.err().unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::FilteredContent, "{error}");
+    assert!(error.detail.starts_with("model.bin "), "{error}");
 }
 
 #[tokio::test]
@@ -1246,6 +1306,13 @@ async fn objects_outside_the_checked_range_never_enter_the_destination() {
     let side = git_in(&f.src, &["commit-tree", tree.trim(), "-m", "side"]);
     let offer = crafted_offer(&f, &[&side]);
     let pack = transfer(&offer, &f.root.join("staging"));
+    // A quarantine a crashed restore left long ago is swept by the next one.
+    let stale = f.dst.join(".git/objects/incoming-handoff-stale");
+    write(&stale.join("pack/leftover"), b"left by a crash\n");
+    fs::File::open(&stale)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
     let receipt = restore(&pack, fresh(&f, "extra")).await.unwrap();
     assert_eq!(
         fs::read(receipt.worktree.join("feature.txt")).unwrap(),
