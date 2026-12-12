@@ -218,6 +218,15 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "worktree-handoff": the billing thread idle (its run ended as in "v1-interrupted") in its project's
+ * own folder with no worktree, so the thread details offer "Create worktree for this thread". */
+export function withWorktreeHandoff(w: FakeWorld): FakeWorld {
+  const t = billingThread(withInterruptedRun(w));
+  t.card = { ...t.card, workspace: { mode: "local", root: "~/Developer/api-server", worktreePath: null, branch: "main", baseRef: null, managed: false, preparation: null } };
+  w.worktreeHandoffScene = true;
+  return w;
+}
+
 /** Verification scene "v1-toolcalls" (P3-R): the billing thread's finished turn explores with Codex-shaped reads and a
  * search (commandActions) in place of the demo's stand-in "Explored" tool row, so v1's "Explored" summary and the
  * tool-call visibility modes are checked end to end (e2e/toolcalls.spec.ts). Not a Paper board. */
