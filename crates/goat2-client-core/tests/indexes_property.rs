@@ -145,11 +145,16 @@ fn without_follows(sizes: IndexSizes) -> IndexSizes {
     }
 }
 
-fn run(seed: u32, steps: usize) {
+fn revs_of(list: &[HeldCard]) -> Vec<u64> {
+    list.iter().map(|h| h.rev).collect()
+}
+
+fn run(seed: u32, steps: usize, host: Option<&str>) {
     let mut rand = Prng(seed);
     let candidates = candidates();
-    let mut indexes = CardIndexes::new(Some(HOST));
+    let mut indexes = CardIndexes::new(host);
     let mut told_since_drain: BTreeSet<String> = BTreeSet::new();
+    let mut frame_start: Vec<Vec<u64>> = candidates.iter().map(|_| Vec::new()).collect();
     for step in 0..steps {
         let at = format!("seed {seed} step {step}");
         let before: Vec<Vec<HeldCard>> = candidates
@@ -185,7 +190,7 @@ fn run(seed: u32, steps: usize) {
         let held: Vec<ChildCard> = indexes.held_cards().into_iter().map(|h| h.card).collect();
         for (key, previous) in candidates.iter().zip(&before) {
             let actual = indexes.child_cards(key);
-            let scanned = select_child_cards(&held, key, Some(HOST), indexes.environment_id());
+            let scanned = select_child_cards(&held, key, host, indexes.environment_id());
             let listed: Vec<&ChildCard> = actual.iter().map(|h| &h.card).collect();
             assert_eq!(listed, scanned, "{at} list {key}");
             let is_told = told_lists.contains(child_list_key(key).as_str());
@@ -208,6 +213,18 @@ fn run(seed: u32, steps: usize) {
             if is_told {
                 assert!(objects_changed, "{at}: {key} told but unchanged");
             }
+            // One card recorded: a list that kept its members is told exactly when a replaced card's row changed
+            // (a running child's excerpt-only tick is silent).
+            if single_record && !members_changed {
+                let shown = previous
+                    .iter()
+                    .zip(&actual)
+                    .any(|(a, b)| a.rev != b.rev && !a.card.shows_same_row(&b.card));
+                assert_eq!(
+                    is_told, shown,
+                    "{at}: {key} told {is_told}, row changed {shown}"
+                );
+            }
         }
         // A told key is canonical and names a list whose cards changed (lists outside the candidates included).
         for key in &told.child_lists {
@@ -219,7 +236,7 @@ fn run(seed: u32, steps: usize) {
         }
 
         // The incrementally kept index equals one built from the held cards.
-        let mut fresh = CardIndexes::new(Some(HOST));
+        let mut fresh = CardIndexes::new(host);
         fresh.set_environment_id(indexes.environment_id());
         fresh.record_cards(held.clone());
         assert_eq!(
@@ -239,13 +256,29 @@ fn run(seed: u32, steps: usize) {
         }
 
         if rand.chance(0.3) {
-            let drained = indexes.drain_notifications();
-            let expected: Vec<String> = std::mem::take(&mut told_since_drain).into_iter().collect();
-            assert_eq!(
-                drained.child_lists, expected,
-                "{at}: drain is the union of told keys"
+            let drained: BTreeSet<String> = indexes
+                .drain_notifications()
+                .child_lists
+                .into_iter()
+                .collect();
+            let told_in_frame = std::mem::take(&mut told_since_drain);
+            assert!(
+                drained.is_subset(&told_in_frame),
+                "{at}: drain holds only told keys"
             );
+            // A told list is drained exactly when it holds other cards than at the frame's start.
+            for (key, start) in candidates.iter().zip(&frame_start) {
+                let canonical = child_list_key(key);
+                if told_in_frame.contains(&canonical) {
+                    let differs = revs_of(&indexes.child_cards(key)) != *start;
+                    assert_eq!(drained.contains(&canonical), differs, "{at}: drained {key}");
+                }
+            }
             assert!(!indexes.has_pending_notifications());
+            frame_start = candidates
+                .iter()
+                .map(|key| revs_of(&indexes.child_cards(key)))
+                .collect();
         }
     }
     let empty = indexes.clear_cards();
@@ -258,7 +291,7 @@ fn run(seed: u32, steps: usize) {
 
 #[test]
 fn incremental_lists_match_a_full_scan_under_seeded_traffic() {
-    for seed in [
+    let seeds: [u32; 12] = [
         1,
         7,
         42,
@@ -271,7 +304,9 @@ fn incremental_lists_match_a_full_scan_under_seeded_traffic() {
         8_675_309,
         11,
         600,
-    ] {
-        run(seed, 400);
+    ];
+    for (at, seed) in seeds.into_iter().enumerate() {
+        // Half the runs do not know the host's node id.
+        run(seed, 400, (at % 2 == 0).then_some(HOST));
     }
 }

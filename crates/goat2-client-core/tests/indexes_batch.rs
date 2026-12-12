@@ -165,6 +165,12 @@ fn twelve_child_updates_tell_their_parent_once_and_nobody_else() {
         lists(&["thr_other_1"])
     );
     assert_eq!(indexes.placements() - placed, 1);
+    // Each call tells, but the frame ends with the list it started with: the drain leaves it out.
+    assert_eq!(indexes.drain_notifications(), IndexNotifications::default());
+    // Arrived in one frame, left in the next: both frames report it.
+    indexes.record_cards(vec![child_of("thr_other_1", "thr_new")]);
+    assert_eq!(indexes.drain_notifications(), lists(&["thr_other_1"]));
+    indexes.remove_card("thr_new", None);
     assert_eq!(indexes.drain_notifications(), lists(&["thr_other_1"]));
     assert_eq!(indexes.child_cards("thr_other_0"), other_before);
     assert_eq!(indexes.child_cards(&lane), lane_before);

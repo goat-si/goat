@@ -75,8 +75,15 @@ pub(crate) fn is_running(card: &ChildCard) -> bool {
     !card.fenced && !archived && (card.active_run_id.is_some() || card.status == "running")
 }
 
-/// `childCardViewEqual` for two different card objects: what a child row shows is the same. A running child's
-/// answer excerpt is left out, so its streaming ticks do not re-render the parent.
+impl ChildCard {
+    /// What a child row shows of the two cards is the same (`childCardViewEqual`): a running child's answer excerpt
+    /// is left out, so its streaming ticks do not re-render the parent.
+    pub fn shows_same_row(&self, other: &ChildCard) -> bool {
+        view_equal(self, other)
+    }
+}
+
+/// `childCardViewEqual` for two different card objects.
 pub(crate) fn view_equal(a: &ChildCard, b: &ChildCard) -> bool {
     let both_running = is_running(a) && is_running(b);
     a.id == b.id

@@ -21,7 +21,7 @@ import {
 // recorded card is a new object, so a number names one object). GOAT2_WRITE_GOLDEN=1 rewrites the fixture.
 
 type Wire = Parameters<typeof recordGoat2ThreadCards>[0];
-/** A card as the host sends it, with only the fields the child-card indexes read (each empty field in its wire form). */
+/** A card as the host sends it (a full wire ThreadCard; each empty field in its one wire form). */
 type GoldenCard = { readonly id: string } & Readonly<Record<string, unknown>>;
 type Op =
   | { readonly op: "record"; readonly cards: ReadonlyArray<GoldenCard> }
@@ -30,6 +30,12 @@ type Op =
   | { readonly op: "clear" };
 interface Vector {
   readonly name: string;
+  /**
+   * Cards no host sends: a host writes a launcher's thread and machine ids trimmed and non-empty (ProjectText), so
+   * these only check that both runtimes trim and test them alike. Every other vector holds wire cards exactly as a host
+   * encodes them (indexes_parity.rs decodes them as ThreadCard and re-encodes them).
+   */
+  readonly offWire?: boolean;
   readonly hostNodeId: string | null;
   readonly candidates: ReadonlyArray<string>;
   readonly ops: ReadonlyArray<Op>;
@@ -41,14 +47,27 @@ const remote = encodeRemoteMachineThreadId;
 const machine = (nodeId: string) => ({ nodeId, name: nodeId });
 const card = (id: string, fields: Readonly<Record<string, unknown>> = {}): GoldenCard => ({
   id,
+  kind: "human",
   title: id,
-  status: "idle",
-  latestAnswerExcerpt: "",
-  archivedAt: null,
-  needsYou: null,
-  engine: { providerInstanceId: "codex", modelSelection: { model: "model" } },
+  projectId: null,
+  botId: null,
   parent: null,
+  engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "model" }, runtimeMode: "full-access", cwd: "/repo" },
+  engineRef: null,
+  status: "idle",
+  needsYou: null,
+  latestAnswerExcerpt: "",
+  children: { running: 0, total: 0 },
+  followUpMode: "steer",
+  archivedAt: null,
+  updatedAt: "2026-12-12T00:00:00Z",
+  epoch: "epoch-1",
+  appliedSeq: 1,
+  cardSeq: 1,
   ...fields,
+});
+const engine = (providerInstanceId: string, model: string) => ({
+  engine: { providerInstanceId, modelSelection: { instanceId: providerInstanceId, model }, runtimeMode: "full-access", cwd: "/repo" },
 });
 const running = (runId: string) => ({ status: "running", activeRunId: runId, activeRunStartedAt: "2026-12-12T00:00:00Z" });
 const parentOf = (threadId: string) => ({ parent: { threadId, byItemId: "item-parent" } });
@@ -86,8 +105,8 @@ function twelveChildren(): Vector {
       record(card("thr_kid_1", { ...parentOf("thr_coord"), title: "kid 1 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 1", openAsks: 2 })),
       record(card("thr_kid_2", { ...parentOf("thr_coord"), title: "kid 2 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 2", fenced: { at: "2026-12-12T00:02:00Z", reason: "log_write_failed" } })),
       record(card("thr_kid_3", { ...parentOf("thr_coord"), title: "kid 3 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 3", archivedAt: "2026-12-12T00:03:00Z" })),
-      record(card("thr_kid_4", { ...parentOf("thr_coord"), title: "kid 4 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 4", engine: { providerInstanceId: "claude", modelSelection: { model: "model" } } })),
-      record(card("thr_kid_5", { ...parentOf("thr_coord"), title: "kid 5 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 5", engine: { providerInstanceId: "codex", modelSelection: { model: "other" } } })),
+      record(card("thr_kid_4", { ...parentOf("thr_coord"), title: "kid 4 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 4", ...engine("claude", "model") })),
+      record(card("thr_kid_5", { ...parentOf("thr_coord"), title: "kid 5 round 1", status: "idle", latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-12T00:01:00Z", latestAnswerExcerpt: "final 5", ...engine("codex", "other") })),
       // A running child that is fenced or archived is not running: its excerpt shows.
       record(card("thr_kid_6", { ...parentOf("thr_coord"), title: "kid 6 round 1", ...running("run-6"), archivedAt: "2026-12-12T00:03:00Z", latestAnswerExcerpt: "a" })),
       record(card("thr_kid_6", { ...parentOf("thr_coord"), title: "kid 6 round 1", ...running("run-6"), archivedAt: "2026-12-12T00:03:00Z", latestAnswerExcerpt: "b" })),
@@ -144,7 +163,8 @@ function canonicalKeys(): Vector {
       "goat2-remote:uuid-a:t1:extra",
       remote("host.local", "t"),
       "goat2-remote:host%2elocal:t",
-      remote("a_b~*'()!", "t"),
+      remote("a_b.c-9", "t"),
+      "goat2-remote:a%5Fb%2Ec%2D9:t",
       "thr_lane",
       "",
     ],
@@ -152,16 +172,19 @@ function canonicalKeys(): Vector {
       record(card("thr_task", { machine: machine("uuid-lidge"), ...parentOf("thr_lane") })),
       // A local parent id that does not decode is its own key; one that decodes as remote is never listed.
       record(card("thr_bad", parentOf("goat2-remote:%E2%82:thr_lane")), card("thr_dec", parentOf("goat2-remote:uuid-a:t1"))),
-      record(card("thr_a", { machine: machine("A"), ...parentOf("t") }), card("thr_odd", { machine: machine(odd), ...parentOf("t") })),
+      // Host node ids are [A-Za-z0-9][A-Za-z0-9._-]* (MachineRef); readers may still write any encoding.
+      record(card("thr_a", { machine: machine("A"), ...parentOf("t") })),
       // Thread ids with a colon stay whole after the machine part.
       record(card("thr_colon", { machine: machine("uuid-a"), ...parentOf("t1:extra") })),
-      // An empty machine id or parent id: no remote key reads back as that pair.
-      record(card("thr_empty_node", { machine: machine(""), ...parentOf("thr_lane") }), card("thr_empty_parent", { machine: machine("uuid-lidge"), ...parentOf("") })),
+      // An empty parent id: no remote key reads back as that pair.
+      record(card("thr_empty_parent", { machine: machine("uuid-lidge"), ...parentOf("") })),
       record(card("thr_local_empty_parent", parentOf(""))),
-      // encodeURIComponent leaves . _ ~ * ' ( ) ! bare.
-      record(card("thr_dot", { machine: machine("host.local"), ...parentOf("t") }), card("thr_marks", { machine: machine("a_b~*'()!"), ...parentOf("t") })),
+      // encodeURIComponent leaves . and _ bare.
+      record(card("thr_dot", { machine: machine("host.local"), ...parentOf("t") }), card("thr_marks", { machine: machine("a_b.c-9"), ...parentOf("t") })),
       remove("thr_task", "uuid-lidge"),
-      remove("thr_empty_node", ""),
+      // Removing an absent card, or one on another machine, changes nothing.
+      remove("thr_task", "uuid-lidge"),
+      remove("thr_dot", "uuid-lidge"),
     ],
   };
 }
@@ -182,8 +205,8 @@ function silentRowFields(): Vector {
       record(kid({ needsYou: { kind: "approval", summary: "second" }, fenced: { at: "2026-12-12T00:09:00Z", reason: "other" } })),
       record(kid({ needsYou: { kind: "approval", summary: "second" }, parent: { threadId: "P", byItemId: "item-other" } })),
       record(lane({ machine: { nodeId: "uuid-cc05", name: "cc-05 renamed" } })),
-      // A launcher machine that trims to the same owner, and launch labels: same list, same row.
-      record(lane({ machine: { nodeId: "uuid-cc05", name: "cc-05 renamed" }, ...launch("thr_l", " uuid-lidge ", { environmentLabel: "lidge", threadTitle: "lane" }) })),
+      // Launch labels: same list, same row.
+      record(lane({ machine: { nodeId: "uuid-cc05", name: "cc-05 renamed" }, ...launch("thr_l", "uuid-lidge", { environmentLabel: "lidge", threadTitle: "lane" }) })),
       // Fenced is not running, so its excerpt shows; running by status alone (no run id) hides the excerpt.
       record(kid({ needsYou: { kind: "approval", summary: "second" }, latestAnswerExcerpt: "b" })),
       record(card("thr_run", { ...parentOf("Q"), status: "running", latestAnswerExcerpt: "a" })),
@@ -192,6 +215,28 @@ function silentRowFields(): Vector {
       // A parent wins over a launch.
       record(card("thr_both_kid", { ...parentOf("thr_both"), ...launch("thr_l", "uuid-lidge") })),
       record(card("thr_both_kid", { ...launch("thr_l", "uuid-lidge") })),
+    ],
+  };
+}
+
+function ownHostAndEnvironmentSelfExclusion(): Vector {
+  return {
+    name: "own-host-cards-and-environment-self-exclusion",
+    hostNodeId: "uuid-h",
+    candidates: ["L", remote("uuid-h", "L"), "P", remote("uuid-h", "P"), "S", remote("uuid-b", "S")],
+    ops: [
+      // A card forwarded under this host's own node id is a remote card like any other.
+      record(card("L"), card("L", { machine: machine("uuid-h") }), card("k1", { machine: machine("uuid-b"), ...launch("L", "uuid-h") })),
+      record(card("k2", { machine: machine("uuid-h"), ...parentOf("P") })),
+      // The only machine holding the launcher id is the card's own: it is that launcher, so listed nowhere...
+      record(card("S", { machine: machine("uuid-b"), ...launch("S", "env-b") })),
+      // ...until env-b names this host: then it is a child of this host's S.
+      environment("env-b"),
+      environment(null),
+      record(card("S")),
+      environment("env-b"),
+      remove("S"),
+      environment(null),
     ],
   };
 }
@@ -261,9 +306,8 @@ function launcherArrival(): Vector {
       remove("thr_lane"),
       record(card("thr_lane", { machine: machine("uuid-lidge") })),
       // A delegated launch that is not a launch (kind or via) is never a child.
-      record(card("thr_t3", { machine: machine("uuid-cc05"), ...launch("thr_lane", "uuid-lidge", { kind: "side_chat" }) })),
+      record(card("thr_t3", { machine: machine("uuid-cc05"), ...launch("thr_lane", "uuid-lidge", { kind: "promotion" }) })),
       record(card("thr_t4", { machine: machine("uuid-cc05"), ...launch("thr_lane", "uuid-lidge", { via: "thread_launch" }) })),
-      record(card("thr_t5", { machine: machine("uuid-cc05"), ...launch("", "uuid-lidge") })),
       record(card("thr_t6", { machine: machine("uuid-cc05"), launchedBy: { kind: "launch", threadId: "thr_lane", environmentId: "uuid-lidge", environmentLabel: null, threadTitle: null } })),
     ],
   };
@@ -290,6 +334,7 @@ function trimmedEnvironments(): Vector {
   const task = (id: string, env: string | null) => card(id, { machine: machine("uuid-b"), ...launch("L", env) });
   return {
     name: "launcher-machine-trim",
+    offWire: true,
     hostNodeId: "uuid-h",
     candidates: ["L", remote("uuid-a", "L"), remote("uuid-b", "L")],
     ops: [
@@ -298,6 +343,8 @@ function trimmedEnvironments(): Vector {
       record(task("t_nbsp", "\u00a0uuid-a\ufeff"), task("t_ideo", "\u3000uuid-a\u2028"), task("t_tab", "\t\v\fuuid-a\r\n\u2029")),
       record(task("t_nel", "\u0085uuid-a"), task("t_mvs", "\u180euuid-a"), task("t_zwsp", "\u200buuid-a"), task("t_blank", " \u00a0 ")),
       record(task("t_host", " uuid-h "), task("t_local", "goat2-local")),
+      // A launch without a launcher id is never a child.
+      record(card("t_no_launcher", { machine: machine("uuid-b"), ...launch("", "uuid-a") })),
       environment("\u00a0env-h\u3000"),
       record(task("t_env", "env-h")),
       environment("\u0085env-h"),
@@ -318,17 +365,16 @@ function prng(seed: number): () => number {
 }
 
 /** Random card traffic over a few ids and machines (the threadRegistryChildIndex.test.ts generator, more row fields). */
-function seeded(seed: number, steps: number): Vector {
+function seeded(seed: number, steps: number, hostNodeId: string | null = "uuid-h"): Vector {
   const rand = prng(seed);
   const pick = <T,>(values: ReadonlyArray<T>): T => values[Math.floor(rand() * values.length)]!;
-  const hostNodeId = "uuid-h";
   const threadIds = ["t0", "t1", "t2", "t3", "t4", "goat2-remote:uuid-a:t1"];
   const nodes = [null, "uuid-a", "uuid-b", "uuid-c"] as const;
-  const envs = [null, "", " uuid-a ", "uuid-b", "uuid-c", "goat2-local", "uuid-h", "env-h", "pen-x"];
+  const envs = [null, "uuid-a", "uuid-b", "uuid-c", "goat2-local", "uuid-h", "env-h", "pen-x"];
   const candidates = [
     ...threadIds,
     ...threadIds.flatMap((id) => nodes.flatMap((node) => (node ? [remote(node, id)] : []))),
-    ...threadIds.map((id) => remote(hostNodeId, id)),
+    ...threadIds.map((id) => remote("uuid-h", id)),
     "goat2-remote:uuid%2Da:t1",
     "t-absent",
   ];
@@ -340,7 +386,7 @@ function seeded(seed: number, steps: number): Vector {
       shape >= 0.3 && shape < 0.9
         ? launch(pick(threadIds), pick(envs), {
             ...(rand() < 0.1 ? { via: "thread_launch" } : {}),
-            ...(rand() < 0.1 ? { kind: "side_chat" } : {}),
+            ...(rand() < 0.1 ? { kind: "promotion" } : {}),
           })
         : {};
     return card(pick(threadIds), {
@@ -382,7 +428,7 @@ function seeded(seed: number, steps: number): Vector {
       ops.push({ op: "clear" });
     }
   }
-  return { name: "seeded-" + seed, hostNodeId, candidates, ops };
+  return { name: "seeded-" + seed + (hostNodeId === null ? "-no-host-node" : ""), hostNodeId, candidates, ops };
 }
 
 function vectors(): ReadonlyArray<Vector> {
@@ -391,6 +437,7 @@ function vectors(): ReadonlyArray<Vector> {
     environmentMove(),
     canonicalKeys(),
     silentRowFields(),
+    ownHostAndEnvironmentSelfExclusion(),
     selfExclusion(),
     joinAndLeave(),
     launcherArrival(),
@@ -399,6 +446,7 @@ function vectors(): ReadonlyArray<Vector> {
     seeded(1, 120),
     seeded(7, 120),
     seeded(2026, 120),
+    seeded(5, 80, null),
   ];
 }
 
@@ -470,7 +518,8 @@ function run(vector: Vector): ReadonlyArray<Record<string, unknown>> {
       case "environment":
         recordGoat2EnvironmentId(wire, op.environmentId ?? undefined);
         environmentId = op.environmentId?.trim() || undefined;
-        step = { ...op };
+        // The id the registry now holds (recordGoat2EnvironmentId trims it).
+        step = { ...op, normalized: environmentId ?? null };
         break;
       case "clear":
         clearGoat2ThreadCards(wire);
@@ -494,7 +543,7 @@ function run(vector: Vector): ReadonlyArray<Record<string, unknown>> {
 function render(): string {
   const parts = vectors().map((vector) => {
     const steps = run(vector).map((step) => "    " + JSON.stringify(step)).join(",\n");
-    const head = JSON.stringify({ name: vector.name, hostNodeId: vector.hostNodeId, candidates: vector.candidates });
+    const head = JSON.stringify({ name: vector.name, ...(vector.offWire ? { offWire: true } : {}), hostNodeId: vector.hostNodeId, candidates: vector.candidates });
     return "  " + head.slice(0, -1) + ',"steps": [\n' + steps + "\n  ]}";
   });
   const description =

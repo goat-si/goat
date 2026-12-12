@@ -51,8 +51,8 @@ pub(crate) struct Follows {
 
 impl Follows {
     /// Sets one bot's whole followed list, every row in the host's order (one thread may be followed for two tasks). A
-    /// list equal to the held one tells nothing; otherwise the bot is told, and every thread the bot started or stopped
-    /// following (a thread whose rows only changed keeps its followers, so it is not told).
+    /// list equal to the held one tells nothing; otherwise the bot is told, and every thread whose rows of this bot
+    /// changed (followed, unfollowed, or a row's task, status, pull request or done-when changed).
     pub(crate) fn replace(
         &mut self,
         bot_id: &str,
@@ -67,23 +67,38 @@ impl Follows {
         if held == rows.as_slice() {
             return;
         }
-        let before: BTreeSet<FollowedThreadKey> = held.iter().map(FollowedThread::key).collect();
-        let after: BTreeSet<FollowedThreadKey> = rows.iter().map(FollowedThread::key).collect();
-        for gone in before.difference(&after) {
-            if let Some(bots) = self.followers.get_mut(gone) {
-                bots.remove(bot_id);
-                if bots.is_empty() {
-                    self.followers.remove(gone);
+        let by_thread = |rows: &[FollowedThread]| {
+            let mut groups: BTreeMap<FollowedThreadKey, Vec<FollowedThread>> = BTreeMap::new();
+            for row in rows {
+                groups.entry(row.key()).or_default().push(row.clone());
+            }
+            groups
+        };
+        let before = by_thread(held);
+        let after = by_thread(&rows);
+        for (thread, rows_before) in &before {
+            match after.get(thread) {
+                Some(rows_after) if rows_after == rows_before => {}
+                Some(_) => {
+                    told.threads.insert(thread.clone());
+                }
+                None => {
+                    if let Some(bots) = self.followers.get_mut(thread) {
+                        bots.remove(bot_id);
+                        if bots.is_empty() {
+                            self.followers.remove(thread);
+                        }
+                    }
+                    told.threads.insert(thread.clone());
                 }
             }
-            told.threads.insert(gone.clone());
         }
-        for added in after.difference(&before) {
+        for thread in after.keys().filter(|thread| !before.contains_key(*thread)) {
             self.followers
-                .entry(added.clone())
+                .entry(thread.clone())
                 .or_default()
                 .insert(bot_id.to_owned());
-            told.threads.insert(added.clone());
+            told.threads.insert(thread.clone());
         }
         if rows.is_empty() {
             self.by_bot.remove(bot_id);

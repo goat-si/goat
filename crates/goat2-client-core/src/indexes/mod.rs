@@ -124,7 +124,9 @@ struct ChildListChanges {
     before: BTreeMap<String, Option<Members>>,
 }
 
-/// What the card being placed was before this placement.
+/// What the card being placed was before this placement. Every recorded card has a new revision, so a replaced card
+/// is never the one it replaces (TypeScript also skips a caller recording the very same object again; a client that
+/// decodes each card it records never does).
 #[derive(Clone, Copy)]
 enum Previous<'a> {
     /// A new key.
@@ -132,7 +134,14 @@ enum Previous<'a> {
     /// The same card object, placed again because other cards changed who owns its launcher.
     Unchanged,
     /// The card it replaces.
-    Card { rev: u64, card: &'a ChildCard },
+    Card(&'a ChildCard),
+}
+
+/// Two member snapshots hold the same cards (`sameMembers`): the same revisions under the same keys; none and an
+/// empty list are the same.
+fn same_members(a: Option<&Members>, b: Option<&Members>) -> bool {
+    let empty = |m: Option<&Members>| m.is_none_or(BTreeMap::is_empty);
+    a == b || (empty(a) && empty(b))
 }
 
 /// The machine holding a delegated card's launcher (`delegatedLauncherOwner`): a launch without a launcher machine is this
@@ -218,6 +227,8 @@ pub struct CardIndexes {
     delegated_by_env: BTreeMap<String, BTreeSet<CardKey>>,
     follows: Follows,
     pending_child_lists: BTreeSet<String>,
+    /// Each list's members when the frame (the calls since the last drain) first touched it.
+    frame_before: BTreeMap<String, Option<Members>>,
     pending_bots: BTreeSet<String>,
     pending_threads: BTreeSet<FollowedThreadKey>,
     placements: u64,
@@ -247,6 +258,7 @@ impl CardIndexes {
             delegated_by_env: BTreeMap::new(),
             follows: Follows::default(),
             pending_child_lists: BTreeSet::new(),
+            frame_before: BTreeMap::new(),
             pending_bots: BTreeSet::new(),
             pending_threads: BTreeSet::new(),
             placements: 0,
@@ -316,10 +328,7 @@ impl CardIndexes {
             }
             let placed_as = match &previous {
                 None => Previous::Arrival,
-                Some(previous) => Previous::Card {
-                    rev: previous.rev,
-                    card: &previous.card,
-                },
+                Some(previous) => Previous::Card(&previous.card),
             };
             self.place(&key, placed_as, &mut changes);
             // The same key keeps its id and machine, so only an arrival changes who owns other cards' launchers.
@@ -360,6 +369,11 @@ impl CardIndexes {
     pub fn clear_cards(&mut self) -> IndexNotifications {
         if self.cards.is_empty() {
             return IndexNotifications::default();
+        }
+        for (list, members) in &self.children_by_parent {
+            self.frame_before
+                .entry(list.clone())
+                .or_insert_with(|| Some(members.clone()));
         }
         let told: BTreeSet<String> = std::mem::take(&mut self.children_by_parent)
             .into_keys()
@@ -447,6 +461,11 @@ impl CardIndexes {
         self.finish_follows(told)
     }
 
+    /// `bot_id` follows nothing any more (the bot was removed): the bot and every thread it followed are told.
+    pub fn forget_bot(&mut self, bot_id: &str) -> IndexNotifications {
+        self.replace_followed_threads(bot_id, Vec::new())
+    }
+
     /// Forgets every follow (account switch): every bot and followed thread held is told.
     pub fn clear_follows(&mut self) -> IndexNotifications {
         let mut told = FollowTold::default();
@@ -474,12 +493,20 @@ impl CardIndexes {
             && self.pending_threads.is_empty())
     }
 
-    /// Every key told since the last drain, each once: one UI frame's worth of re-reads.
+    /// Every key told since the last drain, each once: one UI frame's worth of re-reads. A child list told during the
+    /// frame that ends it holding the cards it started with (a card that joined in one call and left in the next) is
+    /// left out, as one call leaves out such a list. Use either this or the keys each call returns, not both.
     pub fn drain_notifications(&mut self) -> IndexNotifications {
+        let frame_before = std::mem::take(&mut self.frame_before);
+        let child_lists = std::mem::take(&mut self.pending_child_lists)
+            .into_iter()
+            .filter(|list| {
+                let then = frame_before.get(list).and_then(Option::as_ref);
+                !same_members(then, self.children_by_parent.get(list))
+            })
+            .collect();
         IndexNotifications {
-            child_lists: std::mem::take(&mut self.pending_child_lists)
-                .into_iter()
-                .collect(),
+            child_lists,
             bots: std::mem::take(&mut self.pending_bots).into_iter().collect(),
             followed_threads: std::mem::take(&mut self.pending_threads)
                 .into_iter()
@@ -620,10 +647,7 @@ impl CardIndexes {
         };
         let replaced = match previous {
             Previous::Unchanged => return,
-            Previous::Card {
-                rev: previous_rev, ..
-            } if previous_rev == rev => return,
-            Previous::Card { card, .. } => Some(card),
+            Previous::Card(card) => Some(card),
             Previous::Arrival => None,
         };
         self.touch(&to, changes);
@@ -678,11 +702,13 @@ impl CardIndexes {
             .into_iter()
             .filter(|list| {
                 let then = before.get(list).and_then(Option::as_ref);
-                let now = self.children_by_parent.get(list);
-                let empty = |m: Option<&Members>| m.is_none_or(BTreeMap::is_empty);
-                !(then == now || (empty(then) && empty(now)))
+                !same_members(then, self.children_by_parent.get(list))
             })
             .collect();
+        // The frame keeps each list's members from its first touch, told or not.
+        for (list, members) in before {
+            self.frame_before.entry(list).or_insert(members);
+        }
         self.pending_child_lists.extend(child_lists.iter().cloned());
         IndexNotifications {
             child_lists,

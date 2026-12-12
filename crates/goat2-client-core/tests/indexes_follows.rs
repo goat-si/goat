@@ -51,10 +51,20 @@ fn followed_lists_and_followers_change_together_and_tell_only_what_changed() {
         indexes.replace_followed_threads("bot-x", vec![a.clone(), b.clone()]),
         IndexNotifications::default()
     );
-    // A row's status changes: the bot is told, the thread keeps its followers.
+    // A row's status changes: the bot and the thread are told; the thread keeps its followers.
     let a_done = row("env-1", "t1", "task-1", Some("done"));
     assert_eq!(
         indexes.follow_thread("bot-x", a_done.clone()),
+        told(&["bot-x"], &[thread("env-1", "t1")])
+    );
+    assert_eq!(indexes.thread_followers("env-1", "t1"), vec!["bot-x"]);
+    // Reordering the bot's rows tells the bot only.
+    assert_eq!(
+        indexes.replace_followed_threads("bot-x", vec![b.clone(), a_done.clone()]),
+        told(&["bot-x"], &[])
+    );
+    assert_eq!(
+        indexes.replace_followed_threads("bot-x", vec![a_done.clone(), b.clone()]),
         told(&["bot-x"], &[])
     );
     assert_eq!(
@@ -74,7 +84,7 @@ fn followed_lists_and_followers_change_together_and_tell_only_what_changed() {
     let a_second = row("env-1", "t1", "task-3", None);
     assert_eq!(
         indexes.follow_thread("bot-x", a_second.clone()),
-        told(&["bot-x"], &[])
+        told(&["bot-x"], &[thread("env-1", "t1")])
     );
     assert_eq!(
         indexes.followed_threads("bot-x"),
@@ -101,9 +111,9 @@ fn followed_lists_and_followers_change_together_and_tell_only_what_changed() {
         IndexNotifications::default()
     );
 
-    // An empty list forgets the bot.
+    // A removed bot follows nothing.
     assert_eq!(
-        indexes.replace_followed_threads("bot-x", Vec::new()),
+        indexes.forget_bot("bot-x"),
         told(&["bot-x"], &[thread("env-1", "t2"), thread("env-2", "t1")])
     );
     assert!(indexes.followed_threads("bot-x").is_empty());
@@ -163,10 +173,6 @@ fn follows_and_child_lists_never_tell_each_other() {
     let card_told = indexes.record_cards(vec![kid]);
     assert_eq!(card_told.child_lists, vec![parent.to_owned()]);
     assert!(card_told.bots.is_empty() && card_told.followed_threads.is_empty());
-    let clear_told = indexes.clear_cards();
-    assert!(clear_told.bots.is_empty() && clear_told.followed_threads.is_empty());
-    assert_eq!(indexes.followed_threads(parent).len(), 1);
-
     let follow_told = indexes.unfollow_thread(parent, "env-1", parent);
     assert!(follow_told.child_lists.is_empty());
     // One frame drains both kinds, each in its own field.
@@ -175,4 +181,11 @@ fn follows_and_child_lists_never_tell_each_other() {
     assert_eq!(drained.bots, vec![parent.to_owned()]);
     assert_eq!(drained.followed_threads, vec![thread("env-1", parent)]);
     assert!(!indexes.has_pending_notifications());
+
+    // Clearing cards leaves follows alone.
+    indexes.follow_thread(parent, row("env-1", parent, "task-1", None));
+    let clear_told = indexes.clear_cards();
+    assert_eq!(clear_told.child_lists, vec![parent.to_owned()]);
+    assert!(clear_told.bots.is_empty() && clear_told.followed_threads.is_empty());
+    assert_eq!(indexes.followed_threads(parent).len(), 1);
 }
