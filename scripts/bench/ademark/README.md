@@ -121,3 +121,93 @@ the app quits, and kills its process group if it is still there after 15 s. `--o
 `--engine fake`, which keeps a Codex install (or its absence) out of the numbers; `--engine codex` overrides it.
 To measure a remote machine, copy this folder and the host build there
 and run the same commands on it: runs record no host name or user name, only OS, architecture, CPU and memory.
+
+## Schema v2 and app mode (Part 14)
+
+Release builds ship Electron Fuses 7/7 with `EnableNodeCliInspectArguments` off, so neither `--inspect` nor
+Playwright's `_electron` can attach to a packaged app (and attaching would cost startup time anyway). App mode measures
+the packaged app with no debugger: the app writes `hrtime` marks in bench mode and the harness reads them.
+
+| file | what it does |
+|---|---|
+| `app.ts` | launches the app (no debugger: every inspector and remote-debugging spelling refused), serves the mark sink, stops and reaps |
+| `marks.ts` | the mark wire and what one launch's marks measure, with the clock calibration check |
+| `schema-v2.ts` | the v2 run: samples, median and raw MAD per metric, bench mode, registered machine, harness info |
+| `gate.ts` | judges a v2 run against the Part 14 budgets; `--compare` prints an ABAB pair side by side |
+| `machines.ts`, `machines.json` | registered bench machines, each `trend` or `official`, matched by hardware profile |
+| `stats.ts` | median (schema.ts's), MAD, nearest-rank percentile, Theil-Sen slope |
+| `fake-app.ts` | a stand-in app for `--dry-run` and the tests; bench mode and marks go through the app's own `benchConfig.ts` and `benchSink.ts` |
+
+Schema v1 (`schema.ts`, `diff.ts`) is unchanged and keeps reading and diffing v1 files (`fixtures/v1-*.json` pin its
+output); the two parsers refuse each other's files.
+
+### Bench mode in the app
+
+The desktop app turns bench mode on only when all of these hold (`apps/desktop/src/bench/benchConfig.ts`); otherwise it
+loads, registers and runs none of it:
+
+- `GOAT2_BENCH=1`;
+- `GOAT2_BENCH_MARKS` names a sink the harness already serves: a FIFO on macOS and Linux (never created, truncated or
+  followed through a symlink; a regular file is refused) or a `\\.\pipe\` name on Windows;
+- `GOAT2_DATA_DIR` is a folder other than the channel's own data folder, so the input driver only ever types into a
+  scratch data dir.
+
+`GOAT2_BENCH_SCENARIO` picks what the app does after its first usable window, driving the composer with
+`webContents.sendInputEvent` (real input events, no debugger):
+
+| scenario | marks | metrics |
+|---|---|---|
+| `startup` | process-start, ready-to-show, first-usable-window, idle-sample, scenario-done | A1, A5, A5b, A6 |
+| `first-word` (default) | + send, thread-created, first-word, key-timings | + A3, A4, A8, C8 |
+| `typing` | + key-timings (a longer text, not sent) | + A8, C8 |
+| `soak` | mem-sample every `GOAT2_BENCH_SAMPLE_MS` until the harness stops the app | A12 |
+
+Every sample is a cold launch running the scenario plus a warm relaunch of the same data dir (A2). A1 and A2 run from the
+harness's `hrtime` at spawn to the app's first-usable-window mark (the same monotonic clock; each launch checks the
+calibration and fails the sample on a miss). A3, A4, A8 and C8 are durations the preload measured on the renderer's own
+clock: the Enter keydown that sends to the new thread's first user row (A3) and to the first assistant word (A4), a
+composer keydown's handlers (C8, p99) and keydown to the next frame (A8, p95). A5 is the resident memory of the app's
+and its host's process trees at the idle sample; A5b the renderer's private memory and A6 the CPU of the app's
+processes over the 60 s idle window. A12 is the Theil-Sen slope of the app's working set over the soak, in MB per hour.
+
+Measured by `--mode app` now: A1, A2, A3, A4, A5, A5b, A6, A8, C8, A12. A7, A9, A10, A11 and B1/B2 have v2 rows and
+budgets; their producers are later slices.
+
+### Budgets (gate.ts)
+
+| metric | budget | metric | budget |
+|---|---|---|---|
+| `A1_cold_start_s` | <= 1.75 s | `C8_key_handler_p99_ms` | <= 4 ms |
+| `A2_relaunch_s` | <= 0.95 s | `A9_ghost_weight_mb` | == 0 MB |
+| `A3_thread_created_ms` | <= 180 ms | `A10_per_thread_mb` | <= 4.5 MB |
+| `A4_first_word_ms` | <= 350 ms | `A11_long_thread_cold_ms` / `_cached_ms` | <= 75 ms / 16 ms |
+| `A5_at_rest_mb` | <= 450 MB | `A12_soak_slope_mb_per_h` | <= +20 MB/h |
+| `A6_idle_cpu_pct` | <= 0.45 % | `B2_sidecall_tokens` | == 0 |
+| `A7_under_load_mb` | <= 1450 MB | `A8_typing_lag_p95_ms` | <= 50 ms |
+
+A budget binds only an **official** run (a machine registered `official` in `machines.json`, a clean preflight,
+`--drop-caches`, the full 60 s idle window): a breach exits 1. Every other run is **trend**: the gate reports a breach
+and exits 0. MAD is shown next to every median and flags a noisy metric; it never decides the gate. No machine is
+registered `official` yet: register one (dedicated bench user, the clean-machine checklist above) to make `--official`
+possible.
+
+```sh
+# Harness check without a packaged app (fake-app.ts):
+node scripts/bench/ademark/run.ts --mode app --dry-run --scenario first-word --gate
+
+# One build, 7 samples (trend on an unregistered or trend machine):
+node scripts/bench/ademark/run.ts --mode app --app "<GOAT 2.app>" --sha <sha> --out run.json --gate
+
+# Two builds interleaved ABAB, 7 samples each, then the side-by-side table and both gates:
+node scripts/bench/ademark/run.ts --mode app --app <before.app> --sha <before-sha> --app-b <after.app> --sha-b <after-sha> \
+  --out before.json --out-b after.json
+node scripts/bench/ademark/run.ts --mode gate --run before.json --compare after.json
+
+# A 60 minute soak (A12):
+node scripts/bench/ademark/run.ts --mode app --app "<GOAT 2.app>" --sha <sha> --scenario soak --runs 1 --out soak.json
+```
+
+A seeded data dir (`--seed-data-dir`, copied fresh for every launch) skips first-run screens so the composer is usable
+at once. The app always gets a free host port, never its channel's own, so a GOAT already running on the machine is left
+alone.
+

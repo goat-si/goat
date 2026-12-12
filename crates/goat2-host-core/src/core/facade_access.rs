@@ -193,8 +193,7 @@ impl Host {
         &self.inner.runtime
     }
 
-    /// The live engine sessions, for tests that check one was registered or dropped.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The live engine sessions: `thread.force_stop` tears one down past a busy actor; tests check them.
     pub fn sessions_table(&self) -> &Mutex<HashMap<ThreadId, LiveSession>> {
         &self.inner.sessions
     }

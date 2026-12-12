@@ -253,6 +253,17 @@ pub(super) async fn projects(
     }
 }
 
+/// What one connection's host status reports about the connection itself.
+#[derive(Clone, Copy)]
+pub(super) struct StatusScope {
+    /// The router answers set_push and subscribe_cards.options (WsOptions::push).
+    pub push: bool,
+    /// A local UI window (a phone socket is not).
+    pub local: bool,
+    /// The router answers the thread group frames (WsOptions::orchestration, P15-6).
+    pub thread_groups: bool,
+}
+
 /// The whole host status at subscribe and after every change (lane C's host_status; never
 /// stored). Changes coalesce: a burst of admission changes sends the latest value once.
 pub(super) async fn host_status(
@@ -260,10 +271,14 @@ pub(super) async fn host_status(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
-    push: bool,
-    local: bool,
+    scope: StatusScope,
     policy: Arc<push::PushPolicy>,
 ) {
+    let StatusScope {
+        push,
+        local,
+        thread_groups,
+    } = scope;
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
     let mut lan = host.watch_lan_connections();
@@ -291,6 +306,7 @@ pub(super) async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
@@ -382,6 +398,8 @@ pub(super) async fn host_status(
                         // A phone or the hosted web reads another machine's artifacts from that
                         // machine itself (1-hop, phone_frame_policy), never through this host.
                         remote_artifacts: local && host.watch_artifacts().is_some(),
+                        // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
+                        thread_groups,
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

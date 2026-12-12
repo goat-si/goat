@@ -153,3 +153,33 @@ export function readTreeFootprint(rootPid: number): TreeFootprint | null {
   const rows = readProcessTable();
   return rows === null ? null : treeFootprint(rows, rootPid);
 }
+
+/**
+ * Pure: several roots' trees together, each process counted once (a root that sits inside another root's tree, or a
+ * process both trees reach, is not counted twice). The desktop app starts its host detached, and on macOS through a
+ * launcher, so the host is not always under the app: ademark app mode passes both pids. null when the first root (the
+ * app) is not running; a later root that is gone adds nothing.
+ */
+export function forestFootprint(rows: readonly ProcessRow[], rootPids: readonly number[]): TreeFootprint | null {
+  const [main, ...others] = rootPids;
+  if (main === undefined) return null;
+  const trees = [treeFootprint(rows, main), ...others.map((pid) => treeFootprint(rows, pid))];
+  if (trees[0] === null) return null;
+  const counted = new Set<number>();
+  trees.forEach((tree, i) => {
+    if (tree === null) return;
+    counted.add(rootPids[i] as number);
+    for (const pid of tree.descendantPids) counted.add(pid);
+  });
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  let rssKb = 0;
+  for (const pid of counted) rssKb += byPid.get(pid)?.rssKb ?? 0;
+  const descendants = [...counted].filter((pid) => pid !== main).sort((a, b) => a - b);
+  return { rssMb: Math.round((rssKb / 1024) * 10) / 10, descendantPids: descendants };
+}
+
+/** Reads the live footprint of several roots' trees together (forestFootprint). null when it cannot be read. */
+export function readForestFootprint(rootPids: readonly number[]): TreeFootprint | null {
+  const rows = readProcessTable();
+  return rows === null ? null : forestFootprint(rows, rootPids);
+}

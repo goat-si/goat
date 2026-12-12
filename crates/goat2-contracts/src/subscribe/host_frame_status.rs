@@ -122,6 +122,11 @@ macro_rules! host_frame_status {
             /// Whole, live, non-persisted host status snapshot.
             HostStatus {
                 sub_id: String,
+                /// The frame contract level this host serves ([crate::HOST_CONTRACTS_VERSION]); omitted by a host
+                /// before it (and when 0), which clients read as 0.
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_zero_u32")]
+                #[ts(optional, as = "Option<u32>")]
+                contracts_version: u32,
                 /// True when the selected source-control text generator is ready.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -425,6 +430,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
+                /// `thread_group.*` and `thread.force_stop` agent tools (capability
+                /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                thread_groups: bool,
                 /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
                 /// switch, as a host before this field sends; the UI shows the switch only when present.
                 #[serde(default, skip_serializing_if = "Option::is_none")]

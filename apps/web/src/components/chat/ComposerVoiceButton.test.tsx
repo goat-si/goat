@@ -3,8 +3,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
+import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../../host/hostHttpBase.ts";
 import {
   ComposerVoiceButton,
+  refreshComposerSpeechCapability,
   resetComposerSpeechCapabilityForTest,
   transcribeSpeechAudio,
 } from "./ComposerVoiceButton.tsx";
@@ -47,6 +49,51 @@ afterEach(() => {
   delete (window as { goat2Host?: unknown }).goat2Host;
   resetComposerSpeechCapabilityForTest();
   vi.restoreAllMocks();
+});
+
+describe("host bearer captured from the #token= fragment (#5538)", () => {
+  afterEach(() => {
+    resetCapturedHostAuthTokenForTest();
+    window.history.replaceState(null, "", "/");
+  });
+
+  function bootWithFragmentToken(): void {
+    window.history.replaceState(null, "", "/?host=ws://127.0.0.1:3873/ws#token=frag-tok");
+    // Bootstrap captures the credential and scrubs it from the address bar before the composer mounts.
+    expect(captureLocationAuthToken()).toBe("frag-tok");
+    expect(window.location.hash).toBe("");
+    expect(window.location.search).not.toContain("token");
+  }
+
+  it("sends it on GET /api/speech/status after the URL was scrubbed", async () => {
+    bootWithFragmentToken();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ backendAttached: true, state: "ready" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await refreshComposerSpeechCapability(fetchMock as unknown as typeof fetch);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:3873/api/speech/status");
+    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer frag-tok");
+  });
+
+  it("sends it on POST /api/speech/transcribe after the URL was scrubbed", async () => {
+    bootWithFragmentToken();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ ok: true, text: "hi", accelerator: "cpu", fallbackActive: false, totalBytes: 4 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const res = await transcribeSpeechAudio({ audioBase64: "AAAA", sampleRateHz: 16_000 }, fetchMock as unknown as typeof fetch);
+    expect(res.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:3873/api/speech/transcribe");
+    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer frag-tok");
+  });
 });
 
 describe("ComposerVoiceButton", () => {

@@ -1,4 +1,4 @@
-import { deadlineStore } from "~/runtime-overrides/client-runtime/clock.ts";
+import { deadlineStore } from "~/lib/clock.ts";
 import { useState, useSyncExternalStore } from "react";
 
 /** Re-renders once when `deadlineMs` (epoch ms) is reached; `null` never passes. */

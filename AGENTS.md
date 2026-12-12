@@ -199,12 +199,14 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   `apps/mobile/src/i18n/safeGT.ts` and its Hermes splash-screen crash reached TestFlight. Every PR that changes production
   code under `apps/mobile/` (`src/**`, `modules/**`, `plugins/**`, `app.config.*`, `index.*`, assets, package and
   build config; tests, `__tests__`, Markdown and the `modules/*/go` bridge are exempt) boots `GOAT Dev iPhone` (or
-  `iPhone 17e`) with the Hermes build of its head, checks the app gets past the splash screen into the live UI with no JS
+  `iPhone 17e`) with the Release Hermes build of its head (tier 4 of `.agents/skills/test-goat-mobile/SKILL.md`), checks
+  the app gets past the splash screen into the live UI with no JS
   errors, and embeds a real simulator screenshot in the PR description with
   `scripts/pr-evidence-upload.sh <pr-number> <png>` run from that head (for a fork without push access, a maintainer
   boots the head and uploads). The PR Evidence check fails these PRs with
   `missing_mobile_simulator_screenshot` until evidence for the current head is there: after every push, boot and upload
-  again. Any other image or a "no UI change" comment does not count. Never ask
+  again, so the final head carries its own proof when it merges. Any other image or a "no UI change" comment does not
+  count. Never ask
   for or apply `ui-screenshot-waived` on a mobile runtime, i18n, UI or startup change: it is only for test or refactor PRs
   with zero runtime change. TestFlight uploads add the Release-build gate in
   `docs/operations/mobile-testflight-goat2.md`.
@@ -257,10 +259,16 @@ already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v
   a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|mobile|pen>`. A maintainer
   who squash-merges by hand checks that those jobs, not only PR Fast Gate, are green on the exact head SHA first.
   Details: `docs/operations/landing-speed.md` section 0.
+- **Only the labels the diff needs (owner 2026-12-13).** Add exactly the opt-in labels of the areas the PR changes (no
+  `ci:mobile` when `apps/mobile` is untouched, no `ci:full` as a shortcut): every extra job holds a shared lidge slot
+  another PR waits for. The jobs are sharded (#5582): `ci:rust-test` runs one job per affected `lane=full` Rust bucket
+  (`core`, `engines`, `host-crates`, `host-lib`, and a `host-it-<i>-of-3` only for changed `goat2-host` integration
+  tests), `ci:web` four jobs and `ci:mobile` two, on lidge for same-repository PRs. The Rust opt-in jobs share their
+  `rust-cache` `shared-key` with `lane=full`: runs on lidge save it, hosted PR runs only read it.
 - Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
 - Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
 - A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.
-- During a merge wave the coordinator dispatches the cross-platform full CI on the `goat2` tip from time to time (`scripts/ci-full.sh <sha>`), never per PR.
+- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases while the sharded opt-in jobs cover each merge.
 
 ### Remote machines (owner 2026-12-07)
 
@@ -333,7 +341,8 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `pac
 - **Pen and PR gate:** Ready PRs changing `pen/**` run Pen critical automatically. Activated PR jobs must succeed; inactive jobs may be skipped.
 - **Draft PRs, fork safety & selective small slices:** Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only `Repo Hygiene` + `changes` + `PR Fast Gate`) until marked Ready (`ready_for_review`) or opted in via maintainer labels: `ci:run` (run fast checks on draft), `ci:rust-test` (touched-crate `cargo test`), `ci:rust-full` (`--workspace` check + Clippy), `ci:web`, `ci:render`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, or `ci:full` (all PR slices; distinct job names never satisfy release gates). Contributor fork PRs **never** touch self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache` refreshes the hosted `shared-key: fast-check` cache on `goat2` manifest/lockfile pushes. For a tiny manual Rust slice on any branch, dispatch `ci.yml` with `lane=rust-crates` + `crates=<csv>` (ignored on `lane=full`).
 - **Login and mesh slices:** ready PRs touching login paths run Login critical; `ci:login` and `ci:mesh` opt into broader slices, also dispatchable on an exact SHA.
-- **Full suite is manual batch-only:** the heavy release-gated jobs (`Rust` lint + 6 test shards, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) run **only** via `workflow_dispatch` on an exact `goat2` commit (`scripts/ci-full.sh <sha> [--lane full|rust|web|mobile|pen]`). Never dispatch full CI per PR; batch landed squashes and dispatch once on the integration tip (and always before a release). Never add macOS/Windows `pull_request` jobs or full-suite `push` triggers.
+- **Dependabot (#5570):** Dependabot PRs skip every CI job in 0s until a maintainer adds `ci:run` or `ci:full`, and never run on self-hosted runners. A mobile `package.json` bump still needs the Release Hermes simulator proof of section 8. Details: `docs/operations/dependabot.md`.
+- **Full suite is manual batch-only:** the heavy release-gated jobs (`Rust` lint + 7 test shards, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) run **only** via `workflow_dispatch` on an exact `goat2` commit (`scripts/ci-full.sh <sha> [--lane full|rust|web|mobile|pen]`). Never dispatch full CI per PR: it runs on the integration tip before a release cut and to recover a red base ("Landing and review"). Never add macOS/Windows `pull_request` jobs or full-suite `push` triggers.
 - **Concurrency & exact-head verification:** `pull_request` cancels superseded runs (`cancel-in-progress: true`); `goat2` pushes finish in-flight runs (`cancel-in-progress: false`); `workflow_dispatch` runs per-`run_id` so merges never cancel evidence (cancel superseded manual runs with `gh run cancel`). Missing, skipped, cancelled, timed-out, or older-head runs are not passing evidence; never rerun passing checks on unchanged code or leak `[skip ci]` into squash subjects. Releases require green `ci.yml` `lane=full` covering all 7 `REQUIRED_CI_JOBS` on the exact SHA (`docs/RELEASE.md`, `MAINTAINERS.md`).
 
 ## Contributor commit attribution & fix-carry policy
@@ -350,6 +359,6 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `pac
 ## Issues, pull requests, branch & security hygiene
 
 - **Branches:** `goat2` is the default branch and single integration line for GOAT 2 (Rust + pnpm + Go `pen/`; `dev` is GOAT 1 maintenance only). Stacked child PRs targeting another open PR's head are retargeted to `goat2` once the parent lands.
-- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). Put UI screenshots in the PR description (`scripts/pr-evidence-upload.sh`), never committed to the branch; mobile production PRs need an iOS Simulator screenshot taken past the splash screen (section 8). Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
+- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). A PR that changes UI code (`apps/web`, `apps/desktop`, `packages/bot-face`, `packages/provider-icons`, `packages/agent-cursor`) shows the changed UI from its head in the PR description: drag in a screenshot or short video, or run `scripts/pr-evidence-upload.sh <pr-number> <file>` from that head; never commit screenshots to the branch (the PR Evidence check; a maintainer may waive it with `ui-screenshot-waived` or a "no UI change" comment). Mobile production PRs need the Release Hermes iOS Simulator proof on the final head instead (section 8). Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
 - **Security & workflow trust boundaries:** pre-disclosure security working notes belong only in scratch space (`~/.cache/goat2/scratch/` or `mktemp -d`), never in tracked directories. GitHub Actions edits must use least-privilege `permissions:`, `persist-credentials: false`, expressions passed via `env:` (never raw `${{ ... }}` in `run:`), and zero untrusted PR-head execution on self-hosted runners or with write tokens.
 - Authoritative governance and contributor rules: [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`MAINTAINERS.md`](./MAINTAINERS.md).

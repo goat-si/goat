@@ -13,7 +13,7 @@ import {
   resolveMediaSource,
   type ResolveMediaSourceInput,
 } from "@goat2/client-runtime/media-source";
-import { squashAtomCommandFailure, type AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure, type AtomCommandResult } from "~/lib/atomCommands.ts";
 import { videoMimeType } from "../../composer/videoMime";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import type { MediaActionSource } from "../media/MediaActions.ts";

@@ -1,4 +1,4 @@
-import type { DeviceFrameSink } from '../runtime-overrides/client-runtime/device/frame';
+import type { DeviceFrameSink } from './frame';
 
 export const HEVC_NAL_VPS = 32;
 export const HEVC_NAL_SPS = 33;

@@ -178,6 +178,7 @@ export function PreviewSessionPicture({
   agentCursor = false,
   allowUnscopedCursor = true,
   interactiveLiveView = false,
+  liveControlToggle = true,
   isPinned = false,
   appClosed = false,
   onUnavailableReason,
@@ -188,6 +189,8 @@ export function PreviewSessionPicture({
   readonly agentCursor?: boolean;
   readonly allowUnscopedCursor?: boolean;
   readonly interactiveLiveView?: boolean;
+  /** Show the picture's own Take control / Give back pill; Stage Mode yields and resumes from its header instead. */
+  readonly liveControlToggle?: boolean;
   readonly isPinned?: boolean;
   readonly appClosed?: boolean;
   readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined, hasLiveFrame?: boolean) => void) | undefined;
@@ -575,7 +578,7 @@ export function PreviewSessionPicture({
             ) : null}
           </div>
         </FittedScreen>
-        {canToggleLiveControl ? (
+        {canToggleLiveControl && liveControlToggle ? (
           <div className="pointer-events-none absolute top-2 left-10 z-10 flex items-center gap-1.5">
             {inLiveControl ? (
               <button

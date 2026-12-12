@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
-import { V1Alert, V1AlertDescription } from "../surfaces.ts";
+import { V1Alert, V1AlertDescription } from "../surfaces.shell.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useDesktopUpdates } from "./desktopUpdates.ts";
 import { olderHostWarning } from "./olderHostWarning.ts";

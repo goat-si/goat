@@ -14,7 +14,7 @@ import {
   formatConversationLink,
   parseConversationLinkHref,
   parseThreadLinkHref,
-} from "../runtime-overrides/shared/threadLinks.ts";
+} from "../lib/threadLinks.ts";
 import { V1BotMarkdown } from "../BotMarkdown.tsx";
 import {
   CONVERSATION_UNLINKED_TOAST_TITLE,

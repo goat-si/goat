@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 import {
   ActiveRunQuitDialog,
   FIRST_CLOSE_NOTICE_DISMISSED_KEY,
@@ -648,5 +649,21 @@ describe("onboarding quiet-chrome design guard", () => {
       expect(rawHexes, `${file} contains raw hex literal(s): ${rawHexes?.join(", ")}`).toBeNull();
       expect(source).not.toMatch(/(?:linear|radial|conic)-gradient\(/i);
     }
+  });
+});
+
+describe("quit dialog and IME composition (issue 5566)", () => {
+  it("an IME composition's Escape leaves the quit dialog open; a plain Escape cancels it", () => {
+    const onCancel = vi.fn();
+    const onKeepBackground = vi.fn();
+    const { container } = mount(
+      <ActiveRunQuitDialog open={true} activeRunCount={2} onKeepBackground={onKeepBackground} onConfirmQuit={vi.fn()} onCancel={onCancel} />,
+    );
+    const backdrop = requireEl<HTMLElement>(container, '[data-residency-quit-backdrop="true"]');
+    for (const shape of IME_ESCAPE_SHAPES) act(() => backdrop.dispatchEvent(imeEscape(shape)));
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onKeepBackground).not.toHaveBeenCalled();
+    act(() => backdrop.dispatchEvent(plainEscape()));
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 });

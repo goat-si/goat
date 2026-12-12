@@ -80,9 +80,7 @@ impl Actor {
                             )
                             .await;
                         }
-                        Phase::WaitingPermit | Phase::Starting(_) => {
-                            let _ = self.stop(true).await;
-                        }
+                        Phase::WaitingPermit | Phase::Starting(_) => _ = self.stop(true).await,
                         Phase::Idle => {}
                     }
                     self.stop_session("deleted").await;
@@ -277,44 +275,44 @@ impl Actor {
                     self.maybe_start();
                     let _ = reply.send(false);
                 }
-                msg @ (Msg::StopForProviderLogout(_) | Msg::StopForProviderAuthChange { .. }) => {
-                    use goat2_host_engines::AuthStopMode;
-                    let (reason, logout_hold, auth_hold, resume_after, reply) = match msg {
-                        Msg::StopForProviderLogout(r) => {
-                            ("provider signed out", true, false, false, r)
+                msg @ (Msg::StopForProviderLogout(_)
+                | Msg::StopForProviderAuthChange { .. }
+                | Msg::ForceStop(..)) => {
+                    // None holds the queue (sign-out, force stop); Hold and Recycle hold sign-in.
+                    let (reason, auth, reply) = match msg {
+                        Msg::StopForProviderLogout(r) => ("provider signed out".into(), None, r),
+                        Msg::ForceStop(why, run, r) => {
+                            if !stop_fence_matches(run.as_ref(), self.active_run_id().as_ref()) {
+                                return r.send(false).unwrap_or(());
+                            } else if let Some(s) = &self.session {
+                                s.session.force_shutdown(&why).await;
+                            }
+                            (why, None, r)
                         }
-                        Msg::StopForProviderAuthChange { mode, reply } => (
-                            "provider account changed",
-                            false,
-                            mode == AuthStopMode::Hold,
-                            mode == AuthStopMode::Recycle,
-                            reply,
-                        ),
+                        Msg::StopForProviderAuthChange { mode, reply } => {
+                            ("provider account changed".into(), Some(mode), reply)
+                        }
                         _ => unreachable!(),
                     };
                     let had_active = !matches!(self.phase, Phase::Idle);
                     let had_session = self.session.is_some() || had_active;
-                    if logout_hold && (had_active || !self.pending().is_empty()) {
+                    if auth.is_none() && (had_active || !self.pending().is_empty()) {
                         self.set_held(true);
                     }
                     let prev_auth_held = self.auth_held;
-                    if auth_hold || resume_after {
-                        self.auth_held = true;
-                    }
+                    self.auth_held |= auth.is_some();
                     match self.phase {
                         Phase::Running(_) => {
-                            self.finish_run(RunOutcome::Interrupted, Some(reason.to_owned()))
+                            self.finish_run(RunOutcome::Interrupted, Some(reason.clone()))
                                 .await;
                         }
-                        Phase::WaitingPermit | Phase::Starting(_) => {
-                            let _ = self.stop(true).await;
-                        }
+                        Phase::WaitingPermit | Phase::Starting(_) => _ = self.stop(true).await,
                         Phase::Idle => {}
                     }
                     if self.session.is_some() {
-                        self.stop_session(reason).await;
+                        self.stop_session(&reason).await;
                     }
-                    if resume_after {
+                    if auth == Some(goat2_host_engines::AuthStopMode::Recycle) {
                         self.auth_held = prev_auth_held;
                         self.maybe_start();
                     }

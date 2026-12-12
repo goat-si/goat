@@ -35,6 +35,7 @@ import ns_deviceUi from "./es/deviceUi.json";
 import ns_diskWarning from "./es/diskWarning.json";
 import ns_dock from "./es/dock.json";
 import ns_editFromHere from "./es/editFromHere.json";
+import ns_featureSlots from "./es/featureSlots.json";
 import ns_files from "./es/files.json";
 import ns_fleet from "./es/fleet.json";
 import ns_fleetUpdates from "./es/fleetUpdates.json";
@@ -55,6 +56,7 @@ import ns_newBot from "./es/newBot.json";
 import ns_newThread from "./es/newThread.json";
 import ns_onboarding from "./es/onboarding.json";
 import ns_onboardingDiag from "./es/onboardingDiag.json";
+import ns_orchestration from "./es/orchestration.json";
 import ns_outbox from "./es/outbox.json";
 import ns_passkeys from "./es/passkeys.json";
 import ns_popout from "./es/popout.json";
@@ -113,6 +115,8 @@ import ns_sidebar from "./es/sidebar.json";
 import ns_sidebarUndo from "./es/sidebarUndo.json";
 import ns_sourceControl from "./es/sourceControl.json";
 import ns_split from "./es/split.json";
+import ns_stage from "./es/stage.json";
+import ns_stageMode from "./es/stageMode.json";
 import ns_status from "./es/status.json";
 import ns_terminal from "./es/terminal.json";
 import ns_thread from "./es/thread.json";
@@ -166,6 +170,7 @@ const catalog = {
   ...ns_diskWarning,
   ...ns_dock,
   ...ns_editFromHere,
+  ...ns_featureSlots,
   ...ns_files,
   ...ns_fleet,
   ...ns_fleetUpdates,
@@ -186,6 +191,7 @@ const catalog = {
   ...ns_newThread,
   ...ns_onboarding,
   ...ns_onboardingDiag,
+  ...ns_orchestration,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_popout,
@@ -244,6 +250,8 @@ const catalog = {
   ...ns_sidebarUndo,
   ...ns_sourceControl,
   ...ns_split,
+  ...ns_stage,
+  ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
   ...ns_thread,

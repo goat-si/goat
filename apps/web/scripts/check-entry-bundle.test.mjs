@@ -4,7 +4,11 @@ import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   budgetProblems,
+  ENTRY_BUDGET,
+  featureChunkReport,
+  FIRST_FRAME_BUDGETS,
   findInitialLeaks,
+  firstFrameBudgetProblems,
   firstFrameChunkNames,
   importChain,
   initialChunkNames,
@@ -15,6 +19,7 @@ import {
   measureInitial,
   missingStartRoutes,
   moduleGroup,
+  START_MODE_ROUTES,
 } from "./check-entry-bundle.mjs";
 
 const chunk = (fileName, extra = {}) => ({ type: "chunk", fileName, code: "", modules: {}, imports: [], dynamicImports: [], facadeModuleId: null, ...extra });
@@ -118,3 +123,38 @@ test("finds the lazy English keys and the prefixes only they have, as literals a
   assert.deepEqual(lazyKeyLiterals(code, names), ["settings.search.title", "settings.search.row."]);
 });
 
+test("each start state has its own first-frame ceiling, and a state without one fails (P14-5)", () => {
+  const budgets = { bots: { raw: 100, gzip: 50 }, threads: { raw: 200, gzip: 90 } };
+  assert.deepEqual(firstFrameBudgetProblems("bots", { raw: 100, gzip: 50 }, budgets), []);
+  // Within the threads ceiling but over its own: a smaller state cannot grow under a larger state's ceiling.
+  assert.deepEqual(firstFrameBudgetProblems("bots", { raw: 150, gzip: 40 }, budgets), ["first-frame JS (bots) is 150 B raw, over the 100 B budget"]);
+  assert.deepEqual(firstFrameBudgetProblems("threads", { raw: 150, gzip: 40 }, budgets), []);
+  assert.deepEqual(firstFrameBudgetProblems("bots with a worker panel", { raw: 1, gzip: 1 }, budgets), [
+    "first-frame JS (bots with a worker panel) has no budget: add it to FIRST_FRAME_BUDGETS",
+  ]);
+});
+
+test("every start state the guard measures has a first-frame ceiling", () => {
+  assert.deepEqual(Object.keys(FIRST_FRAME_BUDGETS).sort(), Object.keys(START_MODE_ROUTES).sort());
+  for (const budget of Object.values(FIRST_FRAME_BUDGETS)) assert.ok(budget.raw > ENTRY_BUDGET.raw && budget.gzip > ENTRY_BUDGET.gzip);
+});
+
+test("a feature is its own chunk outside the entry, within its manifest's chunkGzipMax", () => {
+  const bundle = {
+    ...BUNDLE,
+    "assets/feature-a.js": chunk("assets/feature-a.js", { facadeModuleId: ROOT + "apps/web/src/slot-features/a/feature.tsx", code: "export default 1;" }),
+  };
+  const gzip = gzipSync(Buffer.from("export default 1;")).byteLength;
+  const ok = featureChunkReport(bundle, [{ id: "goat.a", entryPath: "apps/web/src/slot-features/a/feature.tsx", chunkGzipMax: gzip }]);
+  assert.deepEqual(ok, { rows: [{ id: "goat.a", fileName: "assets/feature-a.js", gzip, budget: gzip }], problems: [] });
+  assert.deepEqual(featureChunkReport(bundle, [{ id: "goat.a", entryPath: "apps/web/src/slot-features/a/feature.tsx", chunkGzipMax: gzip - 1 }]).problems, [
+    "goat.a chunk is " + gzip + " B gzip, over its manifest's chunkGzipMax " + (gzip - 1) + " B",
+  ]);
+  assert.deepEqual(featureChunkReport(bundle, [{ id: "goat.b", entryPath: "apps/web/src/slot-features/b/feature.tsx", chunkGzipMax: 10 }]).problems, [
+    "goat.b: apps/web/src/slot-features/b/feature.tsx has no chunk of its own",
+  ]);
+  const inEntry = { ...bundle, "assets/index.js": { ...bundle["assets/index.js"], imports: ["assets/runtime.js", "assets/feature-a.js"] } };
+  assert.deepEqual(featureChunkReport(inEntry, [{ id: "goat.a", entryPath: "apps/web/src/slot-features/a/feature.tsx", chunkGzipMax: 100 }]).problems, [
+    "goat.a: apps/web/src/slot-features/a/feature.tsx is in the entry closure",
+  ]);
+});

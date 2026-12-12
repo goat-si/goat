@@ -294,7 +294,9 @@ jobs:
           cache-on-failure: true
 
       - name: Lint Windows workspace targets (Clippy)
-        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+        # --keep-going: one run reports every crate that fails, instead of stopping at the first (ci:full 49001974276 showed
+        # goat2-host-terminal only; goat2-engine-codex and goat2-host-secrets surfaced one run each after it).
+        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked --keep-going -- -D warnings
 
   # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling; green
   # once #4476 lands (native probe on 62d0c3e69f99, two identical runs). Integration test binaries are left out: many
@@ -1148,6 +1150,12 @@ jobs:
           node --test apps/web/scripts/check-entry-bundle.test.mjs
           node apps/web/scripts/check-entry-bundle.mjs
           pnpm --filter @goat2/web exec vitest run --project unit src/test/entryIsolation.test.ts src/i18n/catalogGroups.test.ts
+
+      # @goat2/features (P15-10): the feature manifest contract's own suite (node --test, ~1 s). The feature index codegen
+      # check and the two feature boundary ratchets run inside check:ratchets above.
+      - name: Test @goat2/features
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/features test
 
   fast-rust:
     name: Fast Rust check

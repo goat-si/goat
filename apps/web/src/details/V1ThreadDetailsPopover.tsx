@@ -2,6 +2,8 @@ import { useWebT } from "../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { PreviewSessionStack } from "../preview-sessions/PreviewSessionStack.tsx";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
+import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore.ts";
+import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSurfaces.ts";
 // Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
@@ -15,7 +17,7 @@ import { BranchToolbar } from "../components/BranchToolbar";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import GitActionsControl from "../components/GitActionsControl";
 import ProjectScriptsControl from "../components/ProjectScriptsControl";
-import type { ProjectScriptActionResult } from "../components/projectScriptEditor";
+import type { ProjectScriptActionResult } from "../projectScriptEditorModel";
 import { ChatCanvas } from "../components/chat/ChatCanvas";
 import { ThreadDetailsCard } from "../components/chat/ThreadDetailsCard";
 import { remainingPercent } from "./remainingPercent.ts";
@@ -323,9 +325,15 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
-  return <V1Boundary data-started-thread-canvas="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+  const stage = usePreviewSessionStack((state) => card !== null && state.stage[threadId] === true);
+  // Stage Mode puts the live surface beside the transcript (38 / 62). The transcript column is always this one element,
+  // so opening or closing the stage changes widths without remounting the timeline or the composer; while it is open
+  // the floating agent cards step aside (the stage shows the same surfaces).
+  return <V1Boundary data-started-thread-canvas="" data-stage-mode={stage ? "open" : undefined} style={{ display: "flex", flex: 1, flexDirection: "row", minHeight: 0 }}>
+    <div data-stage-transcript-column="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+    {stage ? <StageModeRail threadId={threadId} /> : null}
     <ChatCanvas composerOverlayElement={null}>
-      {card ? <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
+      {card && !stage ? <PreviewSessionStack threadId={threadId} onOpenThread={(id) => window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: id }))} /> : null}
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
@@ -333,6 +341,8 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp 
         </ThreadDetailsCloseContext> : <div data-thread-details-pending="" aria-hidden="true" className="h-12" />}
       </ThreadDetailsCard>
     </ChatCanvas>
+    </div>
+    {stage ? <StageModeSurface threadId={threadId} /> : null}
   </V1Boundary>;
 }
 

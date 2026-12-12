@@ -30,8 +30,11 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
-  // The bot inspector (app/Workspace.tsx), the Fleet Update modal and the Add a machine dialog.
-  /[\\/]src[\\/]bot-home[\\/]BotInspector\.tsx$/,
+  // Feature slots (P15-10): every feature (src/slot-features/<name>/, the bot inspector, Media Studio and the MCP app frame
+  // among them), the generated feature index and the slot host that reads it. FeatureSlot.tsx loads them on demand.
+  /[\\/]apps[\\/]web[\\/]src[\\/]features[\\/]/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
+  // The Fleet Update modal and the Add a machine dialog.
   /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
   // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.
@@ -85,4 +88,25 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
   // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
   /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
+  // P15-6: the thread groups feature (its feed hook, section logic and board model, reached only from the thread
+  // sidebar), and the sections, their row menu and the Live Orchestration Board (orchestration/lazy.ts and
+  // OrchestrationBoardHost.tsx load them on demand). Named here so they stay guarded apart from the slot pattern above.
+  /[\\/]src[\\/]features[\\/]orchestration[\\/]/,
+  /[\\/]src[\\/]orchestration[\\/](ThreadGroupSections|sectionMenu|OrchestrationBoard)\.tsx?$/,
+  // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
+  // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
+  /[\\/]src[\\/]features[\\/]stage[\\/]/,
+  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
+  // P14-5 (devlog 2026-12-13-p14-5-web-entry-bundle-diet). The surfaces barrel: entry modules import the shell seam
+  // (surfaces.shell.ts), so what only route and lazy chunks draw stays out of the entry: the timeline, Markdown (with
+  // rehype-raw and parse5, and packages/shared's thread link parsers), the composer with TipTap and ProseMirror, and the
+  // virtual list. The thread menu stays out too (sidebar/threadLinkMarkdown.ts is what the copy shortcut needs).
+  /[\\/]src[\\/]surfaces\.ts$/,
+  /[\\/]src[\\/]timeline[\\/]V1ThreadTimeline\.tsx$/,
+  /[\\/]src[\\/]components[\\/]chat[\\/]MessagesTimeline\.tsx$/,
+  /[\\/]src[\\/]components[\\/]ChatMarkdown\.tsx$/,
+  /[\\/]src[\\/]composer[\\/](V1ThreadComposer|ComposerPromptEditor|composerChipNodes)\.tsx$/,
+  /[\\/]src[\\/]sidebar[\\/]threadMenu\.ts$/,
+  /[\\/]packages[\\/]shared[\\/]src[\\/](markdownPipeline|threadLinks)\.ts$/,
+  /[\\/]node_modules[\\/](@tiptap|prosemirror-[a-z-]+|@legendapp[\\/]list|parse5|rehype-raw|remark-gfm|micromark)[\\/]/,
 ];

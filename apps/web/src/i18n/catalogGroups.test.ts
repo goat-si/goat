@@ -160,7 +160,7 @@ for (let changed = true; changed; ) {
 
 describe("lazy English catalog groups", () => {
   it("walks the real graph (sanity: the entry is large, and some module needs each lazy group)", () => {
-    expect(closure(main).size).toBeGreaterThan(1000);
+    expect(closure(main).size).toBeGreaterThan(500);
     expect(groups.size).toBeGreaterThan(0);
     const neededGroups = new Set([...needs.values()].flatMap((needed) => [...needed.keys()]));
     expect([...allGroups].filter((group) => !neededGroups.has(group)).map(rel)).toEqual([]);

@@ -38,6 +38,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { startMainBench } from "./bench/mainBench.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 // Types only: the tray payload parser and the emergency stop load with the subsystems (lazy.*), see mainSubsystems.ts.
@@ -48,7 +49,6 @@ import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
   classifyIncomingDeepLink,
-  registerDefaultProtocolClients,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
 } from "./app/deepLinks.ts";
@@ -130,6 +130,7 @@ import {
   attachPreviewWebviews,
   displayBounds,
   reveal as revealWindow,
+  createInitialWindowReveal,
   zoomMain as zoomMainWindow,
 } from "./window/attachMainWindow.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
@@ -137,7 +138,7 @@ import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
-import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions, setDesktopAboutPanel } from "./mainReady.ts";
+import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
 import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
 import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
@@ -314,6 +315,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_APP_OWNER_ID: appOwnerId(),
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
+const bench = startMainBench(process.env, hostEnv, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
 
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
@@ -621,18 +623,11 @@ function createWindow(): BrowserWindow {
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
   });
+  const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
+    startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
   win.once("ready-to-show", () => {
     afterFirstPaint.painted("ready-to-show");
-    // After an automatic update the swap helper relaunched this app in the background: show the first window
-    // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
-    if (startedInBackground.take()) {
-      win.showInactive();
-      if (saved.mainWindowMaximized) win.maximize();
-      backgroundThrottling.reconcile(win);
-      return;
-    }
-    if (saved.mainWindowMaximized) win.maximize();
-    reveal(win);
+    revealOnLaunch();
   });
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
@@ -656,8 +651,11 @@ function createWindow(): BrowserWindow {
   win.webContents.on("did-finish-load", () => {
     if (developmentLoad.consumeErrorPageLoad()) return;
     if (!isAppUrl(win.webContents.getURL())) return;
-    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824). Only ready-to-show, or did-finish-load on Linux, opens the gate.
-    if (process.platform === "linux") afterFirstPaint.painted("did-finish-load");
+    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824).
+    if (process.platform === "linux") {
+      afterFirstPaint.painted("did-finish-load");
+      revealOnLaunch();
+    }
     developmentLoad.noteSuccessfulAppLoad();
     if (process.platform === "darwin") syncMacosWindowButtons(win);
     desktopUpdaterBackend.ipc.syncTarget(win.webContents);
@@ -697,6 +695,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     status: endpoint.status,
     ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
+    ...bench?.hostInfo(),
   };
 });
 
@@ -711,6 +710,7 @@ const trustedInvoke = createTrustedInvoke({
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
   sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
 ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
+ipcMain.on(IPC_CHANNELS.BENCH_RENDERER, (event, payload: unknown) => bench?.report(event, payload, trustedInvoke));
 ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
 const mainIpc = createMainIpcHandlers({
   trustedInvoke,
@@ -863,9 +863,7 @@ const boot = () => {
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
     // (open-url and argv are handled below): it waits for the first paint (SB-01).
-    afterFirstPaint.run("protocol-client registration", () =>
-      registerDefaultProtocolClients(app, protocolClientOptions({ IS_DEV_CHANNEL, scheme, log })),
-    );
+    afterFirstPaint.run("protocol-client registration", () => registerProtocolClients({ IS_DEV_CHANNEL, scheme, log }));
     // Install local dev self-signed cert override before any guest attaches.
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);

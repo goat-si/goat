@@ -6,9 +6,9 @@ import {
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotHeadArt,
-  type FaceMotion,
   type GoatBotFaceState,
-} from "~/runtime-overrides/client-runtime/goatBot/index.ts";
+} from "@goat2/client/bot-face-head";
+import type { FaceMotion } from "@goat2/client/bot-face-motion";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";

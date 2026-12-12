@@ -15,7 +15,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@goat2/client/user-input-draft";
 import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
-import type { DecisionItem } from "../runtime-overrides/client-runtime/state/decisionInbox";
+import type { DecisionItem } from "../lib/decisionInboxAtoms";
 import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
 import { CheckboxMark } from "../components/ui/checkbox";
