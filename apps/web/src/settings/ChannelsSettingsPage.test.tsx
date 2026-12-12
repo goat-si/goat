@@ -339,8 +339,8 @@ describe("ChannelsSettingsMain", () => {
       connectionId: "slack-routing-case",
       platform: "slack",
       channelScope: "listed",
-      allowedScopeIds: ["C0123456789"],
-      botBindings: [{ scopeId: "C0123456789", botId: "goat" }],
+      allowedScopeIds: ["c0123456789"],
+      botBindings: [{ scopeId: "c0123456789", botId: "goat" }],
     });
     const botChannelPort = botChannelPortMock({ kind: "ready", connections: [connection] });
     const host = await mount(
@@ -376,6 +376,6 @@ describe("ChannelsSettingsMain", () => {
     const addAllowed = [...host.querySelectorAll<HTMLButtonElement>('[data-channel-routing-panel="slack-routing-case"] button')]
       .find((button) => button.textContent === "Add");
     await act(async () => addAllowed?.click());
-    expect(host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-routing-case"]')?.textContent).not.toContain("c0123456789");
+    expect(host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-routing-case"]')?.textContent).not.toContain("C0123456789");
   });
 });

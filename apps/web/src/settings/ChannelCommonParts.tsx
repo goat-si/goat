@@ -282,8 +282,8 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
     const chosenBot = (availableBots && availableBots.length > 0 ? botId || availableBots[0]?.id || "" : botId).trim();
     if (!trimmedScope) return setError(t("settings.channels.bindings.scopeRequired"));
     if (!chosenBot) return setError(t("settings.channels.bindings.botRequired"));
-    if (bindings.some((b) => b.scopeId === trimmedScope)) return setError(t("settings.channels.bindings.duplicate"));
-    const option = scopeOptions?.find((opt) => opt.id === trimmedScope);
+    if (bindings.some((b) => normalizeChannelScopeId(platform, b.scopeId) === trimmedScope)) return setError(t("settings.channels.bindings.duplicate"));
+    const option = scopeOptions?.find((opt) => normalizeChannelScopeId(platform, opt.id) === trimmedScope);
     setError(null);
     onChange([...bindings, { scopeId: trimmedScope, botId: chosenBot, ...(option ? { label: option.name } : {}) }]);
     setScopeId("");
@@ -299,7 +299,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       </div>
       {scopeOptions && scopeOptions.length > 0 ? (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {scopeOptions.filter((opt) => !bindings.some((b) => b.scopeId === opt.id)).slice(0, 12).map((opt) => (
+          {scopeOptions.filter((opt) => !bindings.some((b) => normalizeChannelScopeId(platform, b.scopeId) === normalizeChannelScopeId(platform, opt.id))).slice(0, 12).map((opt) => (
             <button
               key={opt.id} type="button" disabled={disabled}
               onClick={() => { setError(null); setScopeId(opt.id); }}
@@ -547,7 +547,7 @@ export function ChannelConnectionCard({
   const addAllowedId = () => {
     const trimmed = normalizeChannelScopeId(connection.platform, allowedInput);
     if (!trimmed) return;
-    if (!allowedIds.includes(trimmed)) setAllowedIds([...allowedIds, trimmed]);
+    if (!allowedIds.some((id) => normalizeChannelScopeId(connection.platform, id) === trimmed)) setAllowedIds([...allowedIds, trimmed]);
     setAllowedInput("");
   };
 
