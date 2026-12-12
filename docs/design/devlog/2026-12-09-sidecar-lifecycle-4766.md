@@ -189,11 +189,13 @@ issue stayed open. Each finding of #4766 against that tip:
   runs from another folder under the install folder: the helper ends the two shipped ones and reports the third as
   the blocker; with only the shipped ones running, the update installs. Case 3 still shows that an unknown process
   blocks.
-- **U2, a Pen service never moves onto a temporary folder** (`crates/goat2-host-mesh/src/pen_node.rs`,
-  `crates/goat2-host/src/pen_supervisor/external.rs`). Before `refresh_service` changes or restarts anything it resolves
+- **U2, a Pen service never moves onto a temporary folder** (`crates/goat2-host-mesh/src/pen_node.rs`; the caller,
+  `crates/goat2-host/src/pen_supervisor/external.rs`, is unchanged, so `goat2-host-src-lines` does not grow). Before
+  `refresh_service` changes or restarts anything it resolves
   the executable the definition would run after the refresh (the new target, or the current program when it stays),
   links followed, and refuses when that file lies in a folder that goes away once this GOAT quits: inside `APPDIR` (the
-  AppImage mount, read by `catch_up_node`), inside macOS App Translocation, or on a read-only volume under
+  AppImage mount; `Temporary::of_this_process` reads it, an AppImage host inherits it from the app), inside macOS App
+  Translocation, or on a read-only volume under
   `/Volumes` (a disk image run in place; the desktop's own update check uses the same three signals,
   `apps/desktop/src/updates/updateInstallation.ts`). The definition and the running node are left as they are and the
   catch-up reports why. A `~/.local/bin` link to a lasting file with the bundled bytes is still used.

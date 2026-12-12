@@ -193,6 +193,77 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Where this GOAT's files last only while it runs (#4766). A Pen service left starting Pen from there cannot start it
+/// once GOAT quits, and the next host, seeing the service installed, waits for it instead of running its own node.
+#[derive(Debug, Clone)]
+pub struct Temporary {
+    /// The AppImage's mount point (`$APPDIR`) when this GOAT runs from one.
+    pub appdir: Option<PathBuf>,
+    /// Whether a file lies on a read-only volume ([read_only_volume] on this machine; tests answer for it).
+    pub read_only: fn(&Path) -> bool,
+}
+
+impl Temporary {
+    /// This process's: an AppImage host inherits `APPDIR` from the app that started it.
+    pub fn of_this_process() -> Self {
+        Self {
+            appdir: std::env::var_os("APPDIR").map(PathBuf::from),
+            read_only: read_only_volume,
+        }
+    }
+
+    /// Why the file `path` leads to (links followed) goes away when this GOAT quits, or None for a lasting one. The
+    /// desktop's own update check reads the same signs (apps/desktop/src/updates/updateInstallation.ts): the AppImage
+    /// mount, macOS App Translocation, and a read-only volume under /Volumes (a disk image run in place).
+    pub fn reason(&self, path: &Path) -> Option<&'static str> {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(dir) = self
+            .appdir
+            .as_deref()
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            if resolved.starts_with(dir) || resolved.starts_with(&canonical) {
+                return Some("the AppImage GOAT runs from, mounted only while it runs");
+            }
+        }
+        if resolved
+            .components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case("AppTranslocation"))
+        {
+            return Some("a copy macOS App Translocation made, removed when GOAT quits");
+        }
+        if resolved.starts_with("/Volumes") && (self.read_only)(&resolved) {
+            return Some("a read-only disk image, gone once it is ejected");
+        }
+        None
+    }
+}
+
+/// Whether `path` lies on a read-only volume (`statvfs` `ST_RDONLY`); false when that cannot be read, and off Unix.
+pub fn read_only_volume(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: path is NUL-terminated and stat is writable memory for one statvfs.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: statvfs answered 0, so it filled stat.
+        let stat = unsafe { stat.assume_init() };
+        stat.f_flag & libc::ST_RDONLY != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Runs one service manager command and answers its stdout (tests answer for it).
 pub trait ServiceCommands: Send + Sync {
     fn run<'a>(
@@ -263,11 +334,25 @@ pub enum Refreshed {
 }
 
 /// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
-/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is.
+/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is, and one that would then
+/// start a file in this process's [Temporary] folders (#4766), which it leaves as it is and does not restart.
 pub async fn refresh_service(
     file: &ServiceFile,
     bundled: &Path,
     home: &Path,
+    commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
+) -> Result<Refreshed, String> {
+    let temporary = Temporary::of_this_process();
+    refresh_service_with(file, bundled, home, &temporary, commands, ready).await
+}
+
+/// [refresh_service] with the [Temporary] folders given (tests answer for them).
+pub async fn refresh_service_with(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    temporary: &Temporary,
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
@@ -305,6 +390,12 @@ pub async fn refresh_service(
         );
     }
     let target = service_target(&current, bundled, home);
+    if let Some(why) = temporary.reason(&target) {
+        return Err(format!(
+            "{} is in {why}; the Pen service was left as it is",
+            target.display()
+        ));
+    }
     let repoint = target != current;
     if repoint && !target.is_file() {
         return Err(format!("{} is not there; left as it is", target.display()));
