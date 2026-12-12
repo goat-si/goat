@@ -240,8 +240,10 @@ mod tests {
         let project = parent.join("project [x]");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(parent.join("settings.json"), br#"{"env":{"X_TEST":"1"}}"#).unwrap();
-        let mut options = LaunchOptions::default();
-        options.launch_args = vec!["--settings".to_owned(), "../settings.json".to_owned()];
+        let options = LaunchOptions {
+            launch_args: vec!["--settings".to_owned(), "../settings.json".to_owned()],
+            ..Default::default()
+        };
         let model = crate::launch::CompiledModel::compile(&goat2_contracts::ModelSelection {
             instance_id: goat2_contracts::ProviderInstanceId::new("claudeAgent"),
             model: "claude-sonnet-4-5".into(),
