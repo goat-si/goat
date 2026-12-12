@@ -94,6 +94,18 @@ from 31 to 0 with `scripts/lib/ratchet-perf-safety.ts` unchanged.
   a remote host), so the P3 text is not recorded here. The stale `RightPanelTab.tsx` seam header and its PROVENANCE row
   were fixed after the review.
 
+## 2026-12-12: forward merge of `origin/goat2` `956f97f80e`
+
+#5513 (P13-1) and #5528 (onboarding) landed and left the PR conflicting. Merged `origin/goat2` into the branch (no
+rebase). The only textual conflict was the Pen join input in `apps/web/src/fleet/addMachine/AddMachinePenTab.tsx`: #5528
+had added its own `e.nativeEvent.isComposing || e.keyCode === 229` guard to the same handler; the merge keeps one guard,
+the canonical `isImeComposingEvent`. `scripts/ratchets.json` merged cleanly: it differs from `origin/goat2` only in
+`ime-enter-guard-missing` (0), and #5513's ceilings (`mobile-unsafe-dynamic-imports` 1, `frontend-layer-allowlist` 1947)
+stay. Proofs on the merge: `measureRepoRatchets` -> `ime-enter-guard-missing 0` (nothing that landed adds an unguarded
+Enter handler); `pnpm check:ratchets` exit 0; `pnpm --filter @goat2/web typecheck` and desktop `tsc` exit 0;
+`pnpm check:frontend --changed origin/goat2` ok; `node scripts/check-discipline.ts` 0 findings; focused web IME tests (with
+`AddMachineDialog.test.tsx`) 5 files, 49 tests passed; desktop B6, `GuestDirectKeyInput`, `guestPreload` pass.
+
 ## Open Gaps
 
 - P2 (Opus, fix forward): check whether Base UI combobox and menu inputs act on an IME Enter inside the library, outside
