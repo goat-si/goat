@@ -2,6 +2,7 @@
 // summary from HostClient, live Cloud sign-in via /api/account/* when cloudAuthEnabled is true,
 // and full Account Management (profile, sign-out, mesh unbind, Danger Zone & Delete Account flow).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "../surfaces.ts";
 import { LaptopIcon, SmartphoneIcon } from "../solarEntry.ts";
@@ -233,9 +234,16 @@ export function AccountSettingsMain({
   const hostedOrigin = isHostedBrowserOrigin();
   const useHostedAccount = hostedOrigin && session === undefined;
   const useLiveCloudAccount = cloudAuthEnabled && session === undefined && !hostedOrigin;
-  const hostedAuth = useHostedAuthStore();
+  const hostedAuth = useHostedAuthStore(useShallow((snapshot) => ({ status: snapshot.status, session: snapshot.session, error: snapshot.error })));
   const cloudAccount = useCloudAccountStore(useLiveCloudAccount);
-  const manageState = useCloudAccountManageStore();
+  const manageState = useCloudAccountManageStore(useShallow((snapshot) => ({
+    busyAction: snapshot.busyAction,
+    inFlightDeletion: snapshot.inFlightDeletion,
+    deletedNotice: snapshot.deletedNotice,
+    lastDeleteSteps: snapshot.lastDeleteSteps,
+    lastDeleteError: snapshot.lastDeleteError,
+    lastUnbindError: snapshot.lastUnbindError,
+  })));
   const { state: machineIdentity } = useMachineIdentity();
   const ownerIdentity =
     machineIdentity.status === "ready" && machineIdentity.identity.machineName != null ? machineIdentity.identity : null;

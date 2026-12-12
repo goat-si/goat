@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   composerAttachmentDedupKeys,
   deduplicateAttachmentBatch,
@@ -184,7 +185,11 @@ export function useComposerAttachmentUploads({
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
-  const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
+  // Upload states of this draft's attachments only: progress of uploads in other composers does not re-render this one.
+  // An attachment the draft gained after this render falls back to readAttachmentUpload below, as a missing state did.
+  const uploadStates = useAttachmentUploadStore(useShallow((state) =>
+    Object.fromEntries(entries.map(({ attachment }) => [attachment.id, state.uploadsByImageId[attachment.id]])),
+  ));
 
   useEffect(() => installTimelineHost(client), [client]);
 

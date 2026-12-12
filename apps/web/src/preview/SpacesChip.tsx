@@ -76,8 +76,9 @@ export function SpacesChip(props: SpacesChipProps) {
     () => client?.getSnapshot().state.cards ?? NO_CARDS,
     () => NO_CARDS,
   );
-  const browserByThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
-  const panelByThreadKey = useRightPanelStore((state) => state.byThreadKey);
+  // The chip lists the spaces of every thread, so it depends on every thread's tabs and panels.
+  const browserByThreadKey = useGoat2BrowserTabsStore(useShallow((state) => state.byThreadKey));
+  const panelByThreadKey = useRightPanelStore(useShallow((state) => state.byThreadKey));
   const cursorSummariesByThreadId = useAgentCursorSummaries();
   const { thumbnailsByKey, privateByKey } = useSpaceThumbnailStore(
     useShallow((state) => ({

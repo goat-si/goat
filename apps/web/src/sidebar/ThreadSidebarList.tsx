@@ -8,6 +8,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
@@ -184,7 +185,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
   const { layout: rowLayout, detailLine } = useEffectiveSidebarRows();
-  const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
+  // Every listed row reads its own visit time from this map, so the list depends on all of it.
+  const threadLastVisitedAtById = useUiStateStore(useShallow((s) => s.threadLastVisitedAtById));
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
   const shellsData = deriveSidebarShells(cards, keyOf, { localNodeId });

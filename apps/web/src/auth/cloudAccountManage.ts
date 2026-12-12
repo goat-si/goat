@@ -1,6 +1,6 @@
 // Sibling account-management & deletion client for GOAT 2 Cloud Auth (`/api/account/{unbind,delete}`).
 // Kept separate from `cloudAccountClient.ts` to keep every file well under the 1000-line ratchet.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import {
   applyCloudAccountStatusUpdate,
   getCloudAccountHttpBridge,
@@ -388,8 +388,11 @@ function getManageSnapshot(): CloudAccountManageSnapshot {
   return manageState;
 }
 
-export function useCloudAccountManageStore(): CloudAccountManageSnapshot {
-  return useSyncExternalStore(subscribeManage, getManageSnapshot, getManageSnapshot);
+const CLOUD_ACCOUNT_MANAGE_STORE: SnapshotSource<CloudAccountManageSnapshot> = { subscribe: subscribeManage, getSnapshot: getManageSnapshot };
+
+/** The part of the account-manage snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useCloudAccountManageStore<T>(selector: (snapshot: CloudAccountManageSnapshot) => T): T {
+  return useSelectedSnapshot(CLOUD_ACCOUNT_MANAGE_STORE, selector);
 }
 
 /** Reset transient account-manage state (invoked on store reset / logout). */

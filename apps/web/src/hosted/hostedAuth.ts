@@ -4,7 +4,7 @@
 // entitlement + same-account `login.Assertion` + host list at `https://auth.trygoat.ai/v1/web/session/exchange`.
 // Zero localStorage or query-string secret persistence; sessionStorage holds only a one-shot, tab-scoped
 // "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
 import type { Random } from "@goat2/pen-protocol/client/runtime";
@@ -601,8 +601,11 @@ export function subscribeHostedAuth(listener: () => void): () => void {
   };
 }
 
-export function useHostedAuthStore(): HostedAuthSnapshot {
-  return useSyncExternalStore(subscribeHostedAuth, getHostedAuthSnapshot, getHostedAuthSnapshot);
+const HOSTED_AUTH_STORE: SnapshotSource<HostedAuthSnapshot> = { subscribe: subscribeHostedAuth, getSnapshot: getHostedAuthSnapshot };
+
+/** The part of the hosted auth snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useHostedAuthStore<T>(selector: (snapshot: HostedAuthSnapshot) => T): T {
+  return useSelectedSnapshot(HOSTED_AUTH_STORE, selector);
 }
 
 /** Test-only store reset & dependency injection hook. */

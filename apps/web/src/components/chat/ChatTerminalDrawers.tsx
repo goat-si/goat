@@ -45,10 +45,12 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     ),
   );
   const serverThreadKeys = useExistingServerThreadKeys(openTerminalThreadKeys);
-  const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
-  const draftThreadKeys = Object.values(draftThreadsByThreadKey).map((draftThread) =>
-    scopedThreadKey(scopeThreadRef(draftThread.environmentId, draftThread.threadId)),
-  );
+  // Only the draft threads' keys: an edit inside a draft that keeps the set of draft threads does not re-render the drawers.
+  const draftThreadKeys = useComposerDraftStore(useShallow((store) =>
+    Object.values(store.draftThreadsByThreadKey).map((draftThread) =>
+      scopedThreadKey(scopeThreadRef(draftThread.environmentId, draftThread.threadId)),
+    ),
+  ));
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const activeTerminalDrawerPresence = usePanelPresence(

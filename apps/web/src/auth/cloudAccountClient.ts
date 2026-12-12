@@ -1,7 +1,7 @@
 // Local-UI HTTP client & external store for GOAT 2 Cloud Auth (`/api/account/*`, frozen contract #264).
 // Uses `resolveHostHttpConfig()` + Bearer `ui_token` (never handles or stores raw cloud JWTs in the browser)
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
@@ -931,12 +931,15 @@ function getSnapshot(): CloudAccountStoreSnapshot {
   return state;
 }
 
-function noopSubscribe(): () => void {
-  return () => {};
-}
+const CLOUD_ACCOUNT_STORE: SnapshotSource<CloudAccountStoreSnapshot> = { subscribe, getSnapshot };
+const wholeSnapshot = (snapshot: CloudAccountStoreSnapshot) => snapshot;
 
-export function useCloudAccountStore(enabled = true): CloudAccountStoreSnapshot {
-  return useSyncExternalStore(enabled ? subscribe : noopSubscribe, getSnapshot, getSnapshot);
+/** The account snapshot, or the part a selector picks (lib/selectedSnapshot.ts); enabled false reads without listening. */
+export function useCloudAccountStore<T>(selector: (snapshot: CloudAccountStoreSnapshot) => T, enabled?: boolean): T;
+export function useCloudAccountStore(enabled?: boolean): CloudAccountStoreSnapshot;
+export function useCloudAccountStore<T>(first: ((snapshot: CloudAccountStoreSnapshot) => T) | boolean = true, enabled = true): T | CloudAccountStoreSnapshot {
+  const select: (snapshot: CloudAccountStoreSnapshot) => T | CloudAccountStoreSnapshot = typeof first === "function" ? first : wholeSnapshot;
+  return useSelectedSnapshot(CLOUD_ACCOUNT_STORE, select, typeof first === "function" ? enabled : first);
 }
 
 /** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */

@@ -177,7 +177,7 @@ export function CloudAuthGate({
   useOptionalFleetFeed();
   const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
-  const hostedQrSnap = useHostedQrLoginStore();
+  const hostedQrPhase = useHostedQrLoginStore((snapshot) => snapshot.phase);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
 
@@ -304,7 +304,7 @@ export function CloudAuthGate({
       })
     : null;
   const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
-  const hostedQrActive = hostedQrEligible && hostedQrSnap.phase !== "idle";
+  const hostedQrActive = hostedQrEligible && hostedQrPhase !== "idle";
 
   const bindDialogRef = (node: HTMLDivElement | null) => {
     dialogRef.current = node;

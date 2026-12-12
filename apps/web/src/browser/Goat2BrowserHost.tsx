@@ -74,7 +74,7 @@ import { useShownBrowserTabs } from "./shownBrowserTabs";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 // The hosted-tab lookup lives in hostedBrowserTabs.ts so preview cards use it without loading this host (Perf-R6).
-import { hostedBrowserTabs, openBrowserTabIds } from "./hostedBrowserTabs";
+import { hostedBrowserTabs, openBrowserTabIds, openPreviewSurfaceKeys } from "./hostedBrowserTabs";
 export { useGoat2HostedBrowserTab, type Goat2HostedBrowserTab } from "./hostedBrowserTabs";
 
 const agentOwnedTabs = new Set<string>();
@@ -498,27 +498,29 @@ export function Goat2BrowserHost() {
 
 /** The fields of hosted tabs' thread cards that the warmth decision reads, as one string ("" when no tab has a card). */
 function hostedTabCardKey(cards: Readonly<Record<string, unknown>>, tabs: ReadonlyArray<{ readonly threadRef: { readonly environmentId: string; readonly threadId: string } }>): string {
-  let key = "";
+  const parts: string[] = [];
   for (const { threadRef } of tabs) {
     if (threadRef.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(threadRef.threadId)) continue;
     const card = cards[threadRef.threadId] as { status: string; activeRunId?: unknown; machine?: unknown } | undefined;
-    if (card) key += threadRef.threadId + "\0" + card.status + "\0" + String(card.activeRunId ?? "") + "\0" + (card.machine ? "m" : "") + "\n";
+    if (card) parts.push(threadRef.threadId + "\0" + card.status + "\0" + String(card.activeRunId ?? "") + "\0" + (card.machine ? "m" : "") + "\n");
   }
-  return key;
+  return parts.join("");
 }
 
 function Goat2BrowserHostContent() {
   useBrowserHostLifetime();
   const client = useOptionalHostClient();
-  const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
+  // The host draws every thread's hosted tabs and reads their overlays, so it depends on every thread's browser state.
+  const byThreadKey = useGoat2BrowserTabsStore(useShallow((state) => state.byThreadKey));
   const { shown, requests, hibernated } = useShownBrowserTabs();
   const surfaces = useBrowserSurfaceStore(useShallow((state) => Object.fromEntries(
     Object.entries(state.byTabId).map(([tabId, presentation]) => [tabId, presentation?.visible === true]),
   )));
-  const activities = useBrowserSurfaceStore((state) => state.activityByTabId);
+  // Which tabs have activity, not the counts: a counter that stays above zero does not re-render the host.
+  const activeTabIds = useBrowserSurfaceStore(useShallow((state) => Object.keys(state.activityByTabId).filter((tabId) => (state.activityByTabId[tabId] ?? 0) > 0)));
   const [clockTick, setClockTick] = useState(0);
-  // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly.
-  useRightPanelStore((state) => state.byThreadKey);
+  // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly (not on other right-panel changes).
+  useRightPanelStore(useShallow((state) => openPreviewSurfaceKeys(state.byThreadKey)));
   const defaultProfileId = useBrowserDefaults().profileId;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
   // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
@@ -538,7 +540,7 @@ function Goat2BrowserHostContent() {
     const surface = surfaces[runtimeTabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
-    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
+    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, protected: surface === true || activeTabIds.includes(runtimeTabId) || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
   const warm = selectWarmBrowserTabIds({ now, candidates, ...limits });
   const overWarmCap = candidates.length > limits.softCap;
