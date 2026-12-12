@@ -31,7 +31,7 @@ const NEW_DIR = DEFAULT_DIR + ".update-new";
 const TEMP = LOCALAPPDATA + "\\Temp";
 const START = "C:\\Start";
 const PHOTOS = "D:\\Photos";
-const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "locales\\en-US.pak"];
+const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\goat2-uninstall-close.ps1", "locales\\en-US.pak"];
 const OLD_FILES = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\old-only.dll"];
 // #4262: files an earlier in-place install left in the helper folders; no uninstaller lists them.
 const STALE_FILES = ["resources\\forge-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
@@ -241,6 +241,11 @@ function run(
       vars.set(name, value);
     }
   };
+  const fileExists = (path: string): boolean => {
+    if (path.startsWith(TEMP + "\\")) return disk.tempFiles.has(path);
+    const found = locate(disk, path);
+    return found !== undefined && found.rel !== "" && found.files.has(found.rel);
+  };
 
   const exec = (lines: readonly string[]): number | undefined => {
     const labels = new Map<string, number>();
@@ -399,6 +404,15 @@ function run(
           }
           break;
         }
+        case "CopyFiles": {
+          const [from, to] = args as [string, string];
+          if (!fileExists(from)) errors = true;
+          else putFile(disk, to);
+          break;
+        }
+        case "CreateDirectory":
+          // Install folders are implicit in this flat file-set model; the restore only needs the install root, which exists.
+          break;
         case "RMDir": {
           assert.notEqual(args[0], "/r", "never RMDir /r: it follows junctions");
           const dir = args[0] as string;
@@ -949,6 +963,18 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.shortcut, true);
   });
 
+  it("a failed uninstall restores the uninstaller and close helper so closing the lock allows a retry", () => {
+    const disk = installedDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const lockedFile = DEFAULT_DIR + "\\resources\\app.asar";
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [lockedFile] }), 9);
+    assert.equal(disk.folders.get(DEFAULT_DIR)?.has("Uninstall.exe"), true);
+    assert.equal(disk.folders.get(DEFAULT_DIR)?.has("resources\\goat2-uninstall-close.ps1"), true);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
+    assert.equal(disk.folders.has(DEFAULT_DIR), false);
+    assert.equal(disk.registryKeys.size, 0);
+  });
+
   it("the uninstaller chooses the native x64 PowerShell through SysNative when it exists", () => {
     assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u);
     assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
@@ -957,17 +983,17 @@ describe("Windows NSIS installer run with /S", () => {
   it("uninstall removes only the channel protocol command that points at this install", () => {
     const disk = emptyDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
-    const root = "Software\Classes\goat2-nightly";
-    const commandKey = root + "\shell\open\command";
-    disk.registryKeys.set(commandKey, new Map([["", `"${DEFAULT_DIR}\${EXE}" "%1"`]]));
+    const root = "Software\\Classes\\goat2-nightly";
+    const commandKey = root + "\\shell\\open\\command";
+    disk.registryKeys.set(commandKey, new Map([["", `"${DEFAULT_DIR}\\${EXE}" "%1"`]]));
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
     assert.equal([...disk.registryKeys.keys()].some((key) => key === root || key.startsWith(root + "\\")), false);
 
     const foreign = emptyDisk();
     assert.equal(run(foreign, "Install", DEFAULT_DIR), 0);
-    foreign.registryKeys.set(commandKey, new Map([["", `"C:\Other\${EXE}" "%1"`]]));
+    foreign.registryKeys.set(commandKey, new Map([["", `"C:\\Other\\${EXE}" "%1"`]]));
     assert.equal(run(foreign, "Uninstall", DEFAULT_DIR), 0);
-    assert.equal(foreign.registryKeys.get(commandKey)?.get(""), `"C:\Other\${EXE}" "%1"`);
+    assert.equal(foreign.registryKeys.get(commandKey)?.get(""), `"C:\\Other\\${EXE}" "%1"`);
   });
 
   it("registers the channel AppUserModelId key on install and removes it on uninstall", () => {
