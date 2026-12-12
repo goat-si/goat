@@ -397,6 +397,8 @@ describe("SkillsMcpSettingsScreen", () => {
           );
           expect(button?.disabled, label).toBe(true);
         }
+        const themeSwitch = container.querySelector<HTMLElement>('[aria-label="Agent theme changes"]');
+        expect(themeSwitch?.getAttribute("aria-disabled") ?? String((themeSwitch as HTMLButtonElement | null)?.disabled), "Agent theme changes").toBe("true");
       } finally {
         await act(async () => {
           root.unmount();

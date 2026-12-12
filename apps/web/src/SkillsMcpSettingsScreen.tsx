@@ -154,7 +154,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
             control={
               <Select
                 value={host.settings.agentToolListing}
-                disabled={host.saving.agentToolListing === true}
+                disabled={host.saving.agentToolListing === true || host.settingsReadIssue !== null}
                 onValueChange={(value) => {
                   if (value === "core" || value === "full" || value === "core_eval") {
                     void host.saveSettings("agentToolListing", {
@@ -196,7 +196,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
               <Switch
                 aria-label={t("settings.skillsMcp.agentThemeTitle")}
                 checked={host.settings.enableAgentThemeWrites}
-                disabled={host.saving.enableAgentThemeWrites === true}
+                disabled={host.saving.enableAgentThemeWrites === true || host.settingsReadIssue !== null}
                 onCheckedChange={(checked) =>
                   void host.saveSettings("enableAgentThemeWrites", {
                     enableAgentThemeWrites: Boolean(checked),
@@ -220,7 +220,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
                 <Switch
                   aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.label })}
                   checked={!disabledBuiltIns.has(skill.name)}
-                  disabled={host.saving.disabledBuiltInSkills === true}
+                  disabled={host.saving.disabledBuiltInSkills === true || host.settingsReadIssue !== null}
                   onCheckedChange={(checked) => toggleBuiltIn(skill.name, Boolean(checked))}
                 />
               }
@@ -868,7 +868,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
                   <Switch
                     aria-label={t("settings.skillsMcp.enableItemAria", { name: skill.name })}
                     checked={!disabledSet.has(skill.name)}
-                    disabled={busy}
+                    disabled={busy || host.settingsReadIssue !== null}
                     onCheckedChange={(enabled) => setSkillEnabled(skill.name, Boolean(enabled))}
                   />
                   <Button

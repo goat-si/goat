@@ -76,3 +76,12 @@ NOT RUN: packaged-app reproduction of any of the eight issues (no Dev app build 
 ## C-gate round 1 (2026-12-13, head 9449a88f20)
 
 - claude-opus-5-5 xhigh: PASS, five P3. Folded: server row writes (enable switch, Edit, Remove, Start on demand) are off while a read issue stands, and "All environments" shows no single machine's read issue; devlog non-goal reworded (the agent RPC snapshot and CLI, not the remote view); stray blank lines. Kept: `SettingsStore::is_authoritative` (tests read it; its doc says what it means). Not run: the Windows lane that would make the #5726 host-level test reach the merge (Fast CI only in this lane).
+- xai/grok-4.7 xhigh: PASS, one P3 folded: Agent tools, built-in skill and global skill switches are off too while a read issue stands (the host refuses those writes as well).
+- Both reviewers: 0 P0/P1, so no second round.
+
+## Full checks (2026-12-13, final head)
+
+- `cargo test` goat2-contracts, -host-kit, -host-mcp, -host-gateway, -host-memory, -host-screen, -host-ports, -host-ws: every binary passes except `screen::upload_guard::tests::resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling`; `cargo test -p goat2-host-core --lib`: 811 pass, 3 `worktree::host_tests::removal_tests` fail. Both fail the same way on the exact base `868bcae59b` on this Mac (the upload test; 5 removal tests on that run), so they are not from this change.
+- `cargo clippy` (the nine touched crates, `--all-targets -D warnings`), `cargo fmt --all --check`, `cargo check -p goat2-host --all-targets`: clean.
+- `pnpm -r typecheck`, `pnpm check:i18n` (9 languages, 0 missing), `node scripts/check-ratchets.ts` (host-core 119678 = base, goat2-host/src unchanged), `pnpm check:frontend --changed origin/goat2`, `node scripts/check-discipline.ts origin/goat2`, `pnpm check:parity`, `pnpm lint:oxlint`: exit 0.
+- Web: 48 unit files (373 tests), the Chromium list test, `@goat2/client` (2180 tests): pass.
