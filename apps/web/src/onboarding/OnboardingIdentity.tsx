@@ -86,7 +86,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
   const [machineName, setMachineName] = useState(initialMachineName(identity));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // #5660: the Return that ends a Korean (CJK) composition in a name field never submits the form.
+  // Issue 5660: the Return that ends a Korean (CJK) composition in a name field never submits the form.
   const imeForm = useImeSafeFormProps();
 
   const ownerOk = validOwnerName(ownerName);

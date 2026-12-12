@@ -50,3 +50,36 @@ export function parseThreadStartPath(loc: Pick<Location, "pathname" | "search" |
   const query = params.toString();
   return { threadId, machineId: machines[0] || null, rest: "/" + (query ? "?" + query : "") + loc.hash };
 }
+
+const CHANNEL_THREAD_HREF = /^goat2(?:-[a-z0-9]+)?:\/\/threads\/(?:([^/?#\s]+)\/)?([^/?#\s]+)\/?(?:\?machine=([^&#\s]+))?$/i;
+
+function decodedPart(part: string | undefined): string | null {
+  if (part === undefined) return null;
+  try {
+    const decoded = decodeURIComponent(part);
+    return decoded.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A thread link Copy > Thread link wrote, found in a message: `goat2*://threads/[<environment>/]<id>[?machine=<node>]`, or
+ * the same at this page's origin (`<origin>/threads/<id>`). GOAT renders it as its thread link (chat Markdown).
+ */
+export function parseThreadAppLinkHref(
+  href: string,
+  loc: Pick<Location, "origin"> | undefined = typeof window !== "undefined" ? window.location : undefined,
+): { readonly threadId: string; readonly machineId: string | null } | null {
+  let channel = CHANNEL_THREAD_HREF.exec(href);
+  if (!channel && loc && loc.origin !== "null" && href.startsWith(loc.origin + "/threads/")) {
+    channel = CHANNEL_THREAD_HREF.exec("goat2://" + href.slice(loc.origin.length + 1));
+    if (channel?.[1] !== undefined) return null;
+  }
+  if (!channel) return null;
+  const threadId = decodedPart(channel[2]);
+  if (threadId === null) return null;
+  if (channel[3] === undefined) return { threadId, machineId: null };
+  const machineId = decodedPart(channel[3]);
+  return machineId === null ? null : { threadId, machineId };
+}

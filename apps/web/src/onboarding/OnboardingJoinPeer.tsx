@@ -107,7 +107,7 @@ export function OnboardingJoinPeer({
   const webT = useWebT();
   const [manualOpen, setManualOpen] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
-  const imeForm = useImeSafeFormProps(); // #5660
+  const imeForm = useImeSafeFormProps(); // issue 5660: an IME Enter never submits the invite form
 
   const lanPeers = peers.filter((peer) => peer.source === "lan");
   const accountPeers = peers.filter((peer) => peer.source === "account");

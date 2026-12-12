@@ -176,7 +176,7 @@ describe("first run: owner name and this machine's name", () => {
     expect(screen()).toBeNull();
   });
 
-  // #5660: typing "안녕" with macOS Korean 2-Set and pressing Return while the last syllable composes must not submit the
+  // Issue 5660: typing "안녕" with macOS Korean 2-Set and pressing Return while the last syllable composes must not submit the
   // form; the next Return saves the whole name once. jsdom has no implicit submission: an Enter keydown nobody prevented
   // submits the field's form, as a browser does.
   it("never saves on the Return that ends a Korean composition; the next Return saves the whole name once", async () => {

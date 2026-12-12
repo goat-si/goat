@@ -192,7 +192,7 @@ export function CloudAuthGate({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffCode, setHandoffCode] = useState("");
   const [handoffSubmitting, setHandoffSubmitting] = useState(false);
-  // #5660: the Enter that ends an IME composition in a code field never submits these forms.
+  // Issue 5660: the Enter that ends an IME composition in a code field never submits these forms.
   const imeHandoffForm = useImeSafeFormProps();
   const imeInviteForm = useImeSafeFormProps();
   const [handoffError, setHandoffError] = useState<string | null>(null);

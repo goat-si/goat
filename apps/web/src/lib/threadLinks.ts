@@ -6,6 +6,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { ThreadId } from "@goat2/contracts";
 import * as v1 from "@goat2/shared/threadLinks";
+import { parseThreadAppLinkHref } from "./threadAppLinks.ts";
 
 export * from "@goat2/shared/threadLinks";
 
@@ -89,6 +90,15 @@ export function parseThreadLinkHref(href: string): ThreadId | null {
   const conversationId = parseConversationLinkHref(href);
   if (conversationId !== null) {
     return ThreadId.make(`${CONVERSATION_LINK_HREF_PREFIX}${conversationId}`);
+  }
+  // #5665: the link Copy > Thread link writes (this desktop channel's scheme, or this page's origin), as text in a message.
+  const appLink = parseThreadAppLinkHref(href);
+  if (appLink !== null) {
+    return ThreadId.make(
+      appLink.machineId === null
+        ? appLink.threadId
+        : `${COMPOSER_THREAD_LINK_PREFIX}${encodeURIComponent(appLink.machineId)}:${encodeURIComponent(appLink.threadId)}`,
+    );
   }
   return null;
 }
