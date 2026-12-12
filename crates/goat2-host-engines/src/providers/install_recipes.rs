@@ -299,7 +299,7 @@ pub fn script(recipe: &Recipe) -> String {
 pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        return windows::windows_npm_prefix_of(found, package);
+        windows::windows_npm_prefix_of(found, package)
     }
     #[cfg(not(windows))]
     {
@@ -346,7 +346,7 @@ pub fn remove_script(recipe: &Recipe) -> Option<String> {
 pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        return windows::windows_search_dirs(
+        windows::windows_search_dirs(
             path,
             home.or_else(|| {
                 std::env::var_os("USERPROFILE")
@@ -359,7 +359,7 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
                 .map(PathBuf::from)
                 .as_deref(),
             std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
-        );
+        )
     }
     #[cfg(not(windows))]
     {
@@ -383,7 +383,7 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
 pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        return windows::windows_find_installed(recipe.driver, recipe.binary, recipe.aliases, dirs);
+        windows::windows_find_installed(recipe.driver, recipe.binary, recipe.aliases, dirs)
     }
     #[cfg(not(windows))]
     {
@@ -397,6 +397,7 @@ pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
     }
 }
 
+#[cfg(not(windows))]
 fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {

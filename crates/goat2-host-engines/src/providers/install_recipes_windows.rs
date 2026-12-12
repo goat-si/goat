@@ -415,7 +415,7 @@ pub fn start_for_host(
         let win_recipe = windows_recipe_for(recipe.driver)
             .ok_or_else(|| format!("{} has no native Windows installer.", recipe.display_name))?;
         let ps1 = ps1_script(win_recipe);
-        return installs.start(
+        installs.start(
             recipe,
             PathBuf::from("powershell.exe"),
             vec![
@@ -430,7 +430,7 @@ pub fn start_for_host(
             repair_prefix,
             updates,
             super::INSTALL_TIMEOUT,
-        );
+        )
     }
     #[cfg(not(windows))]
     {
@@ -480,7 +480,7 @@ pub async fn remove_for_host(
             )
             .await;
         let _ = std::fs::remove_dir_all(&work);
-        return res;
+        res
     }
     #[cfg(not(windows))]
     {
