@@ -2,30 +2,37 @@
 //!
 //! A sign-in for an HTTP MCP server of another machine (the owner, [crate::mcp_oauth_relay]) runs
 //! in the browser of this machine, so its answer has to come back here. The home host opens a
-//! listener for that sign-in alone, on `127.0.0.1` and a port the system picks, and names it as the
-//! sign-in's redirect: the port is open from the moment the sign-in starts until its answer is in
-//! (RFC 8252 sections 7.3 and 8.3). The listener:
+//! listener for that sign-in alone, on `127.0.0.1` and a port it prefers for the (machine, server)
+//! pair or else one the system picks, and names it as the sign-in's redirect: the port is open from
+//! the moment the sign-in starts until its answer is in (RFC 8252 sections 7.3 and 8.3). The
+//! listener:
 //!
 //! - answers only `GET` [MCP_OAUTH_CALLBACK_PATH] for `Host: 127.0.0.1:<its port>`, sent as a
 //!   top-level navigation (no `Origin`; `Sec-Fetch-Mode` / `Sec-Fetch-Dest`, when the browser sends
 //!   them, `navigate` / `document`); a request head is read within a size and a time limit;
 //! - compares the answer's `state` with its sign-in's in constant time: a missing, repeated or
-//!   different `state` gets a 400 page and nothing is relayed;
+//!   different `state` gets a 400 page and nothing is relayed. A refused request never ends the
+//!   sign-in (as GOAT 1's ChatGPT callback): the 256-bit state already makes guessing useless, so
+//!   counting refusals would only let anything that reaches the port cancel the person's sign-in;
 //! - takes the matching answer once and hands it to the owner over Pen 2, which exchanges the code
 //!   with the PKCE verifier only it holds; the browser tab waits at most [CALLBACK_HOLD] for that;
 //! - closes once that answer is handled, when the sign-in expires (at most [MAX_LISTENER_TTL]),
-//!   when a newer sign-in or a sign-out of the same server replaces it, after [MAX_REFUSED]
-//!   refused requests, and when the host drops its router. Its connections are tasks of its own
-//!   task, so none of their sockets or timers outlives it.
+//!   when a newer sign-in or a sign-out of the same server replaces it (which waits until the old
+//!   socket is closed, so the newer sign-in gets the same port), at a hard deadline that holds in
+//!   every state, and when the registry is dropped (it lives in the host's router state; a process
+//!   exit closes everything too). Its connections are tasks of its own task, so none of their
+//!   sockets or timers outlives it.
 //!
 //! At most [MAX_PER_MACHINE] listeners wait for one machine and [MAX_TOTAL] in all; one more
-//! sign-in is refused with [McpOAuthErrorCode::TooManySignIns] before the owner hears of it.
+//! sign-in is refused with [McpOAuthErrorCode::TooManySignIns] before the owner hears of it. A
+//! listener serves at most [MAX_CONNECTIONS] connections; when full, the oldest one that has not
+//! sent a whole request head makes room, so stalled connections cannot keep the browser out.
 //! Nothing here logs a state, a code or a query: only the machine, the server and why a listener
 //! closed. The page is the home host's callback page (fixed words, escaped names, a strict CSP).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -38,7 +45,7 @@ use goat2_contracts::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::mcp_oauth_http::{callback_copy, callback_page};
 use crate::mcp_oauth_relay::McpOAuthRelay;
@@ -51,14 +58,17 @@ pub(crate) const MAX_TOTAL: usize = 32;
 pub(crate) const CALLBACK_HOLD: Duration = Duration::from_secs(30);
 /// Longest a listener waits for its answer (the owner's sign-ins expire after 10 minutes).
 pub(crate) const MAX_LISTENER_TTL: Duration = Duration::from_secs(10 * 60);
-/// Refused requests (wrong host, path, method or state) after which a listener closes.
-pub(crate) const MAX_REFUSED: usize = 16;
-/// Connections one listener serves at once; more are closed when accepted.
-const MAX_CONNECTIONS: usize = 8;
-const MAX_HEAD_BYTES: usize = 8 * 1024;
-const MAX_HEADER_LINES: usize = 64;
+/// Connections one listener serves at once.
+pub(crate) const MAX_CONNECTIONS: usize = 8;
+/// Largest request head: browsers send every cookie of `127.0.0.1` to every port (RFC 6265
+/// section 8.5), so this leaves room for a developer's local cookies (64 KiB x 8 connections x 32
+/// listeners bounds the memory at 16 MiB).
+pub(crate) const MAX_HEAD_BYTES: usize = 64 * 1024;
+const MAX_HEADER_LINES: usize = 100;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pause after a failed accept (out of file descriptors, a connection reset before it was taken).
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_PAGE_BYTES: usize = 64 * 1024;
 const UNFINISHED: &str = "The machine this sign-in belongs to could not finish it.";
 
@@ -69,18 +79,49 @@ pub(crate) enum ListenerRefusal {
     Full,
     /// No loopback port could be opened.
     Bind,
+    /// A newer sign-in or a sign-out of the same server replaced this one while it was opened.
+    Replaced,
+}
+
+/// What a slot holds: the socket of a sign-in its owner is still starting (closed with the slot),
+/// or the task of an armed listener (aborted with it).
+enum Held {
+    Reserved(Option<TcpListener>),
+    Armed(JoinHandle<()>),
+}
+
+impl Held {
+    /// Closes the socket now, or aborts the task and waits until it (and its socket) is gone.
+    async fn close(self) {
+        match self {
+            Self::Reserved(listener) => drop(listener),
+            Self::Armed(task) => {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
 }
 
 struct Slot {
     machine: String,
     server: String,
-    task: Option<AbortHandle>,
+    held: Held,
 }
 
 #[derive(Default)]
 struct Registry {
     next_id: u64,
     slots: HashMap<u64, Slot>,
+}
+
+impl Registry {
+    fn find(&self, machine: &str, server: &str) -> Option<u64> {
+        self.slots
+            .iter()
+            .find(|(_, slot)| slot.machine == machine && slot.server == server)
+            .map(|(id, _)| *id)
+    }
 }
 
 /// Counts the listener and connection tasks still alive (their sockets and timers included).
@@ -114,7 +155,8 @@ impl Shared {
         self.registry.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn remove(&self, id: u64) -> Option<Slot> {
+    /// Removes a slot (the caller closes what it held).
+    fn take(&self, id: u64) -> Option<Slot> {
         let mut registry = self.lock();
         let slot = registry.slots.remove(&id);
         self.open.send_replace(registry.slots.len());
@@ -122,8 +164,8 @@ impl Shared {
     }
 }
 
-/// The home host's listeners for relayed sign-ins. Dropping it (the host drops its router) aborts
-/// every listener and with it every connection.
+/// The home host's listeners for relayed sign-ins. Dropping it (with the host's router state)
+/// aborts every listener and with it every connection.
 pub(crate) struct LoopbackListeners {
     shared: Arc<Shared>,
 }
@@ -144,27 +186,26 @@ impl Drop for LoopbackListeners {
     fn drop(&mut self) {
         let slots = std::mem::take(&mut self.shared.lock().slots);
         self.shared.open.send_replace(0);
-        for task in slots.into_values().filter_map(|slot| slot.task) {
-            task.abort();
+        for slot in slots.into_values() {
+            if let Held::Armed(task) = slot.held {
+                task.abort();
+            }
         }
     }
 }
 
 impl LoopbackListeners {
     /// Opens the listener of a sign-in of `server` on `machine`. A listener still waiting for the
-    /// same server there is closed first (the newer sign-in replaces it, as on the owner).
-    pub(crate) fn reserve(
+    /// same server there is closed first (the newer sign-in replaces it, as on the owner), and only
+    /// once its socket is gone is the port bound, so the newer sign-in gets the same one.
+    pub(crate) async fn reserve(
         &self,
         machine: &str,
         server: &str,
     ) -> Result<Reservation, ListenerRefusal> {
         let (id, replaced) = {
             let mut registry = self.shared.lock();
-            let same = registry
-                .slots
-                .iter()
-                .find(|(_, slot)| slot.machine == machine && slot.server == server)
-                .map(|(id, _)| *id);
+            let same = registry.find(machine, server);
             let others = usize::from(same.is_some());
             let for_machine = registry
                 .slots
@@ -183,51 +224,56 @@ impl LoopbackListeners {
                 Slot {
                     machine: machine.to_owned(),
                     server: server.to_owned(),
-                    task: None,
+                    held: Held::Reserved(None),
                 },
             );
             self.shared.open.send_replace(registry.slots.len());
             (id, replaced)
         };
-        if let Some(task) = replaced.and_then(|slot| slot.task) {
-            task.abort();
+        if let Some(replaced) = replaced {
+            replaced.held.close().await;
             tracing::info!(machine, server, "MCP sign-in callback listener replaced");
         }
-        let bound = bind_loopback(preferred_port(machine, server)).or_else(|_| bind_loopback(0));
-        match bound {
-            Ok((port, listener)) => Ok(Reservation {
-                shared: self.shared.clone(),
-                id,
-                machine: machine.to_owned(),
-                server: server.to_owned(),
-                port,
-                listener: Some(listener),
-            }),
+        let (port, listener) = match bind_loopback(preferred_port(machine, server))
+            .or_else(|_| bind_loopback(0))
+        {
+            Ok(bound) => bound,
             Err(err) => {
-                self.shared.remove(id);
+                self.shared.take(id);
                 tracing::warn!(kind = ?err.kind(), "could not open an MCP sign-in callback listener");
-                Err(ListenerRefusal::Bind)
+                return Err(ListenerRefusal::Bind);
             }
-        }
+        };
+        let mut registry = self.shared.lock();
+        let Some(slot) = registry.slots.get_mut(&id) else {
+            // Replaced or signed out while the old socket closed: this one closes here.
+            return Err(ListenerRefusal::Replaced);
+        };
+        slot.held = Held::Reserved(Some(listener));
+        drop(registry);
+        Ok(Reservation {
+            shared: self.shared.clone(),
+            id,
+            machine: machine.to_owned(),
+            server: server.to_owned(),
+            port,
+            armed: false,
+        })
     }
 
-    /// Closes the listener waiting for `server` on `machine`, if any (its sign-out).
-    pub(crate) fn cancel(&self, machine: &str, server: &str) {
+    /// Closes the listener waiting for `server` on `machine`, if any (its sign-out), and waits until
+    /// its socket is gone.
+    pub(crate) async fn cancel(&self, machine: &str, server: &str) {
         let slot = {
             let mut registry = self.shared.lock();
-            let id = registry
-                .slots
-                .iter()
-                .find(|(_, slot)| slot.machine == machine && slot.server == server)
-                .map(|(id, _)| *id);
-            let slot = id.and_then(|id| registry.slots.remove(&id));
+            let slot = registry
+                .find(machine, server)
+                .and_then(|id| registry.slots.remove(&id));
             self.shared.open.send_replace(registry.slots.len());
             slot
         };
         if let Some(slot) = slot {
-            if let Some(task) = slot.task {
-                task.abort();
-            }
+            slot.held.close().await;
             tracing::info!(
                 machine,
                 server,
@@ -249,15 +295,16 @@ impl LoopbackListeners {
     }
 }
 
-/// A listener opened for a sign-in the owner has not started yet: dropped unarmed (the owner
-/// refused or did not answer), it closes and frees its slot.
+/// A listener opened for a sign-in the owner has not started yet. Its socket waits in the
+/// registry, so a newer sign-in or a sign-out closes it at once; dropped unarmed (the owner refused
+/// or did not answer), the reservation closes it and frees its slot.
 pub(crate) struct Reservation {
     shared: Arc<Shared>,
     id: u64,
     machine: String,
     server: String,
     port: u16,
-    listener: Option<TcpListener>,
+    armed: bool,
 }
 
 impl Reservation {
@@ -275,11 +322,14 @@ impl Reservation {
         ttl: Duration,
         relay: Arc<dyn McpOAuthRelay>,
     ) -> bool {
-        let Some(listener) = self.listener.take() else {
-            return false;
-        };
         let mut registry = self.shared.lock();
         let Some(slot) = registry.slots.get_mut(&self.id) else {
+            return false;
+        };
+        let Held::Reserved(listener) = &mut slot.held else {
+            return false;
+        };
+        let Some(listener) = listener.take() else {
             return false;
         };
         let flow = Arc::new(Flow {
@@ -299,18 +349,41 @@ impl Reservation {
             id: self.id,
         };
         let live = self.shared.live.clone();
-        let task = tokio::spawn(run(bound, flow, ttl.min(MAX_LISTENER_TTL), guard, live));
-        slot.task = Some(task.abort_handle());
+        slot.held = Held::Armed(tokio::spawn(run(
+            bound,
+            flow,
+            ttl.min(MAX_LISTENER_TTL),
+            guard,
+            live,
+        )));
         drop(registry);
+        self.armed = true;
         tracing::info!(machine = %self.machine, server = %self.server, "MCP sign-in callback listener open");
         true
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.armed {
+            return;
+        }
+        let mut registry = self.shared.lock();
+        if registry
+            .slots
+            .get(&self.id)
+            .is_some_and(|slot| matches!(slot.held, Held::Reserved(_)))
+        {
+            registry.slots.remove(&self.id);
+            self.shared.open.send_replace(registry.slots.len());
+        }
     }
 }
 
 /// The port tried first for a sign-in of `server` on `machine`: the same one every time, in the
 /// dynamic range, so the owner can reuse its dynamic client registration (it registers a new client
 /// whenever the redirect changes). When it is taken the system picks one. Knowing the port gains
-/// nothing: an answer still needs the sign-in's `state`.
+/// nothing: an answer still needs the sign-in's `state`, and a refused request never ends it.
 fn preferred_port(machine: &str, server: &str) -> u16 {
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(format!("{machine}\0{server}").as_bytes());
@@ -325,15 +398,7 @@ fn bind_loopback(port: u16) -> std::io::Result<(u16, TcpListener)> {
     Ok((listener.local_addr()?.port(), listener))
 }
 
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        if self.listener.is_some() {
-            self.shared.remove(self.id);
-        }
-    }
-}
-
-/// Frees the listener's slot when its task ends (answered, expired or refused too often).
+/// Frees the listener's slot when its task ends (answered, expired or past its deadline).
 struct SlotGuard {
     shared: Weak<Shared>,
     id: u64,
@@ -342,7 +407,7 @@ struct SlotGuard {
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         if let Some(shared) = self.shared.upgrade() {
-            shared.remove(self.id);
+            shared.take(self.id);
         }
     }
 }
@@ -353,9 +418,11 @@ struct Bound {
     _live: LiveGuard,
 }
 
-/// One accepted connection and its count in [Live] (the socket closes first).
+/// One accepted connection: its stream, a flag it sets once its request head is in, and its count
+/// in [Live] (the stream closes first).
 pub(crate) struct Conn<S> {
     pub(crate) stream: S,
+    pub(crate) head_in: Arc<AtomicBool>,
     pub(crate) _live: Option<LiveGuard>,
 }
 
@@ -403,6 +470,10 @@ impl Flow {
     fn is_open(&self) -> bool {
         self.phase.load(Ordering::Acquire) == OPEN
     }
+
+    fn is_answered(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == ANSWERED
+    }
 }
 
 /// What one connection came to.
@@ -410,7 +481,7 @@ impl Flow {
 pub(crate) enum Outcome {
     /// It carried the answer, which was handed to the owner.
     Answered,
-    /// A request was refused (nothing relayed).
+    /// A request was refused (nothing relayed; the sign-in still waits).
     Refused,
     /// It closed or stalled before a whole request head.
     Idle,
@@ -418,9 +489,13 @@ pub(crate) enum Outcome {
 
 async fn run(bound: Bound, flow: Arc<Flow>, ttl: Duration, slot: SlotGuard, live: Arc<Live>) {
     let expiry = tokio::time::sleep(ttl);
-    tokio::pin!(expiry);
+    // An answer taken just before the expiry still gets its whole hold and its page; nothing
+    // outlives this, whatever state the listener is in.
+    let deadline = tokio::time::sleep(ttl + HEAD_TIMEOUT + CALLBACK_HOLD + WRITE_TIMEOUT);
+    tokio::pin!(expiry, deadline);
     let mut connections: JoinSet<Outcome> = JoinSet::new();
-    let mut refused = 0usize;
+    // Oldest first: each connection's abort handle and whether its request head is in.
+    let mut open: VecDeque<(AbortHandle, Arc<AtomicBool>)> = VecDeque::new();
     let reason = loop {
         tokio::select! {
             () = &mut expiry, if flow.is_open() => {
@@ -428,25 +503,37 @@ async fn run(bound: Bound, flow: Arc<Flow>, ttl: Duration, slot: SlotGuard, live
                     break "expired";
                 }
             }
+            () = &mut deadline => break "deadline",
             accepted = bound.listener.accept() => match accepted {
-                Ok((stream, _)) if connections.len() < MAX_CONNECTIONS => {
-                    let conn = Conn { stream, _live: Some(LiveGuard::new(&live)) };
-                    connections.spawn(serve(conn, flow.clone()));
+                Ok((stream, _)) => {
+                    open.retain(|(task, _)| !task.is_finished());
+                    if open.len() >= MAX_CONNECTIONS {
+                        // Full: the oldest connection that has not sent a whole head makes room.
+                        match open.iter().position(|(_, head_in)| !head_in.load(Ordering::Acquire)) {
+                            Some(at) => {
+                                if let Some((task, _)) = open.remove(at) {
+                                    task.abort();
+                                }
+                            }
+                            None => continue,
+                        }
+                    }
+                    let head_in = Arc::new(AtomicBool::new(false));
+                    let conn = Conn { stream, head_in: head_in.clone(), _live: Some(LiveGuard::new(&live)) };
+                    open.push_back((connections.spawn(serve(conn, flow.clone())), head_in));
                 }
-                Ok(_) => {}
-                Err(_) => refused += 1,
+                Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
             },
             Some(done) = connections.join_next() => match done {
                 Ok(Outcome::Answered) => break "answered",
-                Ok(Outcome::Refused) => refused += 1,
-                Ok(Outcome::Idle) | Err(_) => {}
+                // The connection handling the answer failed: nothing else can finish this sign-in.
+                Err(err) if err.is_panic() && flow.is_answered() => break "failed",
+                Ok(Outcome::Refused | Outcome::Idle) | Err(_) => {}
             },
-        }
-        if refused >= MAX_REFUSED && flow.close() {
-            break "refused";
         }
     };
     // Connections first (aborted), then the socket, then the slot.
+    drop(open);
     drop(connections);
     drop(bound);
     drop(slot);
@@ -458,23 +545,24 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut conn: Conn<S>,
     flow: Arc<Flow>,
 ) -> Outcome {
-    let (outcome, page) =
-        match tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut conn.stream)).await {
-            Ok(Head::Complete(head)) => match parse_head(&head) {
-                Some(request) => answer(request, &flow).await,
-                None => refusal(
-                    &HeaderMap::new(),
-                    StatusCode::BAD_REQUEST,
-                    McpOAuthErrorCode::InvalidRequest,
-                ),
-            },
-            Ok(Head::TooLarge) => refusal(
+    let head = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut conn.stream)).await;
+    conn.head_in.store(true, Ordering::Release);
+    let (outcome, page) = match head {
+        Ok(Head::Complete(head)) => match parse_head(&head) {
+            Some(request) => answer(request, &flow).await,
+            None => refusal(
                 &HeaderMap::new(),
-                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                StatusCode::BAD_REQUEST,
                 McpOAuthErrorCode::InvalidRequest,
             ),
-            Ok(Head::Closed) | Err(_) => return Outcome::Idle,
-        };
+        },
+        Ok(Head::TooLarge) => refusal(
+            &HeaderMap::new(),
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            McpOAuthErrorCode::InvalidRequest,
+        ),
+        Ok(Head::Closed) | Err(_) => return Outcome::Idle,
+    };
     let _ = tokio::time::timeout(WRITE_TIMEOUT, write_page(&mut conn.stream, page)).await;
     outcome
 }
@@ -486,8 +574,8 @@ enum Head {
 }
 
 async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Head {
-    let mut head = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+    let mut head = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
     loop {
         let n = match stream.read(&mut chunk).await {
             Ok(0) | Err(_) => return Head::Closed,

@@ -108,6 +108,25 @@ impl McpOAuthRelay for Silent {
     }
 }
 
+/// An owner call that fails without an answer: the task handling it panics.
+struct Crashing;
+
+#[async_trait]
+impl McpOAuthRelay for Crashing {
+    fn is_this_machine(&self, _machine: &str) -> bool {
+        false
+    }
+    async fn call(
+        &self,
+        _machine: &str,
+        _method: &'static str,
+        _path: &'static str,
+        _body: Option<Vec<u8>>,
+    ) -> Result<RelayAnswer, RelayFailure> {
+        panic!("the test owner fails without an answer");
+    }
+}
+
 fn port_of(listener: &Reservation) -> u16 {
     url::Url::parse(&listener.redirect_uri())
         .unwrap()
@@ -115,17 +134,26 @@ fn port_of(listener: &Reservation) -> u16 {
         .unwrap()
 }
 
-/// A listener for `server` on m2 waiting for [STATE]; its port.
-fn armed(
+/// A listener for `server` on `machine` waiting for [STATE]; its port.
+async fn armed(
     listeners: &LoopbackListeners,
     machine: &str,
     server: &str,
     relay: Arc<dyn McpOAuthRelay>,
 ) -> u16 {
-    let listener = listeners.reserve(machine, server).unwrap();
+    let listener = listeners.reserve(machine, server).await.unwrap();
     let port = port_of(&listener);
     assert!(listener.arm(STATE.into(), MAX_LISTENER_TTL, relay));
     port
+}
+
+/// The address a reserved listener's socket is bound to.
+fn bound_addr(listeners: &LoopbackListeners, listener: &Reservation) -> SocketAddr {
+    let registry = listeners.shared.lock();
+    match &registry.slots[&listener.id].held {
+        Held::Reserved(Some(socket)) => socket.local_addr().unwrap(),
+        _ => panic!("the reservation holds no socket"),
+    }
 }
 
 fn navigation(port: u16, path_and_query: &str) -> String {
@@ -176,38 +204,38 @@ async fn refused(port: u16) -> bool {
 }
 
 /// Each listener listens on 127.0.0.1 alone; 8 wait for one machine and 32 in all, a newer sign-in
-/// of the same server replaces its listener, and a listener given back unarmed frees its slot.
+/// of the same server replaces its listener instead of taking a slot, and a listener given back
+/// unarmed frees its slot and closes its socket at once.
 #[tokio::test]
 async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() {
     let listeners = LoopbackListeners::default();
     let mut held = Vec::new();
     for i in 0..MAX_PER_MACHINE {
-        let listener = listeners.reserve("cap2", &format!("s{i}")).unwrap();
-        let addr = listener.listener.as_ref().unwrap().local_addr().unwrap();
+        let listener = listeners.reserve("cap2", &format!("s{i}")).await.unwrap();
+        let addr = bound_addr(&listeners, &listener);
         assert_eq!(addr.ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST));
+        assert_eq!(addr.port(), port_of(&listener));
         assert!(is_loopback_callback_uri(&listener.redirect_uri()));
         held.push(listener);
     }
     assert_eq!(
-        listeners.reserve("cap2", "s8").err(),
+        listeners.reserve("cap2", "s8").await.err(),
         Some(ListenerRefusal::Full)
     );
-    // The replaced listener is closed at once; its reservation going away later changes nothing.
-    let replaced_port = port_of(&held[0]);
-    held.push(listeners.reserve("cap2", "s0").unwrap());
+    // The replaced reservation going away later changes nothing.
+    held.push(listeners.reserve("cap2", "s0").await.unwrap());
     assert_eq!(listeners.open_count(), MAX_PER_MACHINE);
     held.remove(0);
     assert_eq!(listeners.open_count(), MAX_PER_MACHINE);
-    assert!(refused(replaced_port).await);
 
     for machine in ["cap3", "cap4", "cap5"] {
         for i in 0..MAX_PER_MACHINE {
-            held.push(listeners.reserve(machine, &format!("s{i}")).unwrap());
+            held.push(listeners.reserve(machine, &format!("s{i}")).await.unwrap());
         }
     }
     assert_eq!(listeners.open_count(), MAX_TOTAL);
     assert_eq!(
-        listeners.reserve("cap6", "s0").err(),
+        listeners.reserve("cap6", "s0").await.err(),
         Some(ListenerRefusal::Full)
     );
     let given_back = held.pop().unwrap();
@@ -215,7 +243,7 @@ async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() 
     drop(given_back);
     assert_eq!(listeners.open_count(), MAX_TOTAL - 1);
     assert!(refused(given_back_port).await);
-    assert!(listeners.reserve("cap6", "s0").is_ok());
+    assert!(listeners.reserve("cap6", "s0").await.is_ok());
 }
 
 /// Nobody answers: the listener closes when its sign-in expires (never later than
@@ -224,7 +252,7 @@ async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() 
 async fn an_unanswered_listener_closes_when_its_sign_in_expires() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
-    let listener = listeners.reserve("ttl", "linear").unwrap();
+    let listener = listeners.reserve("ttl", "linear").await.unwrap();
     let port = port_of(&listener);
     assert!(listener.arm(STATE.into(), Duration::from_secs(3600), owner.clone()));
     let mut live = listeners.live();
@@ -239,43 +267,44 @@ async fn an_unanswered_listener_closes_when_its_sign_in_expires() {
     assert!(owner.codes().is_empty());
 }
 
-/// A sign-out or a newer sign-in of the same server closes the waiting listener and every
-/// connection it holds, at once.
+/// A sign-out or a newer sign-in of the same server closes the waiting listener (its socket is gone
+/// when the call returns) and every connection it holds.
 #[tokio::test]
 async fn a_sign_out_or_a_newer_sign_in_closes_the_waiting_listener_and_its_connections() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
-    let port = armed(&listeners, "cancel", "linear", owner.clone());
+    let port = armed(&listeners, "cancel", "linear", owner.clone()).await;
     let mut live = listeners.live();
     // A browser connection that has not sent its request yet.
     let mut idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     live.wait_for(|n| *n == 2).await.unwrap();
 
-    listeners.cancel("cancel", "linear");
+    listeners.cancel("cancel", "linear").await;
     assert_eq!(listeners.open_count(), 0);
+    assert!(refused(port).await);
     live.wait_for(|n| *n == 0).await.unwrap();
     let mut rest = Vec::new();
     assert!(matches!(idle.read_to_end(&mut rest).await, Ok(0) | Err(_)));
-    assert!(refused(port).await);
 
-    let older = armed(&listeners, "cancel", "notion", owner.clone());
+    armed(&listeners, "cancel", "notion", owner.clone()).await;
     live.wait_for(|n| *n == 1).await.unwrap();
-    let newer = listeners.reserve("cancel", "notion").unwrap();
-    live.wait_for(|n| *n == 0).await.unwrap();
-    assert!(refused(older).await);
+    let newer = listeners.reserve("cancel", "notion").await.unwrap();
+    // The older listener's task is gone when the newer sign-in has its socket.
+    assert_eq!(*live.borrow(), 0);
     assert_eq!(listeners.open_count(), 1);
     drop(newer);
     assert_eq!(listeners.open_count(), 0);
     assert!(owner.codes().is_empty());
 }
 
-/// The host drops its router (the app quits): every listener and connection goes with it.
+/// Dropping the registry (the host's router state holds it; a process exit closes everything too)
+/// takes every listener and connection with it.
 #[tokio::test]
-async fn dropping_the_listeners_closes_every_listener_and_connection() {
+async fn dropping_the_listener_registry_closes_every_listener_and_connection() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
-    let first = armed(&listeners, "drop", "linear", owner.clone());
-    let second = armed(&listeners, "drop", "notion", owner.clone());
+    let first = armed(&listeners, "drop", "linear", owner.clone()).await;
+    let second = armed(&listeners, "drop", "notion", owner.clone()).await;
     let mut live = listeners.live();
     let mut idle = TcpStream::connect(("127.0.0.1", first)).await.unwrap();
     live.wait_for(|n| *n == 3).await.unwrap();
@@ -295,21 +324,19 @@ async fn dropping_the_listeners_closes_every_listener_and_connection() {
 async fn a_sign_in_replaced_or_signed_out_before_it_is_armed_stays_closed() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
-    let older = listeners.reserve("unarmed", "linear").unwrap();
-    let older_port = port_of(&older);
-    let newer = listeners.reserve("unarmed", "linear").unwrap();
+    let older = listeners.reserve("unarmed", "linear").await.unwrap();
+    let newer = listeners.reserve("unarmed", "linear").await.unwrap();
     assert!(!older.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
-    assert!(refused(older_port).await);
     assert_eq!(listeners.open_count(), 1);
     let newer_port = port_of(&newer);
     assert!(newer.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
     assert!(!refused(newer_port).await);
 
-    let signed_out = listeners.reserve("unarmed", "notion").unwrap();
+    let signed_out = listeners.reserve("unarmed", "notion").await.unwrap();
     let signed_out_port = port_of(&signed_out);
-    listeners.cancel("unarmed", "notion");
-    assert!(!signed_out.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
+    listeners.cancel("unarmed", "notion").await;
     assert!(refused(signed_out_port).await);
+    assert!(!signed_out.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
     assert_eq!(listeners.open_count(), 1);
 }
 
@@ -326,21 +353,47 @@ async fn a_server_gets_its_preferred_port_when_free_and_another_when_taken() {
     let listeners = LoopbackListeners::default();
     match std::net::TcpListener::bind(("127.0.0.1", preferred)) {
         Ok(blocker) => {
-            let taken = listeners.reserve(MACHINE, SERVER).unwrap();
+            let taken = listeners.reserve(MACHINE, SERVER).await.unwrap();
             assert_ne!(port_of(&taken), preferred);
             drop(taken);
             drop(blocker);
-            let free = listeners.reserve(MACHINE, SERVER).unwrap();
+            let free = listeners.reserve(MACHINE, SERVER).await.unwrap();
             assert_eq!(port_of(&free), preferred);
             assert!(is_loopback_callback_uri(&free.redirect_uri()));
         }
         // Another program on this machine holds it: the system picks a port.
         Err(_) => {
-            let taken = listeners.reserve(MACHINE, SERVER).unwrap();
+            let taken = listeners.reserve(MACHINE, SERVER).await.unwrap();
             assert_ne!(port_of(&taken), preferred);
             assert!(is_loopback_callback_uri(&taken.redirect_uri()));
         }
     }
+}
+
+/// Signing in again while a sign-in waits replaces it and gets the same port back every time, on a
+/// runtime with several workers (where an aborted task's socket closes later on another thread),
+/// armed or not; the replaced sign-in never reaches the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_sign_in_gets_the_same_port_back() {
+    const MACHINE: &str = "m-retry";
+    const SERVER: &str = "retry-server";
+    let preferred = preferred_port(MACHINE, SERVER);
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let first = armed(&listeners, MACHINE, SERVER, owner.clone()).await;
+    // Another program on this machine may hold the preferred port; the retries then get ports the
+    // system picks, and only the replacement itself is checked.
+    for round in 0..40 {
+        let again = listeners.reserve(MACHINE, SERVER).await.unwrap();
+        if first == preferred {
+            assert_eq!(port_of(&again), preferred, "round {round}");
+        }
+        if round % 2 == 0 {
+            assert!(again.arm(STATE.into(), MAX_LISTENER_TTL, owner.clone()));
+        }
+    }
+    assert!(listeners.open_count() <= 1);
+    assert!(owner.codes().is_empty());
 }
 
 /// A missing, different or repeated `state`, and a request that is not the browser's navigation to
@@ -350,7 +403,7 @@ async fn a_server_gets_its_preferred_port_when_free_and_another_when_taken() {
 async fn only_the_one_matching_answer_is_relayed_and_only_once() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::gated("linear");
-    let port = armed(&listeners, "once", "linear", owner.clone());
+    let port = armed(&listeners, "once", "linear", owner.clone()).await;
     let same_length = "X".repeat(STATE.len());
     let other_host =
         callback(port, &format!("state={STATE}&code=c")).replace("127.0.0.1:", "localhost:");
@@ -420,22 +473,97 @@ async fn only_the_one_matching_answer_is_relayed_and_only_once() {
     assert!(refused(port).await);
 }
 
-/// Too many refused requests close the listener (nothing is relayed).
+/// Refused requests of any kind and number (a wrong state, another path, a script's preflight, an
+/// image) never end the waiting sign-in, and nothing of them reaches the owner: the browser's
+/// answer still finishes it afterwards.
 #[tokio::test]
-async fn a_listener_closes_after_too_many_refused_requests() {
+async fn stray_requests_never_end_a_waiting_sign_in() {
     let listeners = LoopbackListeners::default();
     let owner = Owner::signs_in("linear");
-    let port = armed(&listeners, "refused", "linear", owner.clone());
-    for _ in 0..MAX_REFUSED {
-        let answer = exchange(port, &callback(port, "state=guess&code=c"))
-            .await
-            .unwrap();
-        assert_eq!(answer.status, 400);
+    let port = armed(&listeners, "refused", "linear", owner.clone()).await;
+    let strays = [
+        (callback(port, "state=guess&code=c"), 400),
+        (navigation(port, "/favicon.ico"), 404),
+        (
+            callback(port, "state=guess").replacen("GET", "OPTIONS", 1),
+            405,
+        ),
+        (
+            callback(port, "state=guess").replace("Dest: document", "Dest: image"),
+            403,
+        ),
+    ];
+    for round in 0..10 {
+        for (request, status) in &strays {
+            let answer = exchange(port, request).await.unwrap();
+            assert_eq!(answer.status, *status, "round {round}: {request}");
+        }
     }
-    let mut live = listeners.live();
-    live.wait_for(|n| *n == 0).await.unwrap();
-    assert!(refused(port).await);
     assert!(owner.codes().is_empty());
+    let page = exchange(port, &callback(port, &format!("state={STATE}&code=late")))
+        .await
+        .unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(owner.codes(), [Some("late".to_owned())]);
+}
+
+/// Connections that never send a request cannot keep the browser out: when the listener is full,
+/// the oldest of them makes room for the browser's answer.
+#[tokio::test]
+async fn stalled_connections_make_room_for_the_browser() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let port = armed(&listeners, "full", "linear", owner.clone()).await;
+    let mut live = listeners.live();
+    let mut stalled = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        stalled.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    live.wait_for(|n| *n == 1 + MAX_CONNECTIONS).await.unwrap();
+    let page = exchange(
+        port,
+        &callback(port, &format!("state={STATE}&code=through")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(owner.codes(), [Some("through".to_owned())]);
+    // The oldest stalled connection was closed to make room.
+    let mut rest = Vec::new();
+    assert!(matches!(
+        stalled[0].read_to_end(&mut rest).await,
+        Ok(0) | Err(_)
+    ));
+}
+
+/// Browsers send every cookie of 127.0.0.1 to every port: a large `Cookie` header (a developer's
+/// local servers) does not stop the answer.
+#[tokio::test]
+async fn a_large_cookie_header_still_reaches_the_owner() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let port = armed(&listeners, "cookies", "linear", owner.clone()).await;
+    let request = callback(port, &format!("state={STATE}&code=cookie")).replace(
+        "Connection: close",
+        &format!("Cookie: dev={}\r\nConnection: close", "c".repeat(12 * 1024)),
+    );
+    let page = exchange(port, &request).await.unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(owner.codes(), [Some("cookie".to_owned())]);
+}
+
+/// An owner call that fails without an answer (here, the task handling it panics): the listener
+/// does not wait on, it closes with its slot.
+#[tokio::test]
+async fn a_failed_answer_closes_its_listener() {
+    let listeners = LoopbackListeners::default();
+    let port = armed(&listeners, "crash", "linear", Arc::new(Crashing)).await;
+    let mut live = listeners.live();
+    let answer = exchange(port, &callback(port, &format!("state={STATE}&code=c"))).await;
+    assert!(answer.is_err(), "{answer:?}");
+    live.wait_for(|n| *n == 0).await.unwrap();
+    assert_eq!(listeners.open_count(), 0);
+    assert!(refused(port).await);
 }
 
 /// The owner never answers: the browser tab gets the "did not finish" page after [CALLBACK_HOLD],
@@ -443,10 +571,11 @@ async fn a_listener_closes_after_too_many_refused_requests() {
 #[tokio::test(start_paused = true)]
 async fn the_browser_tab_waits_at_most_30_s_for_the_owner() {
     let flow = Flow::for_test(4999, STATE, Arc::new(Silent));
-    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
             stream: server,
+            head_in: Arc::default(),
             _live: None,
         },
         flow.clone(),
@@ -475,10 +604,11 @@ async fn the_browser_tab_waits_at_most_30_s_for_the_owner() {
 async fn stalled_and_oversized_request_heads_are_dropped() {
     let owner = Owner::signs_in("linear");
     let flow = Flow::for_test(4999, STATE, owner.clone());
-    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
             stream: server,
+            head_in: Arc::default(),
             _live: None,
         },
         flow.clone(),
@@ -493,10 +623,11 @@ async fn stalled_and_oversized_request_heads_are_dropped() {
     browser.read_to_end(&mut rest).await.unwrap();
     assert!(rest.is_empty());
 
-    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
             stream: server,
+            head_in: Arc::default(),
             _live: None,
         },
         flow.clone(),
@@ -523,7 +654,7 @@ async fn the_page_never_echoes_query_values_or_markup_from_the_owner() {
         StatusCode::BAD_GATEWAY,
         serde_json::json!({"error": "access_denied", "message": "<b>owner words</b>"}),
     );
-    let port = armed(&listeners, "page", "linear", declined.clone());
+    let port = armed(&listeners, "page", "linear", declined.clone()).await;
     let wrong = exchange(
         port,
         &callback(port, &format!("state=%3Cb%3Ex%3C%2Fb%3E&{HOSTILE}")),
@@ -544,7 +675,7 @@ async fn the_page_never_echoes_query_values_or_markup_from_the_owner() {
     );
 
     let hostile_name = Owner::signs_in("<img src=x onerror=alert(1)>");
-    let port = armed(&listeners, "page", "notion", hostile_name.clone());
+    let port = armed(&listeners, "page", "notion", hostile_name.clone()).await;
     let signed = exchange(port, &callback(port, &format!("state={STATE}&code=c")))
         .await
         .unwrap();

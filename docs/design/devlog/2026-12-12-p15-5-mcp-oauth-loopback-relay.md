@@ -51,13 +51,14 @@ Observed by reading code at baseline:
 - Only `127.0.0.1` is bound: the owner accepts only `http://127.0.0.1:<port>/api/mcp/oauth/callback`
   as a relayed redirect (`is_loopback_callback_uri`), RFC 8252 section 7.3 names the IP literal, so
   `[::1]` would never be asked for.
-- The listener serves one fixed route with a small HTTP/1.1 reader (8 KiB, 10 s head, one request
+- The listener serves one fixed route with a small HTTP/1.1 reader (64 KiB, 10 s head, one request
   per connection, `connection: close`, at most 8 connections) instead of `axum::serve`: an aborted
   `axum::serve` leaves its spawned connection tasks (and keep-alive sockets) running, while here
   every connection is a task of the listener's `JoinSet` and dies with it. `peer_http_proxy.rs`
   is the same kind of bounded hand-written HTTP/1.1 in this crate.
 - A relayed sign-in first tries a port derived from (machine, server) in 49152-65535 and falls back
-  to a system-picked port. Without it every relayed sign-in would register a new OAuth client at the
+  to a system-picked port. A newer sign-in of the same server closes the waiting one and waits
+  until its socket is gone before binding, so a retry keeps the port. Without it every relayed sign-in would register a new OAuth client at the
   provider (the redirect changes every time); the old relay kept one by reusing the home host's fixed
   port. Knowing the port gives nothing without the 256-bit state.
 - New public code `McpOAuthErrorCode::TooManySignIns` (HTTP 429). Older web clients map an unknown
@@ -66,6 +67,29 @@ Observed by reading code at baseline:
 - The home host's `/api/mcp/oauth/callback` now finishes only this host's own sign-ins.
 - Known limit: a static client id used for another machine's server must allow any loopback port
   (RFC 8252 section 7.3), as the port is no longer the home host's.
+
+Review round 1 (C-Gate on `c70b0c916b`):
+- Codex `xai/grok-4.7` xhigh: APPROVE, no findings.
+- Codex `anthropic/claude-opus-5-5` xhigh: APPROVE, no P0/P1, five fix-forward findings, all taken:
+  - P2 (retry rebinding): a newer sign-in of the same server aborted the old listener and bound
+    the preferred port in the same call, while tokio drops an aborted task's socket later on another
+    worker (the reviewer's probe: 8 of 200 rebinds on a multi-thread runtime), and an unarmed
+    reservation kept its socket in the older handler until its owner call returned. The socket of
+    a reservation now waits in the registry slot (closed with the slot), and `reserve` / `cancel`
+    await the replaced listener's task before binding or returning.
+  - P3 (stray requests): every refusal counted toward closing the listener after 16, so anything
+    that can reach the port could cancel a waiting sign-in. Refusals no longer end a sign-in (GOAT 1
+    `CodexChatGptAuth.ts` at `916b5ccc1b2` does the same); a failed accept backs off 50 ms instead of
+    counting. When 8 connections are open, the oldest one without a whole request head is closed to
+    let a new one in, so stalled connections cannot keep the browser out.
+  - P3 (no deadline once answered): a hard deadline (TTL + head + hold + write time) holds in every
+    state, and a panicked answering connection closes the listener.
+  - P3 (8 KiB head): browsers send every cookie of 127.0.0.1 to every port; the head limit is
+    64 KiB (16 MiB worst case over 8 connections x 32 listeners).
+  - P3 (shutdown path): the registry lives in the host's router state, and an in-process shutdown
+    that leaves UI keep-alive connections open keeps it until they close (a process exit closes
+    everything). The test is renamed to what it proves (dropping the registry) and the module docs
+    say so; the hard deadline bounds any listener that outlives a shutdown.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -81,5 +105,12 @@ Observed on macOS, base `41e5670357`:
   The first `McpOAuthRow.test.tsx` failed on gt-i18n setup, not on its assertion; the corrected
   test, run against the base `McpOAuthRow.tsx` swapped in for one run, failed with
   `Received: "Sign-in failed. Try again."`.
-- GREEN: `cargo test -p goat2-host-ws --lib mcp_oauth` 20 passed, 5 consecutive runs.
+- GREEN: `cargo test -p goat2-host-ws --lib mcp_oauth` 20 passed, 5 consecutive runs (round 1 head).
+- Fix round: 24 passed. Each new test was checked against a mutation of the fixed code (one temporary
+  edit at a time, restored after): the 8 KiB head limit fails `a_large_cookie_header_still_reaches_the_owner`,
+  never evicting fails `stalled_connections_make_room_for_the_browser`, closing on a refusal fails
+  `stray_requests_never_end_a_waiting_sign_in`, and dropping the panic teardown makes
+  `a_failed_answer_closes_its_listener` hang until killed (exit 124). The retry race of the P2 is
+  timing dependent; `a_retried_sign_in_gets_the_same_port_back` runs 40 replacements on a 4-worker
+  runtime and asserts the same port each time.
 

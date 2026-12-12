@@ -287,10 +287,14 @@ async fn remote_login(
     }
     // The answer returns to a listener of this sign-in alone; dropped before it is armed (any
     // early return below), the listener closes and frees its slot.
-    let listener = match s.listeners.reserve(&machine, &login.server) {
+    let listener = match s.listeners.reserve(&machine, &login.server).await {
         Ok(listener) => listener,
         Err(ListenerRefusal::Full) => {
             return oauth_error(&s, &headers, McpOAuthErrorCode::TooManySignIns);
+        }
+        // A newer sign-in or a sign-out of this server came in while this one was opened.
+        Err(ListenerRefusal::Replaced) => {
+            return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidState);
         }
         Err(ListenerRefusal::Bind) => {
             return finish(
@@ -380,7 +384,7 @@ async fn remote_revoke(
         },
         Target::Remote(relay, machine) => {
             // A sign-out ends a sign-in still waiting for the browser.
-            s.listeners.cancel(&machine, &req.server);
+            s.listeners.cancel(&machine, &req.server).await;
             let Ok(body) = serde_json::to_vec(&req) else {
                 return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
             };
