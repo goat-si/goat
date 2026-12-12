@@ -128,6 +128,33 @@ func runViewTests() {
     check(shown == feed.model.rows.map(\.id), "list order after reload batch: \(shown) vs \(feed.model.rows.map(\.id))")
   }
 
+  // A row removed and inserted again under the same id is a new row: the visible cell shows the new
+  // content, and a new kind gets its own cell class.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"old"}},{"id":"B","kind":"user","text":{"base":0,"value":"keep"}}]}"#))
+    let result = feed.apply(batch(1, 2, #"{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"new"}},{"id":"B","kind":"separator","label":"Today"}]}"#))
+    check(result["accepted"] as? Bool == true, "same-id reinsert accepted: \(result)")
+    let a = visibleCell(feed, "A")
+    check(a?.row?.text?.value == "new", "reinserted row shows its new text: \(String(describing: a?.row?.text?.value))")
+    let b = visibleCell(feed, "B")
+    check(b.map { Swift.type(of: $0) == FeedSeparatorCell.self } ?? false, "reinserted row with a new kind gets that kind's cell: \(String(describing: b))")
+    check(b?.row?.kind == .separator, "reinserted cell holds the new row: \(String(describing: b?.row?.kind))")
+  }
+
+  // resetWindow may give a kept id a different kind: that row gets the new kind's cell.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"hi"}},{"id":"B","kind":"user","text":{"base":0,"value":"same"}}]}"#))
+    let kept = visibleCell(feed, "B")
+    let result = feed.apply(batch(1, 2, #"{"op":"resetWindow","rows":[{"id":"A","kind":"separator","label":"Today"},{"id":"B","kind":"user","text":{"base":0,"value":"same again"}}]}"#))
+    check(result["accepted"] as? Bool == true, "reset accepted: \(result)")
+    let a = visibleCell(feed, "A")
+    check(a.map { Swift.type(of: $0) == FeedSeparatorCell.self } ?? false, "reset kind change gets the new cell class: \(String(describing: a))")
+    let b = visibleCell(feed, "B")
+    check(b === kept && b?.row?.text?.value == "same again", "reset keeps a same-kind cell and configures it again")
+  }
+
   // The tail stays pinned through streaming growth and programmatic offset changes.
   do {
     let feed = makeFeed(height: 400)

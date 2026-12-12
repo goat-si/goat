@@ -152,12 +152,27 @@ private fun testInsertionOrder() {
   check(shown == model.rows.map { it.id }) { "list order after reload batch: " + shown }
 }
 
+private fun testWebViewIsolation() {
+  // Html renders never share the app's cookie jar or storage: their own profile, or no WebView at all.
+  val isolated = FeedWebViewIsolation.plan(FeedKind.HTML_RENDER, multiProfileSupported = true)
+  check(isolated == WebViewIsolation.Profile(FeedWebViewIsolation.RENDER_PROFILE)) { "html render profile: " + isolated }
+  val unsupported = FeedWebViewIsolation.plan(FeedKind.HTML_RENDER, multiProfileSupported = false)
+  check(unsupported == WebViewIsolation.Unavailable) { "html render without profiles: " + unsupported }
+  check(FeedWebViewIsolation.RENDER_PROFILE != "Default") { "render profile is not the default profile" }
+  // MCP apps keep the existing RN WebView behavior (default profile).
+  for (supported in listOf(true, false)) {
+    val mcp = FeedWebViewIsolation.plan(FeedKind.MCP_APP, supported)
+    check(mcp == WebViewIsolation.Shared) { "mcp app isolation: " + mcp }
+  }
+}
+
 fun main(args: Array<String>) {
   fixtures = File(args[0])
   testRowBatches()
   testPolicies()
   testMarkdown()
   testInsertionOrder()
+  testWebViewIsolation()
   println("goat-thread-feed (Kotlin core): " + (checks - failures) + "/" + checks + " checks passed")
   exitProcess(if (failures == 0) 0 else 1)
 }
