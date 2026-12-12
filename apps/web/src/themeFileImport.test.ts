@@ -39,6 +39,31 @@ describe("theme file import keeps and checks theme CSS", () => {
     expect(result.ok && "css" in result.theme).toBe(false);
   });
 
+  it("rejects malformed GOAT 2 role JSON instead of repairing it", async () => {
+    const trailingComma =
+      '{"name":"QA Trailing Comma","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff",},}';
+    const unterminatedComment =
+      '{"name":"QA Trailing Garbage","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff"}} /* unterminated';
+
+    for (const raw of [trailingComma, unterminatedComment]) {
+      const result = await importThemeJson(raw);
+      expect(!result.ok && result.errorCode, raw.slice(0, 40)).toBe("invalid_json");
+    }
+  });
+
+  it("keeps a deeply nested malformed file from aborting the rest of a batch", async () => {
+    const deeplyNested = "[".repeat(10_000) + "0" + "]".repeat(10_000);
+    const { themes, failures } = await importThemeFiles([
+      { name: "nested.json", text: deeplyNested },
+      { name: "good.json", text: nativeFile(undefined) },
+    ]);
+
+    expect(themes.map((theme) => theme.id)).toEqual(["custom-sand-dune"]);
+    expect(failures.map((failure) => [failure.name, failure.errorCode])).toEqual([
+      ["nested.json", "invalid_json"],
+    ]);
+  });
+
   it("refuses a file whose CSS the strict sanitizer refuses", async () => {
     for (const raw of [goat1File(UNSUPPORTED_CSS), nativeFile(UNSUPPORTED_CSS), nativeFile("@media screen{}")]) {
       const result = await importThemeJson(raw);

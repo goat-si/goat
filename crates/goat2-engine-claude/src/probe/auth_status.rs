@@ -194,7 +194,7 @@ pub(super) fn has_env_anthropic_override(options: &LaunchOptions) -> bool {
 
 /// Whether the launch environment supplies a direct API key (`ANTHROPIC_API_KEY` or
 /// `ANTHROPIC_AUTH_TOKEN`), which has no Claude.ai subscription rate limits.
-pub(super) fn has_env_api_key(options: &LaunchOptions) -> bool {
+pub(crate) fn has_env_api_key(options: &LaunchOptions) -> bool {
     has_env_keys(options, &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
 }
 
