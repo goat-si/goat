@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { handleFetch, handleScheduled } from "./index.ts";
+import { syncRevocationFeed } from "./revocation.ts";
 import { WS_CLOSE_REVOKED, WS_CLOSE_STALE_REVOCATION } from "./types.ts";
 import { createBridgeTestContext, signEntitlementJws } from "./testing/harness.ts";
 
@@ -122,7 +123,7 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
         accountId: "acct_alpha",
         nodeId: "node_alpha_1",
         iss: "https://auth.trygoat.ai",
-        aud: "pen-relay",
+        aud: "goat2-pen-relay",
         relayAllowed: true,
         scopes: ["uplink"],
         exp: ctx.nowSec + 600,
@@ -724,3 +725,116 @@ describe("Pen Ed25519 JWS auth & mandatory fail-closed revocation gate", () => {
     );
   });
 });
+
+describe("revocation feed paging and goat-cloud audience", () => {
+  function feedEvent(id: number, nowSec: number): Record<string, unknown> {
+    return {
+      epoch: "ep-1",
+      eventId: id,
+      sub: `acct_page_${id}`,
+      revokedAt: nowSec,
+      expiresAt: nowSec + 3600,
+      reason: "paged",
+    };
+  }
+
+  it("drains every feed page before refreshing last_synced_at", async () => {
+    const ctx = await createBridgeTestContext();
+    ctx.db.syncMeta = { id: 1, epoch: "ep-1", last_event_id: 0, last_synced_at: ctx.nowSec - 200, updated_at: ctx.nowSec - 200 };
+    const queried: string[] = [];
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      const after = u.searchParams.get("afterEventId") ?? "";
+      queried.push(after);
+      const page =
+        after === "0"
+          ? { epoch: "ep-1", latestEventId: 3, hasMore: true, events: [feedEvent(1, ctx.nowSec), feedEvent(2, ctx.nowSec)] }
+          : { epoch: "ep-1", latestEventId: 3, hasMore: false, events: [feedEvent(3, ctx.nowSec)] };
+      return new Response(JSON.stringify(page), { status: 200 });
+    });
+
+    const result = await syncRevocationFeed(ctx.env, ctx.runtime);
+    expect(queried).toEqual(["0", "2"]);
+    expect(result).toMatchObject({ ingested: 3, cursor: 3, epoch: "ep-1" });
+    expect(ctx.db.syncMeta?.last_event_id).toBe(3);
+    expect(ctx.db.syncMeta?.last_synced_at).toBe(ctx.nowSec);
+  });
+
+  it("clears freshness as soon as a backlog is seen and keeps it cleared when the drain stops early", async () => {
+    const ctx = await createBridgeTestContext();
+    ctx.db.syncMeta = { id: 1, epoch: "ep-1", last_event_id: 0, last_synced_at: ctx.nowSec, updated_at: ctx.nowSec };
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      const after = Number(u.searchParams.get("afterEventId") ?? "0");
+      return new Response(
+        JSON.stringify({ epoch: "ep-1", latestEventId: 10_000, hasMore: true, events: [feedEvent(after + 1, ctx.nowSec)] }),
+        { status: 200 },
+      );
+    });
+
+    await expect(syncRevocationFeed(ctx.env, ctx.runtime)).rejects.toMatchObject({ code: "revocation_sync_incomplete" });
+    expect(ctx.db.syncMeta?.last_event_id).toBe(20);
+    expect(ctx.db.syncMeta?.last_synced_at).toBeNull();
+  });
+
+  it("leaves freshness cleared when a later page fails", async () => {
+    const ctx = await createBridgeTestContext();
+    ctx.db.syncMeta = { id: 1, epoch: "ep-1", last_event_id: 0, last_synced_at: ctx.nowSec, updated_at: ctx.nowSec };
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      if (u.searchParams.get("afterEventId") !== "0") {
+        return new Response("upstream down", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({ epoch: "ep-1", latestEventId: 3, hasMore: true, events: [feedEvent(1, ctx.nowSec), feedEvent(2, ctx.nowSec)] }),
+        { status: 200 },
+      );
+    });
+
+    await expect(syncRevocationFeed(ctx.env, ctx.runtime)).rejects.toMatchObject({ code: "revocation_feed_error" });
+    expect(ctx.db.syncMeta?.last_event_id).toBe(2);
+    expect(ctx.db.syncMeta?.last_synced_at).toBeNull();
+  });
+
+  it("restarts from zero when the feed generation changes between pages", async () => {
+    const ctx = await createBridgeTestContext();
+    ctx.db.syncMeta = { id: 1, epoch: "ep-A", last_event_id: 0, last_synced_at: ctx.nowSec, updated_at: ctx.nowSec };
+    const queried: string[] = [];
+    let call = 0;
+    ctx.setFetchMock(async (input) => {
+      const u = new URL(typeof input === "string" ? input : input.toString());
+      queried.push(u.searchParams.get("afterEventId") ?? "");
+      call += 1;
+      const page =
+        call === 1
+          ? { epoch: "ep-A", latestEventId: 3, hasMore: true, events: [{ ...feedEvent(1, ctx.nowSec), epoch: "ep-A" }, { ...feedEvent(2, ctx.nowSec), epoch: "ep-A" }] }
+          : call === 2
+            ? { epoch: "ep-B", latestEventId: 1, hasMore: false, events: [] }
+            : { epoch: "ep-B", latestEventId: 1, hasMore: false, events: [{ ...feedEvent(1, ctx.nowSec), epoch: "ep-B", sub: "acct_new_gen" }] };
+      return new Response(JSON.stringify(page), { status: 200 });
+    });
+
+    const result = await syncRevocationFeed(ctx.env, ctx.runtime);
+    expect(queried).toEqual(["0", "2", "0"]);
+    expect(result).toMatchObject({ cursor: 1, epoch: "ep-B" });
+    expect(ctx.db.revocations.has("ep-B:1")).toBe(true);
+    expect(ctx.db.syncMeta?.last_synced_at).toBe(ctx.nowSec);
+  });
+
+  it("rejects host tokens minted for the old pen-relay audience", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ aud: "pen-relay" });
+    const res = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/deeplink/start", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: "tg-main" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { error: string }).error).toBe("audience_mismatch");
+  });
+});
+
