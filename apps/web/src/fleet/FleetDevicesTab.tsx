@@ -2,6 +2,7 @@
 // (shared DeviceSettingsScreen) and Paired Mobile Devices (shared DevicesSection) without duplicating logic.
 import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
+import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, setV1Location, V1Boundary } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -49,9 +50,13 @@ export function FleetDevicesTab() {
       {/* Section 1: Physical iOS & Android Devices + Simulators + Agent Device Access */}
       <section aria-label={tr("fleet.devices.physicalSectionTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <V1Boundary style={{ backgroundColor: "var(--background)", display: "flex", flexDirection: "column", width: "100%" }}>
-          <Suspense fallback={<div style={{ fontFamily: FONT, fontSize: 13, color: MUTED, paddingBlock: 16 }}>{tr("settings.deviceSettings.scanningPhysical")}</div>}>
-            <DeviceSettingsScreen target={{ kind: "local" }} projectTitles={projectTitles} />
-          </Suspense>
+          {/* Its own boundary and marker: the Fleet route's marker commits before this lazy screen (DevicesSettingsPage.tsx). */}
+          <LazyRouteBoundary route="fleet-devices-screen">
+            <Suspense fallback={<div style={{ fontFamily: FONT, fontSize: 13, color: MUTED, paddingBlock: 16 }}>{tr("settings.deviceSettings.scanningPhysical")}</div>}>
+              <DeviceSettingsScreen target={{ kind: "local" }} projectTitles={projectTitles} />
+              <LazyRouteLoaded route="fleet-devices-screen" />
+            </Suspense>
+          </LazyRouteBoundary>
         </V1Boundary>
       </section>
 
