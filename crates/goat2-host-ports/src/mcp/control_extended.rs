@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 51] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 52] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -794,6 +794,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 51] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Memory dreaming L1 approval policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamAuthorizedProviders",
+        value_type: "array",
+        description: "Provider instance ids a person authorized for Tier 1/2 LLM memory dreaming consolidation ([] = Tier 0 deterministic only).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "Authorizing providers to receive memory for LLM dreaming is person-only via the settings UI.",
+        ),
     },
     SettingSchemaSpec {
         key: "memorySemanticEnabled",
