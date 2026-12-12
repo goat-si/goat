@@ -1,6 +1,7 @@
 //! Command parts 11 to 13 of `execute_part`, with the schedule command helpers.
 
 use super::*;
+use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as outside_model;
 use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) fn schedule_command_error(
@@ -648,6 +649,25 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 Err(Refused::passing(Reason::Internal, msg))
             }
         },
+        Command::ImportGoat1Threads { from, dry_run, .. } => {
+            let request = goat2_host_store::goat1_import::HostImport {
+                from,
+                dry_run,
+                home: goat2_host_service::config::home_dir(),
+                data_dir: host.inner.opts.data_dir.clone(),
+                known_instances: host.inner.providers.instance_ids(),
+                fallback_model: outside_model(host, None),
+            };
+            let host = host.clone();
+            let job = move || {
+                let inner = &host.inner;
+                let (lock, projects) = (&inner.dev_import_lock, inner.forge.projects());
+                goat2_host_ports::core::goat1_import::import(request, lock, &*inner.store, projects)
+            };
+            let joined = tokio::task::spawn_blocking(job).await;
+            let imported = joined.map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+            imported.map_err(|(reason, message)| Refused::passing(reason, message))
+        }
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())

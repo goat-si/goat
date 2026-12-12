@@ -115,7 +115,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!this.phoneRelay && (this.lanScene === null || !/:\d+$/.test(this.lanStatus(this.lanScene).direct))) {
           return this.fail("not_available", "this machine has no relay a phone may dial and no private or Tailscale address");
         }
+        const replacedInvite = this.phoneInvite;
         this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+        if (replacedInvite !== null) this.endPhoneInvite(replacedInvite.inviteId, "replaced");
         if (this.phoneAutoScan !== null) {
           const { inviteId } = this.phoneInvite;
           const phone = this.phoneAutoScan;
@@ -216,6 +218,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (this.phoneInvite?.inviteId === frame.inviteId) {
           this.phoneInvite = null;
           for (const [pairingId, pairing] of this.phonePairings) if (pairing.inviteId === frame.inviteId) this.endPairing(pairingId, "expired");
+          this.endPhoneInvite(frame.inviteId, "cancelled");
         }
         return this.ok();
       case "remove_phones":

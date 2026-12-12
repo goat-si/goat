@@ -16,7 +16,7 @@
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
-import type { DesktopThreadDeepLink } from "./app/deepLinks.ts";
+import type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
 import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
 import type {
   AvailableEditorsSnapshot,
@@ -81,27 +81,27 @@ interface Goat2HostEndpoint {
   /** pending: the host is starting; ready: wsUrl and token are set; down: the host is not coming by itself. */
   readonly status: "pending" | "ready" | "down";
   readonly serviceVersion?: string;
-  readonly reason?: string;
+  readonly reason?: string; readonly reasonKind?: "port_busy"; readonly port?: number; // #5624: a cause the page names (app/hostEndpoint.ts)
 }
 const NO_ENDPOINT: Goat2HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
 /** Main trusts this page: it answered goat2:host-info with a build. A refused page never holds an endpoint. */
 const hostTrusted = info.build !== null;
 const endpointOf = (value: unknown): Goat2HostEndpoint => {
   if (typeof value !== "object" || value === null) return NO_ENDPOINT;
-  const { wsUrl, token, status, serviceVersion, reason } = value as { wsUrl?: unknown; token?: unknown; status?: unknown; serviceVersion?: unknown; reason?: unknown };
+  const { wsUrl, token, status, serviceVersion, reason, reasonKind, port } = value as { wsUrl?: unknown; token?: unknown; status?: unknown; serviceVersion?: unknown; reason?: unknown; reasonKind?: unknown; port?: unknown };
   // Authenticated endpoint only: an address without its token is no endpoint.
   if (typeof wsUrl === "string" && wsUrl.length > 0 && typeof token === "string" && token.length > 0) {
     return Object.freeze({ wsUrl, token, status: "ready", ...(typeof serviceVersion === "string" ? { serviceVersion } : {}) });
   }
   const safeReason = typeof reason === "string" && reason.trim().length > 0 ? reason.trim().slice(0, 240) : undefined;
-  return status === "down" ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}) }) : NO_ENDPOINT;
+  return status === "down" ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}), ...(reasonKind === "port_busy" && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535 ? { reasonKind: "port_busy" as const, port } : {}) }) : NO_ENDPOINT;
 };
 let hostEndpoint: Goat2HostEndpoint = hostTrusted ? endpointOf(info) : NO_ENDPOINT;
 const hostEndpointListeners = new Set<(endpoint: Goat2HostEndpoint) => void>();
 if (hostTrusted) {
   ipcRenderer.on("goat2:host-endpoint-changed", (_event: unknown, value: unknown) => {
     const next = endpointOf(value);
-    if (next.wsUrl === hostEndpoint.wsUrl && next.token === hostEndpoint.token && next.status === hostEndpoint.status && next.serviceVersion === hostEndpoint.serviceVersion && next.reason === hostEndpoint.reason) return;
+    if (next.wsUrl === hostEndpoint.wsUrl && next.token === hostEndpoint.token && next.status === hostEndpoint.status && next.serviceVersion === hostEndpoint.serviceVersion && next.reason === hostEndpoint.reason && next.reasonKind === hostEndpoint.reasonKind && next.port === hostEndpoint.port) return;
     // An empty push (host gone, restarting) clears the cached endpoint at once.
     hostEndpoint = next;
     for (const listener of [...hostEndpointListeners]) {
@@ -875,12 +875,12 @@ const trustedDesktopApi = Object.freeze({
       const wrapped = (_event: Electron.IpcRendererEvent, ref: ThreadPopoutRef) => listener(ref); ipcRenderer.on("goat2:thread-popout-closed", wrapped);
       return () => ipcRenderer.removeListener("goat2:thread-popout-closed", wrapped); },
   }),
-  onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
+  onDeepLink: (listener: (event: DesktopRendererDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
-      const { kind, threadId, url, machineId } = payload as Record<string, unknown>;
-      if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string" || (machineId !== undefined && typeof machineId !== "string")) return;
-      listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}) });
+      const { kind, threadId, path, url, machineId } = payload as Record<string, unknown>;
+      if (typeof url === "string" && kind === "thread" && typeof threadId === "string" && (machineId === undefined || typeof machineId === "string")) listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}) });
+      else if (typeof url === "string" && kind === "settings" && typeof path === "string" && /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/.test(path)) listener({ kind, path, url }); // #5621: the shape deepLinks.ts parseSettingsDeepLink builds
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);
     ipcRenderer.send("goat2:deep-link-ready");

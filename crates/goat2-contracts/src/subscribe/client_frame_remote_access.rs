@@ -505,6 +505,31 @@ macro_rules! client_frame_remote_access {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
             },
+            /// Local UI only (the source folder is on this computer; refused on phone sockets, and
+            /// MCP agents cannot send it): import GOAT 1 thread history from a GOAT 1 data folder
+            /// (#5518). The source is read, never written or locked; threads already in GOAT 2 are
+            /// left alone, so a second run imports only what is new. Answers `goat1Import`.
+            #[serde(deserialize_with = "closed_import_goat1_threads")]
+            #[schemars(extend("additionalProperties" = false))]
+            ImportGoat1Threads {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Absolute path of the GOAT 1 `userdata` folder holding `statev2.sqlite`; absent:
+                /// the first of `~/.goat/desktop/userdata` and `~/.goat/desktop-nightly/userdata`
+                /// that exists.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 4096))]
+                from: Option<String>,
+                /// Report what an import would do and write nothing.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                dry_run: bool,
+            },
         }
     };
 }

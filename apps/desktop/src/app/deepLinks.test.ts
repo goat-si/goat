@@ -41,9 +41,15 @@ describe("deepLinks", () => {
       threadId: "thr_42",
       url: "goat-thread://v1/thr_42",
     });
+    // #5621: an app link to Settings opens Settings in the running page; other app pages load as before.
     assert.deepEqual(classifyIncomingDeepLink("goat2-dev://app/settings/providers", appUrl), {
-      kind: "app",
+      kind: "settings",
+      path: "/settings/providers",
       url: "goat2-dev://app/settings/providers",
+    });
+    assert.deepEqual(classifyIncomingDeepLink("goat2-dev://app/inbox", appUrl), {
+      kind: "app",
+      url: "goat2-dev://app/inbox",
     });
     assert.equal(classifyIncomingDeepLink("goat://app/settings", appUrl), null);
     assert.equal(classifyIncomingDeepLink("https://evil.example/goat-thread", appUrl), null);
@@ -95,8 +101,8 @@ describe("deepLinks", () => {
     }
     // A dev renderer on http has no scheme of its own: nothing is read as a thread link.
     assert.equal(parseAppThreadLink("http://127.0.0.1:5733/threads/thr_1", "http://127.0.0.1:5733/"), null);
-    // Other app pages still open as pages.
-    assert.deepEqual(thread("goat2-nightly://app/settings/providers"), { kind: "app", url: "goat2-nightly://app/settings/providers" });
+    // Other app pages still open as pages (Settings links are their own kind, #5621).
+    assert.deepEqual(thread("goat2-nightly://app/inbox"), { kind: "app", url: "goat2-nightly://app/inbox" });
     // An app-route thread link the thread parser refused is refused, never loaded as a page.
     for (const refused of ["goat2-nightly://app/threads/thr_1?x=1", "goat2-nightly://app/threads/a/b", "goat2-nightly://app/threads", "goat2-nightly://app/THREADS/thr_1#x"]) {
       assert.equal(thread(refused), null, refused);
@@ -108,8 +114,9 @@ describe("deepLinks", () => {
     const describe = (url: string | undefined) => describeIncomingDeepLink(url, classifyIncomingDeepLink(url, appUrl), appUrl);
     assert.equal(describe("goat2-nightly://threads/thr_secret?machine=node"), "deep link goat2-nightly://threads: thread on another machine");
     assert.equal(describe("goat2-nightly://app/threads/thr_secret"), "deep link goat2-nightly://app: thread");
-    assert.equal(describe("goat2-nightly://app/settings"), "deep link goat2-nightly://app: app page");
-    assert.equal(describe("goat2-nightly://settings"), "deep link goat2-nightly://settings: ignored");
+    assert.equal(describe("goat2-nightly://app/inbox"), "deep link goat2-nightly://app: app page");
+    assert.equal(describe("goat2-nightly://settings/providers"), "deep link goat2-nightly://settings: settings");
+    assert.equal(describe("goat2-nightly://unknown/x?token=t0k"), "deep link goat2-nightly://unknown: ignored");
     assert.equal(describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff"), "deep link goat2://oauth: oauth callback");
     assert.equal(describe("goat-thread://v1/thr_1"), "deep link goat-thread://v1: thread");
     assert.equal(describe("https://example.com/private?token=x"), "deep link https: ignored");
@@ -120,6 +127,51 @@ describe("deepLinks", () => {
     for (const line of [describe("goat2-nightly://threads/thr_secret?machine=node"), describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff")]) {
       assert.doesNotMatch(line ?? "", /secret|s3cret|h4ndoff|node$/);
     }
+  });
+
+  // #5621: goat2-nightly://settings launched the app and opened nothing.
+  it("classifies the app's own settings links, and app links to Settings, as Settings at the page they name", () => {
+    const appUrl = "goat2-nightly://app/";
+    const settings = (url: string) => classifyIncomingDeepLink(url, appUrl);
+    assert.deepEqual(settings("goat2-nightly://settings"), { kind: "settings", path: "/settings", url: "goat2-nightly://settings" });
+    assert.deepEqual(settings("goat2-nightly://settings/"), { kind: "settings", path: "/settings", url: "goat2-nightly://settings/" });
+    assert.deepEqual(settings("goat2-nightly://settings/computer-use"), {
+      kind: "settings",
+      path: "/settings/computer-use",
+      url: "goat2-nightly://settings/computer-use",
+    });
+    assert.deepEqual(settings("GOAT2-NIGHTLY://Settings/Providers/"), {
+      kind: "settings",
+      path: "/settings/providers",
+      url: "GOAT2-NIGHTLY://Settings/Providers/",
+    });
+    assert.deepEqual(settings("goat2-nightly://app/settings"), { kind: "settings", path: "/settings", url: "goat2-nightly://app/settings" });
+    // Another channel's scheme is never this app's: Nightly does not take Stable's or Dev's links.
+    assert.equal(settings("goat2://settings"), null);
+    assert.equal(settings("goat2-dev://settings/providers"), null);
+    // Only plain page names, at most three deep, and nothing else in the link.
+    for (const refused of [
+      "goat2-nightly://settings/pro viders",
+      "goat2-nightly://settings/%2e%2e/x",
+      "goat2-nightly://settings/a/b/c/d",
+      "goat2-nightly://settings/-x",
+      "goat2-nightly://settings/" + "x".repeat(65),
+      "goat2-nightly://settings?tab=x",
+      "goat2-nightly://settings#x",
+      "goat2-nightly://user@settings",
+      "goat2-nightly://settings:9/x",
+    ]) {
+      assert.equal(settings(refused), null, refused);
+    }
+    // An app link with a query or fragment (OAuth's resume page) still loads as a page, untouched.
+    assert.deepEqual(settings("goat2-nightly://app/settings/channels#state=s&channel_oauth=h"), {
+      kind: "app",
+      url: "goat2-nightly://app/settings/channels#state=s&channel_oauth=h",
+    });
+    // An OAuth callback is still an OAuth callback.
+    assert.equal(settings("goat2://oauth/callback?state=s&handoff=h")?.kind, "oauth_callback");
+    // A desktop served from a dev server (http) has no settings scheme of its own.
+    assert.equal(classifyIncomingDeepLink("http://settings/providers", "http://localhost:5733/"), null);
   });
 
   it("classifies and routes valid goat2://oauth/callback links and rejects invalid schemes, paths, or duplicate params", () => {

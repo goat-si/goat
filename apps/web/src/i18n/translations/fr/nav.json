@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Glissez ici pour épingler",
   "nav.expandNeedsYou": "Développer « À traiter »",
   "nav.fleet": "Parc de machines",
+  "nav.history.back": "Précédent",
+  "nav.history.forward": "Suivant",
   "nav.inbox": "Boîte de réception",
   "nav.inboxWaitingAria": "Boîte de réception, {count} en attente de votre réponse",
   "nav.inboxWaitingTitle": "Boîte de réception · {count} en attente de votre réponse",

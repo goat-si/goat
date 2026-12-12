@@ -156,6 +156,11 @@ GOAT coordinates coding threads, isolated git worktrees, provider runtimes, and 
         content: include_str!("../../../../docs/user-guides/reporting-problems.md"),
     },
     BundledDoc {
+        path: "bundled/moving-from-goat1.md",
+        title: "Moving Your GOAT 1 Threads to GOAT 2",
+        content: include_str!("../../../../docs/user-guides/moving-from-goat1.md"),
+    },
+    BundledDoc {
         path: "bundled/setup-and-configuration.md",
         title: "Setup and Configuration",
         content: r#"# Setup and Configuration

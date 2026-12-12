@@ -20,7 +20,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  ClipboardItem,
+  ClipboardItem, crashReporter,
   dialog,
   globalShortcut,
   ipcMain,
@@ -58,6 +58,7 @@ import {
   validatePowerSaveKey,
 } from "./app/DesktopPowerGuard.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
+import { checkDataDir, dataDirProblemLine, helpMenuActions, showStartupFailure, startCrashReports } from "./app/startupDiagnostics.ts";
 import {
   getDesktopUrlForScheme,
   registerDesktopProtocol,
@@ -131,8 +132,8 @@ import {
   displayBounds,
   reveal as revealWindow,
   createInitialWindowReveal,
-  zoomMain as zoomMainWindow,
 } from "./window/attachMainWindow.ts";
+import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
@@ -204,14 +205,16 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
 const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
+const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
+const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
 const compileCache = startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
   userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
-  resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE });
+  resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE, skip: dataDirProblem && "the data folder cannot be used" });
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
 // Handled here until whenReady awaits it; a failed load is reported there.
 subsystemsLoading.catch(() => undefined);
@@ -247,8 +250,6 @@ const baseApplicationUrl =
 const applicationUrl = isSafeModeLaunch(process.argv) ? withSafeAppearance(baseApplicationUrl) : baseApplicationUrl;
 const windowStateFile = join(app.getPath("userData"), "window-state.json");
 const windowBackgroundFile = join(app.getPath("userData"), "window-background.json"); // the page's theme colour, kept
-const logsDir = join(DATA_DIR, "logs");
-mkdirSync(logsDir, { recursive: true });
 // <dataDir>/logs has a 100 MB budget (owner 2026-11-29, PRD perf.md). This file sets the app's share:
 // desktop.log keeps 1 rotated copy and host.log (the host's stdout/stderr) 4, at 10 MiB each (v1
 // DESKTOP_LOG_FILE_MAX_BYTES), 70 MiB. The host's own logs are budgeted at 18 MiB (its rotation sizes:
@@ -259,7 +260,7 @@ mkdirSync(logsDir, { recursive: true });
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
-log(compileCache.summary);
+log(compileCache.summary + "; " + crashDumps.summary);
 if (droppedSshSessionNames.length > 0) {
   log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
 }
@@ -287,6 +288,8 @@ const screenRelayTarget = createScreenRelayTargetLookup(DATA_DIR);
 
 const appWindows = new Set<BrowserWindow>();
 const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !win.isDestroyed());
+/** The main window and every thread popout: one zoom level per origin, so a zoom re-centres all their traffic lights. */
+const allAppWindows = (): BrowserWindow[] => [...liveAppWindows(), ...mainIpc.threadPopoutWindows()];
 // P4-A: every app window loads the moment it is created; the host's authenticated endpoint reaches its page over
 // goat2:host-endpoint-changed (only a page on the app's origin, in the window's top frame, gets it), never a reload.
 const windowLoader = createAppWindowLoader<BrowserWindow>({
@@ -312,7 +315,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_SHELL_ENV: "desktop",
   // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
   // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
-  GOAT2_APP_OWNER_ID: appOwnerId(),
+  GOAT2_APP_OWNER_ID: dataDirProblem === null ? appOwnerId() : "",
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
 const bench = startMainBench(process.env, hostEnv, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
@@ -571,8 +574,9 @@ function reveal(win: BrowserWindow): void {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomMainWindow(direction, mainIpc.frontAppWindow());
+  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, process.platform);
 }
+const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 
 function runMainContentsCommand(command: MainWindowContentsCommand): void {
   const contents = mainIpc.frontAppWindow()?.webContents;
@@ -631,17 +635,9 @@ function createWindow(): BrowserWindow {
   });
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
-  win.webContents.on("input-event", (_event, input) => {
-    if (win.isDestroyed()) return;
-    if (input.type === "gestureScrollEnd") {
-      win.webContents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
-    }
-  });
-  win.webContents.on("will-prevent-unload", (e) => { if (subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate()) e.preventDefault(); });
+  // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
+  attachAppWindowLifecycle(win, { platform: process.platform, isAppUrl, isQuittingForUpdate, syncButtonsOnLoad: false, onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform) });
   win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
-  win.webContents.on("zoom-changed", (_event, direction) => {
-    if (!win.isDestroyed()) zoomMain(direction);
-  });
   const developmentLoad = createDevelopmentLoadController({
     win,
     applicationUrl,
@@ -689,11 +685,8 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
   // build: the Dev UI shows it in the top bar so the running version is unmistakable (owner 2026-11-28).
   // The endpoint is the current one; later changes arrive as goat2:host-endpoint-changed (window/appWindowLoader.ts).
   const endpoint = hostEndpointOf(supervisor.state);
-  event.returnValue = {
-    wsUrl: endpoint.wsUrl,
-    token: endpoint.token,
-    status: endpoint.status,
-    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
+  event.returnValue = { // every endpoint field (app/hostEndpoint.ts HostEndpoint), so a new one reaches the preload
+    ...endpoint,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
     ...bench?.hostInfo(),
   };
@@ -733,7 +726,8 @@ const mainIpc = createMainIpcHandlers({
   createWindow,
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
-    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined },
+    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
+    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform) },
   reveal,
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
@@ -854,8 +848,7 @@ const boot = () => {
       // host start, as the same failure in a static import did before SB-02.
       const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
       log("desktop subsystems failed to load: " + detail);
-      dialog.showErrorBox(DISPLAY_NAME, detail);
-      app.exit(1);
+      showStartupFailure({ app, dialog, clipboard }, DISPLAY_NAME, detail);
       return;
     }
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
@@ -885,6 +878,8 @@ const boot = () => {
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
       zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
+      ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
+        run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });
     refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
@@ -924,8 +919,9 @@ const boot = () => {
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
 const hasEntry = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
+if (dataDirProblem !== null) log("not starting: " + dataDirProblemLine(dataDirProblem)); // the dialog at ready says why
 // GOAT2_WARM_COMPILE_CACHE=1|prepare (packaging hooks): fill the compile cache and exit; no window, tray or host.
-if (compileCache.warmMode !== null) void compileCache.warm(HERE, log).then((code) => app.exit(code));
+else if (compileCache.warmMode !== null) void compileCache.warm(HERE, log).then((code) => app.exit(code));
 else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
   void import("./updates/swapBootGuardBoot.ts")
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))

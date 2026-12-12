@@ -96,10 +96,10 @@ pub fn started(run: &str, inputs: &[&str]) -> LogEvent {
 pub fn accepted(run: &str) -> LogEvent {
     LogEvent::RunAccepted(RunAccepted {
         run_id: RunId::new(run),
-        engine_turn_ref: EngineTurnRef {
+        engine_turn_ref: Some(EngineTurnRef {
             driver: EngineDriver::Codex,
             id: format!("turn-{run}"),
-        },
+        }),
         actual_execution: None,
     })
 }

@@ -10,6 +10,7 @@ use goat2_contracts::{RunId, SettledOverride, ThreadId};
 
 use super::paths;
 use crate::core::Host;
+use crate::projects::task_folder::{member_config, member_config_or_warn, secret_env_for};
 use crate::util::now_rfc3339;
 use crate::worktree::setup_script::default_shell;
 pub use goat2_host_projects::scripts::*;
@@ -67,8 +68,8 @@ impl Host {
             .map(str::to_owned)
             .unwrap_or_else(|| project.workspace_root.as_str().to_owned());
         // P15-PR5: the scripts of the task folder member the thread works in, with what it inherits.
-        use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
-        let config = effective_config(&project, member_for_path(&project, Path::new(&cwd)));
+        let config = member_config(&project, Path::new(&cwd))
+            .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;
         let script =
             (config.scripts.iter().find(|s| s.id.as_str() == script_id)).ok_or_else(|| {
                 Refusal::new(
@@ -153,11 +154,9 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         return;
     };
     // P15-PR5: the scripts of the task folder member the worktree belongs to (the primary's).
-    use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
-    let config = effective_config(
-        &project,
-        member_for_path(&project, Path::new(&worktree_path)),
-    );
+    let Some(config) = member_config_or_warn(&project, Path::new(&worktree_path)) else {
+        return;
+    };
     let stop_script_ids: HashSet<String> = stop_on_settle_scripts(&config.scripts)
         .into_iter()
         .map(|s| s.id.as_str().to_owned())
@@ -420,14 +419,13 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
         .filter(|p| !p.trim().is_empty())
         .map(str::to_owned);
     // P15-PR5: the check script of the task folder member the run worked in.
-    use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
     let run_dir = PathBuf::from(
         worktree_path
             .as_deref()
             .unwrap_or(project.workspace_root.as_str()),
     );
-    let config = effective_config(&project, member_for_path(&project, &run_dir));
-    let Some(script) = check_project_script(&config.scripts).cloned() else {
+    let config = member_config_or_warn(&project, &run_dir);
+    let Some(script) = config.and_then(|c| check_project_script(&c.scripts).cloned()) else {
         claim_not_run();
         return;
     };

@@ -6,7 +6,8 @@
 // the host answers, then whatever the host reports. Once the person holds the surface, focus moves into the picture and
 // input passes through to its live-view control or the phone's stream. Resume hands it back; the shell's Escape layer
 // stops the agent while it drives. A co-driven physical phone gets the press itself: the host yields the agent on the
-// person's touch. With AppLock off the picture is inert: view only, nothing reaches the surface and nothing yields.
+// person's touch. With AppLock off the picture is inert: view only, nothing reaches the surface and nothing yields,
+// except a surface the person already holds, which stays theirs until Resume hands it back.
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { STAGE_SURFACE_SHARE, pickStageSurface, stageKeyYields, stageSurfaceYields } from "./stageModel.ts";
@@ -78,6 +79,9 @@ export function StageViewport({
   const confirmed = selected !== null && selected.yielded;
   const pending = selected !== null && !confirmed && pendingId === selected.id;
   const agentDriving = selected !== null && !confirmed && !pending && (selected.status === "working" || selected.status === "waiting");
+  // The person holds the surface (a hold the host confirmed): AppLock off never takes it from them (#5661).
+  const holding = confirmed && selected.yieldMode === "hold";
+  const viewOnly = !appLock && !holding;
   const statusLabel =
     selected === null
       ? null
@@ -99,6 +103,9 @@ export function StageViewport({
     return true;
   };
   const onPointerDownCapture = (event: PointerEvent<HTMLDivElement>) => {
+    // A new press of the same pointer proves the yielding press ended, wherever it was released (a mouse is always
+    // pointer 1 in Chromium): its release must not swallow this press's (#5661).
+    if (yieldingPointer.current === event.pointerId) yieldingPointer.current = null;
     if (!yieldNow()) return;
     // The yielding press stays here: the agent may still own the surface until the host answers.
     yieldingPointer.current = event.pointerId;
@@ -110,6 +117,9 @@ export function StageViewport({
     // A fast grant must not hand the surface the release of a press it never got.
     yieldingPointer.current = null;
     event.stopPropagation();
+  };
+  const onPointerCancelCapture = (event: PointerEvent<HTMLDivElement>) => {
+    if (yieldingPointer.current === event.pointerId) yieldingPointer.current = null;
   };
   const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!stageKeyYields(event.nativeEvent)) return;
@@ -226,19 +236,20 @@ export function StageViewport({
         tabIndex={0}
         onPointerDownCapture={onPointerDownCapture}
         onPointerUpCapture={onPointerUpCapture}
+        onPointerCancelCapture={onPointerCancelCapture}
         onKeyDownCapture={onKeyDownCapture}
         onWheelCapture={onWheelCapture}
         className="relative min-h-0 flex-1 overflow-hidden p-4 outline-none"
       >
         {selected ? (
-          <div data-stage-picture="" data-stage-view-only={appLock ? undefined : ""} inert={!appLock} className="size-full">
+          <div data-stage-picture="" data-stage-view-only={viewOnly ? "" : undefined} inert={viewOnly} className="size-full">
             {renderPicture(selected)}
           </div>
         ) : (
           <p data-stage-empty="" className="flex size-full items-center justify-center text-center text-muted-foreground text-xs">{copy.empty}</p>
         )}
         <StageGlowHud rect={rect} hud={hud} active={agentDriving} typingLabel={copy.typing} />
-        {(confirmed && selected.yieldMode === "hold") || pending ? (
+        {holding || pending ? (
           <span data-stage-in-control={confirmed ? "confirmed" : "pending"} role="status" className="pointer-events-none absolute top-2 left-4 rounded-md border border-border bg-popover px-2 py-0.5 text-popover-foreground text-xs">
             {statusLabel}
           </span>
