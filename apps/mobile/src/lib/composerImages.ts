@@ -487,7 +487,7 @@ async function awaitCameraResult(
   platformOS: string,
 ): Promise<CameraPickerResult> {
   if (platformOS !== "android") return launch;
-  const { AppState } = await import("react-native");
+  const { AppState } = await import("./reactNativeRuntime");
   return new Promise((resolve, reject) => {
     let settled = false;
     const subscription = AppState.addEventListener("change", (state) => {
@@ -567,7 +567,7 @@ export async function captureComposerPhoto(input: {
     };
   }
   try {
-    const { Platform } = await import("react-native");
+    const { Platform } = await import("./reactNativeRuntime");
     return Platform.OS === "ios"
       ? await captureIosComposerPhoto()
       : await captureComposerPhotoWithImagePicker(Platform.OS, input.target ?? null);
@@ -702,7 +702,7 @@ export async function takePendingComposerCameraPhoto(): Promise<{
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
 } | null> {
-  const { Platform } = await import("react-native");
+  const { Platform } = await import("./reactNativeRuntime");
   if (Platform.OS !== "android") return null;
   let target: ComposerCameraTarget | null;
   try {
