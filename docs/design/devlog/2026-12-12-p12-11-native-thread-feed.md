@@ -1,0 +1,113 @@
+# P12-11: pure-native shared thread feed module (`apps/mobile/modules/goat-thread-feed`)
+
+Lane: PRD Part 12, P12-11 (PABCD). Base: `origin/goat2` @ `deb64069d477c7b2e7723712f6c5dc7db221fe17` (P12-6
+`crates/goat2-client-core` merged). Branch: `feat/p12-11-native-goat-thread-feed`. Class: C3 (new native surface
+and a TS contract later consumed by `apps/mobile/src`; no wire, store or permission change). Owned paths:
+`apps/mobile/modules/goat-thread-feed/**` and this devlog. `apps/mobile/src/**` and `apps/mobile/package.json` are
+untouched: the module is not autolinked until P12-12/13 add it behind `mobile.feedThread` / `mobile.feedBot`, so this
+PR changes no app behavior.
+
+## Plan
+
+### Contract (`index.ts`, pure TS, no `src` imports)
+- 15 row kinds. 13 native cell families: `user`, `assistant` (prose/markdown), `reasoning` (collapsible),
+  `tool` (call/output fold), `diff` (patch summary), `plan` (checklist), `approval` (Needs You:
+  Approve/Decline/Steer), `subagent`, `artifact`, `media`, `status` (system banner), `separator` (date/turn),
+  `botActivity` (followed work). 2 WebView kinds sharing one sandboxed pool: `htmlRender`, `mcpApp`.
+- `RowBatch { fromRevision, revision, ops, hasMore }`, shaped like `goat2-client-core` `ChangeBatch`
+  (`crates/goat2-client-core/src/changes.rs`): a consumer that applies every batch in order rebuilds the snapshot.
+  Ops: `insert { afterId | null, rows }`, `updateTail { id, offset, text, base }` (same arithmetic as
+  `TextAppended`: `offset` must equal the held UTF-16 length, append, then drop front units up to `base`),
+  `updateItem { row }`, `remove { ids }`, `resetWindow { rows }`.
+- Rejections never half-apply: `revision_gap` (`fromRevision` != held revision), `offset_mismatch`,
+  `unknown_id`, `duplicate_id`, `invalid`. The native side answers `{ accepted, revision, reason? }`; on a
+  rejection the caller sends `resetWindow` (the client-core `ResyncNeeded` analogue).
+- One pure reference reducer `applyRowBatch(state, batch)` in TS; Swift `FeedModel` and Kotlin `FeedModel` implement
+  the same semantics. A shared fixture `tests/fixtures/row-batches.json` (batch sequences, expected rows, expected
+  diff, expected rejections) is run by all three (TS vitest, Swift harness, Kotlin harness).
+- Theme payload `GoatThreadFeedTheme` (colors as CSS hex/rgba strings + typography sizes), built by
+  `threadFeedThemeFromVariables(vars)` from the existing `--color-*` variable names, so P12-12 passes the live
+  mobile theme; the TS test pins light/dark defaults to `apps/mobile/generated-uniwind-default-theme-variables.json`.
+  Typography follows `apps/mobile/src/lib/typography.ts` (`body` 16/23, `footnote` 14/19, `caption` 12/16,
+  code 12).
+- Events back to RN: `onApprove`, `onDecline`, `onSteer`, `onOpenFileLink`, `onOpenArtifact`, `onOpenThread`,
+  `onCopyCode`, `onScrollPositionChange` (pin-state and near-bottom changes only, never per frame).
+
+### iOS (Swift, UIKit)
+- `UICollectionView` + compositional list layout, self-sizing programmatic cells (no RN-hosted views, no
+  `UIHostingConfiguration`), `UICollectionViewDiffableDataSource<Int, String>` keyed by row id.
+- Batch apply: `FeedModel.apply` (pure, no UIKit) returns a diff; inserts/removes go through one snapshot apply
+  without animation; `updateItem` uses `reconfigureItems` (keeps the cell instance); `updateTail` writes the new
+  text into the visible cell directly and invalidates only that item's layout; `resetWindow` applies a fresh
+  snapshot. Never `reloadData()`.
+- `PinnedTailAnchor` (pure): pinned while the user is within 24 pt of the bottom; a drag past that unpins, returning
+  re-pins; content growth and keyboard inset changes keep the tail visible only while pinned.
+- Keyboard: `setBottomInset(points)` prop from RN plus `keyboardDismissMode = .interactive`.
+- `WebViewLru` (pure, generic): at most 2 live `WKWebView`s; evicting the least recently used one snapshots it into
+  the row's placeholder image. Sandbox: non-persistent `WKWebsiteDataStore`, CSP meta injected
+  (`default-src 'none'`, inline script/style, `data:`/`blob:` images, no `connect-src`), every navigation other
+  than the initial document cancelled, no file access.
+- Markdown: small pure block parser shared in shape with Kotlin (paragraph, heading, bullet, fenced code, quote) plus
+  inline runs (bold, italic, code, link); links to files/threads/artifacts raise typed events.
+
+### Android (Kotlin)
+- `RecyclerView` + `ListAdapter`/`DiffUtil` (stable ids), 13 view holders + 1 WebView holder; tail updates
+  through a payload (`notifyItemChanged(pos, TAIL)`) so the holder is rebound in place; same `FeedModel`,
+  `PinnedTailAnchor`, `WebViewLru`, markdown core as pure Kotlin. WebView sandbox: `blockNetworkLoads = true`,
+  file/content access off, `shouldInterceptRequest` answers non-`data:` requests with an empty 403, navigation
+  overridden.
+
+### Verification plan
+- TS: `pnpm --filter @goat/mobile exec vp test run modules/goat-thread-feed` (reducer + fixture + theme parity +
+  source invariants: no `reloadData`, pool cap 2, CSP in both platforms), `pnpm --filter @goat/mobile typecheck`.
+- Swift: `tests/run-ios.sh` compiles the real `ios/*.swift` (Expo stubbed) for the iOS 26 simulator SDK and for Mac
+  Catalyst and runs the harness: fixture parity, tail in-place (same cell object, no reload), cell reuse across kinds,
+  LRU cap 2, anchor lock under streaming and user scroll.
+- Kotlin: pure core compiled and run with a scratch `kotlinc` (no Gradle/Android SDK on this Mac): fixture parity,
+  LRU, anchor, markdown. Android UI classes: NOT RUN unless an SDK is available.
+- `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
+- PR evidence: the module's real UIKit feed rendered in the iOS Simulator through a scratch host (the app itself does
+  not link the module yet).
+
+## A-gate round 1 (Grok 4.7, thr_f50b396a100746e4a2332fe340b72275): FAIL, plan revised
+
+All six findings were checked against source and accepted. Changes to the plan above:
+
+1. Text lanes follow `ChangeBatch` exactly. A row holds per lane (`text`, and `output` for tool rows; lanes are
+   independent like `StreamLane::Text` / `ToolOutput`, `crates/goat2-client-core/src/scope.rs`) a `{ base, value }`.
+   `appendText { id, lane, offset, text, base }` requires `offset == base + utf16(value)`, appends, then drops
+   `newBase - oldBase` front UTF-16 units (never splitting a surrogate pair, `base` never moves back).
+   `replaceText { id, lane, base, text }` covers the first delta, `replace` and tail cuts past the held end
+   (`TextReplaced`). Mapping kept in the client: `ToolOutputFinished` -> `updateItem` (`finished: true`),
+   `ResyncNeeded` -> the transport resyncs (no native op), `SourceReset` -> `remove` of that source's rows,
+   `ScopeRemoved` -> `resetWindow`. Fixtures add a trimmed command tail, a surrogate cut and a first delta.
+2. WebView rows keep their existing policies; only the LRU pool is shared. `htmlRender`: loads the host URI (served
+   with host `HTML_CSP`, `crates/goat2-host-assets/src/assets/mod.rs`), only that URL (fragment ignored) may load,
+   the caller's bridge-secret preload script runs at document start, the theme script is injected after load, popups
+   become `onOpenLink` only after a recent touch (`HtmlRenderWebView.tsx`). `mcpApp`: the caller's outer document,
+   navigation by the same rule as `shouldAllowMcpAppNavigation` (`about:blank`, exact app URL, https
+   `frameDomains` subframes; `McpAppWebView.tsx`). Both get a `window.ReactNativeWebView.postMessage` shim so the
+   existing secret-checked envelopes pass through unchanged as `onWebViewMessage { rowId, data }`; secret checks stay
+   in the existing TS. No cookies, file access, mixed content or multiple windows. Caps 2 / 1 after a memory warning /
+   0 in the background (`widgetWebViewLru.ts`); an evicted row shows a restore control, never a snapshot.
+3. Kinds map the current feed (`renderFeedEntry.tsx`): `thinking` -> `reasoning`; `run-fold` / `work-toggle` /
+   `pending-fold` -> `tool` folds; `sent-message` / `guest-pending` -> `user` with `pending`; `viewed-images` ->
+   `media`; compaction and context handoff -> `status`. Explicit non-goals for this PR (stay RN docked cards):
+   secret request and human handoff cards, the file chip context menu, playback controls. Approvals use the real
+   decisions: `onApprovalDecision { rowId, requestId, decision: accept | acceptForSession | decline | cancel }`.
+   Steer is a separate subagent action (`onSteer { rowId, threadId }`). Added events: `onOpenLink`, `onOpenMedia`,
+   `onOpenTurnDiff`, `onUseArtifactTemplate`, `onWebViewMessage`. Markdown images render as media links.
+4. Theme payload names the source variables (`--color-thread-canvas`, `--color-foreground*`, `--color-icon-subtle`,
+   `--color-user-bubble*`, `--color-md-*`, `--color-border*`, `--color-separator`, `--color-card`,
+   `--color-danger-foreground`, `--color-warning-foreground`, `--color-attention-surface`) and takes typography
+   already scaled by `resolveNativeMarkdownTypography` / `resolveMarkdownFontSizes` (body, h1-h6, code 13/19 at the
+   default size). Colors must be sRGB hex or `rgba()` (the caller runs `themeColorToNativeColor`); anything else is
+   rejected, not guessed.
+5. `applyRowBatch(json)` is an `AsyncFunction`: decoding runs off the main thread, the model apply and list update run
+   on main. iOS unpins only while the user drags or decelerates; programmatic offset changes and self-sizing never
+   unpin. Android uses a plain `RecyclerView.Adapter` driven by the model's exact diff (stable ids, `notifyItem*`);
+   tail updates are `notifyItemChanged(position, TAIL)` and never go through `submitList`; `resetWindow` uses
+   `DiffUtil` once.
+6. `keyboardDismissMode` defaults to `none`; `keyboardLiftMode` is `persistent` or `whenAtEnd` like the current
+   feed. The runnable Swift harness is a Mac Catalyst binary (as in `goat-review-diff`); the same sources are also
+   compiled for the iOS 26 simulator SDK. Android UI classes: NOT RUN without an Android SDK.
