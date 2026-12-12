@@ -417,6 +417,15 @@ fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
     {
         return true;
     }
+    // 8.3 keeps three characters of an extension: `.kdbx` shows as `.KDB`, `.agekey` as `.AGE`
+    // (whole three-letter extensions such as `.PEM` are refused by [is_always_secret_filename]).
+    if !ext.is_empty()
+        && SECRET_EXTENSIONS
+            .iter()
+            .any(|secret| secret.len() > 3 && secret.starts_with(ext) && ext.len() == 3)
+    {
+        return true;
+    }
     block_env && abbreviates(".env") && !matches!(ext, "exa" | "sam" | "tem")
 }
 
@@ -873,6 +882,10 @@ mod tests {
             "/repo/GIT~2/config",
             "/other/ENV~1.LOC",
             "/other/ENV~1",
+            "/tmp/SOMETH~1.PEM",
+            "/tmp/LOGIN~1.KEY",
+            "/tmp/VAULT~1.KDB",
+            "/tmp/RECIPI~1.AGE",
         ] {
             for purpose in [
                 AccessPurpose::ExternalDocumentRead,
@@ -895,6 +908,7 @@ mod tests {
             "/tmp/README~1.MD",
             "/tmp/name~x/a.png",
             "/tmp/SSHFOO~1/a.png",
+            "/tmp/IMAGE~1.PNG",
             "/other/ENV~1.EXA",
             "/other/ENV~1.SAM",
             "/other/ENV~1.TEM",

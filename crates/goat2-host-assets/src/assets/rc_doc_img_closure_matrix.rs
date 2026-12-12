@@ -980,15 +980,16 @@ fn windows_junctions_and_verbatim_spellings_close_like_links() {
         .arg(&junction)
         .arg(f.home.join(".ssh"))
         .output();
-    if !made.as_ref().is_ok_and(|out| out.status.success()) {
-        eprintln!("NOT RUN: mklink /J failed: {made:?}");
-        return;
+    // The junction half needs mklink; the spelling and blob halves below run regardless.
+    if made.as_ref().is_ok_and(|out| out.status.success()) {
+        assert_eq!(
+            f.read("keys/id_ed25519").unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
+        assert!(f.asset("keys/id_ed25519").is_err());
+    } else {
+        eprintln!("NOT RUN: junction half, mklink /J failed: {made:?}");
     }
-    assert_eq!(
-        f.read("keys/id_ed25519").unwrap_err(),
-        FileFailure::SensitivePathBlocked
-    );
-    assert!(f.asset("keys/id_ed25519").is_err());
     let key =
         agent_files::strip_verbatim(&f.home.join(".ssh").join("id_ed25519").to_string_lossy());
     for raw in [format!(r"\\?\{key}"), key.replace('\\', "/"), key.clone()] {
