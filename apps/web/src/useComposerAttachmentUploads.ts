@@ -363,13 +363,12 @@ export function useComposerAttachmentUploads({
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
     // Image decode/resize is needed only after the person stages an image; keep its worker orchestration and canvas
     // machinery out of the composer's first frame.
-    const prepareImageForAttachment = await loadImagePreparation();
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
       if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;
-      const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(
-        () => ({ ok: false, reason: "unreadable" }) as const,
-      );
+      const result = await loadImagePreparation()
+        .then((prepareImageForAttachment) => prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES))
+        .catch(() => ({ ok: false, reason: "unreadable" }) as const);
       const latest = read();
       const index = latest.findIndex(({ attachment }) => attachment.id === id);
       const current = latest[index];
