@@ -191,14 +191,22 @@ describe("DiscordSettingsPage", () => {
     );
   });
 
-  it("omits callbackOrigin on Desktop and Hosted Web origins while keeping loopback origins", async () => {
+  it("asks hosted web and other remote browsers for the manual handoff page, lets Desktop use the host loopback, keeps loopback origins (#5552)", async () => {
     expect(resolveWebOAuthCallbackOrigin("null")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("app://-")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("file://")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("goat2://app")).toBeUndefined();
-    expect(resolveWebOAuthCallbackOrigin("https://nightly.app.trygoat.ai")).toBeUndefined();
-    expect(resolveWebOAuthCallbackOrigin("https://app.trygoat.ai")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("goat2-dev://app")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("not a url")).toBeUndefined();
+    // A browser on another device cannot reach the host's loopback callback.
+    expect(resolveWebOAuthCallbackOrigin("https://nightly.app.trygoat.ai")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("https://app.trygoat.ai")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("http://192.168.1.20:3773")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("https://goat.example.ts.net")).toBe("manual");
+    // Loopback pages run on the host's machine: their own origin, or the host's loopback when unusable.
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:80")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("https://127.0.0.1:3875")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:3875")).toBe("http://127.0.0.1:3875");
     expect(resolveWebOAuthCallbackOrigin("http://localhost:3875")).toBe("http://localhost:3875");
     expect(resolveWebOAuthCallbackOrigin("http://[::1]:3875")).toBe("http://[::1]:3875");
@@ -208,7 +216,7 @@ describe("DiscordSettingsPage", () => {
       for (const [origin, expected] of [
         ["null", undefined],
         ["app://-", undefined],
-        ["https://nightly.app.trygoat.ai", undefined],
+        ["https://nightly.app.trygoat.ai", "manual"],
         ["http://127.0.0.1:3875", "http://127.0.0.1:3875"],
       ] as const) {
         Object.defineProperty(window, "location", {

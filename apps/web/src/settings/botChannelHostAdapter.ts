@@ -95,10 +95,14 @@ const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 const BOT_CHANNEL_COMMAND_TIMEOUT_MS = 45_000;
 
 /**
- * Returns a loopback HTTP origin (`http://127.0.0.1:<port>`, `http://localhost:<port>`, or
- * `http://[::1]:<port>` with port 1024..65535) when the current web page is served from loopback.
- * Desktop (`null`, `app://-`, `file://`, `goat2://app`) and Hosted Web (`https://*.trygoat.ai`)
- * return `undefined` so the host uses its own loopback callback URL (or `"manual"`).
+ * The Slack/Discord OAuth callback this page asks the host for:
+ * - a loopback page (`http://127.0.0.1:<port>`, `http://localhost:<port>`, `http://[::1]:<port>`, port
+ *   1024..65535) gets its own origin;
+ * - Desktop shells (`null`, `app://-`, `file://`, `goat2://app`) and unusable loopback origins get `undefined`,
+ *   so the host uses its own loopback callback (same machine);
+ * - any other http(s) page (Hosted Web `https://*.trygoat.ai`, a LAN or tailnet address) gets `"manual"`: that
+ *   browser may be on another device and cannot reach the host's loopback, so the bridge shows a one-time
+ *   handoff code to paste into the pending banner (#5552).
  */
 export function resolveWebOAuthCallbackOrigin(rawOrigin?: string | null): string | undefined {
   const candidate = (rawOrigin ?? (typeof window !== "undefined" ? window.location.origin : "")).trim();
@@ -109,11 +113,12 @@ export function resolveWebOAuthCallbackOrigin(rawOrigin?: string | null): string
   } catch {
     return undefined;
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return "manual";
   if (parsed.protocol !== "http:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
     return undefined;
   }
-  const host = parsed.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return undefined;
   if (!/^\d+$/.test(parsed.port)) return undefined;
   const port = Number.parseInt(parsed.port, 10);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return undefined;
