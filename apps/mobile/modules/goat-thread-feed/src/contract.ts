@@ -125,6 +125,8 @@ export interface ApprovalRow extends RowCommon {
   readonly command?: string;
   /** Decisions the request offers, in display order. */
   readonly decisions: ReadonlyArray<ApprovalDecision>;
+  /** Localized button titles, one per decision (the native side has no strings of its own). */
+  readonly labels?: ReadonlyArray<string>;
   readonly resolved?: boolean;
 }
 export interface SubagentRow extends RowCommon {
@@ -134,6 +136,8 @@ export interface SubagentRow extends RowCommon {
   readonly status: WorkStatus;
   readonly detail?: string;
   readonly canSteer?: boolean;
+  /** Localized Steer button title; no title, no button. */
+  readonly steerLabel?: string;
 }
 export interface ArtifactRow extends RowCommon {
   readonly kind: "artifact";
@@ -141,6 +145,8 @@ export interface ArtifactRow extends RowCommon {
   readonly title: string;
   readonly subtitle?: string;
   readonly templateId?: string;
+  /** Localized "use template" title; shown only with `templateId`. */
+  readonly templateLabel?: string;
 }
 export interface MediaRow extends RowCommon {
   readonly kind: "media";
@@ -176,6 +182,8 @@ export interface HtmlRenderRow extends RowCommon {
   readonly preloadScript?: string;
   /** Injected after each load and on theme change (the existing theme bridge). */
   readonly themeScript?: string;
+  /** Localized restore control title shown while the row's WebView is evicted. */
+  readonly restoreLabel?: string;
 }
 export interface McpAppRow extends RowCommon {
   readonly kind: "mcpApp";
@@ -186,6 +194,7 @@ export interface McpAppRow extends RowCommon {
   readonly document: string;
   readonly frameDomains: ReadonlyArray<string>;
   readonly height: number;
+  readonly restoreLabel?: string;
 }
 
 export type FeedRow =

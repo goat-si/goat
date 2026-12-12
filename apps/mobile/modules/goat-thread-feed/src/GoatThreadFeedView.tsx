@@ -1,0 +1,85 @@
+import { requireNativeView } from "expo";
+import { forwardRef, useImperativeHandle, useRef, type ComponentType, type Ref } from "react";
+import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
+
+import type {
+  FeedEvents,
+  KeyboardDismissMode,
+  KeyboardLiftMode,
+  RowBatch,
+  RowBatchRejection,
+} from "./contract.ts";
+import type { GoatThreadFeedTheme } from "./theme.ts";
+
+/** What the native view answers to `applyRowBatch` (the list diff stays native). */
+export type NativeRowBatchResult =
+  | { readonly accepted: true; readonly revision: number }
+  | {
+      readonly accepted: false;
+      readonly revision: number;
+      readonly reason: RowBatchRejection;
+      readonly opIndex: number;
+    };
+
+export interface GoatThreadFeedHandle {
+  /** Applies one batch; a rejection leaves the feed unchanged and the caller resends a `resetWindow`. */
+  applyRowBatch(batch: RowBatch): Promise<NativeRowBatchResult>;
+  scrollToBottom(animated: boolean): Promise<void>;
+  /** Runs a script in a live WebView row (theme updates, MCP host messages); false when not live. */
+  evaluateInWebView(rowId: string, script: string): Promise<boolean>;
+}
+
+type EventProps = {
+  readonly [K in keyof FeedEvents]?: (event: NativeSyntheticEvent<FeedEvents[K]>) => void;
+};
+
+export interface GoatThreadFeedViewProps extends EventProps {
+  readonly theme: GoatThreadFeedTheme;
+  readonly contentInsetTop?: number;
+  /** Composer plus keyboard height; the feed keeps the tail visible while pinned. */
+  readonly contentInsetBottom?: number;
+  readonly keyboardDismissMode?: KeyboardDismissMode;
+  readonly keyboardLiftMode?: KeyboardLiftMode;
+  readonly style?: StyleProp<ViewStyle>;
+}
+
+interface NativeHandle {
+  applyRowBatch(batchJson: string): Promise<NativeRowBatchResult>;
+  scrollToBottom(animated: boolean): Promise<void>;
+  evaluateInWebView(rowId: string, script: string): Promise<boolean>;
+}
+
+type NativeProps = Omit<GoatThreadFeedViewProps, "theme"> & {
+  readonly themeJson: string;
+  readonly ref?: Ref<NativeHandle>;
+};
+
+let nativeView: ComponentType<NativeProps> | null = null;
+/** Resolved on first render so importing this file never needs the native module linked. */
+function resolveNativeView(): ComponentType<NativeProps> {
+  nativeView ??= requireNativeView<NativeProps>("GoatThreadFeed");
+  return nativeView;
+}
+
+export const GoatThreadFeedView = forwardRef<GoatThreadFeedHandle, GoatThreadFeedViewProps>(
+  function GoatThreadFeedView({ theme, ...props }, ref) {
+    const native = useRef<NativeHandle>(null);
+    useImperativeHandle(
+      ref,
+      () => ({
+        applyRowBatch: async (batch) => {
+          // Large payloads go through an async call, never a Fabric prop (props are diffed on the main thread).
+          const view = native.current;
+          if (view === null) throw new Error("GoatThreadFeed is not mounted");
+          return view.applyRowBatch(JSON.stringify(batch));
+        },
+        scrollToBottom: async (animated) => native.current?.scrollToBottom(animated),
+        evaluateInWebView: async (rowId, script) =>
+          native.current === null ? false : native.current.evaluateInWebView(rowId, script),
+      }),
+      [],
+    );
+    const Native = resolveNativeView();
+    return <Native ref={native} themeJson={JSON.stringify(theme)} {...props} />;
+  },
+);

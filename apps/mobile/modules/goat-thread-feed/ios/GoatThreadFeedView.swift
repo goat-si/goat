@@ -1,0 +1,328 @@
+import ExpoModulesCore
+import UIKit
+
+/// The native thread / GOAT Bot feed: every row is a native cell; React Native only sends row batches
+/// and receives typed events.
+final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost {
+  let onApprovalDecision = EventDispatcher()
+  let onSteer = EventDispatcher()
+  let onOpenThread = EventDispatcher()
+  let onOpenArtifact = EventDispatcher()
+  let onUseArtifactTemplate = EventDispatcher()
+  let onOpenFileLink = EventDispatcher()
+  let onOpenLink = EventDispatcher()
+  let onOpenMedia = EventDispatcher()
+  let onOpenTurnDiff = EventDispatcher()
+  let onCopyCode = EventDispatcher()
+  let onToggleRow = EventDispatcher()
+  let onWebViewMessage = EventDispatcher()
+  let onScrollPositionChange = EventDispatcher()
+
+  private(set) var model = FeedModel()
+  let collectionView: FeedCollectionView
+  private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+  private let decodeQueue = DispatchQueue(label: "si.goat.thread-feed.decode", qos: .userInitiated)
+  private(set) var anchor = PinnedTailAnchor()
+  let webViews = FeedWebViewPool()
+  private(set) var theme = FeedTheme.fallback
+  private var markdownCaches: [String: MarkdownCache] = [:]
+  /// Local collapse state until React Native echoes it back through `updateItem`.
+  private var collapsedOverrides: [String: Bool] = [:]
+  private var programmaticScroll = false
+  private var insetTop: CGFloat = 0
+  private var insetBottom: CGFloat = 0
+  private var observers: [NSObjectProtocol] = []
+
+  required init(appContext: AppContext? = nil) {
+    collectionView = FeedCollectionView(frame: .zero, collectionViewLayout: Self.makeLayout())
+    super.init(appContext: appContext)
+    // Cells measure themselves after they appear; a pinned feed follows every content size change.
+    collectionView.onContentSizeChange = { [weak self] in self?.contentSizeChanged() }
+    collectionView.backgroundColor = .clear
+    collectionView.contentInsetAdjustmentBehavior = .never
+    collectionView.keyboardDismissMode = .none
+    collectionView.alwaysBounceVertical = true
+    collectionView.delegate = self
+    addSubview(collectionView)
+    for kind in FeedKind.allCases {
+      collectionView.register(feedCellClass(kind), forCellWithReuseIdentifier: kind.rawValue)
+    }
+    dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] view, indexPath, id in
+      guard let self, let row = self.model.row(id: id),
+            let cell = view.dequeueReusableCell(withReuseIdentifier: row.kind.rawValue, for: indexPath) as? FeedCell else {
+        return UICollectionViewCell()
+      }
+      cell.configure(row, theme: self.theme, host: self)
+      return cell
+    }
+    var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+    snapshot.appendSections([0])
+    dataSource.apply(snapshot, animatingDifferences: false)
+    webViews.onEvicted = { [weak self] rowId in self?.webViewEvicted(rowId) }
+    webViews.onMessage = { [weak self] rowId, data in self?.emit("onWebViewMessage", ["rowId": rowId, "data": data]) }
+    webViews.onOpenLink = { [weak self] rowId, url in self?.emit("onOpenLink", ["rowId": rowId, "url": url]) }
+    observePressure()
+  }
+
+  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+  private static func makeLayout() -> UICollectionViewLayout {
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
+    let item = NSCollectionLayoutItem(layoutSize: size)
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
+    return UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group))
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if collectionView.frame != bounds {
+      collectionView.frame = bounds
+      followTailIfPinned()
+    }
+  }
+
+  // MARK: Props
+
+  func setThemeJson(_ json: String) {
+    guard let next = FeedTheme.decode(json) else { return }
+    theme = next
+    webViews.theme = next
+    backgroundColor = next.color("canvas")
+    var snapshot = dataSource.snapshot()
+    snapshot.reconfigureItems(snapshot.itemIdentifiers)
+    dataSource.apply(snapshot, animatingDifferences: false)
+  }
+
+  func setContentInsets(top: CGFloat? = nil, bottom: CGFloat? = nil) {
+    if let top { insetTop = top }
+    if let bottom { insetBottom = bottom }
+    collectionView.contentInset = UIEdgeInsets(top: insetTop, left: 0, bottom: insetBottom, right: 0)
+    collectionView.verticalScrollIndicatorInsets = collectionView.contentInset
+    let result = anchor.insetChanged(contentHeight: collectionView.contentSize.height, viewport: viewportHeight)
+    if let target = result.target { scrollTo(anchorOffset: target, animated: false) }
+    if let event = result.emit { emitScroll(event) }
+  }
+
+  func setKeyboardDismissMode(_ mode: String) {
+    collectionView.keyboardDismissMode = mode == "interactive" ? .interactive : mode == "onDrag" ? .onDrag : .none
+  }
+
+  func setKeyboardLiftMode(_ mode: String) {
+    anchor.liftMode = KeyboardLiftMode(rawValue: mode) ?? .whenAtEnd
+  }
+
+  // MARK: Batches
+
+  /// Parses off the main thread, then applies on main; the completion gets the native result.
+  func applyRowBatch(_ json: String, completion: @escaping ([String: Any]) -> Void) {
+    decodeQueue.async {
+      let decoded = JSONValue.parse(Data(json.utf8))
+      DispatchQueue.main.async { completion(self.apply(decoded)) }
+    }
+  }
+
+  /// Main thread: applies one decoded batch to the model and the list.
+  @discardableResult
+  func apply(_ decoded: JSONValue?) -> [String: Any] {
+    guard let decoded else {
+      return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
+    }
+    switch model.apply(decoded) {
+    case .rejected(let revision, let reason, let opIndex):
+      return ["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex]
+    case .applied(let revision, let diff):
+      update(with: diff)
+      return ["accepted": true, "revision": revision]
+    }
+  }
+
+  private func update(with diff: FeedDiff) {
+    var snapshot = dataSource.snapshot()
+    var structural = false
+    if diff.reset {
+      let ids = model.rows.map(\.id)
+      let kept = Set(snapshot.itemIdentifiers).intersection(ids)
+      let gone = Set(snapshot.itemIdentifiers).subtracting(ids)
+      gone.forEach(forgetRow)
+      kept.forEach { markdownCaches[$0] = nil }
+      snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+      snapshot.appendSections([0])
+      snapshot.appendItems(ids)
+      // Same id, possibly a different row: keep the cell, configure it again.
+      snapshot.reconfigureItems(Array(kept))
+      structural = true
+    } else {
+      if !diff.removed.isEmpty {
+        snapshot.deleteItems(diff.removed)
+        diff.removed.forEach(forgetRow)
+      }
+      for id in diff.reloaded {
+        snapshot.deleteItems([id])
+        forgetRow(id)
+      }
+      for id in diff.inserted + diff.reloaded {
+        guard let position = model.position(of: id) else { continue }
+        if position > 0, snapshot.indexOfItem(model.rows[position - 1].id) != nil {
+          snapshot.insertItems([id], afterItem: model.rows[position - 1].id)
+        } else if position + 1 < model.rows.count, snapshot.indexOfItem(model.rows[position + 1].id) != nil {
+          snapshot.insertItems([id], beforeItem: model.rows[position + 1].id)
+        } else {
+          snapshot.appendItems([id], toSection: 0)
+        }
+      }
+      if !diff.updated.isEmpty {
+        diff.updated.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }
+        snapshot.reconfigureItems(diff.updated)
+      }
+      structural = !(diff.removed.isEmpty && diff.reloaded.isEmpty && diff.inserted.isEmpty && diff.updated.isEmpty)
+    }
+    if structural { dataSource.apply(snapshot, animatingDifferences: false) }
+    if !diff.text.isEmpty { updateTextInPlace(diff.text) }
+    followTailIfPinned()
+  }
+
+  /// Streaming: the visible cell takes the new text itself; only that item's height is measured again.
+  private func updateTextInPlace(_ keys: [String]) {
+    let context = UICollectionViewLayoutInvalidationContext()
+    var invalidated: [IndexPath] = []
+    for key in keys {
+      let parts = key.split(separator: ":", maxSplits: 1)
+      guard parts.count == 2, let lane = FeedLaneName(rawValue: String(parts[1])), let row = model.row(id: String(parts[0])),
+            let indexPath = dataSource.indexPath(for: row.id) else { continue }
+      if let cell = collectionView.cellForItem(at: indexPath) as? FeedCell {
+        cell.updateText(row, lane: lane)
+      }
+      invalidated.append(indexPath)
+    }
+    guard !invalidated.isEmpty else { return }
+    context.invalidateItems(at: invalidated)
+    collectionView.collectionViewLayout.invalidateLayout(with: context)
+  }
+
+  private func forgetRow(_ id: String) {
+    markdownCaches[id] = nil
+    collapsedOverrides[id] = nil
+    webViews.remove(id)
+  }
+
+  // MARK: Scrolling
+
+  private var viewportHeight: Double { Double(collectionView.bounds.height - insetTop - insetBottom) }
+
+  private var following = false
+
+  private func contentSizeChanged() {
+    guard anchor.pinned, !following, collectionView.bounds.height > 0 else { return }
+    following = true
+    defer { following = false }
+    if let target = anchor.contentChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight) {
+      scrollTo(anchorOffset: target, animated: false)
+    }
+  }
+
+  private func followTailIfPinned() {
+    guard anchor.pinned, collectionView.bounds.height > 0 else { return }
+    collectionView.layoutIfNeeded()
+    if let target = anchor.contentChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight) {
+      scrollTo(anchorOffset: target, animated: false)
+    }
+  }
+
+  private func scrollTo(anchorOffset: Double, animated: Bool) {
+    let y = CGFloat(anchorOffset) - insetTop
+    guard abs(collectionView.contentOffset.y - y) > 0.5 else { return }
+    programmaticScroll = true
+    collectionView.setContentOffset(CGPoint(x: 0, y: y), animated: animated)
+    programmaticScroll = false
+  }
+
+  func scrollToBottom(animated: Bool) {
+    _ = anchor.insetChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
+    collectionView.layoutIfNeeded()
+    scrollTo(anchorOffset: max(0, Double(collectionView.contentSize.height) - viewportHeight), animated: animated)
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    // Self-sizing and our own offset changes move contentOffset too; only a finger may unpin.
+    let user = !programmaticScroll && (scrollView.isDragging || scrollView.isDecelerating)
+    let event = anchor.scrolled(offset: Double(scrollView.contentOffset.y + insetTop),
+                                contentHeight: Double(scrollView.contentSize.height), viewport: viewportHeight, user: user)
+    if let event { emitScroll(event) }
+  }
+
+  private func emitScroll(_ event: ScrollPositionEvent) {
+    onScrollPositionChange(["pinned": event.pinned, "nearBottom": event.nearBottom])
+  }
+
+  // MARK: WebViews
+
+  private func observePressure() {
+    let center = NotificationCenter.default
+    let pairs: [(Notification.Name, WebViewPressure)] = [
+      (UIApplication.didReceiveMemoryWarningNotification, .memoryWarning),
+      (UIApplication.didEnterBackgroundNotification, .background),
+      (UIApplication.willEnterForegroundNotification, .normal),
+    ]
+    for (name, pressure) in pairs {
+      observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.webViews.setPressure(pressure)
+      })
+    }
+  }
+
+  private func webViewEvicted(_ rowId: String) {
+    guard let indexPath = dataSource.indexPath(for: rowId),
+          let cell = collectionView.cellForItem(at: indexPath) as? FeedWebViewCell else { return }
+    cell.showRestore()
+  }
+
+  func evaluateInWebView(rowId: String, script: String, completion: @escaping (Bool) -> Void) {
+    webViews.evaluate(rowId, script: script, completion: completion)
+  }
+
+  // MARK: FeedCellHost
+
+  func emit(_ event: String, _ payload: [String: Any]) {
+    switch event {
+    case "onApprovalDecision": onApprovalDecision(payload)
+    case "onSteer": onSteer(payload)
+    case "onOpenThread": onOpenThread(payload)
+    case "onOpenArtifact": onOpenArtifact(payload)
+    case "onUseArtifactTemplate": onUseArtifactTemplate(payload)
+    case "onOpenFileLink": onOpenFileLink(payload)
+    case "onOpenLink": onOpenLink(payload)
+    case "onOpenMedia": onOpenMedia(payload)
+    case "onOpenTurnDiff": onOpenTurnDiff(payload)
+    case "onCopyCode": onCopyCode(payload)
+    case "onToggleRow": onToggleRow(payload)
+    case "onWebViewMessage": onWebViewMessage(payload)
+    default: break
+    }
+  }
+
+  func isCollapsed(_ row: FeedRow) -> Bool {
+    collapsedOverrides[row.id] ?? (row.fields["collapsed"]?.bool ?? (row.kind == .tool || row.kind == .reasoning))
+  }
+
+  func toggle(row: FeedRow, collapsed: Bool) {
+    collapsedOverrides[row.id] = collapsed
+    var snapshot = dataSource.snapshot()
+    snapshot.reconfigureItems([row.id])
+    dataSource.apply(snapshot, animatingDifferences: false)
+    emit("onToggleRow", ["rowId": row.id, "collapsed": collapsed])
+  }
+
+  func markdown(rowId: String, text: String) -> (blocks: [MarkdownBlock], unchangedPrefix: Int) {
+    let blocks = markdownCaches[rowId, default: MarkdownCache()].update(text)
+    return (blocks, markdownCaches[rowId]?.unchangedPrefix ?? 0)
+  }
+}
+
+/// Reports content size changes (self-sizing cells settle after layout, not only on batches).
+final class FeedCollectionView: UICollectionView {
+  var onContentSizeChange: (() -> Void)?
+
+  override var contentSize: CGSize {
+    didSet { if oldValue.height != contentSize.height { onContentSizeChange?() } }
+  }
+}

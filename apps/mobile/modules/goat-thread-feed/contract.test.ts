@@ -174,10 +174,12 @@ describe("native sources", () => {
       .filter((name) => name.endsWith(".swift") || name.endsWith(".kt"))
       .map((name) => readFileSync(here(dir + "/" + name), "utf8"))
       .join("\n");
-  const swift = read("./ios");
-  const kotlin = read("./android/src/main/java/expo/modules/goatthreadfeed");
+  const swiftSource = () => read("./ios");
+  const kotlinSource = () => read("./android/src/main/java/expo/modules/goatthreadfeed");
 
   it("never reloads the whole list and keeps rows native", () => {
+    const swift = swiftSource();
+    const kotlin = kotlinSource();
     for (const source of [swift, kotlin]) {
       expect(source).not.toMatch(/reloadData\(|notifyDataSetChanged\(|UIHostingConfiguration|ReactRootView/);
     }
@@ -187,6 +189,8 @@ describe("native sources", () => {
   });
 
   it("decodes batches off the main thread and exposes the contract functions and events", () => {
+    const swift = swiftSource();
+    const kotlin = kotlinSource();
     for (const source of [swift, kotlin]) {
       expect(source).toContain('AsyncFunction("applyRowBatch")');
       expect(source).toContain('AsyncFunction("evaluateInWebView")');
@@ -213,6 +217,8 @@ describe("native sources", () => {
   });
 
   it("keeps WebViews sandboxed and the existing bridge shim", () => {
+    const swift = swiftSource();
+    const kotlin = kotlinSource();
     expect(swift).toContain("WKWebsiteDataStore.nonPersistent()");
     expect(swift).toContain("ReactNativeWebView");
     expect(kotlin).toContain('addJavascriptInterface(');
