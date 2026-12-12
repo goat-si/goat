@@ -245,6 +245,17 @@ Re-run after the merge with goat2, on the merged code (`5c77759b1d` plus the 105
 ## Open Gaps
 
 - The face state engine (`client-runtime` `goatBot/face.ts`) stays a lifted package module: it needs `effect` and contract
-  types that `@goat2/client` does not take.
+  types; Zone B (#5577) now takes both, so a later batch can move it with `goatBot/activity` and `rows`, which it reads.
 - The device stream stack stays in the shell; an L3 device feature would also take `webglFrameRenderer` and
   `hevcStreamClient`.
+- `apps/web/src/lib/projectPaths.ts` (outside this folder) still forwards to `@goat2/client-runtime/state/project-paths`,
+  itself a forwarder to `@goat2/client/project-paths` since #5577.
+- The unwired-seams baseline can drop to 253 (`V1ThreadTerminal.tsx#V1ThreadProjectScripts`, removed on `goat2` before
+  this branch); left for the lane that re-sorts that file.
+
+## D: done
+
+Ready PR #5636 against `goat2`, not merged (the coordinator merges), linked with `pull_request.link` and watched; labels
+`ci:web` and `ci:mobile` (the `client-runtime` export map is the only package change). The PR's sharded CI on its exact
+head is the merge gate; the PR and the final origin report carry the run links. The first CI run on the PR was cancelled
+by the run the labels started, so its "PR Fast Gate" shows the cancellation, not a check result.
