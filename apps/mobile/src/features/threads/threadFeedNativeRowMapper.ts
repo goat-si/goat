@@ -6,7 +6,16 @@
  * place); anything else is `replaceText`. Rows the native feed cannot draw with the RN feed's actions yet make
  * `nativeThreadFeedBlocker` name a reason, and the screen keeps the RN feed.
  */
-import type { FeedRow, RowBatch, RowOp, TextLane, TextLaneName } from "../../../modules/goat-thread-feed";
+import type {
+  AssistantRow,
+  FeedRow,
+  MessageAction,
+  RowBatch,
+  RowOp,
+  TextLane,
+  TextLaneName,
+  UserRow,
+} from "../../../modules/goat-thread-feed";
 import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 
@@ -21,13 +30,70 @@ export interface NativeRowMapperContext {
     readonly changedFiles: (count: number) => string;
   };
   readonly expandedWorkRows: Readonly<Record<string, boolean>>;
+  /** Message footers (meta text and actions), as the RN rows draw them; omitted, messages have no footer. */
+  readonly footers?: NativeFooterContext;
+}
+
+export interface NativeFooterContext {
+  readonly formatTime: (iso: string) => string;
+  /** The last assistant message of each run: it carries the turn's copy, fork and time. */
+  readonly terminalAssistantIds: ReadonlySet<string>;
+  /** The run still working: its terminal message shows no footer yet. */
+  readonly unsettledRunId: string | null;
+  readonly forkableIds: ReadonlySet<string>;
+  /** Queued messages the composer can take back for editing. */
+  readonly editableIds: ReadonlySet<string>;
+  readonly statusBadge: (message: ThreadFeedMessageOf, showMeta: boolean) => string | null;
+  readonly labels: { readonly copy: string; readonly edit: string; readonly fork: string; readonly pending: string };
+}
+
+type ThreadFeedMessageOf = Extract<ThreadFeedRow, { type: "message" }>["message"];
+
+/** Footer action ids the adapter handles. */
+export const FOOTER_ACTIONS = { copy: "copy", edit: "edit", fork: "fork" } as const;
+
+function userFooter(
+  entry: Extract<ThreadFeedRow, { type: "message" }>,
+  footers: NativeFooterContext,
+): Pick<UserRow, "meta" | "actions"> {
+  const message = entry.message;
+  const pending = entry.pendingMessage !== undefined && entry.acknowledged !== true;
+  const actions: Array<MessageAction> = [];
+  if (footers.editableIds.has(message.id)) {
+    actions.push({ id: FOOTER_ACTIONS.edit, label: footers.labels.edit, symbol: "pencil" });
+  }
+  if (message.text.trim().length > 0) {
+    actions.push({ id: FOOTER_ACTIONS.copy, label: footers.labels.copy, symbol: "doc.on.doc" });
+  }
+  return {
+    meta: pending ? footers.labels.pending : footers.formatTime(message.createdAt),
+    ...(actions.length > 0 ? { actions } : {}),
+  };
+}
+
+function assistantFooter(
+  message: ThreadFeedMessageOf,
+  footers: NativeFooterContext,
+): Pick<AssistantRow, "meta" | "actions"> {
+  const showMeta =
+    footers.terminalAssistantIds.has(message.id) &&
+    !message.streaming &&
+    !(footers.unsettledRunId !== null && message.runId === footers.unsettledRunId);
+  const badge = message.streaming ? null : footers.statusBadge(message, showMeta);
+  if (!showMeta) return badge === null ? {} : { meta: badge };
+  const actions: Array<MessageAction> = [
+    { id: FOOTER_ACTIONS.copy, label: footers.labels.copy, symbol: "doc.on.doc" },
+  ];
+  if (footers.forkableIds.has(message.id)) {
+    actions.push({ id: FOOTER_ACTIONS.fork, label: footers.labels.fork, symbol: "arrow.triangle.branch" });
+  }
+  const time = footers.formatTime(message.updatedAt);
+  return { meta: badge === null ? time : badge + " \u00b7 " + time, actions };
 }
 
 export interface NativeFeedBlockerContext {
   /** The message the workflow opening card replaces (`useWorkflowOpening`). */
   readonly workflowOpeningMessageId?: string | null;
-  /** Queued messages can be edited from their row; the native feed has no Edit action yet. */
-  readonly canEditPendingMessages?: boolean;
 }
 
 /** Lanes per kind (the module's `TEXT_LANES_BY_KIND`, repeated so this file never loads the native view). */
@@ -93,7 +159,6 @@ export function nativeThreadFeedBlocker(
         if (resolveUserMessageIntentBadge(message.inputIntent, message.projectedItem?.item.status === "pending") !== null) {
           return "intent-badge";
         }
-        if (entry.pendingMessage !== undefined && context.canEditPendingMessages === true) return "editable-pending";
         break;
       }
       default:
@@ -139,13 +204,20 @@ export function mapThreadFeedRows(
         const message = entry.message;
         if (message.role === "user") {
           const pending = entry.pendingMessage !== undefined || entry.acknowledged === true;
-          out.push({ id: entry.id, kind: "user", text: lane(message.text), ...(pending ? { pending: true } : {}) });
+          out.push({
+            id: entry.id,
+            kind: "user",
+            text: lane(message.text),
+            ...(pending ? { pending: true } : {}),
+            ...(context.footers ? userFooter(entry, context.footers) : {}),
+          });
         } else {
           out.push({
             id: entry.id,
             kind: "assistant",
             text: lane(renderAssistantCitationsAsText(message.text)),
             ...(message.streaming ? { streaming: true } : {}),
+            ...(context.footers ? assistantFooter(message, context.footers) : {}),
           });
         }
         break;
@@ -214,6 +286,23 @@ export function mapThreadFeedRows(
     }
   }
   return out;
+}
+
+/**
+ * Streaming replies with their live text (the store's per-token value; the presented rows update only when the
+ * timeline changes). Other rows keep their objects, so the planner skips them.
+ */
+export function overlayLiveTexts(
+  rows: ReadonlyArray<FeedRow>,
+  liveTexts: ReadonlyMap<string, string>,
+): ReadonlyArray<FeedRow> {
+  if (liveTexts.size === 0) return rows;
+  return rows.map((row) => {
+    const live = row.kind === "assistant" && row.streaming === true ? liveTexts.get(row.id) : undefined;
+    if (live === undefined) return row;
+    const value = renderAssistantCitationsAsText(live);
+    return row.text?.value === value && row.text.base === 0 ? row : { ...row, text: { base: 0, value } };
+  });
 }
 
 function withoutLanes(row: FeedRow): Record<string, unknown> {

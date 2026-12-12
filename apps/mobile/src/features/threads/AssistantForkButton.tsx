@@ -22,14 +22,15 @@ import {
   useRemoteThreadForkSupported,
 } from "./useForkThread";
 
-export function AssistantForkButton(props: {
+/**
+ * Whether this reply can be forked here, and the fork action (the same choice and picker the button offers). Shared
+ * by the RN button and the native feed's footer action.
+ */
+export function useAssistantFork(props: {
   readonly environmentId: EnvironmentId;
-  readonly iconColor: ColorValue;
-  readonly buttonSize: number;
-  readonly iconSize: number;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly sourceTitle: string;
-}) {
+}): { readonly available: boolean; readonly busy: boolean; readonly fork: () => void } {
   const sourceThreadId = props.projectedItem.sourceThreadId;
   const support = useV2ItemSupport({
     environmentId: props.environmentId,
@@ -53,9 +54,10 @@ export function AssistantForkButton(props: {
   const remote =
     sourceThreadId.startsWith("goat2-remote:") || (shell !== null && isRemoteMachineThread(shell));
   const forkHere = remoteThreadForkAllowed({ remote, threadId: sourceThreadId, remoteForkSupported });
-  if (!canFork || runId === null || !forkHere) return null;
+  const available = canFork && runId !== null && forkHere;
 
-  const onPress = () => {
+  const fork = () => {
+    if (!available || runId === null || busy) return;
     const serverForks = serverConfig?.environment.capabilities.threadForkWorkspace === true;
     const inWorktree = (shell?.worktreePath ?? null) !== null;
     const availability = mobileThreadForkAvailability({
@@ -82,13 +84,25 @@ export function AssistantForkButton(props: {
       { ...FORK_RESPONSE_PICKER, choices: forkChoices(inWorktree, "response") },
     ).finally(() => setBusy(false));
   };
+  return { available, busy, fork };
+}
 
+export function AssistantForkButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly iconColor: ColorValue;
+  readonly buttonSize: number;
+  readonly iconSize: number;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly sourceTitle: string;
+}) {
+  const { available, busy, fork } = useAssistantFork(props);
+  if (!available) return null;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Fork from this response"
       disabled={busy}
-      onPress={onPress}
+      onPress={fork}
       hitSlop={8}
       className="h-7 w-7 items-center justify-center disabled:opacity-40"
       style={

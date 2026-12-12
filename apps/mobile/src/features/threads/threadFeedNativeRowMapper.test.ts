@@ -11,6 +11,7 @@ import type { ThreadFeedRow } from "./pending-thread-feed";
 import {
   mapThreadFeedRows,
   nativeThreadFeedBlocker,
+  overlayLiveTexts,
   planRowBatch,
   shouldUseNativeThreadFeed,
   supportsNativeThreadFeed,
@@ -147,8 +148,38 @@ describe("supportsNativeThreadFeed", () => {
     expect(nativeThreadFeedBlocker([message("u1", "user", "<review_comment>x</review_comment>")])).toBe("review-comment");
     expect(nativeThreadFeedBlocker([message("u1", "user", "start")], { workflowOpeningMessageId: "u1" })).toBe("workflow-opening");
     const queued = { ...message("u2", "user", "later"), pendingMessage: { messageId: "u2" } } as ThreadFeedRow;
-    expect(nativeThreadFeedBlocker([queued], { canEditPendingMessages: true })).toBe("editable-pending");
-    expect(nativeThreadFeedBlocker([queued], { canEditPendingMessages: false })).toBeNull();
+    expect(nativeThreadFeedBlocker([queued])).toBeNull();
+  });
+
+  it("draws the RN message footers: time or Pending, copy, edit for queued, copy and fork for a settled turn", () => {
+    const footers = {
+      formatTime: (iso: string) => "t:" + iso.slice(11, 16),
+      terminalAssistantIds: new Set(["m1", "m3"]),
+      unsettledRunId: "run_3",
+      forkableIds: new Set(["m1"]),
+      editableIds: new Set(["u2"]),
+      statusBadge: (_message: unknown, showMeta: boolean) => (showMeta ? null : null),
+      labels: { copy: "Copy", edit: "Edit", fork: "Fork", pending: "Pending" },
+    };
+    const queued = { ...message("u2", "user", "later"), pendingMessage: { messageId: "u2" } } as ThreadFeedRow;
+    const rows = mapThreadFeedRows(
+      [
+        message("u1", "user", "hi", { createdAt: "2026-12-12T10:42:00.000Z" }),
+        message("m1", "assistant", "done", { runId: "run_1", updatedAt: "2026-12-12T10:43:00.000Z" }),
+        message("m2", "assistant", "step", { runId: "run_2", updatedAt: "2026-12-12T10:44:00.000Z" }),
+        message("m3", "assistant", "working", { runId: "run_3", updatedAt: "2026-12-12T10:45:00.000Z" }),
+        queued,
+      ],
+      { ...context, footers },
+    );
+    const copy = { id: "copy", label: "Copy", symbol: "doc.on.doc" };
+    expect(rows.map((row) => ({ id: row.id, meta: "meta" in row ? row.meta : undefined, actions: "actions" in row ? row.actions : undefined }))).toEqual([
+      { id: "u1", meta: "t:10:42", actions: [copy] },
+      { id: "m1", meta: "t:10:43", actions: [copy, { id: "fork", label: "Fork", symbol: "arrow.triangle.branch" }] },
+      { id: "m2", meta: undefined, actions: undefined },
+      { id: "m3", meta: undefined, actions: undefined },
+      { id: "u2", meta: "Pending", actions: [{ id: "edit", label: "Edit", symbol: "pencil" }, copy] },
+    ]);
   });
 });
 
@@ -157,6 +188,23 @@ describe("shouldUseNativeThreadFeed", () => {
     expect(shouldUseNativeThreadFeed("native", true)).toBe(true);
     expect(shouldUseNativeThreadFeed("native", false)).toBe(false);
     expect(shouldUseNativeThreadFeed("rn", true)).toBe(false);
+  });
+});
+
+describe("overlayLiveTexts", () => {
+  it("streams a reply's live text as one appendText while the presented rows hold still", () => {
+    const user: FeedRow = { id: "u1", kind: "user", text: { base: 0, value: "hi" } };
+    const reply: FeedRow = { id: "m1", kind: "assistant", text: { base: 0, value: "" }, streaming: true };
+    const base = [user, reply];
+    const first = overlayLiveTexts(base, new Map([["m1", "Hel"]]));
+    const second = overlayLiveTexts(base, new Map([["m1", "Hello"]]));
+    expect(first[0]).toBe(user);
+    expect(planRowBatch(first, second, 4)?.ops).toEqual([
+      { op: "appendText", id: "m1", lane: "text", offset: 3, text: "lo", base: 0 },
+    ]);
+    // A settled reply (no longer streaming) keeps the presented text.
+    const settled: FeedRow = { id: "m1", kind: "assistant", text: { base: 0, value: "Hello!" } };
+    expect(overlayLiveTexts([user, settled], new Map([["m1", "Hel"]]))[1]).toBe(settled);
   });
 });
 

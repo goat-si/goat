@@ -1,16 +1,14 @@
-import {
-  GoatThreadFeedView,
-  feedTypographyFromMarkdownSizes,
-  threadFeedThemeFromVariables,
-  type FeedEvents,
-  type FeedRow,
-  type GoatThreadFeedHandle,
-} from "../../../modules/goat-thread-feed";
+import type { LegendListRef } from "@legendapp/list/react-native";
+import { assistantReplyStatusBadge } from "@goat2/client-runtime/state/thread-workflows";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
-import type { RunId } from "@goat2/contracts";
+import type { MessageId, OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@goat2/contracts";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 import { useNavigation } from "@react-navigation/native";
 import { requireOptionalNativeModule } from "expo";
 import {
+  memo,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -24,6 +22,14 @@ import { Keyboard, Platform, View, type LayoutChangeEvent, type NativeSyntheticE
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
 
+import {
+  GoatThreadFeedView,
+  feedTypographyFromMarkdownSizes,
+  threadFeedThemeFromVariables,
+  type FeedEvents,
+  type FeedRow,
+  type GoatThreadFeedHandle,
+} from "../../../modules/goat-thread-feed";
 import { FilePreviewModal } from "../../components/FilePreviewModal";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { VideoPreviewModal } from "../../components/VideoPreviewModal";
@@ -34,26 +40,36 @@ import { deriveCenteredContentHorizontalPadding } from "../../lib/layout";
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { themeColorToNativeColor } from "../../lib/mobileTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { messageFoldRunId, threadFeedRunIsUnsettled } from "../../lib/threadActivity";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { part12Flags } from "../../perf/part12Flags";
+import { useAssistantMessageText } from "../../state/entities";
+import { useQueuedMessageConflict } from "../../state/threadOutboxConflicts";
+import { useQueuedMessageDeliveryUncertain } from "../../state/threadOutboxUncertain";
+import { useQueuedMessageWaitReason } from "../../state/threadOutboxWaitReasons";
 import { getReviewSectionIdForCheckpoint } from "../review/reviewModel";
 import { setReviewSelectedSectionId } from "../review/reviewState";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useAssistantFork } from "./AssistantForkButton";
 import { appendGuestPendingMessages, type ThreadFeedRow } from "./pending-thread-feed";
 import { createPendingTurnAppender } from "./pending-turn-feed";
 import type { ThreadFeedHandle, ThreadFeedProps } from "./thread-feed/types";
 import { useThreadFeedMarkdown } from "./thread-feed/useThreadFeedMarkdown";
 import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentation";
+import { useThreadFeedRowLookups } from "./thread-feed/useThreadFeedRowLookups";
 import { useThreadGuestShare } from "./ThreadGuestShareBar";
 import {
   createNativeFeedSender,
+  FOOTER_ACTIONS,
   mapThreadFeedRows,
   nativeThreadFeedBlocker,
+  overlayLiveTexts,
   shouldUseNativeThreadFeed,
   type NativeFeedSender,
 } from "./threadFeedNativeRowMapper";
 import { useWorkflowOpening } from "./thread-workflow-opening";
+import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 let nativeModuleLinked: boolean | null = null;
@@ -65,6 +81,8 @@ export function nativeThreadFeedEnabled(): boolean {
   nativeModuleLinked ??= requireOptionalNativeModule("GoatThreadFeed") !== null;
   return shouldUseNativeThreadFeed(flag, nativeModuleLinked);
 }
+
+type MessageEntry = Extract<ThreadFeedRow, { type: "message" }>;
 
 type ToggleTarget =
   | { readonly type: "row"; readonly rowId: string }
@@ -101,6 +119,27 @@ function checkpointFor(rows: ReadonlyArray<ThreadFeedRow>, turnId: string): Thre
 
 type Handler<K extends keyof FeedEvents> = (event: NativeSyntheticEvent<FeedEvents[K]>) => void;
 
+/**
+ * Points the thread screen's list handle at the native feed. The screen's jump-to-end button and send follow make
+ * two list calls (scrollToEnd, getState().isAtEnd); the native feed answers those, and no other list call is made
+ * while it shows. Returns the detach.
+ */
+function attachNativeListHandle(
+  listRef: ThreadFeedProps["listRef"],
+  view: { readonly current: GoatThreadFeedHandle | null },
+  atEnd: { readonly current: boolean },
+): () => void {
+  const handle = {
+    scrollToEnd: async ({ animated }: { animated?: boolean } = {}) => view.current?.scrollToBottom(animated ?? true),
+    getState: () => ({ isAtEnd: atEnd.current }),
+  };
+  const target = listRef as { current: unknown };
+  target.current = handle as unknown as LegendListRef;
+  return () => {
+    if (target.current === handle) target.current = null;
+  };
+}
+
 /** The software keyboard's height while it is shown (the native feed lifts its tail by it). */
 function useKeyboardHeight(): number {
   const [height, setHeight] = useState(0);
@@ -116,11 +155,57 @@ function useKeyboardHeight(): number {
   return height;
 }
 
+/** Streams one assistant message's live text (the RN row's LiveAssistantMarkdownContent subscription). */
+const LiveTextProbe = memo(function LiveTextProbe(props: {
+  readonly rowId: string;
+  readonly detailRef: ScopedThreadRef | null;
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem | undefined;
+  readonly onText: (rowId: string, text: string | null) => void;
+}) {
+  const text = useAssistantMessageText(props.detailRef, props.projectedItem);
+  const { rowId, onText } = props;
+  useLayoutEffect(() => onText(rowId, text), [rowId, text, onText]);
+  useLayoutEffect(() => () => onText(rowId, null), [rowId, onText]);
+  return null;
+});
+
+/** Whether a settled reply can be forked (the RN fork button's rules), and its fork action. */
+const ForkProbe = memo(function ForkProbe(props: {
+  readonly rowId: string;
+  readonly environmentId: ThreadFeedProps["environmentId"];
+  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly sourceTitle: string;
+  readonly onFork: (rowId: string, fork: (() => void) | null) => void;
+}) {
+  const { available, fork } = useAssistantFork(props);
+  const { rowId, onFork } = props;
+  useLayoutEffect(() => onFork(rowId, available ? fork : null));
+  useLayoutEffect(() => () => onFork(rowId, null), [rowId, onFork]);
+  return null;
+});
+
+/** A queued message whose delivery needs the RN row's banners (conflict, uncertain delivery, a wait reason). */
+const PendingProbe = memo(function PendingProbe(props: {
+  readonly messageId: MessageId;
+  readonly onProblem: (messageId: string) => void;
+}) {
+  const conflict = useQueuedMessageConflict(props.messageId);
+  const uncertain = useQueuedMessageDeliveryUncertain(props.messageId);
+  const reason = useQueuedMessageWaitReason(props.messageId);
+  const problem = conflict !== null || uncertain || reason !== undefined;
+  const { messageId, onProblem } = props;
+  useLayoutEffect(() => {
+    if (problem) onProblem(messageId);
+  }, [problem, messageId, onProblem]);
+  return null;
+});
+
 /**
- * The thread timeline on the native feed: the same presented rows as the RN list, sent as row batches. Anything
- * the native feed cannot show with the RN feed's actions (nativeThreadFeedBlocker, worktree setup, a pending
- * handoff, status lines, a history error, an unresolvable theme, a rejected batch) calls onFallback once, and the
- * parent shows the RN list for the rest of the mount. Loading and empty states use the RN list's placeholders.
+ * The thread timeline on the native feed: the same presented rows as the RN list, sent as row batches, with the RN
+ * rows' footers (time, copy, edit, fork). Anything the native feed cannot show with the RN feed's actions
+ * (nativeThreadFeedBlocker, earlier history to load, worktree setup, a pending handoff, status lines, turn cards,
+ * delivery banners, an unresolvable theme, a rejected batch) calls onFallback once, and the parent shows the RN list
+ * for the rest of the mount. Loading and empty states use the RN list's placeholders.
  */
 export function ThreadFeedNativeAdapter({
   ref,
@@ -139,6 +224,7 @@ export function ThreadFeedNativeAdapter({
   const openPullRequest = useOpenPullRequest();
   const uniwindTheme = useUniwindTheme();
   const { appearance } = useAppearancePreferences();
+  const formatMessageTime = useMessageTimeFormatter();
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
   const insets = useSafeAreaInsets();
@@ -156,6 +242,7 @@ export function ThreadFeedNativeAdapter({
     ),
     guestShare,
   );
+  const lookups = useThreadFeedRowLookups(props, presented);
   const markdown = useThreadFeedMarkdown(props, {
     navigation,
     openLinkedThread,
@@ -178,6 +265,36 @@ export function ThreadFeedNativeAdapter({
     );
   }, [uniwindTheme, statusRunning, statusDone, statusFailed, appearance.baseFontSize]);
 
+  const unsettledRunId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
+  const messages = useMemo(
+    () => presented.filter((entry): entry is MessageEntry => entry.type === "message"),
+    [presented],
+  );
+  // Settled turn answers: each carries the turn's footer (copy, fork, time) and maybe the turn's cards.
+  const settledAnswers = useMemo(
+    () =>
+      messages.filter(
+        (entry) =>
+          entry.message.role === "assistant" &&
+          lookups.terminalAssistantMessageIds.has(entry.message.id) &&
+          !entry.message.streaming &&
+          !(unsettledRunId !== null && entry.message.runId === unsettledRunId),
+      ),
+    [messages, lookups.terminalAssistantMessageIds, unsettledRunId],
+  );
+  const remoteThread = decodeRemoteMachineThreadId(props.threadId) !== null;
+  const hasTurnCards = settledAnswers.some((entry) => {
+    const runId = entry.message.runId;
+    if (runId === null) return false;
+    return (
+      (lookups.turnThreadTargets.get(runId)?.length ?? 0) > 0 ||
+      (!remoteThread && (lookups.turnArtifacts.get(runId)?.length ?? 0) > 0)
+    );
+  });
+  const [pendingProblem, setPendingProblem] = useState(false);
+  const notePendingProblem = useCallback(() => setPendingProblem(true), []);
+  const history = props.historyControls;
+
   const blocker =
     props.worktreeSetup || props.worktreeSetupDetails || props.preparingWorktree
       ? "worktree-setup"
@@ -185,32 +302,99 @@ export function ThreadFeedNativeAdapter({
         ? "pending-handoff"
         : (props.statusLines?.length ?? 0) > 0
           ? "status-lines"
-          : props.historyControls?.error
-            ? "history-error"
+          : history !== undefined && (history.hasMoreHistory || history.loading || history.error)
+            ? "history"
             : !themeResult.ok
               ? "theme"
-              : nativeThreadFeedBlocker(presented, {
-                  workflowOpeningMessageId: workflowOpening?.messageId ?? null,
-                  canEditPendingMessages: props.onEditPendingMessage !== null,
-                });
+              : hasTurnCards
+                ? "turn-cards"
+                : pendingProblem
+                  ? "pending-delivery"
+                  : nativeThreadFeedBlocker(presented, {
+                      workflowOpeningMessageId: workflowOpening?.messageId ?? null,
+                    });
   useLayoutEffect(() => {
     if (blocker !== null) onFallback(blocker);
   }, [blocker, onFallback]);
 
-  const rows = useMemo<Array<FeedRow>>(
+  // Live text of streaming replies, kept apart so a token rebuilds one row (the presented rows hold still).
+  const [liveTexts, setLiveTexts] = useState<ReadonlyMap<string, string>>(new Map());
+  const onLiveText = useCallback((rowId: string, text: string | null) => {
+    setLiveTexts((current) => {
+      if (text === null ? !current.has(rowId) : current.get(rowId) === text) return current;
+      const next = new Map(current);
+      if (text === null) next.delete(rowId);
+      else next.set(rowId, text);
+      return next;
+    });
+  }, []);
+  const forks = useRef(new Map<string, () => void>());
+  const [forkableIds, setForkableIds] = useState<ReadonlySet<string>>(new Set());
+  const onFork = useCallback((rowId: string, fork: (() => void) | null) => {
+    if (fork === null) forks.current.delete(rowId);
+    else forks.current.set(rowId, fork);
+    setForkableIds((current) => {
+      if (current.has(rowId) === (fork !== null)) return current;
+      const next = new Set(current);
+      if (fork === null) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
+  }, []);
+
+  const editableIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (props.onEditPendingMessage === null) return ids;
+    for (const entry of messages) {
+      const pending = entry.pendingMessage;
+      if (
+        pending !== undefined &&
+        entry.acknowledged !== true &&
+        pending.creation === undefined &&
+        pending.messageId !== props.dispatchingMessageId
+      ) {
+        ids.add(entry.message.id);
+      }
+    }
+    return ids;
+  }, [messages, props.onEditPendingMessage, props.dispatchingMessageId]);
+
+  const baseRows = useMemo<Array<FeedRow>>(
     () =>
       mapThreadFeedRows(presented, {
         // The RN thinking row's own fallback label (thread-work-log ThreadThinkingRow).
         labels: { thinking: "Thinking", changedFiles: (count) => gt("{count} files", { count }) },
         expandedWorkRows: interaction.expandedWorkRows,
+        footers: {
+          formatTime: formatMessageTime,
+          terminalAssistantIds: lookups.terminalAssistantMessageIds,
+          unsettledRunId,
+          forkableIds,
+          editableIds,
+          statusBadge: (message, showMeta) => assistantReplyStatusBadge(message.projectedItem, showMeta),
+          // The RN buttons' accessibility labels.
+          labels: { copy: "Copy message", edit: "Edit pending message", fork: "Fork from this response", pending: "Pending" },
+        },
       }),
-    [presented, interaction.expandedWorkRows, gt],
+    [
+      presented,
+      interaction.expandedWorkRows,
+      gt,
+      formatMessageTime,
+      lookups.terminalAssistantMessageIds,
+      unsettledRunId,
+      forkableIds,
+      editableIds,
+    ],
   );
+  const rows = useMemo(() => overlayLiveTexts(baseRows, liveTexts), [baseRows, liveTexts]);
   const toggles = useMemo(() => toggleTargets(presented), [presented]);
+  const entriesById = useMemo(() => new Map(presented.map((entry) => [entry.id, entry])), [presented]);
   const showNative = blocker === null && props.contentPresentation.kind === "ready" && rows.length > 0;
 
   const view = useRef<GoatThreadFeedHandle>(null);
   const senderRef = useRef<NativeFeedSender | null>(null);
+  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(new Set());
   // One sender per mounted native view: a remount starts again from revision 0 with a resetWindow.
   useEffect(() => {
     if (!showNative) return;
@@ -222,6 +406,7 @@ export function ThreadFeedNativeAdapter({
           : current.applyRowBatch(batch);
       },
       onFallback,
+      onAccepted: (held) => setHeldIds(new Set(held.map((row) => row.id))),
     });
     senderRef.current = sender;
     return () => {
@@ -233,13 +418,23 @@ export function ThreadFeedNativeAdapter({
     if (showNative) senderRef.current?.submit(rows);
   }, [showNative, rows]);
 
+  const atEnd = useRef(true);
+  const { listRef } = props;
+  useLayoutEffect(() => {
+    if (!showNative) return;
+    return attachNativeListHandle(listRef, view, atEnd);
+  }, [showNative, listRef]);
+
   useImperativeHandle(ref, () => ({ resetEndFollow: () => void view.current?.scrollToBottom(true) }), []);
 
-  // Opening at a message: bring it into view once the native feed holds it (the presentation unfolds its run).
+  // Opening at a message: unfold the run hiding it, then bring it into view once the native feed holds it.
   const { jumpToMessageId, onJumpedToMessage } = props;
+  const jumpRunId = jumpToMessageId ? messageFoldRunId(props.feed, jumpToMessageId, presented) : null;
+  if (jumpRunId && !interaction.expandedTurnIds.has(jumpRunId)) {
+    setInteraction((current) => ({ ...current, expandedTurnIds: new Set(current.expandedTurnIds).add(jumpRunId) }));
+  }
   useEffect(() => {
-    if (!showNative || !jumpToMessageId) return;
-    if (!rows.some((row) => row.id === jumpToMessageId)) return;
+    if (!showNative || !jumpToMessageId || !heldIds.has(jumpToMessageId)) return;
     let cancelled = false;
     void view.current?.scrollToRow(jumpToMessageId, "center", false).then((found) => {
       if (!cancelled && found) onJumpedToMessage?.();
@@ -247,7 +442,7 @@ export function ThreadFeedNativeAdapter({
     return () => {
       cancelled = true;
     };
-  }, [showNative, jumpToMessageId, onJumpedToMessage, rows]);
+  }, [showNative, jumpToMessageId, onJumpedToMessage, heldIds]);
 
   const [width, setWidth] = useState(0);
   const horizontalPadding = props.layoutVariant === "split" ? 20 : 16;
@@ -262,7 +457,6 @@ export function ThreadFeedNativeAdapter({
   if (blocker !== null) return null;
   if (!showNative || !themeResult.ok) return rnFeed;
 
-  const history = props.historyControls;
   const onToggleRow: Handler<"onToggleRow"> = ({ nativeEvent }) => {
     const target = toggles.get(nativeEvent.rowId);
     if (target === undefined) return;
@@ -292,6 +486,29 @@ export function ThreadFeedNativeAdapter({
     );
     navigation.navigate("ThreadReview", { environmentId: props.environmentId, threadId: props.threadId });
   };
+  const onRowAction: Handler<"onRowAction"> = ({ nativeEvent }) => {
+    const entry = entriesById.get(nativeEvent.rowId);
+    if (entry?.type !== "message") return;
+    const message = entry.message;
+    switch (nativeEvent.actionId) {
+      case FOOTER_ACTIONS.copy: {
+        const text =
+          message.role === "assistant"
+            ? (lookups.turnCopyTextByTerminalId?.get(message.id) ?? renderAssistantCitationsAsText(message.text))
+            : message.text;
+        copyTextWithHaptic(text, { target: "thread-message", feedback: "selection" });
+        return;
+      }
+      case FOOTER_ACTIONS.edit:
+        if (entry.pendingMessage && props.onEditPendingMessage) props.onEditPendingMessage(entry.pendingMessage);
+        return;
+      case FOOTER_ACTIONS.fork:
+        forks.current.get(message.id)?.();
+        return;
+      default:
+        return;
+    }
+  };
   const openLink = (href: string) => markdown.markdownLinkHandlers.onLinkPress(href);
 
   return (
@@ -300,6 +517,38 @@ export function ThreadFeedNativeAdapter({
         className="flex-1"
         onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}
       >
+        {messages.map((entry) =>
+          entry.message.role === "assistant" && entry.message.streaming ? (
+            <LiveTextProbe
+              key={"live:" + entry.id}
+              rowId={entry.id}
+              detailRef={props.detailRef}
+              projectedItem={entry.message.projectedItem}
+              onText={onLiveText}
+            />
+          ) : null,
+        )}
+        {settledAnswers.map((entry) =>
+          entry.message.projectedItem ? (
+            <ForkProbe
+              key={"fork:" + entry.id}
+              rowId={entry.message.id}
+              environmentId={props.environmentId}
+              projectedItem={entry.message.projectedItem}
+              sourceTitle={props.threadTitle}
+              onFork={onFork}
+            />
+          ) : null,
+        )}
+        {messages.map((entry) =>
+          entry.pendingMessage !== undefined && entry.acknowledged !== true ? (
+            <PendingProbe
+              key={"pending:" + entry.id}
+              messageId={entry.pendingMessage.messageId}
+              onProblem={notePendingProblem}
+            />
+          ) : null,
+        )}
         <GoatThreadFeedView
           ref={view}
           style={{ flex: 1 }}
@@ -314,26 +563,16 @@ export function ThreadFeedNativeAdapter({
           keyboardLiftMode={props.sendingWithKeyboard ? "persistent" : "whenAtEnd"}
           onToggleRow={onToggleRow}
           onOpenTurnDiff={onOpenTurnDiff}
+          onRowAction={onRowAction}
           onOpenFileLink={({ nativeEvent }) => openLink(nativeEvent.path)}
           onOpenLink={({ nativeEvent }) => openLink(nativeEvent.url)}
           onOpenThread={({ nativeEvent }) => openLink("goat-thread://v1/" + nativeEvent.threadId)}
           onCopyCode={({ nativeEvent }) =>
             copyTextWithHaptic(nativeEvent.code, { target: "thread-code-block", feedback: "selection" })
           }
-          onScrollPositionChange={({ nativeEvent }) =>
-            props.onEndFollowEnabledChange?.(nativeEvent.pinned)
-          }
-          onVisibleRangeChange={({ nativeEvent }) => {
-            // The oldest loaded row is in view: load earlier history, as the RN list does at its top edge.
-            if (
-              history !== undefined &&
-              history.hasMoreHistory &&
-              !history.loading &&
-              history.cursor !== null &&
-              nativeEvent.firstRowId === rows[0]?.id
-            ) {
-              history.onLoadEarlier();
-            }
+          onScrollPositionChange={({ nativeEvent }) => {
+            atEnd.current = nativeEvent.nearBottom;
+            props.onEndFollowEnabledChange?.(nativeEvent.pinned);
           }}
         />
         <VideoPreviewModal source={markdown.expandedVideo} onRequestClose={markdown.closeVideoPreview} />
