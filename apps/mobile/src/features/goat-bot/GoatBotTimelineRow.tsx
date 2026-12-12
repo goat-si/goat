@@ -21,6 +21,7 @@ import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MemoryReportLink } from "../settings/SettingsMemoryEntryPoints";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
 import { GoatBotDayStamp } from "./GoatBotDayStamp";
+import { GoatBotArtifactRow } from "./GoatBotArtifactRow";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
@@ -106,6 +107,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
 }) {
   const { row, canSend, onSend, environmentId, onSelectThread, streaming } = props;
+  const conversationThreadId = props.threadId ?? null;
   const botName = props.botName ?? "GOAT Bot";
   const bodyText = useScaledTextRole("body");
   const [nowMs] = useState(() => Date.now());
@@ -129,6 +131,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           selectable={hasGoatBotLiveVisual(text) || isGoatBotTableText(text)}
           failed={rowTone === "failure"}
           environmentId={environmentId ?? null}
+          threadId={conversationThreadId}
           onSelectThread={onSelectThread}
           streaming={streaming}
           visualScopeId={visualScopeId}
@@ -145,7 +148,17 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           <GoatBotLinkedText text={text} repository={repository} />
         </Text>
       ),
-    [bodyText, canSend, environmentId, onSelectThread, onVisualFollowUp, rowTone, streaming, visualScopeId],
+    [
+      bodyText,
+      canSend,
+      conversationThreadId,
+      environmentId,
+      onSelectThread,
+      onVisualFollowUp,
+      rowTone,
+      streaming,
+      visualScopeId,
+    ],
   );
   if (row.kind === "day") {
     return <GoatBotDayStamp at={row.at} nowMs={nowMs} formatTime={goatBotTime} />;
@@ -158,6 +171,9 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         threadId={props.threadId ?? null}
       />
     );
+  }
+  if (row.kind === "artifact") {
+    return <GoatBotArtifactRow row={row} environmentId={props.environmentId ?? null} />;
   }
   if (row.kind === "event") {
     if (isSessionClearedEntryId(row.id)) {
