@@ -10,63 +10,63 @@ Port P12-4's incremental child-card and launcher-owner indexes
 `crates/goat2-client-core/src/indexes/`, plus separate follower indexes, with no runtime dependencies, and prove
 TS === Rust with a shared golden fixture and a seeded differential test.
 
-## Design (P)
-
-Module `indexes/`:
+## Design
 
 | file | holds |
 |---|---|
-| `card.rs` | `ChildCard` (wire-shaped subset of `ThreadCard` the indexes read), `LaunchedBy`, `CardKey`, `childCardViewEqual`, `isRunningChildCard`, `isRemoteDelegatedChild`, ECMAScript `trim` |
-| `remote_id.rs` | `encodeRemoteMachineThreadId` / `decodeRemoteMachineThreadId` (exact `encodeURIComponent` / `decodeURIComponent` ports), `childListKey`, `childListKeyOf` |
-| `launcher.rs` | `LauncherOwners` (cardsByNode, localIds, remoteHolders; `ownerOf`), kept eagerly (equivalent to the lazy TS build: add/remove follow every map write) |
-| `children.rs` | cardsByKey, cardOrder, parentsByChild, childrenByParent (ordered by arrival ordinal), nodeCardCounts, delegatedChildrenByLauncher, delegatedChildrenByEnv; place / placeAgain / placeLaunchesAgain; the per-call `ChildListChanges` (first-touch members, told only on net change); `select_child_cards` (port of `selectGoat2ChildCards`, the reference) |
-| `follows.rs` | followedByBot (bot id -> ordered followed rows) and followersByThread ((environment id, thread id) -> bot ids) |
-| `mod.rs` | `CardIndexes`: record_cards / remove_card / clear_cards / set_environment_id / child_cards; follow API; `drain_notifications` |
+| `indexes/card.rs` | `ChildCard` (flat subset of the wire `ThreadCard` the indexes read), `LaunchedBy`, `CardKey`, `childCardViewEqual` (`ChildCard::shows_same_row`), `isRunningChildCard`, `isRemoteDelegatedChild`, `launcherDependency` |
+| `indexes/remote_id.rs` | exact `encodeURIComponent` / `decodeURIComponent` ports, `encode/decodeRemoteMachineThreadId`, `child_list_key` (`childListKey`), `childListKeyOf`, ECMAScript `trim` |
+| `indexes/launcher.rs` | `LauncherOwners` (`makeLauncherOwnerIndex`: cardsByNode, localIds, remoteHolders, `ownerOf`), kept eagerly |
+| `indexes/follows.rs` | followedByBot (bot -> host rows in order) and followersByThread ((environment id, thread id) -> bots) |
+| `indexes/mod.rs` | `CardIndexes`: cardsByKey, parentsByChild, childrenByParent (members by arrival ordinal), nodeCardCounts, delegatedChildrenByLauncher, delegatedChildrenByEnv; record / remove / clear / environment id; child_cards; follow API; per-call told keys and `drain_notifications`; `select_child_cards` (port of `selectGoat2ChildCards`, the full-scan reference) |
 
-Semantics carried over exactly (P12-4 devlog "Design" and "Decisions during build"):
-- Placement: `parent.threadId` set -> `childListKeyOf(node, parent)`; delegated (`parent` null,
-  `launchedBy.via == delegate_task`, kind launch/absent, non-empty launcher id) -> owner (host without an environment id,
-  else `ownerOf`); unknown owner -> listed nowhere; self-exclusion only for the owner machine's card with the launcher's id.
-- Canonical keys: lookups and told keys decode and re-encode remote ids; a placement no lookup can produce is listed nowhere.
-- Arrival: ordinal, owner index add, node count; place; re-place delegated cards under the card id and, on the node's first
-  card, under the node id. Update: swap delegated index entries, place (moved -> both lists; staying -> member replaced,
-  told only when the child-row view changed: running excerpt-only ticks are silent). Removal mirrors arrival. Clear: every
-  non-empty list told, all indexes reset. Environment id change: new owner index, re-place every delegated card that names
-  a launcher machine.
-- Net-unchanged lists are silent: each call snapshots a list's members on first touch and tells only lists whose members
-  differ at the end. JS compares card objects by identity; Rust gives every recorded card a fresh instance revision
-  (`rev`) and compares those, so a card that leaves and rejoins in one batch with an equal but new object is told exactly
-  as in TS.
-- Wire mapping: each optional `ThreadCard` field the view compares has one empty form on the wire (`parent`,
-  `archivedAt`, `needsYou` always present and nullable; `activeRunId`, `activeRunStartedAt`, `latestRunCompletedAt`,
-  `latestRunOutcome`, `fenced`, `machine`, `launchedBy`, `via` absent or set; `openAsks` absent when 0), so `Option`
-  reproduces the TS `===` results on host cards.
-- Own-card listeners (`ownCardViewEqual`) stay in TS: out of this slice.
+Semantics carried over exactly (P12-4 devlog "Design" and "Decisions during build"): placement and canonical keys,
+self-exclusion only for the owner machine's card with the launcher's id, arrival / update / removal / clear /
+environment id transitions, a move tells old and new list, a staying card tells only on a row-view change (running
+excerpt-only ticks silent), net-unchanged lists silent per call. JavaScript compares members by object identity; every
+recorded Rust card gets a fresh instance revision and members compare by revision, which equals a client that decodes a
+new object per recorded card.
 
-Notifications: every mutating call returns its `Told` (sorted, deduplicated child-list keys / bots / followed threads:
-exactly the keys TS would tell, minus listener filtering) and also adds it to a pending set; `drain_notifications`
-returns and clears the union (one UI frame). A batch of 12 child updates -> one parent key, zero unrelated keys.
-Deterministic: `BTreeMap`/`BTreeSet` only, no clocks, no I/O.
+Notifications: each call returns exactly the keys TypeScript tells (before listener filtering). The same keys collect
+for `drain_notifications`, which leaves out a list that ends the frame (calls since the last drain) with the members it
+started with. A consumer uses one of the two. Follow changes tell the bot and every thread whose rows of that bot
+changed; card changes never tell follow keys and follow changes never tell child lists (`IndexNotifications` keeps
+three fields).
 
-Follower indexes (no TS registry counterpart; shaped on `ChannelFollowedThread` / `channel.listFollowedThreads`):
-`replace_followed_threads(bot, rows)`, `follow_thread`, `unfollow_thread`, `forget_bot`; reads
-`followed_by_bot`, `followers_of`. A bot is told when its row list changed; a thread when its follower set changed;
-never a child-list key, and card changes never tell follow keys.
+## Decisions during build (2026-12-12)
 
-## Tests (RED first)
+- A gate, Grok 4.7 (PASS-WITH-FIXES). P1 "Option per field breaks view equality": already scalar-only
+  (`fenced` as bool, `needsYou.kind`, `launchedBy.threadId`, `machine.nodeId`); silent-field vector added. P1 "told
+  keys": the fixture now records every told list key in canonical form, observed over every key the vector's cards could
+  be listed under, and Rust must tell exactly that set. P1 "owner add on update" and "host node id / clear": already as
+  TS; a vector that updates a machine's card before its last removal was added after a mutation survived without it.
+  P2: `.`/`_` node ids and `%2e` readers, the trim vector, a card with parent and launcher; follower rows kept whole
+  and in order (two tasks may follow one thread), `unfollow` drops every task (the RPC names none), `forget_bot`.
+- A gate, aside Opus advisor (no P0; port judged faithful on codec, trim, owner index, re-placement order, clear,
+  environment id, duplicate keys, self-exclusion). P1 "wire mapping never exercised": the golden cards are now full wire
+  `ThreadCard`s; `indexes_parity.rs` decodes each through `goat2_contracts::ThreadCard` (dev-dependency only, so the
+  crate keeps zero runtime dependencies), checks the re-encoding equals the fixture JSON, and maps typed fields. That
+  surfaced two wire facts: `launchedBy.kind` is `launch`/`promotion` only, and `launchedBy.threadId`/`environmentId`
+  are `ProjectText` (trimmed, non-empty), so padded or blank launcher ids never reach a client; they stay in one
+  vector flagged `offWire` to keep the trim logic equal. Machine node ids outside `[A-Za-z0-9][A-Za-z0-9._-]*` cannot
+  reach a client either; their codec cases live in `indexes_remote_ids.rs` and in reader keys. P2s adopted: dead
+  revision arm removed, frame-level net filter in the drain, a thread told on any change of its rows. P3s adopted:
+  null-host seeded vector, forwarded own-host card, environment change across self-exclusion, TypeScript's normalized
+  environment id recorded per step, reverse "told only if the row changed" property.
+- Not adopted: mapping follow environment ids to card machines (no contract names that mapping; follows keep the
+  gateway's ids), a caller-supplied instance id (a native client decodes every card, so a fresh revision per record is
+  the TypeScript behaviour that client sees).
+- The brief's `packages/client-runtime/src/state/threadRegistry.test.ts` does not exist; the registry and its tests are in
+  `packages/client-runtime/src/goat2/`. The golden test is a new file there (`threadRegistryGolden.test.ts`) so it
+  edits no existing test.
 
-- `tests/fixtures/card-indexes.json` (`goat2-golden/1`, domain `card-indexes`): hand vectors (12-child batch, excerpt-only
-  tick, environment-id move, canonical remote keys, self-exclusion, join-and-leave in one batch, clear) plus seeded random
-  vectors; every step records the told keys and every candidate list as card instance numbers. Written and checked by
-  `packages/client-runtime/src/goat2/threadRegistryGolden.test.ts` through `threadRegistry.ts`; replayed by
-  `tests/indexes_parity.rs`.
-- `tests/indexes_property.rs`: seeded differential (same generator shape as `threadRegistryChildIndex.test.ts`) against
-  `select_child_cards`, told iff changed, index sizes equal to a fresh rebuild after every step.
-- `tests/indexes_batch.rs`: 12-child batch -> 1 told key, 0 unrelated, placements counted; drain coalescing.
-- `tests/indexes_follows.rs`: follower index transitions and separation.
+## Evidence
 
-## Gates
-
-`cargo fmt --all --check`, `cargo test -p goat2-client-core`, `cargo clippy -p goat2-client-core --all-targets --no-deps -- -D warnings`,
-`python3 scripts/check-layers.py`, `pnpm --filter @goat2/client-runtime test` (golden file), `pnpm check:ratchets`,
-`node scripts/check-discipline.ts origin/goat2 HEAD`.
+- `cargo test -p goat2-client-core`: all binaries pass (index binaries: batch 3, follows 2, parity 1 over 13 vectors
+  and ~590 steps, property 1 over 12 seeds x 400 steps, remote ids 4).
+- Mutation check (each applied alone, then reverted): ECMAScript trim -> `str::trim`; running excerpt compared; `.`
+  percent-encoded; self-exclusion removed; owner index told on update; per-call net filter removed; frame net filter
+  removed; host node id ignored. Every one fails at least one index test binary.
+- 12 child updates among 600 unrelated cards: 1 told key, 0 unrelated, exactly 12 placements; excerpt-only ticks: 0
+  told; 3 bursts before one drain: 1 key.
+- `threadRegistryGolden.test.ts` (vitest) regenerates the fixture byte for byte from `threadRegistry.ts`.
