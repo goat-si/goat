@@ -163,7 +163,6 @@ function textsOf(disk: Disk, files: Set<string>): Map<string, string> {
   return texts;
 }
 
-
 function putFile(disk: Disk, path: string): void {
   if (path.startsWith(TEMP + "\\")) {
     disk.tempFiles.add(path);
@@ -411,7 +410,6 @@ function run(
           break;
         }
         case "CreateDirectory":
-          // Install folders are implicit in this flat file-set model; the restore only needs the install root, which exists.
           break;
         case "RMDir": {
           assert.notEqual(args[0], "/r", "never RMDir /r: it follows junctions");
@@ -923,7 +921,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.shortcut, false);
   });
 
-
   it("uninstall closes install-owned desktop and host processes before removing the install", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -964,20 +961,14 @@ describe("Windows NSIS installer run with /S", () => {
   });
 
   it("a failed uninstall restores the uninstaller and close helper so closing the lock allows a retry", () => {
-    const disk = installedDisk();
-    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
-    const lockedFile = DEFAULT_DIR + "\\resources\\app.asar";
-    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [lockedFile] }), 9);
-    assert.equal(disk.folders.get(DEFAULT_DIR)?.has("Uninstall.exe"), true);
-    assert.equal(disk.folders.get(DEFAULT_DIR)?.has("resources\\goat2-uninstall-close.ps1"), true);
+    const disk = installedDisk(); assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [DEFAULT_DIR + "\\resources\\app.asar"] }), 9);
+    assert.deepEqual([disk.folders.get(DEFAULT_DIR)?.has("Uninstall.exe"), disk.folders.get(DEFAULT_DIR)?.has("resources\\goat2-uninstall-close.ps1")], [true, true]);
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
-    assert.equal(disk.folders.has(DEFAULT_DIR), false);
-    assert.equal(disk.registryKeys.size, 0);
+    assert.deepEqual([disk.folders.has(DEFAULT_DIR), disk.registryKeys.size], [false, 0]);
   });
-
   it("the uninstaller chooses the native x64 PowerShell through SysNative when it exists", () => {
-    assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u);
-    assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
+    assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u); assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
   });
 
   it("uninstall removes only the channel protocol command that points at this install", () => {
