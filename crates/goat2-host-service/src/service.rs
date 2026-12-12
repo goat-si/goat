@@ -377,13 +377,18 @@ fn render_plist_with(spec: &Spec, malloc_env: bool) -> Result<String, String> {
     ))
 }
 
-/// systemd user unit (v1 `pen.service`). systemd expands `$` in ExecStart arguments, so a path
-/// with `$` is refused (as Pen does).
+/// systemd user unit (v1 `pen.service`).
 pub fn render_unit(spec: &Spec) -> Result<String, String> {
-    check(spec, &['$'], "systemd unit")?;
+    check(spec, &[], "systemd unit")?;
     let mut words = vec![systemd_word(&spec.exe.to_string_lossy())];
     words.extend(args(spec).iter().map(|a| systemd_word(a)));
-    let exec = words.join(" ");
+    // The ':' command prefix disables environment expansion of literal dollar signs.
+    let exec_prefix = if words.iter().any(|word| word.contains('$')) {
+        ":"
+    } else {
+        ""
+    };
+    let exec = format!("{exec_prefix}{}", words.join(" "));
     let path_env = systemd_word(&format!("PATH={}", spec.path_env));
     let unit_name = format!("{}.service", unit_base(&spec.data_dir));
     Ok(format!(
@@ -672,5 +677,21 @@ mod tests {
         // Task Scheduler expands %VAR%, so a task refuses the % in the data dir.
         let err = render_task(&spec, "EXAMPLE\\user").unwrap_err();
         assert!(err.contains('%'), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn systemd_exec_start_keeps_literal_dollars() {
+        let spec = Spec {
+            exe: abs("/opt/goat $USER/goat2-host"),
+            data_dir: abs("/home/a b/data ${HOME}%"),
+            port: 0,
+            path_env: "/usr/bin:/bin".into(),
+        };
+        let unit = render_unit(&spec).unwrap();
+        assert!(unit.contains(
+            "ExecStart=:\"/opt/goat $USER/goat2-host\" \"serve\" \"--wait\" \"--data-dir\" \"/home/a b/data ${HOME}%%\""
+        ));
+        assert!(render_unit_s4b(&spec).is_err());
     }
 }

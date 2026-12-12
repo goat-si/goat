@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
-import { EMPTY_PROJECT_SCRIPT_INPUT } from "./components/projectScriptEditor";
+import { EMPTY_PROJECT_SCRIPT_INPUT } from "./projectScriptEditorModel";
 import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { projectScriptActions } from "./projectScriptActions";
 
