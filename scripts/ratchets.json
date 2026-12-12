@@ -194,7 +194,7 @@
       "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "client-runtime-nonshim-prod-files": {
-      "max": 415,
+      "max": 353,
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
