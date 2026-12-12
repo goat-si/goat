@@ -22,6 +22,7 @@ import {
   createThreadFamilyAtoms,
 } from "@goat2/client-runtime/state/threads";
 import type {
+  BotProfile,
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
@@ -42,15 +43,30 @@ import {
 } from "../connection/environment-cache-store";
 import { connectionAtomRuntime } from "../connection/runtime";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
+import {
+  connectionRefusedAtom,
+  keptAtom,
+  staleAtom,
+} from "../features/goat-bot/keptPerComputerStore";
 import { channelEnvironment } from "./channels";
 import {
   projectLaunchSubagentRows,
   type LaunchSubagentRow,
 } from "../features/threads/threadListV2LaunchFold";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { mobileGoatBotHomeEnvironmentIdAtom } from "./goatBotHomeEnvironment";
+import {
+  mobileGoatBotHomeEnvironmentIdAtom,
+  mobileGoatBotSelectionAtom,
+} from "./goatBotHomeEnvironment";
 import { withCachedRowsForUnreadMachines } from "./homeCachedRows";
 import { environmentPresentations } from "./presentation";
+import {
+  createConversationLeases,
+  goatBotConversation,
+  type ConversationLease,
+  type GoatBotConversationReads,
+  type PrepareConversationInput,
+} from "./prepare-conversation";
 import { serverEnvironment } from "./server";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -492,31 +508,88 @@ export const decisionInbox = createDecisionInboxAtoms({
   details: environmentThreadDetails,
   feedAtom: serverEnvironment.decisionFeed,
 });
-// Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
-const OPENING_THREAD_HOLD_MS = 3_000;
+// Covers a slow first render of the opened screen; its own subscription keeps the conversation
+// after that. At most two conversations are held this way (MAX_PREPARED_CONVERSATIONS).
+const PREPARED_CONVERSATION_HOLD_MS = 10_000;
+
+const conversationLeases = createConversationLeases({
+  holdMs: PREPARED_CONVERSATION_HOLD_MS,
+  open: ({ environmentId, threadId }) => {
+    // A thread whose creation is still queued would load as not found and stay deleted;
+    // the opened screen loads it once creation is delivered.
+    const { detailRef } = selectThreadCreationDetail({
+      threadRef: { environmentId, threadId },
+      threadKey: scopedThreadKey(environmentId, threadId),
+      queuedMessagesByThreadKey: appAtomRegistry.get(
+        threadOutboxManager.queuedMessagesByThreadKeyAtom,
+      ),
+      outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
+    });
+    if (detailRef === null) return null;
+    // Loading only: a visit is written by the screen once the conversation is seen.
+    return appAtomRegistry.mount(
+      environmentThreads.stateAtom(detailRef.environmentId, detailRef.threadId),
+    );
+  },
+});
+
+/** A generation for a conversation whose target resolves later; a newer prepare outdates it. */
+export function nextConversationGeneration(): number {
+  return conversationLeases.nextGeneration();
+}
+
+/** The conversations held for screens being opened, oldest tap first. */
+export function preparedConversations(): ReadonlyArray<ConversationLease> {
+  return conversationLeases.held();
+}
 
 /**
- * Starts loading a thread being opened before its screen renders and subscribes, which
- * otherwise waits for navigation to commit.
+ * Starts loading a thread or GOAT Bot conversation being opened before its screen renders and
+ * subscribes, which otherwise waits for navigation to commit. Repeated taps share one lease.
  */
+export function prepareConversation(input: PrepareConversationInput): ConversationLease | null {
+  if (conversationLeases.isStale(input.generation)) return null;
+  if (input.destination === "thread") recordMachineFocus(appAtomRegistry, input.environmentId);
+  void hydrateEnvironmentThreadTailCache(input.environmentId, { registry: appAtomRegistry });
+  return conversationLeases.prepare(input);
+}
+
+/** Starts loading a thread being opened; see `prepareConversation`. */
 export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
-  recordMachineFocus(appAtomRegistry, environmentId);
-  void hydrateEnvironmentThreadTailCache(environmentId, { registry: appAtomRegistry });
-  // A thread whose creation is still queued would load as not found and stay deleted;
-  // the opened screen loads it once creation is delivered.
-  const { detailRef } = selectThreadCreationDetail({
-    threadRef: { environmentId, threadId },
-    threadKey: scopedThreadKey(environmentId, threadId),
-    queuedMessagesByThreadKey: appAtomRegistry.get(
-      threadOutboxManager.queuedMessagesByThreadKeyAtom,
-    ),
-    outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
-  });
-  if (detailRef === null) return;
-  const release = appAtomRegistry.mount(
-    environmentThreads.stateAtom(detailRef.environmentId, detailRef.threadId),
-  );
-  setTimeout(release, OPENING_THREAD_HOLD_MS);
+  prepareConversation({ destination: "thread", environmentId, threadId });
+}
+
+const appGoatBotReads: GoatBotConversationReads = {
+  mainBotRef: () => appAtomRegistry.get(mobileGoatBotSelectionAtom)?.botRef,
+  homeEnvironmentId: () => appAtomRegistry.get(mobileGoatBotHomeEnvironmentIdAtom),
+  membersSupported: (environmentId) =>
+    appAtomRegistry.get(environmentPresentations.presentationsAtom).get(environmentId)
+      ?.serverConfig?.environment.capabilities?.goatBotMembers === true,
+  // As useKeptPerComputer: nothing for a computer that left, refuses this phone or is starting
+  // over; a refused bot-list read clears the kept roster itself.
+  keptBots: (environmentId) => {
+    if (!appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) {
+      return null;
+    }
+    if (appAtomRegistry.get(connectionRefusedAtom(environmentId))) return null;
+    if (appAtomRegistry.get(staleAtom("bots", environmentId)) !== null) return null;
+    const kept = appAtomRegistry.get(keptAtom("bots", environmentId)) as {
+      readonly bots?: ReadonlyArray<BotProfile>;
+    } | null;
+    return kept?.bots ?? null;
+  },
+};
+
+/**
+ * Starts loading the conversation a GOAT Bot route will show (see `goatBotConversation`);
+ * nothing when it cannot be known yet.
+ */
+export function prepareGoatBotConversation(
+  params: { readonly taskId?: string; readonly botId?: string } | undefined,
+  reads: GoatBotConversationReads = appGoatBotReads,
+): ConversationLease | null {
+  const conversation = goatBotConversation(params, reads);
+  return conversation === null ? null : prepareConversation(conversation);
 }
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

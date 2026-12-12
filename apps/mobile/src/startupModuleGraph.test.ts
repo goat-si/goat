@@ -278,6 +278,9 @@ const DEFERRED_FROM_STARTUP = [
   "apps/mobile/src/features/diagnostics/SettingsDiagnosticsRouteScreen.tsx",
   "apps/mobile/src/features/pull-requests/PullRequestRouteScreen.tsx",
   "apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx",
+  // Conversation routes run at idle after the workspace list mounts (useSelectWorkspaceDetail).
+  "apps/mobile/src/features/threads/ThreadRouteScreen.tsx",
+  "apps/mobile/src/features/goat-bot/GoatBotRouteScreen.tsx",
   "apps/mobile/src/features/files/ZipArchiveView.tsx",
   "apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx",
   "apps/mobile/src/features/devices/DevicePreviewRouteScreen.tsx",

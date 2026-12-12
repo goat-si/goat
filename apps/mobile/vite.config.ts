@@ -71,6 +71,7 @@ const reactTests = [
   "src/features/threads/thread-work-log.answer.test.tsx",
   "src/features/threads/ThreadFeed.setup-handoff.test.tsx",
   "src/features/threads/ThreadFeed.return-landing.test.tsx",
+  "src/features/threads/ThreadFeed.cached-reveal.test.tsx",
   "src/features/threads/ThreadFeed.streaming-memo.test.tsx",
   "src/features/threads/use-setup-details.test.tsx",
   "src/components/ProjectFavicon.test.tsx",
