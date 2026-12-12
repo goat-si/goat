@@ -47,6 +47,8 @@ export const NOISY_MAD_SHARE = 0.1;
 export function judgeBudget(spec: MetricSpecV2, value: number | null): GateStatus {
   if (value === null) return "not-measured";
   if (spec.budgetMax === undefined) return "report";
+  // A zero budget means "== 0" (A9 ghost weight, B2 side-call tokens): anything else breaches it.
+  if (spec.budgetMax === 0) return Math.abs(value) > EPSILON ? "breach" : "pass";
   return value > spec.budgetMax + EPSILON ? "breach" : "pass";
 }
 

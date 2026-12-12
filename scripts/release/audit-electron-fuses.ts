@@ -96,18 +96,19 @@ export async function readFuseWires(file: string): Promise<FuseWireSlice[]> {
     const { size } = await handle.stat();
     const overlap = SENTINEL.length - 1;
     const buf = Buffer.allocUnsafe(SCAN_CHUNK + overlap);
-    const offsets: number[] = [];
+    // A Set: however chunk overlaps line up, one sentinel is one wire.
+    const offsets = new Set<number>();
     for (let start = 0; start < size; start += SCAN_CHUNK) {
       const { bytesRead } = await handle.read(buf, 0, Math.min(SCAN_CHUNK + overlap, size - start), start);
       const hay = buf.subarray(0, bytesRead);
       let idx = hay.indexOf(SENTINEL);
       while (idx !== -1) {
-        offsets.push(start + idx);
+        offsets.add(start + idx);
         idx = hay.indexOf(SENTINEL, idx + 1);
       }
     }
     const wires: FuseWireSlice[] = [];
-    for (const offset of offsets) {
+    for (const offset of [...offsets].sort((a, b) => a - b)) {
       const head = Buffer.alloc(SENTINEL.length + MAX_WIRE_BYTES);
       const { bytesRead } = await handle.read(head, 0, head.length, offset);
       wires.push({ ...sliceAt(head.subarray(0, bytesRead), 0), offset });

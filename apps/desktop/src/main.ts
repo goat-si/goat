@@ -314,7 +314,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_APP_OWNER_ID: appOwnerId(),
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
-const bench = startMainBench(process.env, hostEnv, CHANNEL, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
+const bench = startMainBench(process.env, hostEnv, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
 
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;

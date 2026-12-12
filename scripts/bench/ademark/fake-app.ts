@@ -8,15 +8,15 @@
 //   - it writes the marks of its scenario with process.hrtime.bigint(), sending renderer durations as data;
 //   - on SIGTERM it closes the host's stdin, waits for it and exits, as the app's quit path does.
 // Test knobs: FAKE_APP_SKIP_MARK=<name> leaves one mark out; FAKE_APP_LEAVE_HOST=1 exits on SIGTERM without stopping
-// the host, and the host then outlives it; FAKE_APP_LATE_START_MS backdates process-start's uptime (a clock calibration
-// miss).
+// the host, and the host then outlives it; FAKE_APP_STRAY=1 leaves a child in the app's process group that outlives
+// it; FAKE_APP_LATE_START_MS backdates process-start's uptime (a clock calibration miss).
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 
 import { benchConfigFromEnv } from "../../../apps/desktop/src/bench/benchConfig.ts";
 import { type BenchMarkData, type BenchMarkName, formatBenchMark, openBenchSink } from "../../../apps/desktop/src/bench/benchSink.ts";
 
-const result = benchConfigFromEnv(process.env, { defaultDataDir: "/nonexistent/fake-app-default", platform: process.platform });
+const result = benchConfigFromEnv(process.env, { defaultDataDirs: ["/nonexistent/fake-app-default"], platform: process.platform });
 if (result === null || "refused" in result) {
   process.stderr.write("fake-app: bench mode " + (result === null ? "not asked for" : "refused: " + result.refused) + "\n");
   process.exit(2);
@@ -48,6 +48,7 @@ const host = spawn(
   { stdio: ["pipe", "ignore", "inherit"], detached: process.platform !== "win32" },
 );
 host.stdin.on("error", () => {});
+if (process.env.FAKE_APP_STRAY === "1") spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" }).unref();
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 let stopping = false;

@@ -1,23 +1,24 @@
 // Bench mode, main.ts's side (Part 14 P14-0), kept out of main.ts. The ademark harness measures the packaged app with no
 // debugger through marks the app writes to the harness's FIFO or pipe (desktopBench.ts). startMainBench returns null
-// unless GOAT2_BENCH or GOAT2_BENCH_MARKS is set, and main.ts's every bench call is bench?.x(...): a normal launch
-// loads none of desktopBench.ts and runs nothing for it.
+// unless a GOAT2_BENCH* variable is set, and main.ts's every bench call is bench?.x(...): a normal launch loads none of
+// desktopBench.ts and runs nothing for it.
 //
 // With a bench variable set, desktopBench.ts loads with import() and nothing waits for it (main.ts's ready handler holds
-// the first window only for the subsystem chunk): each use chains on that load with the event's own time, so no mark is
-// lost or late however the load races the first window. The host's environment loses every GOAT2_BENCH* variable.
+// the first window only for the subsystem chunk): each use chains on that load, marks with the event's own time, so no
+// mark or renderer report is lost or late however the load races the first window. Once the load settled with bench
+// mode refused, pages are no longer told to install the probe. The host's environment loses every GOAT2_BENCH* variable.
 import { app, type BrowserWindow } from "electron";
-import { homedir } from "node:os";
-import { type DesktopChannelIdentity, resolveDesktopDataDir } from "../app/desktopChannel.ts";
+import { homedir, userInfo } from "node:os";
+import { DESKTOP_BUILD_CHANNELS, desktopChannelIdentity, resolveDesktopDataDir } from "../app/desktopChannel.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { BenchWindowPort, DesktopBench } from "./desktopBench.ts";
 
 export interface MainBench {
   /** An app window. The first one is the one the scenario drives, and its ready-to-show is marked. */
   watchWindow(win: BrowserWindow): void;
-  /** goat2:host-info's extra field: the page's preload installs its probe (bench/benchProbe.ts). */
-  hostInfo(): { readonly bench: true };
-  /** goat2:bench-renderer: taken only from a trusted top frame (main.ts trustedInvoke), once bench mode is on. */
+  /** goat2:host-info's extra field: the page's preload installs its probe (bench/benchProbe.ts), unless refused. */
+  hostInfo(): { readonly bench?: true };
+  /** goat2:bench-renderer: taken only from a trusted top frame (main.ts trustedInvoke), passed on once bench mode is on. */
   report(event: Electron.IpcMainEvent, payload: unknown, trusted: (event: Electron.IpcMainEvent) => boolean): void;
 }
 
@@ -34,15 +35,16 @@ export function benchWindowPort(win: BrowserWindow): BenchWindowPort {
 export function startMainBench(
   env: NodeJS.ProcessEnv,
   hostEnv: NodeJS.ProcessEnv,
-  channel: DesktopChannelIdentity,
   log: (line: string) => void,
 ): MainBench | null {
-  if (env.GOAT2_BENCH === undefined && env.GOAT2_BENCH_MARKS === undefined) return null;
+  if (!Object.keys(env).some((name) => name.startsWith("GOAT2_BENCH"))) return null;
   for (const name of Object.keys(hostEnv)) if (name.startsWith("GOAT2_BENCH")) delete hostEnv[name];
+  let settled = false;
   let bench: DesktopBench | null = null;
   const loading: Promise<DesktopBench | null> = import("./desktopBench.ts").then(
-    (module) => (bench = module.startDesktopBench(env, {
-      defaultDataDir: resolveDesktopDataDir(channel, {}, homedir()),
+    (module) => {
+      bench = module.startDesktopBench(env, {
+      defaultDataDirs: defaultDataDirs(),
       platform: process.platform,
       log,
       ports: {
@@ -52,8 +54,12 @@ export function startMainBench(
         appMetrics: () => app.getAppMetrics().map((m) => ({ workingSetKb: m.memory.workingSetSize, cpuPct: m.cpu.percentCPUUsage })),
         setTimer: (run, ms) => void setTimeout(run, ms),
       },
-    })),
+      });
+      settled = true;
+      return bench;
+    },
     (error: unknown) => {
+      settled = true;
       log("bench: failed to load: " + String(error));
       return null;
     },
@@ -69,10 +75,18 @@ export function startMainBench(
         void loading.then((loaded) => loaded?.mark("ready-to-show", {}, at));
       });
     },
-    hostInfo: () => ({ bench: true }),
+    hostInfo: () => (settled && bench === null ? {} : { bench: true }),
     report(event, payload, trusted) {
-      if (bench !== null && trusted(event)) bench.rendererReport(event.sender.id, payload);
+      if (!trusted(event)) return;
+      const senderId = event.sender.id;
+      void loading.then((loaded) => loaded?.rendererReport(senderId, payload));
     },
   };
+}
+
+/** Every channel's own data folder, under this process' HOME and under the account's home: bench mode refuses them all. */
+function defaultDataDirs(): string[] {
+  const homes = new Set([homedir(), userInfo().homedir]);
+  return [...homes].flatMap((home) => DESKTOP_BUILD_CHANNELS.map((c) => resolveDesktopDataDir(desktopChannelIdentity(c), {}, home)));
 }
 

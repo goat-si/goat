@@ -13,7 +13,9 @@
 //      GOAT2_BENCH=1, GOAT2_BENCH_MARKS, GOAT2_DATA_DIR and the scenario: no GOAT2_* of this shell, no NODE_OPTIONS;
 //   4. stopped with SIGTERM (a signal skips the quit prompt; the app stops the host it owns), then the app's process
 //      group and the scratch host.json host's group are killed after a grace period (the host is spawned detached, so
-//      it is not in the app's group); Windows taskkill /T, then /F. A process that outlives the stop fails the sample.
+//      it is not in the app's group); Windows taskkill /T, then /F. A process that outlives the stop fails the sample:
+//      the app, the host, a pid seen in their trees at idle, or (POSIX) anything left in the app's or the host's
+//      process group, such as a helper or an engine they started.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
@@ -225,6 +227,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** POSIX: whether any process is still in process group pgid (signal 0 to the group). */
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /** The pid the scratch host.json names (the host the app started), or null. */
 export function readHostPid(dataDir: string): number | null {
   try {
@@ -275,10 +287,10 @@ function killGroup(pid: number): void {
 
 /**
  * Stops the app as a signal would (no quit prompt), lets it stop the host it owns, then kills whatever is left: the
- * app's group, the host's group, and any pid seen in their trees. Returns the pids that were still running and had to
- * be killed after the grace period (non-empty fails the sample).
+ * app's group, the host's group, and any pid seen in their trees. Returns what was still running and had to be killed
+ * after the grace period ("pid 123", "process group 456"); non-empty fails the sample.
  */
-export async function stopApp(child: ChildProcess, dataDir: string, seenPids: readonly number[], graceMs: number): Promise<number[]> {
+export async function stopApp(child: ChildProcess, dataDir: string, seenPids: readonly number[], graceMs: number): Promise<string[]> {
   const pid = child.pid;
   if (pid === undefined) return [];
   const hostPid = readHostPid(dataDir);
@@ -304,14 +316,18 @@ export async function stopApp(child: ChildProcess, dataDir: string, seenPids: re
   if (hostPid !== null && isAlive(hostPid)) killGroup(hostPid);
   for (const p of leftover) killGroup(p);
   await waitGone(leftover, 5_000);
-  return [...(appLeft ? [] : [pid]), ...leftover];
+  // Whatever the app or the host started in their own groups and left behind (orphans reparent, so no tree shows them).
+  const groups = platform() === "win32" ? [] : [pid, ...(hostPid !== null ? [hostPid] : [])];
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline && groups.some(groupAlive)) await sleep(50);
+  const strayGroups = groups.filter(groupAlive);
+  for (const g of strayGroups) killGroup(g);
+  return [...(appLeft ? [] : ["pid " + pid]), ...leftover.map((p) => "pid " + p), ...strayGroups.map((g) => "process group " + g)];
 }
 
 /** One launch: spawn, read marks until the launch's end, read the footprint at idle, stop and reap. */
 export async function launchOnce(options: LaunchOptions): Promise<LaunchResult> {
   const reader = await openMarkReader(options.dirs.tmp);
-  const env = appEnv(options, reader.sinkPath, await freePort());
-  assertNoDebugger(options.target.args, env);
   let atRestMb: number | null = null;
   const seenPids = new Set<number>();
   let child: ChildProcess | null = null;
@@ -319,6 +335,8 @@ export async function launchOnce(options: LaunchOptions): Promise<LaunchResult> 
   let result: LaunchResult | null = null;
   let failure: Error | null = null;
   try {
+    const env = appEnv(options, reader.sinkPath, await freePort());
+    assertNoDebugger(options.target.args, env);
     const spawnT = process.hrtime.bigint();
     child = spawn(options.target.file, [...options.target.args], {
       env,
@@ -372,7 +390,7 @@ export async function launchOnce(options: LaunchOptions): Promise<LaunchResult> 
   const leftover = child !== null ? await stopApp(child, options.dirs.dataDir, [...seenPids], options.stopGraceMs ?? 20_000) : [];
   await reader.close();
   if (failure !== null) throw failure;
-  if (leftover.length > 0) throw new Error("processes outlived the app's stop and were killed: pid " + leftover.join(", "));
+  if (leftover.length > 0) throw new Error("processes outlived the app's stop and were killed: " + leftover.join(", "));
   if (result === null) throw new Error("launch ended without a result");
   return result;
 }

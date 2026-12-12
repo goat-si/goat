@@ -47,6 +47,8 @@ export const METRICS_V2 = {
 
 export type MetricIdV2 = keyof typeof METRICS_V2;
 export const METRIC_IDS_V2 = Object.keys(METRICS_V2) as MetricIdV2[];
+/** The one metric that may be negative: a soak whose memory shrinks has a negative slope. */
+export const SIGNED_METRICS_V2: ReadonlySet<MetricIdV2> = new Set<MetricIdV2>(["A12_soak_slope_mb_per_h"]);
 
 export interface MeasurementV2 {
   /** The median of samples. */
@@ -143,6 +145,7 @@ function parseMeasurement(id: string, value: unknown): MeasurementV2 {
   onlyKeys("metrics." + id, value, ["value", "mad", "samples"]);
   if (!Array.isArray(value.samples) || value.samples.length === 0) throw new SchemaError("metrics." + id + ".samples: not a non-empty array");
   const samples = value.samples.map((s, i) => finite("metrics." + id + ".samples[" + i + "]", s));
+  if (!SIGNED_METRICS_V2.has(id as MetricIdV2) && samples.some((s) => s < 0)) throw new SchemaError("metrics." + id + ".samples: negative");
   const v = finite("metrics." + id + ".value", value.value);
   const m = finite("metrics." + id + ".mad", value.mad);
   const expected = measurementV2(samples);

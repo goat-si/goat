@@ -59,6 +59,8 @@ describe("preload: bench probe gate", () => {
 
 class FakeElement implements BenchProbeElement {
   textContent: string | null = "";
+  /** An assistant row's answer body ([data-thread-find-text="true"]); null until the message has text. */
+  body: FakeElement | null = null;
   readonly composer: boolean;
   readonly attrs: Record<string, string>;
   readonly parent: FakeElement | null;
@@ -70,6 +72,9 @@ class FakeElement implements BenchProbeElement {
   closest(selector: string): unknown {
     if (!selector.includes("composer-editor")) return null;
     return this.composer ? this : (this.parent?.closest(selector) ?? null);
+  }
+  querySelector(selector: string): FakeElement | null {
+    return selector === '[data-thread-find-text="true"]' ? this.body : null;
   }
   getAttribute(name: string): string | null {
     return this.attrs[name] ?? null;
@@ -145,11 +150,18 @@ describe("bench probe", () => {
     page.users.push(new FakeElement(false));
     page.clock = 261.5;
     page.mutate();
+    // A real assistant row mounts with its hidden "GOAT" author heading and no answer body while it streams nothing.
     const answer = new FakeElement(false);
+    answer.textContent = "GOAT";
     page.answers.push(answer);
     page.clock = 300;
     page.mutate();
-    answer.textContent = " Hello";
+    answer.body = new FakeElement(false);
+    answer.body.textContent = "";
+    page.clock = 350;
+    page.mutate();
+    answer.body.textContent = " Hello";
+    answer.textContent = "GOAT Hello";
     page.clock = 412.75;
     page.mutate();
     page.mutate();
@@ -171,11 +183,19 @@ describe("bench probe", () => {
   it("an answer already on screen before the send is not the first word", () => {
     page = makePage();
     const old = new FakeElement(false);
-    old.textContent = "an earlier answer";
+    old.body = new FakeElement(false);
+    old.body.textContent = "an earlier answer";
     page.answers.push(old);
     const [capture] = page.windowListeners;
     page.clock = 10;
     capture?.fn({ target: page.composer, key: "Enter", shiftKey: false, isComposing: false, timeStamp: 10 } as unknown as KeyboardEvent);
+    page.mutate();
+    assert.ok(!page.reports().some((r) => (r as { kind: string }).kind === "first-word"));
+    // "(empty response)" is what a finished answer with no text shows: not a word either.
+    const empty = new FakeElement(false);
+    empty.body = new FakeElement(false);
+    empty.body.textContent = "(empty response)";
+    page.answers.push(empty);
     page.mutate();
     assert.ok(!page.reports().some((r) => (r as { kind: string }).kind === "first-word"));
   });

@@ -66,8 +66,13 @@ describe("bench sink", { skip: process.platform === "win32" ? "POSIX FIFO" : fal
   });
 
   it("refuses a path that stops being a FIFO between the check and the open", () => {
-    const fs = { lstat: () => ({ isFIFO: () => true }), open: () => openSync(join(work, "plain.ndjson"), "r"), fstat: () => ({ isFIFO: () => false }) };
+    const closed: number[] = [];
+    const fs = {
+      lstat: () => ({ isFIFO: () => true }), open: () => 4242, fstat: () => ({ isFIFO: () => false }),
+      close: (fd: number) => void closed.push(fd),
+    };
     assert.throws(() => openBenchSink("/x", "linux", log, fs), /is not a FIFO/u);
+    assert.deepEqual(closed, [4242], "the refused descriptor is closed");
   });
 });
 

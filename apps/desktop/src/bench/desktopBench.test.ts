@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { BenchSink } from "./benchSink.ts";
 import {
@@ -9,6 +12,8 @@ import {
   createDesktopBench,
   type DesktopBenchPorts,
   keyEventsFor,
+  folderIdOf,
+  liveHostPidOf,
   parseBenchRendererReport,
   startDesktopBench,
 } from "./desktopBench.ts";
@@ -60,7 +65,7 @@ describe("desktop bench: zero overhead when off", () => {
     let opened = 0;
     const logs: string[] = [];
     const bench = startDesktopBench({ HOME: "/home/u", GOAT2_DATA_DIR: "/tmp/x" }, {
-      defaultDataDir: "/home/u/.goat2", platform: "darwin", log: (l) => void logs.push(l),
+      defaultDataDirs: ["/home/u/.goat2"], platform: "darwin", log: (l) => void logs.push(l),
       ports: harness("startup").ports, openSink: () => { opened += 1; throw new Error("never"); },
     });
     assert.equal(bench, null);
@@ -72,13 +77,70 @@ describe("desktop bench: zero overhead when off", () => {
     const logs: string[] = [];
     let opened = 0;
     const context = (env: Record<string, string>) => startDesktopBench(env, {
-      defaultDataDir: "/home/u/.goat2", platform: "darwin", log: (l) => void logs.push(l), ports: harness("startup").ports,
+      defaultDataDirs: ["/home/u/.goat2"], platform: "darwin", log: (l) => void logs.push(l), ports: harness("startup").ports,
       openSink: () => { opened += 1; throw new Error("/tmp/m is not a FIFO"); },
+      folderId: (path) => path,
     });
     assert.equal(context({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: "/home/u/.goat2" }), null);
     assert.equal(opened, 0, "a refused config never opens the sink");
     assert.equal(context({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: "/tmp/run" }), null);
-    assert.deepEqual(logs, ["bench: refused: bench mode never runs in the channel's own data folder", "bench: refused: /tmp/m is not a FIFO"]);
+    assert.deepEqual(logs, ["bench: refused: bench mode never runs in a channel's own data folder", "bench: refused: /tmp/m is not a FIFO"]);
+  });
+
+  it("refuses a data folder a running host serves, before opening the sink", () => {
+    const logs: string[] = [];
+    let opened = 0;
+    const bench = startDesktopBench({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: "/tmp/live" }, {
+      defaultDataDirs: ["/home/u/.goat2"], platform: "darwin", log: (l) => void logs.push(l), ports: harness("startup").ports,
+      openSink: () => { opened += 1; throw new Error("never"); },
+      liveHostPid: (dataDir) => (dataDir === "/tmp/live" ? 4321 : null),
+      folderId: (path) => path,
+    });
+    assert.equal(bench, null);
+    assert.equal(opened, 0);
+    assert.deepEqual(logs, ["bench: refused: a running host (pid 4321) already serves GOAT2_DATA_DIR"]);
+  });
+
+  it("compares folders, not spellings: a symlink to a channel's own data folder, or a missing folder, is refused", () => {
+    const root = mkdtempSync(join(tmpdir(), "goat2-bench-folder-"));
+    try {
+      const own = join(root, ".goat2");
+      mkdirSync(own);
+      symlinkSync(own, join(root, "innocent-looking"));
+      const scratch = join(root, "scratch");
+      mkdirSync(scratch);
+      const logs: string[] = [];
+      let opened = 0;
+      const start = (dataDir: string) => startDesktopBench({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: dataDir }, {
+        defaultDataDirs: [own], platform: "linux", log: (l) => void logs.push(l), ports: harness("startup").ports,
+        openSink: () => { opened += 1; throw new Error("sink reached"); },
+      });
+      assert.equal(start(join(root, "innocent-looking")), null);
+      assert.equal(start(join(root, "missing")), null);
+      assert.equal(opened, 0, "neither reaches the sink");
+      assert.equal(start(scratch), null);
+      assert.deepEqual(logs, [
+        "bench: refused: GOAT2_DATA_DIR is a channel's own data folder",
+        "bench: refused: GOAT2_DATA_DIR does not exist",
+        "bench: refused: sink reached",
+      ]);
+      assert.equal(folderIdOf(join(root, "innocent-looking")), folderIdOf(own));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("liveHostPidOf reads host.json and checks the pid is alive", () => {
+    const dir = mkdtempSync(join(tmpdir(), "goat2-bench-live-"));
+    try {
+      assert.equal(liveHostPidOf(dir), null, "no host.json");
+      writeFileSync(join(dir, "host.json"), JSON.stringify({ pid: process.pid }));
+      assert.equal(liveHostPidOf(dir), process.pid);
+      writeFileSync(join(dir, "host.json"), JSON.stringify({ pid: 2 ** 22 + 12345 }));
+      assert.equal(liveHostPidOf(dir), null, "a dead pid");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

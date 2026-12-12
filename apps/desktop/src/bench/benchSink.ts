@@ -5,7 +5,7 @@
 // O_NOFOLLOW: never created, never truncated, never a regular file, and the open fails at once (ENXIO) when no harness
 // reads it instead of blocking the app's start. The fd becomes a non-blocking net.Socket, so a write never stalls the
 // main thread. Windows: a client of the named pipe the harness listens on.
-import { constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import { connect, Socket } from "node:net";
 
 export const BENCH_MARK_WIRE_VERSION = 1;
@@ -44,9 +44,10 @@ export interface BenchSinkFs {
   readonly lstat: (path: string) => { isFIFO(): boolean };
   readonly open: (path: string, flags: number) => number;
   readonly fstat: (fd: number) => { isFIFO(): boolean };
+  readonly close: (fd: number) => void;
 }
 
-const realFs: BenchSinkFs = { lstat: (p) => lstatSync(p), open: (p, f) => openSync(p, f), fstat: (fd) => fstatSync(fd) };
+const realFs: BenchSinkFs = { lstat: (p) => lstatSync(p), open: (p, f) => openSync(p, f), fstat: (fd) => fstatSync(fd), close: (fd) => closeSync(fd) };
 
 /** Opens the sink, or throws why it cannot (the caller then leaves bench mode off). */
 export function openBenchSink(path: string, platform: NodeJS.Platform, log: (line: string) => void, fs: BenchSinkFs = realFs): BenchSink {
@@ -55,8 +56,11 @@ export function openBenchSink(path: string, platform: NodeJS.Platform, log: (lin
     socket = connect(path);
   } else {
     if (!fs.lstat(path).isFIFO()) throw new Error(path + " is not a FIFO");
-    const fd = fs.open(path, constants.O_WRONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-    if (!fs.fstat(fd).isFIFO()) throw new Error(path + " is not a FIFO");
+    const fd = fs.open(path, constants.O_WRONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0) | (constants.O_NOCTTY ?? 0));
+    if (!fs.fstat(fd).isFIFO()) {
+      fs.close(fd);
+      throw new Error(path + " is not a FIFO");
+    }
     socket = new Socket({ fd, readable: false, writable: true });
   }
   let failed = false;

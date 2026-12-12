@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BENCH_DEFAULT_IDLE_MS, benchConfigFromEnv } from "./benchConfig.ts";
 
-const POSIX = { defaultDataDir: "/home/u/.goat2", platform: "darwin" as NodeJS.Platform };
+const POSIX = { defaultDataDirs: ["/home/u/.goat2", "/home/u/.goat2-dev", "/Users/real/.goat2"], platform: "darwin" as NodeJS.Platform };
 const ok = { GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/run/marks.fifo", GOAT2_DATA_DIR: "/tmp/run/data" };
 
 const refused = (env: Record<string, string>, ctx = POSIX): string => {
@@ -30,16 +30,18 @@ describe("bench mode config", () => {
     assert.match(refused({ ...ok, GOAT2_BENCH_MARKS: "marks.fifo" }), /absolute path to a FIFO/u);
     assert.match(refused({ ...ok, GOAT2_DATA_DIR: "" }), /GOAT2_DATA_DIR set to an absolute scratch folder/u);
     assert.match(refused({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m.fifo" }), /GOAT2_DATA_DIR set to an absolute scratch folder/u);
-    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/home/u/.goat2/" }), /never runs in the channel's own data folder/u);
-    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/home/u/x/../.goat2" }), /never runs in the channel's own data folder/u);
-    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/HOME/U/.GOAT2" }), /never runs in the channel's own data folder/u, "macOS file systems ignore case");
+    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/home/u/.goat2/" }), /never runs in a channel.s own data folder/u);
+    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/home/u/x/../.goat2" }), /never runs in a channel.s own data folder/u);
+    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/HOME/U/.GOAT2" }), /never runs in a channel.s own data folder/u, "macOS file systems ignore case");
+    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/home/u/.goat2-dev" }), /never runs in a channel.s own data folder/u, "another channel's folder");
+    assert.match(refused({ ...ok, GOAT2_DATA_DIR: "/Users/real/.goat2" }), /never runs in a channel.s own data folder/u, "the account's home, whatever HOME says");
     assert.match(refused({ ...ok, GOAT2_BENCH_SCENARIO: "inspect" }), /must be one of startup, first-word, typing, soak/u);
     assert.match(refused({ ...ok, GOAT2_BENCH_IDLE_MS: "5" }), /between 10 and 600000/u);
     assert.match(refused({ ...ok, GOAT2_BENCH_IDLE_MS: "1e3" }), /whole number/u);
   });
 
   it("Windows: only a named pipe is a sink", () => {
-    const win = { defaultDataDir: "C:\\Users\\u\\.goat2", platform: "win32" as NodeJS.Platform };
+    const win = { defaultDataDirs: ["C:\\Users\\u\\.goat2"], platform: "win32" as NodeJS.Platform };
     const env = { GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "\\\\.\\pipe\\goat2-ademark-ab12", GOAT2_DATA_DIR: "C:\\scratch\\data" };
     const result = benchConfigFromEnv(env, win);
     assert.ok(result !== null && "config" in result, JSON.stringify(result));

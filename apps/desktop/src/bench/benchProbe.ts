@@ -8,12 +8,15 @@
 //       (stopPropagation) is counted as missed;
 //   A8  a composer keydown, from its timeStamp to the first task after the next animation frame;
 //   A3  the Enter keydown that sends, to a new user row in the timeline (thread-created);
-//   A4  the same keydown, to the first assistant row with text that was not on screen before (first-word).
+//   A4  the same keydown, to the first assistant row that was not on screen before and whose answer body has text
+//       (first-word). The body is [data-thread-find-text="true"], which the timeline renders only once the message has
+//       text: a row's hidden "GOAT" author heading, an empty streaming row and "(empty response)" are not a word.
 // It reads the page through the same stable hooks the e2e suite uses: [data-testid="composer-editor"] (aria-disabled)
 // and [data-timeline-row-kind="message"][data-message-role=...].
 
 export interface BenchProbeElement {
   closest(selector: string): unknown;
+  querySelector(selector: string): BenchProbeElement | null;
   getAttribute(name: string): string | null;
   focus(): void;
   contains(other: unknown): boolean;
@@ -52,6 +55,10 @@ export interface BenchProbeDeps {
 const COMPOSER = '[data-testid="composer-editor"]';
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
+/** The answer body inside an assistant row (apps/web TimelineAssistantRows.tsx renders it only with message text). */
+const ANSWER_TEXT = '[data-thread-find-text="true"]';
+/** What the timeline shows for a finished answer with no text: not a first word. */
+const EMPTY_RESPONSE = "(empty response)";
 const MAX_TIMINGS = 10_000;
 
 export function installBenchProbe(deps: BenchProbeDeps): void {
@@ -85,7 +92,9 @@ export function installBenchProbe(deps: BenchProbeDeps): void {
     }
     if (!wordSent) {
       for (const row of dom.querySelectorAll(ANSWER_ROW)) {
-        if (!sent.answers.has(row) && (row.textContent ?? "").trim() !== "") {
+        if (sent.answers.has(row)) continue;
+        const text = (row.querySelector(ANSWER_TEXT)?.textContent ?? "").trim();
+        if (text !== "" && text !== EMPTY_RESPONSE) {
           wordSent = true;
           report({ kind: "first-word", sinceSendMs });
           break;
@@ -97,6 +106,11 @@ export function installBenchProbe(deps: BenchProbeDeps): void {
   deps.onHostChange(check);
   dom.addWindowListener("keydown", (event) => {
     if (!inComposer(event.target)) return;
+    // Keydowns that never bubbled back are counted at the next flush; bound them if no flush comes.
+    if (pending.size >= MAX_TIMINGS) {
+      missed += pending.size;
+      pending.clear();
+    }
     pending.set(event, dom.now());
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       sent = { at: event.timeStamp, path: dom.pathname(), userRows: dom.querySelectorAll(USER_ROW).length, answers: new Set(dom.querySelectorAll(ANSWER_ROW)) };

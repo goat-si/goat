@@ -10,8 +10,9 @@
 //   release-helper         release policy, ELECTRON_RUN_AS_NODE=1 <exe> helper.js: the binary ignores the variable and
 //                          starts the app instead, so nothing can borrow the signed app as a Node runtime. Bundled
 //                          helpers start on the Node the app ships (Forge Track A; verifyHelperRuntimes).
-//   release-audit          the post-sign fuse audit (scripts/release/audit-electron-fuses.ts) reads 7/7 from the signed
-//                          (ad-hoc here) release copy's Electron Framework.
+//   release-audit          the post-sign fuse audit (scripts/release/audit-electron-fuses.ts) reads 7/7 from the release
+//                          copy's Electron Framework, and codesign --verify --strict accepts the (ad-hoc) signature over
+//                          those bytes: the fuses were flipped before signing, as the release build does.
 //   tampered-header        release policy, app.asar replaced after Info.plist was stamped: refused at start.
 //   tampered-payload       release policy, file bytes in app.asar changed under an intact header: refused on read.
 //   loose-app-folder       release policy, Resources/app folder and no app.asar: the folder is not loaded.
@@ -209,7 +210,14 @@ export async function proveElectronFuses(electronApp: string, workDir: string): 
   record("node-options", "notInjected", run(release.exe, [], { NODE_OPTIONS: "--require " + inject }, work));
   record("inspect-flag", "notInjected", run(release.exe, ["--inspect=0"], {}, work));
   const releaseAudit = await auditElectronFuses({ platform: "mac", appPath: join(work, "release.app"), requireSigned: false });
-  audited("release-audit", "post-sign audit reads 7/7 from the signed copy's framework", releaseAudit, releaseAudit.ok && releaseAudit.passed === 7);
+  const framework = join(work, "release.app", "Contents", "Frameworks", "Electron Framework.framework");
+  const verified = spawnSync("/usr/bin/codesign", ["--verify", "--strict", framework], { encoding: "utf8" });
+  audited(
+    "release-audit",
+    "audit reads 7/7 from the framework and codesign --verify --strict accepts its signature",
+    releaseAudit,
+    releaseAudit.ok && releaseAudit.passed === 7 && verified.status === 0,
+  );
 
   const runAsNodeOn = await makeApp(electronApp, work, "control-run-as-node", { runAsNode: true });
   record("control-run-as-node", "nodeMode", run(runAsNodeOn.exe, [helper], { ELECTRON_RUN_AS_NODE: "1" }, work));

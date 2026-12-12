@@ -190,6 +190,18 @@ describe("app launches against fake-app.ts", { skip: process.platform === "win32
     assert.equal(isAlive(hostPid), false);
   });
 
+  it("kills what the app left in its own process group after a clean exit, and fails the launch", async () => {
+    await assert.rejects(
+      () => launchOnce({ ...base(dirs(), { FAKE_APP_STRAY: "1" }), until: "usable", stopGraceMs: 1_000 }),
+      /processes outlived the app's stop and were killed: process group \d+/u,
+    );
+  });
+
+  it("a refused launch closes its mark reader, so nothing keeps the harness up", async () => {
+    const target = { file: process.execPath, args: ["--inspect=0"] };
+    await assert.rejects(() => launchOnce({ ...base(dirs()), target }), /refused: --inspect attaches a debugger/u);
+  });
+
   it("a lost mark and a clock calibration miss fail the sample", async () => {
     const lost = await launchOnce(base(dirs(), { FAKE_APP_SKIP_MARK: "first-word" }));
     assert.throws(() => measureLaunch(lost.spawnT, lost.marks, SCENARIO_MARKS["first-word"]!), /missing mark first-word/u);

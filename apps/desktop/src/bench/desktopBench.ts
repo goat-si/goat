@@ -16,6 +16,8 @@
 //   typing      type a longer text without sending: key-timings, idle, done.
 //   soak        mem-sample (working set of the app's processes) every sampleMs until the harness stops the app.
 // Input goes through webContents.sendInputEvent: the renderer's normal input path, no debugger, no CDP.
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { type BenchConfig, benchConfigFromEnv } from "./benchConfig.ts";
 import { type BenchMarkData, type BenchMarkName, type BenchSink, formatBenchMark, openBenchSink } from "./benchSink.ts";
 
@@ -160,6 +162,7 @@ export function createDesktopBench(ports: DesktopBenchPorts): DesktopBench {
   const typeText = (text: string, then: () => void): void => {
     const keys = [...text];
     const next = (i: number): void => {
+      if (done) return;
       if (win === null || win.isDestroyed()) return fail("the window closed while typing");
       if (i >= keys.length) return then();
       for (const event of keyEventsFor(keys[i] as string)) win.sendInput(event);
@@ -169,6 +172,7 @@ export function createDesktopBench(ports: DesktopBenchPorts): DesktopBench {
   };
 
   const pressEnter = (): void => {
+    if (done) return;
     if (win === null || win.isDestroyed()) return fail("the window closed before sending");
     mark("send");
     win.sendInput({ type: "keyDown", keyCode: "Enter" });
@@ -248,17 +252,40 @@ export function createDesktopBench(ports: DesktopBenchPorts): DesktopBench {
 export function startDesktopBench(
   env: Readonly<Record<string, string | undefined>>,
   context: {
-    readonly defaultDataDir: string;
+    readonly defaultDataDirs: readonly string[];
     readonly platform: NodeJS.Platform;
     readonly log: (line: string) => void;
     readonly ports: Omit<DesktopBenchPorts, "config" | "sink" | "log">;
     readonly openSink?: typeof openBenchSink;
+    /** The pid of a running host that serves dataDir (its host.json), or null. */
+    readonly liveHostPid?: (dataDir: string) => number | null;
+    /** A folder's identity (device and inode), or null when it does not exist. */
+    readonly folderId?: (path: string) => string | null;
   },
 ): DesktopBench | null {
-  const result = benchConfigFromEnv(env, { defaultDataDir: context.defaultDataDir, platform: context.platform });
+  const result = benchConfigFromEnv(env, { defaultDataDirs: context.defaultDataDirs, platform: context.platform });
   if (result === null) return null;
   if ("refused" in result) {
     context.log("bench: refused: " + result.refused);
+    return null;
+  }
+  // The folder itself, not its spelling: a symlink, junction or other path to a channel's own data folder is refused,
+  // and the scratch folder must already exist (the harness makes it).
+  const dataDir = env.GOAT2_DATA_DIR as string;
+  const folderId = context.folderId ?? folderIdOf;
+  const id = folderId(dataDir);
+  if (id === null) {
+    context.log("bench: refused: GOAT2_DATA_DIR does not exist");
+    return null;
+  }
+  if (context.defaultDataDirs.some((own) => folderId(own) === id)) {
+    context.log("bench: refused: GOAT2_DATA_DIR is a channel's own data folder");
+    return null;
+  }
+  // A data folder a running host serves is someone's live GOAT, not a harness scratch folder.
+  const livePid = (context.liveHostPid ?? liveHostPidOf)(dataDir);
+  if (livePid !== null) {
+    context.log("bench: refused: a running host (pid " + livePid + ") already serves GOAT2_DATA_DIR");
     return null;
   }
   let sink: BenchSink;
@@ -270,5 +297,32 @@ export function startDesktopBench(
   }
   context.log("bench: on, scenario " + result.config.scenario + ", idle window " + result.config.idleMs + " ms");
   return createDesktopBench({ ...context.ports, config: result.config, sink, log: context.log });
+}
+
+/** "device:inode" of an existing folder (follows symlinks and junctions), or null. */
+export function folderIdOf(path: string): string | null {
+  try {
+    const st = statSync(path, { bigint: true });
+    return st.isDirectory() ? st.dev + ":" + st.ino : null;
+  } catch {
+    return null;
+  }
+}
+
+/** host.json's pid when that process is alive (signal 0: exists, or exists but not ours). */
+export function liveHostPidOf(dataDir: string): number | null {
+  let pid: unknown;
+  try {
+    pid = (JSON.parse(readFileSync(join(dataDir, "host.json"), "utf8")) as { pid?: unknown }).pid;
+  } catch {
+    return null;
+  }
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    process.kill(pid, 0);
+    return pid;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM" ? pid : null;
+  }
 }
 

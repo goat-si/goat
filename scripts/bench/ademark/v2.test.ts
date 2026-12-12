@@ -144,6 +144,12 @@ describe("gate", () => {
     assert.ok(report.warnings.some((w) => w.startsWith("A1_cold_start_s is noisy")), report.warnings.join("; "));
   });
 
+  it("a zero budget is an equality, and only A12 may be negative", () => {
+    assert.deepEqual(gateRun(v2Run({ A9_ghost_weight_mb: [0, 0, 0], B2_sidecall_tokens: [0] })).breaches, []);
+    assert.throws(() => v2Run({ A9_ghost_weight_mb: [-0.5, -0.5, 0] }), /A9_ghost_weight_mb\.samples: negative/u);
+    assert.deepEqual(gateRun(v2Run({ A12_soak_slope_mb_per_h: [-3, -2, -1] })).breaches, [], "a shrinking soak is within budget");
+  });
+
   it("CLI: exit 1 for an official breach, 0 for trend, 2 for a v1 file; --compare needs an ABAB pair", () => {
     const write = (name: string, run: BenchRunV2): string => {
       const path = join(work, name);

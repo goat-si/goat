@@ -127,6 +127,16 @@ describe("fuse wire reader", () => {
     assert.deepEqual(wires, findFuseWiresInBuffer(await readFile(file)));
     assert.equal(wires[1]?.states[FuseV1Options.RunAsNode], 49);
   });
+
+  it("counts a sentinel that straddles the 4 MiB chunk boundary once", async () => {
+    const chunk = 4 * 1024 * 1024;
+    for (const at of [chunk - 31, chunk - 10, chunk - 1, chunk]) {
+      const file = fresh("straddle.bin");
+      await writeFile(file, Buffer.concat([Buffer.alloc(at), wireBytes(releaseElectronFuseWire()), Buffer.alloc(64)]));
+      const wires = await readFuseWires(file);
+      assert.deepEqual(wires.map((w) => w.offset), [at], "sentinel at " + at);
+    }
+  });
 });
 
 describe("auditFuseSlices (release policy)", () => {

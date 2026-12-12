@@ -5,8 +5,9 @@
 //   - GOAT2_BENCH=1 and GOAT2_BENCH_MARKS, an absolute path to a sink the harness already serves: a FIFO on macOS and
 //     Linux (checked and opened by benchSink.ts, never created, truncated or followed through a symlink), a
 //     \\.\pipe\ name on Windows;
-//   - GOAT2_DATA_DIR set to a folder other than the channel's default data folder, so the input driver can only ever
-//     type into a scratch data dir, never the person's own threads.
+//   - GOAT2_DATA_DIR set to a folder that is none of the channels' own data folders (Dev, Nightly, Stable, under HOME
+//     and under the account's home), so the input driver can only ever type into a scratch data dir, never the
+//     person's own threads (desktopBench.ts also refuses a folder whose host.json names a running host).
 // Anything missing or malformed refuses bench mode with a reason main logs; no variable set at all is plain null.
 import { posix, win32 } from "node:path";
 
@@ -46,7 +47,7 @@ function intIn(raw: string | undefined, fallback: number, min: number, max: numb
  */
 export function benchConfigFromEnv(
   env: Readonly<Record<string, string | undefined>>,
-  context: { readonly defaultDataDir: string; readonly platform: NodeJS.Platform },
+  context: { readonly defaultDataDirs: readonly string[]; readonly platform: NodeJS.Platform },
 ): BenchConfigResult | null {
   const asked = BENCH_ENV_NAMES.some((name) => env[name] !== undefined);
   if (!asked) return null;
@@ -59,10 +60,9 @@ export function benchConfigFromEnv(
   }
   const dataDir = env.GOAT2_DATA_DIR ?? "";
   if (dataDir === "" || !path.isAbsolute(dataDir)) return { refused: "bench mode needs GOAT2_DATA_DIR set to an absolute scratch folder" };
-  const same = context.platform === "win32" || context.platform === "darwin"
-    ? path.resolve(dataDir).toLowerCase() === path.resolve(context.defaultDataDir).toLowerCase() // case-insensitive file systems
-    : path.resolve(dataDir) === path.resolve(context.defaultDataDir);
-  if (same) return { refused: "bench mode never runs in the channel's own data folder" };
+  // macOS and Windows file systems ignore case by default.
+  const key = (p: string): string => (context.platform === "win32" || context.platform === "darwin" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  if (context.defaultDataDirs.some((own) => key(own) === key(dataDir))) return { refused: "bench mode never runs in a channel's own data folder" };
   const scenario = env.GOAT2_BENCH_SCENARIO ?? "startup";
   if (!(BENCH_SCENARIOS as readonly string[]).includes(scenario)) return { refused: "GOAT2_BENCH_SCENARIO must be one of " + BENCH_SCENARIOS.join(", ") };
   const idleMs = intIn(env.GOAT2_BENCH_IDLE_MS, BENCH_DEFAULT_IDLE_MS, 10, 600_000, "GOAT2_BENCH_IDLE_MS");
