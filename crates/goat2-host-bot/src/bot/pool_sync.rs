@@ -1,4 +1,4 @@
-//! The Pool main bot's replica (W2-Pool Step 4, `GOAT2_POOL=1`): copies the main bot's
+//! The Pool main bot's replica (W2-Pool Step 4, on unless `GOAT2_POOL=0`): copies the main bot's
 //! conversation and memory to the other desktops of the Pool, so the desktop that takes the brain
 //! over while the main bot's machine sleeps answers live with them.
 //!
@@ -25,8 +25,8 @@
 //!   again (its runs stop, its queue is held), so this machine's Bot home shows the main bot's
 //!   machine again.
 //!
-//! Off unless `GOAT2_POOL=1`: nothing here runs, a push is refused (`pool_off`) and no file is
-//! written.
+//! Off (`GOAT2_POOL=0`): nothing here runs, a push is refused (`pool_off`) and no file is
+//! written. On by default, it runs only on a machine whose join journal names the Pool's main.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

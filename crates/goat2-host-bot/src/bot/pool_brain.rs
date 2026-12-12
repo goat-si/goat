@@ -54,10 +54,11 @@
 //!   login or browser is not run elsewhere silently; the notice names the machine that sleeps and
 //!   the one answering meanwhile.
 //!
-//! Off unless `GOAT2_POOL=1` (as the join): off, no keeper runs and the gate lets every write
-//! through, so a machine on its own is unchanged. On, a machine is in a Pool once its join
-//! journal says it enrolled (written before its first claim) or named a main, or once its running
-//! control record holds Pool state (a lost journal); otherwise it is not gated.
+//! On by default, off with `GOAT2_POOL=0` (as the join): off, no keeper runs and the gate lets
+//! every write through. On, a machine is in a Pool once its join journal says it enrolled
+//! (written before its first claim) or named a main, or once it is configured into a control
+//! record with another member or Pool state ([`in_pool`]); otherwise it is not gated, so a
+//! machine on its own (no control record) is unchanged.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -564,6 +565,40 @@ async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
     }
 }
 
+/// Whether this machine is in a Pool now, as [`output_allowed`] decides it: the switch is on and
+/// [`in_pool`] says so. An unreadable journal counts as in a Pool (the gate refuses then).
+pub async fn in_pool_now(host: &Host) -> bool {
+    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+        return false;
+    }
+    match read_journal(&host.options().data_dir) {
+        Ok(journal) => in_pool(host, &journal).await,
+        Err(_) => true,
+    }
+}
+
+/// A machine outside every Pool, decided without asking the record: it has no control record at
+/// all and its journal never enrolled or named a main, so [`in_pool`] is false and
+/// [`output_allowed`] lets its writes through ungated. An unreadable journal is not standalone.
+fn standalone(host: &Host) -> bool {
+    host.control_plane().state() == crate::control_plane::ControlPlaneState::Disabled
+        && read_journal(&host.options().data_dir).is_ok_and(|j| !(j.enrolled || j.main.is_some()))
+}
+
+/// What the last [`output_allowed`] of `thread` decided (see [`set_permit`]). With none
+/// recorded (no gated tool ran on the thread since start), a [`standalone`] machine is not gated,
+/// as the gate itself would decide; anywhere else the write still needs a check first.
+fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>> {
+    let recorded = host
+        .bot_services()
+        .brain_permits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(thread)
+        .copied();
+    recorded.or_else(|| standalone(host).then_some(None))
+}
+
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
 pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
@@ -690,14 +725,7 @@ pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
     if main_bot_of(host, thread).is_none() {
         return Ok(());
     }
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    match permit {
+    match recorded_permit(host, thread) {
         // Not gated (outside a Pool).
         Some(None) => Ok(()),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(()),
@@ -719,14 +747,7 @@ pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermi
     if main_bot_of(host, thread).is_none() {
         return Ok(None);
     }
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    match permit {
+    match recorded_permit(host, thread) {
         Some(None) => Ok(None),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(Some(p)),
         Some(Some(_)) => Err(BrainRefusal::Expired),
@@ -750,14 +771,7 @@ pub fn dispatch_fence(
     let Some(bot) = main_bot_of(host, thread) else {
         return Ok(None);
     };
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    let permit = match permit {
+    let permit = match recorded_permit(host, thread) {
         // Not gated (outside a Pool).
         Some(None) => return Ok(None),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => p,

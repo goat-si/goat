@@ -76,6 +76,12 @@ impl PoolRecord for SharedRecord {
 }
 
 async fn open_host(dir: &Path) -> Host {
+    open_host_switched(dir, None).await
+}
+
+/// [`open_host`] whose start takes the Pool switch `pinned` instead of `GOAT2_POOL` (`None`
+/// reads the env, as production does).
+async fn open_host_switched(dir: &Path, pinned: Option<bool>) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
         {
@@ -89,6 +95,9 @@ async fn open_host(dir: &Path) -> Host {
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    if let Some(on) = pinned {
+        host.bot_services().pool_switch.set(on).unwrap();
+    }
     host.start(&[]).await.unwrap();
     host
 }
@@ -822,7 +831,17 @@ async fn a_message_after_the_demotion_archives_it_under_one_name() {
 #[tokio::test]
 async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
     let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
+    // Host start with the switch as an unset GOAT2_POOL gives it: on.
+    let host = open_host_switched(
+        dir.path(),
+        Some(goat2_control::node::pool_switch_from(None)),
+    )
+    .await;
+    assert!(
+        host.bot_services()
+            .pool_on
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
     let cp = crate::control_plane::ControlPlaneHandle::start(
         crate::control_plane::ControlPlaneConfig::standalone(
             dir.path().to_path_buf(),
@@ -832,8 +851,6 @@ async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
     .await
     .unwrap();
     assert!(host.control_plane_slot().set(cp.clone()).is_ok());
-    // Host start ran with the switch off (GOAT2_POOL unset): turn the join on here.
-    start_with(&host, true);
     let node = cp.node().unwrap();
     let start = Instant::now();
     loop {
@@ -858,6 +875,33 @@ async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
     );
     host.shutdown().await;
     cp.shutdown().await;
+}
+
+/// Host start takes the Pool switch from GOAT2_POOL (on unless it says `0` / `false` / `off`)
+/// unless a test pinned it, the same switch the control node reads.
+#[tokio::test]
+async fn host_start_takes_the_pool_switch_from_goat2_pool_unless_a_test_pins_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    assert_eq!(
+        host.bot_services()
+            .pool_on
+            .load(std::sync::atomic::Ordering::Relaxed),
+        goat2_control::node::pool_switch_from_env()
+    );
+    assert_eq!(switch(&host), goat2_control::node::pool_switch_from_env());
+    host.shutdown().await;
+    for pinned in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host_switched(dir.path(), Some(pinned)).await;
+        assert_eq!(
+            host.bot_services()
+                .pool_on
+                .load(std::sync::atomic::Ordering::Relaxed),
+            pinned
+        );
+        host.shutdown().await;
+    }
 }
 
 /// A record that the machine with node 1 formed alone: it is the founder, nothing claimed yet.
@@ -954,7 +998,8 @@ async fn a_machine_that_holds_the_main_keeps_it_when_it_becomes_a_worker() {
 #[tokio::test]
 async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
+    // GOAT2_POOL=0 at host start.
+    let host = open_host_switched(dir.path(), Some(false)).await;
     let cp = crate::control_plane::ControlPlaneHandle::start(
         crate::control_plane::ControlPlaneConfig::standalone(
             dir.path().to_path_buf(),

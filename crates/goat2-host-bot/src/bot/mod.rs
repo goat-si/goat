@@ -67,6 +67,10 @@ pub struct BotState {
     pub(crate) pool_join: tokio::sync::Mutex<()>,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub pool_on: std::sync::atomic::AtomicBool,
+    /// The Pool switch host start takes instead of `GOAT2_POOL` when it is set before start
+    /// ([pool::start]). Tests pin it so a test host never depends on the env it runs in;
+    /// production never sets it, so the host and its control node read the same switch.
+    pub pool_switch: std::sync::OnceLock<bool>,
     /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
     /// The Pool's brain for clients: who answers, the primary computer, failover ([pool_view]).
@@ -133,6 +137,7 @@ impl Default for BotState {
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
+            pool_switch: std::sync::OnceLock::new(),
             pool_main_view: Mutex::default(),
             pool_brain_view: Mutex::default(),
             pool_failover_seen: Mutex::default(),

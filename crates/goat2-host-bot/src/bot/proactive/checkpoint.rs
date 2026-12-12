@@ -7,21 +7,22 @@
 //!    instead of defaulting to empty).
 //! 3. Filters out any already-claimed `firing_id` or `cause_key` within the 30-day horizon.
 //! 4. Atomically commits (`fsync` + rename) the new claim BEFORE any user-visible side effect.
-//! 5. When `GOAT2_POOL=1`, replicates the updated claim ledger under the live brain fence via
-//!    `pool_sync` to a quorum of Pool desktops before emitting (fail-closed if quorum is not met).
+//! 5. When this machine is in a Pool (the switch on, `pool_brain::in_pool_now`), replicates the
+//!    updated claim ledger under the live brain fence via `pool_sync` to a quorum of Pool desktops
+//!    before emitting (fail-closed if quorum is not met). A machine outside every Pool has no one
+//!    to replicate to and emits as with the switch off.
 //! 6. Re-verifies `pool_brain::output_still_valid` immediately after replication lands.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use goat2_contracts::ThreadId;
 use goat2_contracts::pool_replica::POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES;
 use goat2_host_core::core::Host;
 use serde::{Deserialize, Serialize};
 
-use crate::bot::{HostBots, pool_brain, pool_sync};
+use crate::bot::{pool_brain, pool_sync};
 
 /// 30-day claim retention horizon (milliseconds).
 pub const CLAIM_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -294,9 +295,9 @@ pub async fn claim_before_emit(
     log.updated_at_ms = now_ms;
     write_claim_log_atomic(&path, &log)?;
 
-    // When Pool is active, replicate the claim under our live brain fence to a quorum of Pool
-    // desktops BEFORE emitting any user-visible output (fail-closed on partition/replication error).
-    if host.bot_services().pool_on.load(Ordering::Relaxed) {
+    // In a Pool, replicate the claim under our live brain fence to a quorum of Pool desktops
+    // BEFORE emitting any user-visible output (fail-closed on partition/replication error).
+    if pool_brain::in_pool_now(host).await {
         if let Err(why) =
             pool_sync::replicate_proactive_claims_quorum(host, &pool_sync::MeshLink(host.clone()))
                 .await

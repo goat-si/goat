@@ -447,6 +447,8 @@ async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::Fake
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    // Host start with the Pool switch off (GOAT2_POOL=0): these tests turn it on themselves.
+    host.bot_services().pool_switch.set(false).unwrap();
     host.start(&[]).await.unwrap();
     host
 }

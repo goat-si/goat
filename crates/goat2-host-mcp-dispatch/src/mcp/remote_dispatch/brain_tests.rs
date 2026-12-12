@@ -60,6 +60,8 @@ async fn open_host(dir: &Path, machine: &str) -> Host {
         node_id: machine.into(),
         name: machine.into(),
     });
+    // Host start with the Pool switch off (GOAT2_POOL=0): these tests turn it on themselves.
+    host.bot_services().pool_switch.set(false).unwrap();
     host.start(&[]).await.unwrap();
     host
 }

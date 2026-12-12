@@ -26,9 +26,10 @@
 //! the record refuses Pool entries while any voter has not (goat2-control `state::pool`), and the
 //! join retries later with nothing changed here.
 //!
-//! Off unless `GOAT2_POOL=1` ([`POOL_SWITCH_ENV`]): the Pool ships behind this switch until its
-//! remaining parts land; off, nothing here runs and no file is written. On, the brain keeper
-//! ([`super::pool_brain`]) runs beside the join.
+//! On by default; `GOAT2_POOL=0` ([`POOL_SWITCH_ENV`]) turns it off, and then nothing here runs
+//! and no file is written. On, the join runs only while this machine's control record is active
+//! (a machine without one is unchanged), and the brain keeper ([`super::pool_brain`]) runs beside
+//! it.
 //!
 //! A worker that does not hold the Pool's main bot also says so in the record
 //! (`pool/worker/<machine>`), so the record never gives it the brain (W2-Pool-2).
@@ -222,7 +223,7 @@ pub(crate) fn remember_role(data_dir: &Path, role: Option<PoolRole>) -> std::io:
 
 /// [`remember_role`] for the role in [`POOL_ROLE_ENV`] (host start).
 pub(crate) fn remember_role_from_env(host: &Host) {
-    if !enabled_from_env() {
+    if !switch(host) {
         return;
     }
     let role = std::env::var(POOL_ROLE_ENV).ok();
@@ -864,15 +865,25 @@ async fn import_members(
 /// Hook (host start): runs the join whenever this machine's control record is active, at start
 /// and on each membership change, retrying failures with a growing pause.
 pub(crate) fn start(host: &Host) {
-    start_with(host, enabled_from_env());
+    start_with(host, switch(host));
 }
 
-/// Env that turns the Pool join and brain on (`1` / `true` / `on`), the control node's switch.
-/// Off by default until the Pool's remaining parts (replication) land.
+/// Env that turns the Pool join and brain off (`0` / `false` / `off`), the control node's
+/// switch: on by default.
 pub use goat2_control::node::POOL_SWITCH_ENV;
 
 pub(crate) fn enabled_from_env() -> bool {
     goat2_control::node::pool_switch_from_env()
+}
+
+/// This host's Pool switch: the one a test pinned before start (`BotState::pool_switch`), else
+/// [`POOL_SWITCH_ENV`] as the control node reads it.
+pub(crate) fn switch(host: &Host) -> bool {
+    host.bot_services()
+        .pool_switch
+        .get()
+        .copied()
+        .unwrap_or_else(enabled_from_env)
 }
 
 /// [`start`] with the switch given: off starts nothing.
