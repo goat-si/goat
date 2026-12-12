@@ -211,6 +211,10 @@ impl Host {
     }
 
     fn spawn_prompt_suggestion_fallback(&self, id: &ThreadId, run: RunId) {
+        // A host that is shutting down starts no background work that would keep it alive.
+        if self.is_shutting_down() {
+            return;
+        }
         let task = tokio::spawn(fallback(self.clone(), id.clone(), run));
         self.track(&task);
         let Ok(mut threads) = self.inner.prompt_suggestions.threads.lock() else {

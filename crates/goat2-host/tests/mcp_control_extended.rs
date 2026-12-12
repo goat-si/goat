@@ -48,8 +48,9 @@ const EXTENDED_PATHS: [&str; 12] = [
     "channel.status",
 ];
 
-const AGENT_WRITABLE_SETTINGS: [&str; 20] = [
+const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "computerUseEnabled",
+    "promptSuggestions",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "threadTitleInstructions",
@@ -630,9 +631,10 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885)
     // + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (person only)
-    // = 50 total (20 agent-writable, 30 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 50);
-    assert_eq!(all["value"]["agentWritableCount"], 20);
+    // + promptSuggestions (agent writable)
+    // = 51 total (21 agent-writable, 30 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 51);
+    assert_eq!(all["value"]["agentWritableCount"], 21);
     assert_eq!(all["value"]["personOnlyCount"], 30);
 
     let entries = all["value"]["settings"].as_array().unwrap();
@@ -672,8 +674,8 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(agent_only["status"], "ok");
-    assert_eq!(agent_only["value"]["total"], 20);
-    assert_eq!(agent_only["value"]["agentWritableCount"], 20);
+    assert_eq!(agent_only["value"]["total"], 21);
+    assert_eq!(agent_only["value"]["agentWritableCount"], 21);
     assert_eq!(agent_only["value"]["personOnlyCount"], 0);
 
     // Filter by writableBy: "person_only"

@@ -264,3 +264,76 @@ async fn switching_the_setting_off_clears_and_stops_suggestions() {
     assert!(!host.offer_prompt_suggestion(&thread, &next, "Open a pull request", true));
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_input_while_the_fallback_call_runs_drops_its_answer() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the full test suite"}))),
+        Duration::from_millis(1500),
+    );
+    let thread = ThreadId::new("thr-s5");
+    create(&host, &thread);
+    run(&host, &thread, 1, "user", "completed");
+    // Wait (bounded) for the background call to start, then the person types on.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while generate_calls(&fake) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the fallback call started");
+    host.append(&thread, vec![input("in-9", "user", "next")])
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert_eq!(
+        host.prompt_suggestion(&thread),
+        None,
+        "the aborted call's answer never shows"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn critical_pressure_skips_the_fallback_call() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the tests"}))),
+        Duration::ZERO,
+    );
+    host.force_critical_pressure_for_tests();
+    assert_eq!(host.pressure().level, crate::pressure::Level::Critical);
+    let thread = ThreadId::new("thr-s6");
+    create(&host, &thread);
+    run(&host, &thread, 1, "user", "completed");
+    tokio::time::sleep(super::SETTLE + Duration::from_millis(600)).await;
+    assert_eq!(
+        generate_calls(&fake),
+        0,
+        "no background call under critical pressure"
+    );
+    assert_eq!(host.prompt_suggestion(&thread), None);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_finishes_after_shutdown_starts_no_fallback() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the tests"}))),
+        Duration::ZERO,
+    );
+    let thread = ThreadId::new("thr-s7");
+    create(&host, &thread);
+    let weak = Arc::downgrade(&host.inner);
+    host.shutdown().await;
+    let tracked = host.tracked_tasks();
+    run(&host, &thread, 1, "user", "completed");
+    assert_eq!(
+        host.tracked_tasks(),
+        tracked,
+        "no background task keeps a host that shut down"
+    );
+    drop(host);
+    assert!(weak.upgrade().is_none(), "nothing retained the host");
+}

@@ -177,6 +177,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     autoResumeLimitedThreads: false,
     sidebarAutoSettleOnMerge: true,
     sidebarAutoSettleKeepPullRequests: false,
+    promptSuggestions: true,
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     remoteLiveAccess: { devices: "control", desktop: "control", browser: "control" },
