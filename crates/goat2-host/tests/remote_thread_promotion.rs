@@ -6,7 +6,6 @@
 use goat2_host_testkit as _;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -130,8 +129,8 @@ struct PromotionDialer {
     relay_cut: watch::Sender<bool>,
     candidate: Mutex<Vec<Candidate>>,
     bound_node: Mutex<String>,
-    relayed_dials: AtomicUsize,
-    direct_dials: AtomicUsize,
+    /// Direct candidates opened so far (tests wait on it).
+    direct_dials: watch::Sender<usize>,
     links: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
@@ -164,6 +163,15 @@ fn path(path: PenPath) -> PathWatch {
 }
 
 impl PromotionDialer {
+    /// Waits (bounded) until `n` direct candidates were opened.
+    async fn direct_dialed(&self, n: usize, what: &str) {
+        let mut dials = self.direct_dials.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), dials.wait_for(|d| *d >= n))
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
+            .unwrap();
+    }
+
     async fn connect(
         &self,
         relayed: bool,
@@ -216,7 +224,6 @@ impl PeerDialer for PromotionDialer {
         if host != "device-b" {
             return Err(RemoteDialError::UnknownPeer(host.to_owned()));
         }
-        self.relayed_dials.fetch_add(1, Ordering::SeqCst);
         let opened = self.connect(true, "node-b").await?;
         Ok((
             opened,
@@ -235,7 +242,7 @@ impl PeerDialer for PromotionDialer {
                 queue.first().copied().unwrap_or(Candidate::Bound)
             }
         };
-        self.direct_dials.fetch_add(1, Ordering::SeqCst);
+        self.direct_dials.send_modify(|n| *n += 1);
         let direct = path(PenPath::Direct(DirectClass::Lan));
         match candidate {
             Candidate::Bound => Some((self.connect(false, "node-b").await.ok()?, direct)),
@@ -323,8 +330,7 @@ impl Mesh {
             relay_cut: watch::channel(false).0,
             candidate: Mutex::new(candidates),
             bound_node: Mutex::new("node-b".into()),
-            relayed_dials: AtomicUsize::new(0),
-            direct_dials: AtomicUsize::new(0),
+            direct_dials: watch::channel(0).0,
             links: Mutex::default(),
         });
         a.host.set_peer_dialer(dialer.clone());
@@ -408,6 +414,7 @@ async fn running_thread(owner: &TestHost) -> (ThreadId, String) {
             if let Some(turn) = owner.fake.active_turn(&id) {
                 return turn;
             }
+            // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the fake engine's turn
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -580,7 +587,7 @@ async fn a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage() {
             v.lines.contains(&first) && v.texts.get("answer").is_some_and(|t| t == "Hello")
         })
         .await;
-    assert_eq!(mesh.dialer.direct_dials.load(Ordering::SeqCst), 0);
+    assert_eq!(*mesh.dialer.direct_dials.borrow(), 0);
 
     mesh.card_link_direct(1);
     mesh.blackhole_relay();
@@ -599,7 +606,7 @@ async fn a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage() {
         )
         .await;
     assert!(
-        mesh.dialer.direct_dials.load(Ordering::SeqCst) >= 1,
+        *mesh.dialer.direct_dials.borrow() >= 1,
         "the view moved onto the direct path"
     );
 
@@ -640,14 +647,9 @@ async fn an_unbound_candidate_is_refused_and_a_later_bound_one_is_adopted() {
             .await;
 
         mesh.card_link_direct(1);
-        let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        while mesh.dialer.direct_dials.load(Ordering::SeqCst) == 0 {
-            assert!(
-                tokio::time::Instant::now() < until,
-                "{refused:?}: no candidate was opened"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        mesh.dialer
+            .direct_dialed(1, &format!("{refused:?}: no candidate was opened"))
+            .await;
         // The refused candidate changed nothing: the relayed view runs on.
         rename(&mesh.b.host, &id, "Still relayed", "rename-1").await;
         let line = newest_line(&mesh.b.host, &id);
@@ -663,11 +665,9 @@ async fn an_unbound_candidate_is_refused_and_a_later_bound_one_is_adopted() {
             continue;
         }
         // The retry (2 s later, same epoch) is bound: adopted; the relay can go silent.
-        let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        while mesh.dialer.direct_dials.load(Ordering::SeqCst) < 2 {
-            assert!(tokio::time::Instant::now() < until, "{refused:?}: no retry");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        mesh.dialer
+            .direct_dialed(2, &format!("{refused:?}: no retry"))
+            .await;
         mesh.blackhole_relay();
         rename(&mesh.b.host, &id, "Direct", "rename-2").await;
         let line = newest_line(&mesh.b.host, &id);
