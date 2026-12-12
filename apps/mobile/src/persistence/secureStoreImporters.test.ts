@@ -11,11 +11,14 @@ import { describe, expect, it } from "vite-plus/test";
 const SOURCE_ROOT = NodePath.resolve(__dirname, "..");
 const WRAPPER = "persistence/namespaced-secure-store.ts";
 const TEST_ONLY = /(?:\.test\.[cm]?[jt]sx?$|\.testkit\.[cm]?[jt]sx?$|TestHarness\.[jt]sx?$|^testing\/)/;
+// The package or one of its subpaths, in any quote a specifier can take (\u0060 is the backtick).
+const QUOTE = "[\"'\u0060]";
+const SPECIFIER = `${QUOTE}expo-secure-store(?:/[^"'\u0060]*)?${QUOTE}`;
 const IMPORT_FORMS = [
-  /\bfrom\s*["']expo-secure-store["']/,
-  /\bimport\s*["']expo-secure-store["']/,
-  /\bimport\s*\(\s*["']expo-secure-store["']\s*\)/,
-  /\brequire\s*\(\s*["']expo-secure-store["']\s*\)/,
+  new RegExp(`\\bfrom\\s*${SPECIFIER}`),
+  new RegExp(`\\bimport\\s*${SPECIFIER}`),
+  new RegExp(`\\bimport\\s*\\(\\s*${SPECIFIER}`),
+  new RegExp(`\\brequire\\s*\\(\\s*${SPECIFIER}`),
 ];
 
 function sourceFiles(dir: string): string[] {
@@ -40,6 +43,8 @@ describe("expo-secure-store importers", () => {
     expect(importsSecureStore('type S = typeof import("expo-secure-store");')).toBe(true);
     expect(importsSecureStore('const S = require("expo-secure-store");')).toBe(true);
     expect(importsSecureStore('export { WHEN_UNLOCKED } from "expo-secure-store";')).toBe(true);
+    expect(importsSecureStore('import { getItemAsync } from "expo-secure-store/build/SecureStore";')).toBe(true);
+    expect(importsSecureStore("const S = await import(\u0060expo-secure-store\u0060);")).toBe(true);
     expect(importsSecureStore('const label = { keyStore: "expo-secure-store" }; // expo-secure-store')).toBe(false);
   });
 

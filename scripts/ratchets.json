@@ -171,7 +171,7 @@
     },
     "mobile-unsafe-dynamic-imports": {
       "max": 1,
-      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; import() of a apps/mobile/src/native/lazy/ bridge outside lazyNativeModules.ts, and bridges that hold anything but export * from a native package"
+      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package"
     },
     "frontend-layer-violations": {
       "max": 0,

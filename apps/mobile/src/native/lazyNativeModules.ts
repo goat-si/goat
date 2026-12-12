@@ -1,14 +1,15 @@
 // Every native module the app loads on first use goes through one loader here. Each loader import()s a bridge in
-// ./lazy/ that holds only `export * from "<package>"`, so:
+// ./lazy/ that holds one `export * from "<package>"`, so:
 // - the load stays where it was: off app start for packages nothing else starts (startupModuleGraph.test.ts lists
 //   them), and out of the Node test graphs that never mock the package (most shared lib, state and persistence
 //   modules reach 100+ test files);
-// - import() lands on a small ES module, never on a CommonJS package's export object (a wildcard read of
-//   react-native's exports closed the Release app, hermesRuntimeSafety.test.ts);
+// - loading a bridge reads every export of its package (Metro compiles export * that way), so bridges exist only for
+//   Expo and app packages, ESM builds with plain exports; react-native's export object has a getter that throws in
+//   Release (PushNotificationIOS, hermesRuntimeSafety.test.ts), so it never gets a bridge;
 // - a test's vi.mock of the package reaches the bridge's re-export, partial mocks included;
 // - no component or hook body holds an import() (React Compiler does not lower one).
-// scripts/lib/ratchet-perf-safety.ts counts any other import() of a native package, and any import() of ./lazy/ from
-// another file (mobile-unsafe-dynamic-imports).
+// scripts/lib/ratchet-perf-safety.ts (mobile-unsafe-dynamic-imports) counts any other import() of a native package,
+// any import, re-export or require of ./lazy/ from another file, and a bridge that is anything else.
 
 /** GoatPen: requireNativeModule("GoatPen") runs on the first load and throws where the module is missing (Expo Go, web, Node). */
 export const loadPenNative = () => import("./lazy/penNative");
