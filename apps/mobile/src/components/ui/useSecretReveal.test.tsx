@@ -514,9 +514,10 @@ describe("Mobile 4-layer protected secret controls", () => {
       expect(showBtn().disabled).toBe(false);
       expect(copyBtn().disabled).toBe(false);
 
-      // Copy succeeds after arming.
+      // Copy succeeds after arming (the clipboard module loads on first use, lazyNativeModules.ts).
       await act(async () => {
         copyBtn().click();
+        await vi.dynamicImportSettled();
       });
       expect(harness.copied).toEqual([code]);
 
