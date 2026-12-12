@@ -128,7 +128,12 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
   private fun runs(runs: List<MarkdownRun>, theme: FeedTheme, palette: MarkdownPalette, out: SpannableStringBuilder) {
     for (run in runs) {
       val start = out.length
-      val text = if (run.kind == MarkdownRun.Kind.IMAGE) "▧ " + run.text.ifEmpty { run.url ?: "" } else run.text
+      val codeLabel = run.kind == MarkdownRun.Kind.LINK && run.text.length > 2 && run.text.startsWith("\u0060") && run.text.endsWith("\u0060")
+      val text = when {
+        run.kind == MarkdownRun.Kind.IMAGE -> "▧ " + run.text.ifEmpty { run.url ?: "" }
+        codeLabel -> run.text.substring(1, run.text.length - 1)
+        else -> run.text
+      }
       out.append(text)
       val end = out.length
       val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -148,6 +153,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
           val url = run.url ?: ""
           val image = run.kind == MarkdownRun.Kind.IMAGE
           out.setSpan(FeedLinkSpan(palette.link) { onLink?.invoke(url, image) }, start, end, flags)
+          if (codeLabel) out.setSpan(FontSpan(Typeface.MONOSPACE), start, end, flags)
         }
       }
     }

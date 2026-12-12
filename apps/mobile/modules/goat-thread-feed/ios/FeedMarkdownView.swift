@@ -146,6 +146,10 @@ enum FeedAttributed {
         attributes[.link] = URL(string: "goat-feed-link://\(links.count - 1)")
         attributes[.foregroundColor] = palette.link
         if run.kind == .image { text = "▧ " + (run.text.isEmpty ? (run.url ?? "") : run.text) }
+        if run.kind == .link, text.count > 2, text.hasPrefix("\u{60}"), text.hasSuffix("\u{60}") {
+          text = String(text.dropFirst().dropLast())
+          attributes[.font] = UIFont.monospacedSystemFont(ofSize: max(12, font.pointSize - 1.5), weight: .regular)
+        }
       }
       result.append(NSAttributedString(string: text, attributes: attributes))
     }

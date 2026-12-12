@@ -139,6 +139,8 @@ func feedButton(_ title: String, theme: FeedTheme, primary: Bool, action: @escap
     button.layer.borderColor = theme.color("border").cgColor
   }
   button.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+  button.setContentHuggingPriority(.required, for: .horizontal)
+  button.setContentCompressionResistancePriority(.required, for: .horizontal)
   return button
 }
 
@@ -293,8 +295,13 @@ final class FeedToolCell: FeedCell {
 
   override func setup() {
     title.setContentCompressionResistancePriority(.required, for: .horizontal)
+    title.setContentHuggingPriority(.required, for: .horizontal)
     summary.lineBreakMode = .byTruncatingTail
-    let header = feedRow([dot, title, summary, UIView(), chevron], spacing: 8)
+    summary.numberOfLines = 1
+    summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    chevron.setContentHuggingPriority(.required, for: .horizontal)
+    let header = feedRow([dot, title, summary, chevron], spacing: 8)
     header.addGestureRecognizer(FeedTap { [weak self] in
       guard let self, let row = self.row, let host = self.host else { return }
       host.toggle(row: row, collapsed: !host.isCollapsed(row))
@@ -355,7 +362,13 @@ final class FeedDiffCell: FeedCell {
 
   override func setup() {
     path.lineBreakMode = .byTruncatingMiddle
-    let line = feedRow([icon, path, UIView(), added, removed])
+    path.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    for fixed in [icon, added, removed] as [UIView] {
+      fixed.setContentHuggingPriority(.required, for: .horizontal)
+      fixed.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+    let line = feedRow([icon, path, added, removed])
     line.isLayoutMarginsRelativeArrangement = true
     line.layoutMargins = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
     line.layer.cornerRadius = 12
@@ -478,7 +491,9 @@ final class FeedWorkCell: FeedCell {
     dot.backgroundColor = theme.statusColor(row.string("status"))
     let title = label(theme.font(theme.body.size, .medium), theme.color("foreground"))
     title.text = row.string("title")
-    var line: [UIView] = [dot, title, UIView()]
+    title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    var line: [UIView] = [dot, title]
     if row.kind == .subagent, row.bool("canSteer"), let steer = row.string("steerLabel") {
       let threadId = row.string("threadId") ?? ""
       line.append(feedButton(steer, theme: theme, primary: false) { [weak self] in
@@ -493,6 +508,8 @@ final class FeedWorkCell: FeedCell {
       pill.layer.borderWidth = 1
       pill.layer.cornerRadius = 8
       pill.clipsToBounds = true
+      pill.setContentHuggingPriority(.required, for: .horizontal)
+      pill.setContentCompressionResistancePriority(.required, for: .horizontal)
       line.append(pill)
     }
     card.addArrangedSubview(feedRow(line))
@@ -532,12 +549,15 @@ final class FeedArtifactCell: FeedCell {
     title.text = row.string("title")
     let texts = UIStackView(arrangedSubviews: [title])
     texts.axis = .vertical
+    texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     if let subtitle = row.string("subtitle") {
       let text = label(theme.font(theme.small.size), theme.color("foregroundMuted"))
       text.text = subtitle
       texts.addArrangedSubview(text)
     }
-    var views: [UIView] = [icon, texts, UIView()]
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+    var views: [UIView] = [icon, texts]
     if let templateId = row.string("templateId"), let templateLabel = row.string("templateLabel") {
       views.append(feedButton(templateLabel, theme: theme, primary: false) { [weak self] in
         self?.emit("onUseArtifactTemplate", ["templateId": templateId])
@@ -545,6 +565,7 @@ final class FeedArtifactCell: FeedCell {
     } else {
       let open = UIImageView(image: UIImage(systemName: "arrow.up.right"))
       open.tintColor = theme.color("iconSubtle")
+      open.setContentHuggingPriority(.required, for: .horizontal)
       views.append(open)
     }
     views.forEach(card.addArrangedSubview)
@@ -595,7 +616,8 @@ final class FeedStatusCell: FeedCell {
 
   override func setup() {
     text.numberOfLines = 0
-    stack.addArrangedSubview(feedRow([icon, text], spacing: 8, alignment: .firstBaseline))
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+    stack.addArrangedSubview(feedRow([icon, text], spacing: 8, alignment: .top))
   }
 
   override func render(_ row: FeedRow) {
