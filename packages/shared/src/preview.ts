@@ -219,7 +219,7 @@ export function resolveAddressBarInput(
       } catch {}
     }
   }
-  return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+  return stripPreviewUrlUserinfo(fillSearchUrlTemplate(searchUrlTemplate, trimmed));
 }
 
 export function normalizePreviewUrl(rawUrl: string): string {

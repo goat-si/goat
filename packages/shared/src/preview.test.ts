@@ -198,6 +198,14 @@ describe("normalizePreviewUrl", () => {
     expect(resolveAddressBarInput(input.href) === destination).toBe(true);
   });
 
+  it("strips fixed userinfo from a custom search destination", () => {
+    const template = new URL("https://search.example/");
+    template.username = "fixture-user";
+    template.password = "fixture-password";
+    expect(resolveAddressBarInput("two words", `${template.href}?q=%s`) ===
+      "https://search.example/?q=two%20words").toBe(true);
+  });
+
   it.each([
     ["127.0.0.2:3000/path", "http://127.0.0.2:3000/path"],
     ["127.255.255.254:443/path", "http://127.255.255.254:443/path"],

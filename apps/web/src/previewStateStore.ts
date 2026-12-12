@@ -9,7 +9,7 @@ import type {
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@goat2/contracts";
-import { stripPreviewUrlUserinfo } from "@goat2/shared/preview";
+import { stripPreviewUrlUserinfo } from "./browserHistoryStore";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
