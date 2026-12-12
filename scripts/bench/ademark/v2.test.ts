@@ -12,7 +12,7 @@ import { diffRuns, formatMarkdown, readRunFile } from "./diff.ts";
 import { formatAbComparison, gateRun, runGateCli } from "./gate.ts";
 import { matchMachine, parseMachineRegistry, readMachineRegistry, resolveBenchMode } from "./machines.ts";
 import { parseBenchRun, SchemaError } from "./schema.ts";
-import { type BenchRunV2, measurementV2, METRIC_IDS_V2, METRICS_V2, type MetricIdV2, parseBenchRunV2, schemaVersionOf } from "./schema-v2.ts";
+import { type BenchRunV2, measurementV2, METRIC_IDS_V2, METRICS_V2, type MetricIdV2, type MetricSpecV2, parseBenchRunV2, schemaVersionOf } from "./schema-v2.ts";
 import { mad, median, percentile, StatsError, theilSenSlope } from "./stats.ts";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -98,7 +98,7 @@ describe("schema v2", () => {
 
   it("carries the Part 14 budgets", () => {
     const budgets = Object.fromEntries(METRIC_IDS_V2.flatMap((id) => {
-      const spec: { readonly budgetMax?: number } = METRICS_V2[id];
+      const spec: MetricSpecV2 = METRICS_V2[id];
       return spec.budgetMax === undefined ? [] : [[id, spec.budgetMax]];
     }));
     assert.deepEqual(budgets, {

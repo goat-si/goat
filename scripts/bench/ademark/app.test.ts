@@ -159,7 +159,7 @@ describe("no debugger", () => {
 
 describe("ABAB order", () => {
   it("each build gets the same number of samples, interleaved", () => {
-    assert.deepEqual(sampleOrder(2, 3).map((s) => "AB"[s.build] + s.sample).join(" "), "A0 B0 A1 B1 A2 B2");
+    assert.deepEqual(sampleOrder(2, 3).map((s) => (s.build === 0 ? "A" : "B") + s.sample).join(" "), "A0 B0 A1 B1 A2 B2");
     assert.deepEqual(sampleOrder(1, 2).map((s) => s.build), [0, 0]);
   });
 });
