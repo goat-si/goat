@@ -1,15 +1,10 @@
 # The phone's Rust library (crates/goat2-client-ffi) behind the GoatPenRs and GoatConversationCache Expo modules.
-# scripts/build-goat-pen-rs.sh ios builds the vendored xcframework and the Swift bindings; plugins/withGoatPenRs.cjs
+# scripts/build-goat-pen-rs.sh ios builds the vendored xcframework and the Swift bindings next to it; plugins/withGoatPenRs.cjs
 # leaves this pod out of a build whose artifacts are missing or stale (README "Linking").
-xcframework = 'ios/Vendor/GoatClientCoreFFI.xcframework'
-# The bindings the library was built with (build-goat-pen-rs.sh copies them next to it), not generated/.
-bindings = 'ios/Vendor/GoatClientCore.swift'
-missing = [xcframework, bindings].reject { |path| File.exist?(File.join(__dir__, path)) }
-unless missing.empty?
-  raise "GoatPenRs: missing #{missing.join(', ')}. Build them with apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios, " \
-        'or prebuild again with GOAT_MOBILE_LINK_PEN_RS=0 to build the app without goat-pen-rs.'
-end
-
+#
+# Evaluating this file must never depend on those artifacts: autolinking evaluates every module's podspec before it
+# applies an exclude (expo-widgets' use_expo_modules_widgets! for the widget target does exactly that), so a build that
+# leaves goat-pen-rs out still reads it. A build that compiles the pod without its artifacts fails in the script phase.
 Pod::Spec.new do |s|
   s.name = 'GoatPenRs'
   s.version = '0.0.0'
@@ -22,9 +17,16 @@ Pod::Spec.new do |s|
   s.platforms = { :ios => '18.0' }
   s.source = { :path => '.' }
   s.static_framework = true
-  # ios/tests holds the Swift smoke test (generate-bindings.sh --check); it is not part of the app.
-  s.source_files = ['ios/*.swift', bindings]
-  s.vendored_frameworks = xcframework
+  # ios/tests holds the Swift smoke test (generate-bindings.sh --check); it is not part of the app. The bindings are the
+  # copy build-goat-pen-rs.sh made next to the library they were generated with, never generated/.
+  s.source_files = ['ios/*.swift', 'ios/Vendor/GoatClientCore.swift']
+  s.vendored_frameworks = 'ios/Vendor/GoatClientCoreFFI.xcframework'
+  s.preserve_paths = 'scripts/check-ios-artifacts.sh'
+  s.script_phase = {
+    :name => 'Check goat-pen-rs artifacts',
+    :script => '"${PODS_TARGET_SRCROOT}/scripts/check-ios-artifacts.sh" "${PODS_TARGET_SRCROOT}"',
+    :execution_position => :before_compile,
+  }
   s.swift_version = '5.9'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

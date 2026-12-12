@@ -12,6 +12,10 @@ const withGoatPenRs = require("./withGoatPenRs.cjs");
 const { excludeFromPodfile, excludeFromSettingsGradle, includeInPodfile, includeInSettingsGradle } = withGoatPenRs;
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
+// expo-widgets' own prebuild step that adds the widget extension's target to the Podfile (withIosWidgets uses it).
+const WIDGETS_DIR = NodePath.dirname(require.resolve("expo-widgets/package.json", { paths: [MOBILE_ROOT] }));
+const withPodsLinking = require(NodePath.join(WIDGETS_DIR, "plugin/build/ios/withPodsLinking.js")).default;
+const WIDGETS_TARGET = "ExpoWidgetsTarget";
 
 /** The Podfile and settings.gradle Expo's own prebuild template generates (the files the plugin edits). */
 function templateFile(relative) {
@@ -25,7 +29,7 @@ afterEach(() => {
 });
 
 /** Runs the plugin's Podfile and settings.gradle mods on a scratch project made of the given (default: template) files. */
-async function prebuildWith(decideLink, files = {}) {
+async function prebuildWith(decideLink, files = {}, options = {}) {
   const projectRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat-pen-rs-plugin-"));
   projectRoots.push(projectRoot);
   NodeFS.mkdirSync(NodePath.join(projectRoot, "ios"));
@@ -36,9 +40,12 @@ async function prebuildWith(decideLink, files = {}) {
     files.settings ?? templateFile("android/settings.gradle"),
   );
   const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
-  const config = withGoatPenRs({ ...exp, mods: null }, { decideLink });
+  let config = { ...exp, mods: null };
+  if (options.widgets) config = withPodsLinking(config, { targetName: WIDGETS_TARGET });
+  config = withGoatPenRs(config, { decideLink });
+  const ios = { podfile: config.mods.ios.podfile, ...(options.widgets ? { dangerous: config.mods.ios.dangerous } : {}) };
   await compileModsAsync(
-    { ...config, mods: { ios: { podfile: config.mods.ios.podfile }, android: { settingsGradle: config.mods.android.settingsGradle } } },
+    { ...config, mods: { ios, android: { settingsGradle: config.mods.android.settingsGradle } } },
     { projectRoot, platforms: ["ios", "android"] },
   );
   return {
@@ -69,6 +76,19 @@ describe("withGoatPenRs", () => {
     const exclude = lines.indexOf("expoAutolinking.exclude = ['goat-pen-rs'] // @generated goat-pen-rs exclude");
     expect(exclude).toBeGreaterThanOrEqual(0);
     expect(lines[exclude + 1]).toBe("expoAutolinking.useExpoModules()");
+  });
+
+  it("excludes goat-pen-rs from the app target only and leaves expo-widgets' widget target to its own exclude", async () => {
+    // use_expo_modules_widgets! resolves every module (it evaluates each podspec, goat-pen-rs's included) and links only
+    // expo, expo-widgets and @expo/ui into the extension; an exclude passed to it would be overwritten and re-link the rest.
+    for (const link of [false, true]) {
+      const { podfile } = await prebuildWith(decision(link), {}, { widgets: true });
+      const widgetBlock = podfile.slice(podfile.indexOf('target "' + WIDGETS_TARGET + '" do'));
+      expect(widgetBlock).toMatch(/^ {4}use_expo_modules_widgets!$/m);
+      expect(widgetBlock).not.toContain("goat-pen-rs");
+      const appBlock = podfile.slice(0, podfile.indexOf('target "' + WIDGETS_TARGET + '" do'));
+      expect(appBlock.includes("use_expo_modules!(exclude: ['goat-pen-rs'])")).toBe(!link);
+    }
   });
 
   it("removes an earlier exclude when a prebuild without --clean now links", async () => {

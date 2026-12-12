@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 // goat-pen-rs is linked through files that only a native iOS or Android build reads together; these checks keep them
 // consistent with each other, with the JS that looks the modules up, and with the default launch (no Rust at launch).
@@ -37,6 +38,45 @@ function onCreateBodies(source: string): Array<string> {
 }
 
 const RUST_ENTRY = /\b(GoatClientCoreSockets|ClientCoreEngine|ConversationCache|GoatConversationCacheHost|CardIndexes)\s*\(|\bdefault(Engine|ConversationCache)Config\s*\(/;
+
+const scratch: Array<string> = [];
+afterEach(() => {
+  for (const dir of scratch.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
+});
+
+/** A copy of the module's podspec and artifact check in an empty folder: a checkout or build machine with no artifacts. */
+function moduleWithoutArtifacts(): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat-pen-rs-podspec-"));
+  scratch.push(dir);
+  NodeFS.copyFileSync(NodePath.join(MODULE_DIR, config.apple.podspecPath), NodePath.join(dir, config.apple.podspecPath));
+  NodeFS.mkdirSync(NodePath.join(dir, "scripts"));
+  NodeFS.copyFileSync(NodePath.join(MODULE_DIR, "scripts/check-ios-artifacts.sh"), NodePath.join(dir, "scripts/check-ios-artifacts.sh"));
+  return dir;
+}
+
+// Evaluates a podspec the way CocoaPods does (the file's value is the Pod::Spec it builds), with a stub that records
+// every attribute, and prints them as JSON.
+const PODSPEC_EVAL = [
+  "require 'json'",
+  "module Pod",
+  "  class Spec",
+  "    attr_reader :attributes",
+  "    def initialize",
+  "      @attributes = {}",
+  "      yield self",
+  "    end",
+  "    def method_missing(name, *args)",
+  "      @attributes[name.to_s.chomp('=')] = args.length == 1 ? args[0] : args",
+  "    end",
+  "    def respond_to_missing?(*_args)",
+  "      true",
+  "    end",
+  "  end",
+  "end",
+  "path = ARGV.fetch(0)",
+  "Dir.chdir(File.dirname(path))",
+  "puts JSON.generate(eval(File.read(path), binding, path).attributes)",
+].join("\n");
 
 function autolinkedAndroidProject(packageName: string): string | undefined {
   const output = execFileSync(NodePath.join(MOBILE_ROOT, "node_modules/.bin/expo-modules-autolinking"), ["resolve", "--platform", "android", "--json"], {
@@ -81,6 +121,44 @@ describe("goat-pen-rs linking", () => {
     const goatPenProject = autolinkedAndroidProject("@goat/mobile-pen-native");
     expect(goatPenProject).toBeDefined();
     expect(read(MODULE_DIR, "android/build.gradle")).toContain("implementation project(':" + goatPenProject + "')");
+  });
+
+  // CocoaPods, and so every podspec evaluation, exists only on macOS.
+  it.runIf(process.platform === "darwin")(
+    "evaluates its podspec without the artifacts: autolinking reads it even for builds that leave the module out",
+    () => {
+      // expo-widgets' use_expo_modules_widgets! (the widget extension's Podfile target) resolves every module with no
+      // exclude and builds a Package, which evaluates the podspec, before it narrows the target to expo-widgets' own pods.
+      const dir = moduleWithoutArtifacts();
+      const script = NodePath.join(dir, "eval.rb");
+      NodeFS.writeFileSync(script, PODSPEC_EVAL);
+      const result = spawnSync("ruby", [script, NodePath.join(dir, config.apple.podspecPath)], { encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      const spec = JSON.parse(result.stdout) as Record<string, unknown>;
+      expect(spec.name).toBe("GoatPenRs");
+      expect(spec.vendored_frameworks).toBe("ios/Vendor/GoatClientCoreFFI.xcframework");
+      expect(spec.script_phase).toEqual({
+        name: "Check goat-pen-rs artifacts",
+        script: '"${PODS_TARGET_SRCROOT}/scripts/check-ios-artifacts.sh" "${PODS_TARGET_SRCROOT}"',
+        execution_position: "before_compile",
+      });
+    },
+  );
+
+  it("fails an Xcode build that compiles the pod without its artifacts, and passes one that has them", () => {
+    const dir = moduleWithoutArtifacts();
+    const check = (env: NodeJS.ProcessEnv = {}) =>
+      spawnSync("/bin/sh", [NodePath.join(dir, "scripts/check-ios-artifacts.sh"), dir], { encoding: "utf8", env: { ...env, PATH: "/usr/bin:/bin" } });
+    const missing = check();
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(
+      "error: goat-pen-rs: missing ios/Vendor/GoatClientCoreFFI.xcframework/Info.plist ios/Vendor/GoatClientCore.swift.",
+    );
+    NodeFS.mkdirSync(NodePath.join(dir, "ios/Vendor/GoatClientCoreFFI.xcframework"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, "ios/Vendor/GoatClientCoreFFI.xcframework/Info.plist"), "<plist/>\n");
+    NodeFS.writeFileSync(NodePath.join(dir, "ios/Vendor/GoatClientCore.swift"), "// bindings\n");
+    expect(check().status).toBe(0);
   });
 
   it("runs no Rust code at launch: module creation builds no engine, cache or config", () => {

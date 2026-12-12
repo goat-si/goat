@@ -145,6 +145,11 @@ Whether a build links it (`plugins/withGoatPenRs.cjs`, at prebuild, and the rele
 | `GOAT_MOBILE_REQUIRE_PEN_RS=1` (or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
 | `GOAT_MOBILE_LINK_PEN_RS=0` | left out | left out |
 
+`GoatPenRs.podspec` never depends on the artifacts when CocoaPods evaluates it: autolinking evaluates every module's podspec
+before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the widget extension does), so a build that leaves
+goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
+(`scripts/check-ios-artifacts.sh`, before compile).
+
 Left out, the app is the app as it was before this module was linked: `GoatPenRs` and `GoatConversationCache` are absent,
 JS keeps its own paths, and Settings > Storage shows no conversation cache switch. `scripts/mobile-testflight.ts` (TestFlight
 and `--simulator`) and `scripts/android-build.sh` (Android Beta) build the artifacts when the machine has the Rust targets,

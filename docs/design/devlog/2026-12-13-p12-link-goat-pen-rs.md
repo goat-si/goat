@@ -56,7 +56,7 @@ flags keep their safe values (`"rn"`, `"off"`) with the crash-loop guard, and no
 
 `GoatPenRs.podspec`: iOS 18.0, `ios/*.swift` + `generated/GoatClientCore.swift`, the xcframework, dependencies
 ExpoModulesCore, GoatPenNative (`NativeFrameSink`) and GoatNativeControls (`NativeSuspension`), simulator x86_64
-excluded (arm64 slice only, as GhosttyKit). It raises a clear error if the artifacts are missing.
+excluded (arm64 slice only, as GhosttyKit). (Built: no raise on missing artifacts, see the P0 section below.)
 
 ### 2. Android: per-ABI .so with 16 KB pages
 
@@ -223,3 +223,29 @@ passed; `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0; `pnpm check:fr
 check:i18n` 0 missing, 0 problems; `node scripts/check-discipline.ts origin/goat2` 0 findings; `shellcheck` (build scripts,
 `-x` for `android-build.sh`) exit 0; `build-goat-pen-rs.sh check-host` exit 0 (same output as above, under the system bash 3.2).
 The NOT RUN lines above still apply.
+
+## P0 from the coordinator's iOS simulator lane on `7592dd8879` (fixed before merge)
+
+Reported: `expo prebuild --clean --platform ios` on a Mac with no Rust iOS targets printed the expected auto-skip warning, then
+`pod install` failed: `Invalid GoatPenRs.podspec file: GoatPenRs: missing ios/Vendor/GoatClientCoreFFI.xcframework,
+ios/Vendor/GoatClientCore.swift`, from the Podfile's `target "ExpoWidgetsTarget"` / `use_expo_modules_widgets!`.
+
+Cause (read in expo-widgets 58.0.20 `scripts/autolinking.rb` and expo-modules-autolinking 58.0.13
+`scripts/ios/autolinking_manager.rb`): `use_expo_modules_widgets!` builds an `Expo::AutolinkingManager` with no exclude to list
+every module, and that constructor builds a `Package` (which evaluates the podspec) for each one before the method narrows the
+widget target to expo, expo-widgets and @expo/ui. The podspec raised when the artifacts were missing, so every build that left
+goat-pen-rs out failed there. Passing `exclude` to `use_expo_modules_widgets!` would not help: it overwrites `options[:exclude]` with
+the modules it saw, which would then link goat-pen-rs into the extension.
+
+Fix: the podspec no longer reads the file system; it is the same spec with or without artifacts. A before-compile script phase
+(`scripts/check-ios-artifacts.sh`) fails a build that compiles the pod without them. The widget target keeps its own exclude.
+RED -> GREEN: `linking.test.ts` "evaluates its podspec without the artifacts" (system Ruby, a recording `Pod::Spec` stub, a copy
+of the module with no artifacts) fails on the `7592dd8879` podspec with the same `RuntimeError` at `GoatPenRs.podspec:9` and
+passes now (macOS only: CocoaPods evaluates podspecs only there; the Linux CI runner has no Ruby). Also new: the script phase
+check (missing -> exit 1 with the message, present -> 0, every platform) and `withGoatPenRs.test.mjs` with expo-widgets' own
+`withPodsLinking`: the widget target keeps a bare `use_expo_modules_widgets!` for link and skip, the app target alone gets the
+exclude. A real `expo prebuild --clean --no-install --platform ios` gives the reported Podfile shape (line 28 exclude, line 93
+widget target).
+
+NOT RUN here: `pod install` (no CocoaPods on the lane Mac): the coordinator's simulator lane re-runs prebuild, `pod install` and
+the Release Hermes boot on the new head.
