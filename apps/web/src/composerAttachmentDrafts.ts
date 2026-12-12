@@ -42,6 +42,7 @@ const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, Readon
 const listeners = new Set<() => void>();
 let hydrationStarted = new WeakMap<HostClient, Set<string>>();
 let writesSinceHydration = new WeakMap<HostClient, Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>>();
+const knownClients = new Set<HostClient>();
 
 /** One draft per composer draft key and thread (with the machine a remote thread runs on): a bot's draft (`bot:<id>`)
  * keeps its uploads apart per thread, as the uploads are minted for that thread. */
@@ -204,8 +205,74 @@ function reviveEntries(record: StoredAttachmentDraft): ReadonlyArray<ComposerAtt
   return entries;
 }
 
-const pendingWrites = new Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>();
+type PendingWrite = {
+  readonly entries: ReadonlyArray<ComposerAttachmentDraftEntry>;
+  readonly updatedAt: number;
+};
+
+const pendingWrites = new Map<string, PendingWrite>();
+const localWriteRevision = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
+let writeClock = 0;
+
+function nextWriteRevision(): number {
+  writeClock = Math.max(writeClock + 1, Date.now());
+  return writeClock;
+}
+
+const WRITE_CHANNEL = "goat2-composer-attachment-drafts";
+const writerId = Math.random().toString(36).slice(2, 12);
+
+type DraftWriteMessage = {
+  readonly type: "write";
+  readonly environmentId: string;
+  readonly key: string;
+  readonly updatedAt: number;
+  readonly writer: string;
+};
+
+let channel: BroadcastChannel | null | undefined;
+
+function writeMessage(value: unknown): DraftWriteMessage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const raw = value as Partial<DraftWriteMessage>;
+  return raw.type === "write" &&
+    typeof raw.environmentId === "string" &&
+    typeof raw.key === "string" &&
+    typeof raw.updatedAt === "number" &&
+    Number.isFinite(raw.updatedAt) &&
+    typeof raw.writer === "string"
+    ? raw as DraftWriteMessage
+    : null;
+}
+
+function writeChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  if (channel === undefined) {
+    try {
+      channel = new BroadcastChannel(WRITE_CHANNEL);
+      channel.onmessage = (event) => {
+        const message = writeMessage(event.data);
+        if (message !== null && message.writer !== writerId) void adoptRemoteWrite(message);
+      };
+    } catch {
+      channel = null;
+    }
+  }
+  return channel;
+}
+
+function broadcastWrites(batch: ReadonlyArray<readonly [string, PendingWrite]>): void {
+  const target = writeChannel();
+  if (target === null) return;
+  for (const [key, write] of batch) {
+    try {
+      target.postMessage({ type: "write", environmentId: GOAT2_ENVIRONMENT_ID, key, updatedAt: write.updatedAt, writer: writerId } satisfies DraftWriteMessage);
+    } catch {
+      // Cross-window adoption is best-effort, like the persistence it announces.
+    }
+  }
+}
 
 async function drainPersistenceWrites(): Promise<void> {
   while (pendingWrites.size > 0) {
@@ -222,23 +289,25 @@ async function drainPersistenceWrites(): Promise<void> {
     const done = committed(tx);
     try {
       const store = tx.objectStore(STORE);
-      for (const [key, entries] of batch) {
-        const stored = storedEntries(entries);
+      for (const [key, write] of batch) {
+        const stored = storedEntries(write.entries);
         if (stored.length === 0) store.delete(persistenceKey(key));
         else {
-          const record: StoredAttachmentDraft = { version: 1, updatedAt: Date.now(), entries: stored };
+          const record: StoredAttachmentDraft = { version: 1, updatedAt: write.updatedAt, entries: stored };
           store.put(record, persistenceKey(key));
         }
       }
     } catch {
       tx.abort();
     }
-    await done;
+    if (await done) broadcastWrites(batch);
   }
 }
 
 function persistDraft(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
-  pendingWrites.set(key, entries);
+  const updatedAt = nextWriteRevision();
+  localWriteRevision.set(key, updatedAt);
+  pendingWrites.set(key, { entries, updatedAt });
   writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
 }
 
@@ -291,6 +360,49 @@ function mergeRestoredEntries(
   return [...restored.filter((entry) => !currentIds.has(entry.attachment.id)), ...current];
 }
 
+function revokeEntryPreview(entry: ComposerAttachmentDraftEntry): void {
+  if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+  else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+}
+
+function removeHeldDraft(client: HostClient, key: string): boolean {
+  const held = draftsByClient.get(client);
+  if (!held || !held.drafts.delete(key)) return false;
+  if (held.drafts.size === 0) {
+    draftsByClient.delete(client);
+    held.uninstallHost();
+  }
+  return true;
+}
+
+/** Another window on this browser profile committed a draft. Adopt it unless this window wrote a newer revision meanwhile. */
+async function adoptRemoteWrite(message: DraftWriteMessage): Promise<void> {
+  if (message.environmentId !== GOAT2_ENVIRONMENT_ID) return;
+  const newerLocalWrite = () => (localWriteRevision.get(message.key) ?? 0) > message.updatedAt;
+  if (newerLocalWrite()) return;
+  const record = await readPersistedDraft(message.key);
+  if (record === undefined || newerLocalWrite()) return;
+  const hasStoredEntries = record !== null && record.entries.length > 0;
+  let changed = false;
+  for (const client of knownClients) {
+    const held = draftsByClient.get(client);
+    const observesKey = held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
+    if (!observesKey) continue;
+    const previous = held?.drafts.get(message.key) ?? EMPTY;
+    if (!hasStoredEntries) {
+      if (!removeHeldDraft(client, message.key)) continue;
+    } else if (record !== null) {
+      const entries = reviveEntries(record);
+      ensureHeld(client).drafts.set(message.key, entries);
+      restartRecoveredUploads(message.key, entries);
+    }
+    for (const entry of previous) revokeEntryPreview(entry);
+    changed = true;
+  }
+  localWriteRevision.set(message.key, message.updatedAt);
+  if (changed) notify();
+}
+
 // Upload completion can happen while the composer is unmounted. Keep the upload id with the draft entries as soon as
 // it is ready, rather than waiting for a mounted React effect that a quit may beat.
 subscribeAttachmentUploadReady((imageId, upload) => {
@@ -321,6 +433,8 @@ subscribeAttachmentUploadReady((imageId, upload) => {
 });
 
 function hydrate(client: HostClient, key: string): void {
+  writeChannel();
+  knownClients.add(client);
   let started = hydrationStarted.get(client);
   if (!started) {
     started = new Set();
@@ -360,6 +474,8 @@ export function writeComposerAttachmentDraft(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
+  writeChannel();
+  knownClients.add(client);
   hydrationStarted.get(client)?.add(key);
   let written = writesSinceHydration.get(client);
   if (!written) {
@@ -369,14 +485,7 @@ export function writeComposerAttachmentDraft(
   written.set(key, entries);
   persistDraft(key, entries);
   if (entries.length === 0) {
-    const held = draftsByClient.get(client);
-    if (!held) return;
-    const { drafts } = held;
-    if (!drafts.delete(key)) return;
-    if (drafts.size === 0) {
-      draftsByClient.delete(client);
-      held.uninstallHost();
-    }
+    if (!removeHeldDraft(client, key)) return;
   } else {
     ensureHeld(client).drafts.set(key, entries);
   }
@@ -426,6 +535,8 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   draftsByClient.clear();
   hydrationStarted = new WeakMap();
   writesSinceHydration = new WeakMap();
+  knownClients.clear();
+  localWriteRevision.clear();
   if (options?.clearPersistence !== false) await clearComposerAttachmentDraftPersistence();
   notify();
 }
