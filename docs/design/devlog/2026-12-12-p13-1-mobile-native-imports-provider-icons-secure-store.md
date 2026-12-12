@@ -134,7 +134,7 @@ record stays on `secureStore`. `persistence/secureStoreImporters.test.ts` fails 
 ## Decisions
 
 - Loaders over static imports for every site that was lazy. A static import is the better shape only once Node tests
-  stop loading real Expo packages; doing that (a test-wide resolver stub for Expo packages, as jest-expo does) changes
+  stop loading real Expo packages; doing that (a test-wide resolver stub for Expo packages) changes
   every mobile test's environment and is its own slice.
 - `export *` bridges, one per package, so a bridge carries no list to keep in step with its callers.
 - The keychain port lives in the existing wrapper file (the brief's canonical module), so a raw keychain call and a
@@ -208,7 +208,7 @@ Hermes bytecode).
 1. `connection/penSocket.ts:428` keeps `import("@goat/mobile-pen-native")` (P12-9 owns the file). Routing it through
    `loadPenNative` takes the ratchet to 0.
 2. Static imports for packages that already start with the app need Node tests that do not load real Expo packages
-   (a test-wide resolver stub, as jest-expo provides); then the lazy sites of `expo-file-system`, `expo-crypto`,
+   (a test-wide resolver stub for Expo packages); then the lazy sites of `expo-file-system`, `expo-crypto`,
    `expo-clipboard`, `expo-haptics`, `expo`, `expo-image` and `expo-device` can become top-level imports.
 3. Count modules outside `native/lazy/` that only re-export native packages (see round 1, P3 not taken).
 
