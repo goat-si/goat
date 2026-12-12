@@ -3,7 +3,8 @@
 // workspace screen really rendered. A screen that fails inside its error boundary must not confirm.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -52,6 +53,9 @@ let activeClient: HostClient | null = null;
 let activeHost: FakeHost | null = null;
 const confirmUpdateWorkspace = vi.fn(async () => true);
 const setNotificationBadge = vi.fn(async () => undefined);
+
+// As main.tsx: the bots and threads route chunks (app/workspaceRoutes.tsx) load before the first render.
+beforeAll(() => preloadWorkspaceRoutes());
 
 beforeEach(() => {
   window.localStorage.clear();

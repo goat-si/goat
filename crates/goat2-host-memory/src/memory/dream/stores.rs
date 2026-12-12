@@ -182,6 +182,10 @@ pub struct DreamCursor {
     /// crash or restart cannot admit another one inside the spacing window).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_pressure_dream_at: Option<String>,
+    /// One-time existing-user store cleanup migration version (`0` for pre-20261212.2 stores,
+    /// `1` once the idempotent cleanup audit has completed).
+    #[serde(default)]
+    pub cleanup_migration_version: u32,
 }
 
 impl Default for DreamCursor {
@@ -199,6 +203,7 @@ impl Default for DreamCursor {
             last_attempted_after_id: None,
             last_attempted_sort_key: None,
             last_pressure_dream_at: None,
+            cleanup_migration_version: DREAM_CLEANUP_MIGRATION_VERSION,
         }
     }
 }
@@ -396,7 +401,11 @@ pub(super) fn commit_cursor_snapshot(
             .clone()
             .or_else(|| run_cursor.last_pressure_dream_at.clone());
         let epoch = fresh.dream_epoch.max(run_cursor.dream_epoch);
+        let cleanup_ver = fresh
+            .cleanup_migration_version
+            .max(run_cursor.cleanup_migration_version);
         *fresh = run_cursor.clone();
+        fresh.cleanup_migration_version = cleanup_ver;
         fresh.completed_sessions_since_dream = run_cursor
             .completed_sessions_since_dream
             .saturating_add(settled_during_run);

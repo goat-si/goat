@@ -25,7 +25,7 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";

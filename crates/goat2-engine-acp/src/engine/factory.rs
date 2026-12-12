@@ -28,6 +28,7 @@ impl AcpEngineFactory {
             write_hook: None,
             fork: None,
             fork_advertised: Arc::default(),
+            strict_mcp_only_tools: None,
         }
     }
 
@@ -201,7 +202,10 @@ impl EngineFactory for AcpEngineFactory {
                         return Err(failure.error);
                     }
                     let links = signin_links(failure.events);
-                    if !links.is_empty() && !factory.probe {
+                    if !links.is_empty()
+                        && !factory.probe
+                        && factory.strict_mcp_only_tools.is_none()
+                    {
                         return Ok(SigninPending::handle(
                             factory.into_owned(),
                             spec,
@@ -241,6 +245,35 @@ impl EngineFactory for AcpEngineFactory {
 
     fn screen_approval_identity(&self) -> bool {
         self.flavor.screen_approval_identity()
+    }
+
+    fn supports_strict_mcp_session(&self) -> bool {
+        self.flavor.supports_strict_mcp_session()
+    }
+
+    async fn start_strict_mcp_session(
+        &self,
+        mut spec: SessionSpec,
+        allowed_goat_mcp_tools: Vec<String>,
+    ) -> Result<EngineHandle, EngineError> {
+        if !self.flavor.supports_strict_mcp_session() {
+            return Err(EngineError::Unsupported(
+                "strict_mcp_session not supported by this ACP flavor".into(),
+            ));
+        }
+        if allowed_goat_mcp_tools.is_empty() {
+            return Err(EngineError::StartFailed(
+                "strict_mcp_session requires at least one allowed tool".into(),
+            ));
+        }
+        spec.external_mcp_servers.clear();
+        spec.skills = goat2_engine_api::SessionSkills::default();
+        spec.native_subagent_limit = Some(0);
+        spec.engine.runtime_mode = goat2_contracts::RuntimeMode::ApprovalRequired;
+        let mut strict_factory = self.clone();
+        strict_factory.suppress_instance_notifications = true;
+        strict_factory.strict_mcp_only_tools = Some(allowed_goat_mcp_tools);
+        strict_factory.start_gated(spec, None).await
     }
 
     /// The flavor's interactive CLI ([AcpFlavor::terminal_resume]) with the instance's launch

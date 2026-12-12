@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as DateTime from "effect/DateTime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExpandedImageDialog } from "../../deferredExpandedImageDialog.ts";
 import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 import type { HostClient } from "../../host/client.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
@@ -87,6 +88,9 @@ function makeImage(id: string, name: string, previewUrl?: string): ChatImageAtta
     ...(previewUrl ? { previewUrl } : {}),
   };
 }
+
+// The expanded image viewer is its own chunk (deferredExpandedImageDialog.ts); load it so a click opens it at once.
+beforeAll(() => ExpandedImageDialog.preload());
 
 describe("S2 Web inline media, video, collages, composer tiles & assistant/generated images", () => {
   beforeEach(() => {

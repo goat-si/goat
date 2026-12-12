@@ -15,7 +15,7 @@
 # * Contributor fork PRs and Dependabot PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
 #   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
 #   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
-# * PRs batch-squash into goat2; the full suite (Rust lint and 6 test shards, Cross-platform: Windows cross-lint,
+# * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
 #   Windows unit tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
@@ -142,8 +142,9 @@ jobs:
       fail-fast: false
       matrix:
         # scripts/ci-rust-tests.sh picks each shard's test targets from cargo metadata; the host-it-<i>-of-<n>
-        # entries must cover i = 1..n.
-        shard: [core, host-crates, host-lib, host-it-1-of-3, host-it-2-of-3, host-it-3-of-3]
+        # entries must cover i = 1..n. `scripts/ci-rust-tests.sh coverage` (Fast Rust check) fails when this list
+        # or the shards leave a workspace crate untested.
+        shard: [core, engines, host-crates, host-lib, host-it-1-of-3, host-it-2-of-3, host-it-3-of-3]
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -823,6 +824,42 @@ jobs:
             node scripts/check-surface-parity.ts --no-diff
           fi
 
+      # Part 13 frontend lattice (scripts/check-frontend-layers.py; Python stdlib and Node built-ins only, about 5 s): its
+      # fixture tests, then the layer DAG over apps and packages. The allowlist, scripts/frontend-layers.json and the
+      # frozen exemption lists (lifted v1 package files, mobile lazy imports) are compared with the base, so they only
+      # shrink: a pull request's merge commit against its base (HEAD^1), a direct push against the commit before the
+      # push when it is an ancestor (every pushed commit counts), else HEAD^1. pnpm check:ratchets runs the same full
+      # scan, and against origin/goat2 where a clone has it.
+      - name: Frontend lattice layers (scripts/check-frontend-layers.py)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          node --test scripts/lib/frontend-layers.test.ts
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            for depth in 50 500 5000; do
+              if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then base="$PUSH_BEFORE"; break; fi
+              git fetch --no-tags --quiet --deepen="$depth" origin "$GITHUB_REF" || break
+            done
+            if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
+              base="$PUSH_BEFORE"
+            elif [ "${PUSH_FORCED:-false}" = "true" ]; then
+              echo "lattice: forced push, the commit before it is not an ancestor; comparing with HEAD^1"
+            else
+              echo "lattice: the commit before this push is not in its history; cannot compare the frozen lists" >&2
+              exit 1
+            fi
+          fi
+          if git rev-parse --verify -q "$base" >/dev/null; then
+            python3 scripts/check-frontend-layers.py --changed "$base"
+          else
+            python3 scripts/check-frontend-layers.py
+          fi
+
       # The Go reader of the golden node id vectors (pen/internal/ident/golden_test.go reads its in-module copy) runs
       # here when a pull request changes them or Pen's id rules; the Pen (Go) jobs are opt-in or full CI only.
       - name: Detect golden vector changes for Go
@@ -978,7 +1015,9 @@ jobs:
           # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
           # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
           rust_free_re='^(apps/web/|apps/mobile/|apps/desktop/src/|packages/(contracts|shared|client-runtime|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
-          rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
+          # Workspace crates under an otherwise Rust-free folder (Cargo.toml members): the mobile Rust bridge.
+          rust_member_re='^apps/mobile/modules/goat-pen-rs/'
+          rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$'
 
           need_ts="false"
           need_rust="false"
@@ -988,7 +1027,7 @@ jobs:
             if ! [[ "$path" =~ $docs_only_re ]]; then
               need_ts="true"
             fi
-            if ! [[ "$path" =~ $rust_free_re ]]; then
+            if [[ "$path" =~ $rust_member_re ]] || ! [[ "$path" =~ $rust_free_re ]]; then
               need_rust="true"
             fi
             if [[ "$path" =~ $rust_deps_re ]]; then
@@ -1139,6 +1178,14 @@ jobs:
           fi
           printf '%s\n' "$out"
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+
+      # Every workspace crate runs in a lane=full rust-tests shard (19 crates ran in none until 2026-12-12), and the
+      # crate selection above maps each path to its crate (apps/mobile/modules/goat-pen-rs included). cargo metadata only.
+      - name: Check Rust test shard coverage and crate selection
+        run: |
+          scripts/ci-rust-tests.sh coverage
+          python3 scripts/ci-rust-tests.test.py
+          python3 scripts/ci-select-rust-crates.test.py
 
       - name: Check formatting
         run: cargo fmt --check

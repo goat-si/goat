@@ -88,7 +88,7 @@ import {
   resolveMarkdownMediaPreview,
   type ExpandedImagePreview,
 } from "./chat/ExpandedImagePreview";
-import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
+import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 import { markdownImageGallery } from "./chat/markdownImageGallery";
 import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
 import {

@@ -577,6 +577,8 @@ export type * from "./MemoryCategory.ts";
 export type * from "./MemoryCompactResult.ts";
 export type * from "./MemoryDreamConflict.ts";
 export type * from "./MemoryDreamConflictKind.ts";
+export type * from "./MemoryDreamModelConfig.ts";
+export type * from "./MemoryDreamModelMode.ts";
 export type * from "./MemoryDreamPendingApproval.ts";
 export type * from "./MemoryDreamReport.ts";
 export type * from "./MemoryDreamStatus.ts";

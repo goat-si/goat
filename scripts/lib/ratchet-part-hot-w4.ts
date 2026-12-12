@@ -30,7 +30,7 @@ export const PART_HOT_W4_DESCRIPTIONS: Readonly<Record<PartHotW4RatchetId, strin
   "host-core-src-lines":
     "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)",
   "v1-seam-pkg-v1-imports":
-    "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime (lifted v1 package debt; D-2026-12-10-B freeze)",
+    "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)",
 };
 
 const CORE_SRC = "crates/goat2-host-core/src";
@@ -113,6 +113,15 @@ export function rustProductionLineCount(text: string): number {
 }
 
 const PKG_V1_SPECIFIER = /^@goat2\/(?:shared|client-runtime)(?:\/|$)/u;
+/** The same packages reached by a relative path (../../../packages/shared/src/x): the 30 seam files that evaded the count. */
+const PKG_V1_DIR = /^packages\/(?:shared|client-runtime)(?:\/|$)/u;
+
+/** Whether a specifier in a seam file names @goat2/shared or @goat2/client-runtime, by package name or by relative path. */
+export function isPkgV1Specifier(file: string, specifier: string): boolean {
+  if (PKG_V1_SPECIFIER.test(specifier)) return true;
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return false;
+  return PKG_V1_DIR.test(NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), specifier)));
+}
 /** Calls whose first string argument names a module: require, and the vi/jest module mocks and actual loaders. */
 const MODULE_CALLS = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
 
@@ -122,18 +131,19 @@ export function isV1SeamSource(file: string): boolean {
 }
 
 /**
- * The lifted v1 workspace packages (@goat2/shared, @goat2/client-runtime and their subpaths) one seam file depends on:
+ * The lifted v1 workspace packages (@goat2/shared, @goat2/client-runtime and their subpaths, by name or by a relative
+ * path into packages/shared or packages/client-runtime) one seam file depends on:
  * imports and re-exports (type-only too), import x = require(...), import("..."), typeof import("..."), require(...)
  * and vi/jest module mocks. Parsed with TypeScript, so comments and string contents never count. One finding per file
  * at its first such line, or null (D-2026-12-10-B freeze).
  */
 export function v1SeamPkgV1ImportFinding(file: string, text: string): RatchetFinding | null {
-  if (!isV1SeamSource(file) || !/@goat2\/(?:shared|client-runtime)/u.test(text)) return null;
+  if (!isV1SeamSource(file) || !/shared|client-runtime/u.test(text)) return null;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   let first = Number.POSITIVE_INFINITY;
   const specifiers = new Set<string>();
   const note = (node: ts.Node | undefined) => {
-    if (!node || !ts.isStringLiteralLike(node) || !PKG_V1_SPECIFIER.test(node.text)) return;
+    if (!node || !ts.isStringLiteralLike(node) || !isPkgV1Specifier(file, node.text)) return;
     first = Math.min(first, node.getStart(source));
     specifiers.add(node.text);
   };

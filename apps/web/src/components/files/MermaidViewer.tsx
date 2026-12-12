@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { MermaidDiagram } from "../chat/MermaidDiagram";
-import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import { ExpandedImageDialog } from "../../deferredExpandedImageDialog.ts";
 
 export default function MermaidViewer(props: { readonly text: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);

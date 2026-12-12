@@ -105,20 +105,21 @@ impl AcpEngineFactory {
         extra_secrets.dedup();
 
         // v1 adapter.ts:368-382: a session's client terminals start from the agent's environment.
-        let terminals = (!self.probe && !self.text_generation)
-            .then(|| flavor.client_terminals())
-            .flatten()
-            .map(|options| {
-                crate::client_terminals::ClientTerminals::new(
-                    options,
-                    spec.engine.cwd.clone(),
-                    crate::client_terminals::TerminalEnvironment {
-                        set: agent_env.set.clone(),
-                        removed: agent_env.removed.clone(),
-                        removed_prefixes: agent_env.removed_prefixes.clone(),
-                    },
-                )
-            });
+        let terminals =
+            (!self.probe && !self.text_generation && self.strict_mcp_only_tools.is_none())
+                .then(|| flavor.client_terminals())
+                .flatten()
+                .map(|options| {
+                    crate::client_terminals::ClientTerminals::new(
+                        options,
+                        spec.engine.cwd.clone(),
+                        crate::client_terminals::TerminalEnvironment {
+                            set: agent_env.set.clone(),
+                            removed: agent_env.removed.clone(),
+                            removed_prefixes: agent_env.removed_prefixes.clone(),
+                        },
+                    )
+                });
         let skill_read_roots = collect_skill_read_roots(&spec.skills);
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
@@ -205,6 +206,7 @@ impl AcpEngineFactory {
             session_gate: session_gate.clone(),
             send_refused: AtomicBool::new(false),
             program_status_check: flavor.session_program_status_check(&spec),
+            strict_mcp_only_tools: self.strict_mcp_only_tools.clone(),
         });
 
         let stderr_hook = {

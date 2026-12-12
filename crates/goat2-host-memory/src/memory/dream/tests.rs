@@ -3327,6 +3327,7 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
             authenticated: true,
             ready: true,
             supports_tool_disabled_isolation: true,
+            supports_agentic_sandbox: true,
             models: vec![
                 DreamModelDescriptor {
                     id: "large-pro".to_owned(),
@@ -4290,7 +4291,7 @@ async fn user_md_blocks_short_fragments_assistant_narration_midword_pronouns_and
     assert_eq!(r_gated.report.status, MemoryDreamStatus::Completed);
     assert_eq!(
         r_gated.report.executed_tier.as_deref(),
-        Some("tier0_deterministic")
+        Some("deterministic")
     );
     assert!(
         svc.read_file("USER.md".into(), false).await.is_err(),
@@ -4379,6 +4380,7 @@ async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces
         authenticated: true,
         ready: true,
         supports_tool_disabled_isolation: true,
+        supports_agentic_sandbox: false,
         models: vec![DreamModelDescriptor {
             id: "claude-haiku-4-5".to_owned(),
             is_lightweight: true,
@@ -4412,9 +4414,10 @@ async fn single_file_topic_page_reaches_tier1_semantic_consolidator_and_surfaces
         .await
         .unwrap();
     assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(res.report.executed_tier.as_deref(), Some("semantic"));
     assert_eq!(
-        res.report.executed_tier.as_deref(),
-        Some("tier1_auto_provider:claudeAgent/claude-haiku-4-5")
+        res.report.resolved_model.as_deref(),
+        Some("claudeAgent/claude-haiku-4-5")
     );
     assert_eq!(res.report.fallback_reason, None);
     let paths = seen.lock().unwrap().clone();

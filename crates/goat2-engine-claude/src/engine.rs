@@ -323,6 +323,9 @@ struct State {
     prompt_effort: Option<String>,
     /// Context windows Claude reported per API model id (v1 `createClaudeReportedContext`).
     reported_windows: HashMap<String, u64>,
+    /// Claude's own auto-memory writes per turn, undone with the turn by `rewind_files`
+    /// ([crate::auto_memory]).
+    auto_memory: crate::auto_memory::Journal,
 }
 
 struct Inner {
@@ -352,6 +355,8 @@ struct Inner {
     usage_cache: ClaudeUsageCache,
     /// Shared per-instance canonical->wire model routes (Bedrock / Vertex).
     model_routes: ClaudeModelRoutes,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -425,6 +430,12 @@ impl ClaudeSession {
 
     /// Non-chat `control_request` (`rewind_files`, public Claude `2.1.337` / SDK `0.3.337`):
     /// rewinds workspace files to the checkpoint at `user_message_id` (optionally `dry_run`).
+    ///
+    /// Claude's rewind leaves its own auto-memory files alone (they live outside the workspace), so
+    /// the auto-memory writes of the rewound turns (the one `user_message_id` started and every
+    /// later one) are undone here once Claude accepted the rewind ([crate::auto_memory]); with
+    /// `dry_run` they are only counted. The answer carries the counts as `goatAutoMemory` when the
+    /// session traced that turn.
     pub async fn rewind_files(
         &self,
         user_message_id: &str,
@@ -444,7 +455,34 @@ impl ClaudeSession {
             )
             .await
             .map_err(EngineError::Transport)?;
-        Ok(self.inner.redact_control_response(response))
+        let mut response = self.inner.redact_control_response(response);
+        // Memory changes only once Claude said it rewound; anything else is a count.
+        let rewound = dry_run != Some(true)
+            && response.get("canRewind").and_then(Value::as_bool) == Some(true);
+        let plan = self
+            .inner
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.auto_memory.plan(user_message_id));
+        if let Some((dir, files)) = plan {
+            let settled = tokio::task::spawn_blocking(move || {
+                crate::auto_memory::apply(&dir, &files, !rewound)
+            })
+            .await;
+            let (summary, settled) = settled.unwrap_or_default();
+            // Settled files are forgotten; a kept one (changed since, or a write failed) stays, so
+            // a later rewind tries it again.
+            if rewound && let Ok(mut state) = self.inner.state.lock() {
+                state
+                    .auto_memory
+                    .forget_settled_from(user_message_id, &settled);
+            }
+            if let Some(object) = response.as_object_mut() {
+                object.insert("goatAutoMemory".into(), summary.to_json(!rewound));
+            }
+        }
+        Ok(response)
     }
 
     /// Non-chat `control_request` (`get_context_usage`, public Claude `2.1.337` / SDK `0.3.337`):
@@ -516,8 +554,26 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_session_parts(options, spec, usage_cache, model_routes, session_gate).await?;
+    start_session_with_strict(options, spec, usage_cache, model_routes, session_gate, None).await
+}
+
+async fn start_session_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
+) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) = start_session_parts_with_strict(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        strict_mcp_only_tools,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -531,6 +587,25 @@ async fn start_session_parts(
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
+) -> Result<
+    (
+        ClaudeSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
+    start_session_parts_with_strict(options, spec, usage_cache, model_routes, session_gate, None)
+        .await
+}
+
+async fn start_session_parts_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
 ) -> Result<
     (
         ClaudeSession,
@@ -667,7 +742,8 @@ async fn start_session_parts(
         home_from_instance,
         usage_cache,
         model_routes,
-        prompt_suggestions: spec.prompt_suggestions,
+        prompt_suggestions: spec.prompt_suggestions && strict_mcp_only_tools.is_none(),
+        strict_mcp_only_tools,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),
@@ -709,6 +785,7 @@ async fn start_session_parts(
             launch_settings: Map::new(),
             prompt_effort: None,
             reported_windows: HashMap::new(),
+            auto_memory: crate::auto_memory::Journal::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),
@@ -754,6 +831,8 @@ mod session;
 
 #[cfg(test)]
 mod api_retry_tests;
+#[cfg(all(test, unix))]
+mod auto_memory_rewind_tests;
 #[cfg(test)]
 mod external_mcp_tests;
 #[cfg(test)]

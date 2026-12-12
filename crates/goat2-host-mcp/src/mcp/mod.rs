@@ -129,6 +129,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "workspace.list",
     // Patch text and file names originate in the repository.
     "thread.diff",
+    // Symbol names, signatures and file names originate in the repository.
+    "repo.map",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {

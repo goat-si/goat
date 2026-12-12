@@ -6,7 +6,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { observeFreshIdentity } from "../onboarding/freshIdentitySignal.ts";
 import { readWelcomeSettings, watchWelcomeSettings } from "../onboarding/welcomeSettings.ts";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

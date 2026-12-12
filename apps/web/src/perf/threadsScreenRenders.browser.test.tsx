@@ -17,6 +17,7 @@ import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
 import { PERF_RUNNING_CARDS, PERF_TOTAL_CARDS, perfLaunchedId, withPerfThreads } from '../host/demoPerfThreads'
 import { UiStore } from '../ui-state/uiState'
+import { preloadWorkspaceRoutes } from '../app/workspaceRoutes'
 
 const frames = (n: number) => new Promise<void>((resolve) => { const step = (k: number) => k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n) })
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -90,6 +91,8 @@ beforeAll(async () => {
   client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: 'integration' })
   ui = new UiStore({ mode: 'threads', threadId: 'perf-thread-40', sidebarOpen: true }, null)
   host = document.createElement('div'); host.style.cssText = 'width:1440px;height:900px'; document.body.append(host)
+  // As main.tsx: the threads route chunk (app/workspaceRoutes.tsx) loads before the first render.
+  await preloadWorkspaceRoutes()
   root = createRoot(host)
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1I18n><App ui={ui} scene={null} /></V1I18n></HostProvider>)
   await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="sidebar-row-card"]').length).toBeGreaterThan(5), { timeout: 20000 })
