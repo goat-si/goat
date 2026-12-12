@@ -41,17 +41,8 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
       disabled={props.text.length === 0}
       hitSlop={8}
       onLongPress={props.onLongPress}
-      onPress={async () => {
-        try {
-          if (props.onCopy) await props.onCopy();
-          else if (!(await tryCopyTextWithHaptic(props.text))) {
-            Dialog.alert("Could not copy", "Try again.");
-            return;
-          }
-        } catch {
-          Dialog.alert("Could not copy", "Try again.");
-          return;
-        }
+      onPress={() => {
+        // Flip copied feedback immediately on tap so clipboard serialization/bridge I/O never lags the press.
         setCopied(true);
         props.onCopiedChange?.(true);
         if (resetTimeoutRef.current) {
@@ -62,6 +53,31 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
           props.onCopiedChange?.(false);
           resetTimeoutRef.current = null;
         }, COPY_FEEDBACK_DURATION_MS);
+
+        const revertWithError = () => {
+          if (resetTimeoutRef.current) {
+            clearTimeout(resetTimeoutRef.current);
+            resetTimeoutRef.current = null;
+          }
+          setCopied(false);
+          props.onCopiedChange?.(false);
+          Dialog.alert("Could not copy", "Try again.");
+        };
+
+        void Promise.resolve()
+          .then(async () => {
+            if (props.onCopy) {
+              await props.onCopy();
+              return true;
+            }
+            return tryCopyTextWithHaptic(props.text);
+          })
+          .then((ok) => {
+            if (!ok) revertWithError();
+          })
+          .catch(() => {
+            revertWithError();
+          });
       }}
       style={({ pressed }) => ({
         width: props.buttonSize ?? 30,

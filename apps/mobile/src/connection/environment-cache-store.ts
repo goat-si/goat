@@ -512,7 +512,20 @@ export const loadTailThreadPage = Effect.fn("MobileEnvironmentCache.loadTailThre
       .pipe(Effect.mapError(mapDatabaseError("load-thread")));
 
     const decoded: Array<CachedThreadTailEntry> = [];
-    for (const row of rows) {
+    // Yield between small decode chunks so hydrating up to 50 cached thread snapshots never
+    // locks the Hermes JS thread when opening a long/active thread.
+    const SQLITE_TAIL_DECODE_CHUNK_SIZE = 4;
+    for (let index = 0; index < rows.length; index += 1) {
+      if (index > 0 && index % SQLITE_TAIL_DECODE_CHUNK_SIZE === 0) {
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, 0);
+            }),
+        );
+      }
+      const row = rows[index];
+      if (row === undefined) continue;
       const parsed = yield* decodeStoredThreadSnapshot(row.payload).pipe(
         Effect.map(Option.some),
         Effect.catch(() =>

@@ -40,12 +40,34 @@ type SubagentRowSubagent = Pick<
   | "result"
 >;
 
+export function useSubagentProviders(environmentId: EnvironmentId) {
+  const config = useEnvironmentServerConfig(environmentId);
+  return (config?.providers ?? []).map((candidate) => {
+    const rawConfig = config?.settings.providerInstances[candidate.instanceId]?.config;
+    const instanceConfig =
+      rawConfig !== null && typeof rawConfig === "object"
+        ? (rawConfig as Readonly<Record<string, unknown>>)
+        : null;
+    const agentId = instanceConfig?.source === "local" ? undefined : instanceConfig?.agentId;
+    return {
+      ...candidate,
+      driverKind: candidate.driver,
+      accentColor: normalizeProviderAccentColor(candidate.accentColor),
+      acpRegistryAgentId: typeof agentId === "string" ? agentId.trim() || undefined : undefined,
+    };
+  });
+}
+
+export type SubagentProviderList = ReturnType<typeof useSubagentProviders>;
+
 export function SubagentRow(props: {
   readonly environmentId: EnvironmentId;
   readonly subagent: SubagentRowSubagent;
   readonly elapsed: ReactNode;
   /** Whether the row opens a thread; a remote child's depends on this app's connections. */
   readonly openable?: boolean;
+  /** Optional hoisted provider list so sheets with 40+ agents do not remap serverConfig per row. */
+  readonly providers?: SubagentProviderList;
 }) {
   const presentation = resolveSubagentRowPresentation(props.subagent);
   const detail = subagentCardDetail(presentation.detail);
@@ -84,7 +106,11 @@ export function SubagentRow(props: {
             <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-subtle" />
           ) : null}
         </View>
-        <SubagentMetadata environmentId={props.environmentId} subagent={props.subagent} />
+        <SubagentMetadata
+          environmentId={props.environmentId}
+          subagent={props.subagent}
+          providers={props.providers}
+        />
         <SubagentMemoryAccess subagent={props.subagent} />
         {detail ? (
           <Text
@@ -105,23 +131,42 @@ export function SubagentRow(props: {
 function SubagentMetadata(props: {
   readonly environmentId: EnvironmentId;
   readonly subagent: SubagentRowSubagent;
+  readonly providers?: SubagentProviderList;
 }) {
-  const { environmentId, subagent } = props;
-  const config = useEnvironmentServerConfig(environmentId);
-  const providers = (config?.providers ?? []).map((candidate) => {
-    const rawConfig = config?.settings.providerInstances[candidate.instanceId]?.config;
-    const instanceConfig =
-      rawConfig !== null && typeof rawConfig === "object"
-        ? (rawConfig as Readonly<Record<string, unknown>>)
-        : null;
-    const agentId = instanceConfig?.source === "local" ? undefined : instanceConfig?.agentId;
-    return {
-      ...candidate,
-      driverKind: candidate.driver,
-      accentColor: normalizeProviderAccentColor(candidate.accentColor),
-      acpRegistryAgentId: typeof agentId === "string" ? agentId.trim() || undefined : undefined,
-    };
-  });
+  if (props.providers !== undefined) {
+    return (
+      <SubagentMetadataBody
+        environmentId={props.environmentId}
+        subagent={props.subagent}
+        providers={props.providers}
+      />
+    );
+  }
+  return (
+    <SubagentMetadataWithConfig environmentId={props.environmentId} subagent={props.subagent} />
+  );
+}
+
+function SubagentMetadataWithConfig(props: {
+  readonly environmentId: EnvironmentId;
+  readonly subagent: SubagentRowSubagent;
+}) {
+  const providers = useSubagentProviders(props.environmentId);
+  return (
+    <SubagentMetadataBody
+      environmentId={props.environmentId}
+      subagent={props.subagent}
+      providers={providers}
+    />
+  );
+}
+
+function SubagentMetadataBody(props: {
+  readonly environmentId: EnvironmentId;
+  readonly subagent: SubagentRowSubagent;
+  readonly providers: SubagentProviderList;
+}) {
+  const { environmentId, subagent, providers } = props;
   const provider = subagent.remote
     ? undefined
     : providers.find((candidate) => candidate.instanceId === subagent.providerInstanceId);

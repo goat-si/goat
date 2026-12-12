@@ -61,12 +61,21 @@ export function useThreadSettingsSheetPresentation(input: {
     focusRestoreIdRef.current += 1;
     clearDismissRestoreTimer();
     restorePendingRef.current = false;
-    restoreFocusAfterDismissRef.current =
+    const keyboardActive =
       phase === "restoring" || input.isEditorFocused || KeyboardController.isVisible();
-    setPhase("opening");
+    restoreFocusAfterDismissRef.current = keyboardActive;
 
     const openingId = openingIdRef.current + 1;
     openingIdRef.current = openingId;
+
+    // When the keyboard is already closed, skip the dismiss/blur + 1-rAF bounce so tapping
+    // the model pill pushes the sheet on the very first frame.
+    if (!keyboardActive) {
+      setPhase("visible");
+      return;
+    }
+
+    setPhase("opening");
 
     // Dismiss the keyboard before blur, then present next frame so native transitions overlap.
     void KeyboardController.dismiss({ animated: true });
