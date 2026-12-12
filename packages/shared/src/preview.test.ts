@@ -190,6 +190,14 @@ describe("resolveSearchUrlTemplate", () => {
 });
 
 describe("normalizePreviewUrl", () => {
+  it("discards URL userinfo before a browser address is submitted", () => {
+    const destination = "http://127.0.0.1:4317/path?q=1#part";
+    const input = new URL(destination);
+    input.username = "fixture-user";
+    input.password = "fixture-password";
+    expect(resolveAddressBarInput(input.href) === destination).toBe(true);
+  });
+
   it.each([
     ["127.0.0.2:3000/path", "http://127.0.0.2:3000/path"],
     ["127.255.255.254:443/path", "http://127.255.255.254:443/path"],

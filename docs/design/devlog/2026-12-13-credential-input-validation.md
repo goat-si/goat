@@ -1,0 +1,20 @@
+# Strip browser URL userinfo and reject duplicate MCP HTTP headers
+
+The macOS reports #5745 and #5751 used nightly `41e5670357fa`. The fix branch
+is based on `868bcae59b7c`.
+
+- Browser URL normalization strips userinfo before navigation. The desktop
+  also strips it from observed navigation, failed loads, downloads, and
+  links emitted to the renderer. The web client sanitizes tab updates and
+  rewrites an older persisted tab catalog during migration.
+- The MCP settings form and host gateway compare HTTP header names
+  case-insensitively. The gateway skips existing invalid HTTP configurations
+  during resolution. Stdio environment keys remain case-sensitive.
+
+## Verification
+
+- The Chromium browser component suite verifies navigation, the visible
+  address, and the copied value using synthetic userinfo.
+- Web unit coverage checks tab storage migration and HTTP versus stdio key
+  handling. Rust gateway coverage checks the same HTTP versus stdio rule.
+- NOT RUN: the packaged macOS app. Browser component coverage ran on Linux.

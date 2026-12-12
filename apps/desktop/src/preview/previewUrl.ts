@@ -72,6 +72,19 @@ const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "wss:",
 ]);
 
+export function stripPreviewUrlUserinfo(rawUrl: string): string {
+  if (!rawUrl.includes("@")) return rawUrl;
+  try {
+    const url = new URL(rawUrl);
+    if (!url.username && !url.password) return rawUrl;
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function normalizePreviewUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
@@ -124,7 +137,9 @@ export function normalizePreviewUrl(rawUrl: string): string {
     normalizeHostname(parsed.hostname).endsWith(".localhost");
   // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
   if (!hasExplicitScheme && !useHttp && loopback) {
-    return new URL(`http://${trimmed}`).href;
+    parsed = new URL(`http://${trimmed}`);
   }
+  parsed.username = "";
+  parsed.password = "";
   return parsed.href;
 }

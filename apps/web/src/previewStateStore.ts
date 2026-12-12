@@ -9,6 +9,7 @@ import type {
   PreviewViewportSetting,
   ScopedThreadRef,
 } from "@goat2/contracts";
+import { stripPreviewUrlUserinfo } from "@goat2/shared/preview";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -70,7 +71,10 @@ const EMPTY_THREAD: Goat2ThreadBrowserState = { tabs: {}, desktopByTabId: {}, vi
 export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
   persist(() => ({ byThreadKey: {} }) as Goat2BrowserTabsState, {
     name: GOAT2_BROWSER_TABS_STORAGE_KEY,
-    version: 1,
+    version: 2,
+    migrate: (persisted, version) => version === 1
+      ? persisted as Goat2BrowserTabsState
+      : { byThreadKey: {} } as Goat2BrowserTabsState,
     storage: createJSONStorage(() => localStorage),
     // Persist tab list metadata (including explicit runtimeTabId) while keeping live desktop state and viewports in memory.
     partialize: (state) => ({
@@ -94,7 +98,12 @@ export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
       const byThreadKey: Record<string, Goat2ThreadBrowserState> = { ...current.byThreadKey };
       for (const [key, thread] of Object.entries(stored)) {
         const tabs = Object.fromEntries(
-          Object.entries(thread?.tabs ?? {}).filter(([tabId, tab]) => isStoredTab(tabId, tab)),
+          Object.entries(thread?.tabs ?? {})
+            .filter(([tabId, tab]) => isStoredTab(tabId, tab))
+            .map(([tabId, tab]) => [
+              tabId,
+              { ...tab, url: tab.url === null ? null : stripPreviewUrlUserinfo(tab.url) },
+            ]),
         );
         byThreadKey[key] = { ...(byThreadKey[key] ?? EMPTY_THREAD), tabs: { ...tabs, ...byThreadKey[key]?.tabs } };
       }
@@ -154,7 +163,7 @@ export function openGoat2BrowserTab(
         ...current.tabs,
         [tabId]: {
           tabId,
-          url,
+          url: url === null ? null : stripPreviewUrlUserinfo(url),
           title: null,
           favicon: null,
           ...(resolvedProfileId !== undefined ? { profileId: resolvedProfileId } : {}),
@@ -213,6 +222,11 @@ export function applyPreviewDesktopState(
   tabId: string,
   overlay: DesktopPreviewOverlay | null,
 ): void {
+  const status = overlay?.navStatus;
+  if (overlay && status && status._tag !== "Idle") {
+    const url = stripPreviewUrlUserinfo(status.url);
+    if (url !== status.url) overlay = { ...overlay, navStatus: { ...status, url } };
+  }
   updateThread(scopedThreadKey(ref), (current) => {
     const tab = current.tabs[tabId];
     const page = overlay && overlay.navStatus._tag !== "Idle" ? overlay.navStatus : null;
