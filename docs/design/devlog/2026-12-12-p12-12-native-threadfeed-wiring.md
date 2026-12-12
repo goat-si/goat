@@ -50,3 +50,47 @@ missing picks the RN feed.
 Known gaps behind the flag (RN path keeps them): RN header/footer content (worktree setup card, load-earlier control,
 placeholder), jump-to-message, html renders / MCP apps / images (fallback above).
 
+
+## A-gate (Codex gpt-6.1-terra; Grok returned HTTP 402 earlier this wave): FAIL, dispositions
+
+The aside advisor could not run: the local Aside account is signed out (sign-in is a person's step).
+
+1. Guest pending, handoff / secret request / compaction cards: the native feed falls back to the RN list
+   (`nativeThreadFeedBlocker`), as do system, attributed, intent-badge, review-comment and workflow-opening messages.
+2. Queued Edit, message copy, status actions: queued messages and message copy are native footer actions (below);
+   status lines, a pending handoff and worktree setup fall back to the RN list.
+3. History, jump, placeholder: while earlier history remains (or loads, or failed) the RN list keeps the thread; jump
+   scrolls once the native feed holds the row and unfolds its run first; loading and empty states show the RN list.
+4. resetEndFollow did not re-pin: native `repin` (TS reference, Swift, Kotlin, shared fixture) re-arms the tail.
+5. Lanes that disappear reset the window; a lane that appears is sent explicitly.
+6. Sender: one batch in flight, held rows move only on acceptance, one resetWindow recovery, then fallback.
+7. Collapse overrides: the native echo of a toggle updates the RN state; the next updateItem clears the override.
+8. Autolinking: Expo picks the module up from `apps/mobile/modules` (checked with `expo-modules-autolinking search`
+   for apple and android); no package dependency is needed (a `file:` dependency would copy a stale module).
+
+## Module fixes folded in (coordinator audit)
+
+All red first (test commit, then fix): scrollToBottom re-pins; Android `onTrimMemory` at UI_HIDDEN or worse releases every
+WebView; Android follows streamed growth; `contentPaddingLeft` / `contentPaddingRight`; `scrollToRow` (unpins);
+`onVisibleRangeChange`; `onBackgroundTap`; iOS releases a terminated WebView instead of reloading it in a loop; link
+routing follows `crates/goat2-client-markdown/src/links.rs` (blocks `javascript:`, `vbscript:`, `data:` and unknown
+schemes, routes `goat-thread://` to `onOpenThread`, keeps `path:line` as a file link; shared 30-case fixture);
+an unchanged theme reconfigures nothing (and the prop is memoized); text keys split at the last colon (ids hold colons);
+message rows carry `meta` and footer `actions` (`onRowAction`).
+
+## C-gate round 1: FAIL, dispositions
+
+1. Live stream frozen: streaming replies subscribe to the live text store (one probe per streaming reply) and stream
+   as `appendText` (`overlayLiveTexts`).
+2. Colon ids: fixed in Swift (red first).
+3. Jump: waits for the accepted batch holding the row; unfolds the hiding run.
+4. History: RN list while earlier history remains.
+5. Message actions: native footers with time / Pending, Copy, Edit (queued), Fork (the RN fork rules through
+   `useAssistantFork`), status badge; turns with thread or artifact cards and queued messages with delivery banners
+   fall back to the RN list.
+6. Jump-to-end button: the screen's list handle answers `scrollToEnd` and `getState().isAtEnd` from the native feed.
+7. P2 lane appearing: sent as `replaceText`. P2 lazy tool detail: an expanded row uses `getFullDetail`; fetch-on-expand
+   for `fetchesDetail` rows is not wired (known gap).
+
+Known gaps behind the flag: long-message collapse in user bubbles, copied-state feedback, and pull-to-refresh are not
+drawn natively; history loading needs prepend anchoring before the native feed can own long threads.

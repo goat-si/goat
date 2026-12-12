@@ -10,6 +10,7 @@ import {
 import type { ThreadFeedRow } from "./pending-thread-feed";
 import {
   mapThreadFeedRows,
+  activityExpandsNatively,
   nativeThreadFeedBlocker,
   overlayLiveTexts,
   planRowBatch,
@@ -119,6 +120,17 @@ describe("mapThreadFeedRows", () => {
   });
 });
 
+describe("activityExpandsNatively", () => {
+  it("expands plain text detail natively; calls, diffs, searches, images and fetched output need the RN row", () => {
+    const plain = { ...activity("a", "Note"), canExpand: true, fetchesDetail: false, projectedItem: { item: { type: "mcp_tool_call" } } };
+    expect(activityExpandsNatively(plain as never)).toBe(true);
+    expect(activityExpandsNatively({ ...plain, fetchesDetail: true } as never)).toBe(false);
+    for (const type of ["command_execution", "file_change", "dynamic_tool", "file_search", "web_search", "reasoning"]) {
+      expect(activityExpandsNatively({ ...plain, projectedItem: { item: { type } } } as never), type).toBe(false);
+    }
+  });
+});
+
 describe("supportsNativeThreadFeed", () => {
   it("refuses windows holding rows the native feed cannot draw yet", () => {
     expect(supportsNativeThreadFeed([message("u1", "user", "hi"), message("m1", "assistant", "ok")])).toBe(true);
@@ -141,6 +153,12 @@ describe("supportsNativeThreadFeed", () => {
       expect(nativeThreadFeedBlocker([special(itemType)])).toBe("activity:" + itemType);
     }
     expect(nativeThreadFeedBlocker([special("command_execution")])).toBeNull();
+    const failedError = entry({
+      type: "activity-group",
+      id: "g-error",
+      activities: [{ ...activity("e", "Usage limit"), projectedItem: { item: { type: "error", status: "failed" } } }],
+    });
+    expect(nativeThreadFeedBlocker([failedError])).toBe("activity:error");
     expect(nativeThreadFeedBlocker([message("u1", "user", "/compact")])).toBe("compaction-command");
     expect(nativeThreadFeedBlocker([message("u1", "user", "wake", { createdBy: "system" })])).toBe("system-message");
     expect(nativeThreadFeedBlocker([message("u1", "user", "from a lane", { createdBy: "agent" })])).toBe("attributed-message");
