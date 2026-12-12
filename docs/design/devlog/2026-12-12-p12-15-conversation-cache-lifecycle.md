@@ -136,7 +136,7 @@ Grok 4.7 (codex, xhigh), plan review at `1bb040d7e6`: **GO-with-fixes**, three P
 | P1-3 the JS flush can lose or resurrect a baseline (`threadMethod.ts` marks a cursor persisted before the promise settles) | the adapter owns the retry: newest pending baseline per thread; a lifecycle refusal while `active` is written once more at once (a return moved the generation), otherwise it waits for the next `active` or background flush; a pending baseline is what a load returns; `saveBaseline(null)`, an oversized baseline, an LRU eviction and both clears drop the pending write and `RemoveScope`, and also drop the KV copy so a miss cannot bring it back. Every module entry runs on the module's own serial queue and is in `freezeGuard.test.ts` |
 | P2 refused optional work during a resign must not open the file | `cache_for` refuses it before `ClientCache::open` (`a_cache_first_used_during_a_resign_starts_paused`) |
 | P2 protection class before any file exists, also on existing files | the host's initializer prepares the directory (class + backup exclusion) and sets the class on db/-wal/-shm that exist; the Swift smoke test asserts the class on all three after the first open |
-| P2 no KV migration | a cache miss reads the KV baseline saved before the cache was on (warm first "on" launch); turning the flag off resumes from that older KV baseline, which the host catches up (documented in `conversation-cache.ts`) |
+| P2 no KV migration | first taken as a KV fallback on a miss; removed in C-gate round 1 (it could bring back a cleared baseline): the first "on" launch opens each thread without a baseline, and a later "off" launch resumes from the older KV baseline, which the host catches up |
 
 ## Build
 
@@ -177,3 +177,22 @@ Size (host arm64, `release-mobile`): cdylib 1,631,576 -> 3,167,400 bytes (+1,535
 NOT RUN: Kotlin compile of NativeSuspension.kt, GoatPenModule.kt and the goat-pen-rs Kotlin, and `NativeSuspensionTest.kt` (no JDK on this Mac); covered here only by `android-lifecycle.test.ts` source checks.
 NOT RUN: Expo glue compile of `GoatBackgroundGraceSubscriber`, `GoatBackgroundQuiesceModule` (UIKit + ExpoModulesCore; compiled by the coordinator's iOS Simulator build of the head) and of `GoatConversationCacheModule` (goat-pen-rs is not linked).
 NOT RUN: iOS and Android Rust target builds and an app build with goat-pen-rs linked (targets are owner-only installs), so no device or TestFlight suspension run: the switch stays hidden until the linking slice.
+
+## Post-build review (C gate), round 1 on `ef28bf8be8`
+
+Grok 4.7 (codex, xhigh): **CHANGES**, two P1. Opus 5.5 (codex, xhigh): **APPROVE**, no P0/P1; its three P2 are the same two issues plus the Android teardown crash. Fixed in `293e6aac0a`:
+
+| finding | resolution |
+|---|---|
+| P1 (both) a participant registered late (background launch, started while resigning) caught up asynchronously, so a save on the module queue could open SQLite in the background with no task | `NativeSuspension.register` (Swift and Kotlin) applies the current state synchronously under its lock before it returns; the participant is new and unopened, so the call is instant. RED -> GREEN: the Swift smoke now registers with a held lifecycle queue and saves at once; with the old asynchronous catch-up it fails "a background launch admits nothing" (the first version of this check passed with the bug because the async catch-up usually won the race). Kotlin: `registerCatchesUpBeforeItReturnsWithoutTheLifecycleThread` (executor that never runs) |
+| P1 (both) clears and a refused removal could bring a baseline back (KV fallback after a clear; a removal refused for a lifecycle reason was forgotten) | the KV fallback is gone: the first "on" launch opens each thread without a baseline and the host sends it whole. Removals are pending tombstones until the cache confirms them; a load of a tombstoned thread answers no baseline; `flushPending` retries them. A failed clear (all or one environment) hides everything it covered until its retry on the next flush succeeds. Tests: refused removal, save after a refused removal, failed clear-all and clear-environment |
+| P2 (Opus) Android teardown: `destroy()` after `shutdown()`, and an uncaught throw on the lifecycle thread kills the process | no `destroy()`; every participant call on Android's lifecycle thread is guarded and reported (`aThrowingParticipantIsReportedAndTheOthersStillRun`) |
+| P2 (Grok) teardown unregistered before closing | both modules shut the cache down first, then unregister |
+| P2 (Grok) backup exclusion only on the directory | set on db, -wal and -shm too (smoke asserts it after a return) |
+| P2 (Grok) `loadCursor` null with a KV fallback ahead of its baseline | moot: no KV fallback |
+| P3 facade docs (lazy open under the mutex; expiration runs after the drain on iOS; hosts stamp each call) | `cache.rs` module docs corrected |
+| P3 (Opus) close failures discarded | the hosts log a `CloseFailed` report or one that leaves connections open |
+| P3 (Opus) `create` throwing rejects every persistence call | `selectThreadPersistence` falls back to the KV persistence (test) |
+| P3 (Opus) `strip = "none"` keeps a second dev dependency graph | kept: disk only (kache clones), no debug info; linking the smoke statically instead pulls in a deployment-target mismatch between the bundled `sqlite3.o` and swiftc's target that depends on each machine's SDK |
+
+Re-verified on `293e6aac0a`: `cargo fmt --all --check`, clippy (`-D warnings`), `cargo test --locked -p goat2-client-ffi -p goat2-client-cache` (all binaries), check-layers, discipline 0, surface parity 0, `pnpm check:i18n` 0 problems, `pnpm check:ratchets` exit 0, `pnpm check:frontend --changed origin/goat2` ok, mobile `tsc --noEmit` exit 0, `generate-bindings.sh --check` (Swift 6 smoke) passes. Mobile affected set: 262 files, 3887 passed, 1 skipped, 1 failed: `SettingsMemoryRouteScreen.goat2.test.tsx` "keeps a background failure for manual retry when Memory reopens", a file this branch does not touch; it passed in the run on `84b2588b7d` and 5 of 5 times alone on `293e6aac0a`, so it is a timing-sensitive test under the parallel run (not changed here).
