@@ -115,6 +115,15 @@ func runViewTests() {
     feed.apply(batch(revision, revision + 1, #"{"op":"updateItem","row":{"id":"u","kind":"user","pending":true}}"#))
     revision += 1
     check(visibleCell(feed, "u") === user, "updateItem reconfigures the same cell")
+
+    // The same theme again (a parent re-render) reconfigures nothing; a changed theme reconfigures every row.
+    let beforeTheme = visibleCell(feed, "u")?.configureCount ?? -1
+    feed.setThemeJson(themeJSON())
+    feed.collectionView.layoutIfNeeded()
+    check(visibleCell(feed, "u")?.configureCount == beforeTheme, "unchanged theme leaves cells alone")
+    feed.setThemeJson(themeJSON().replacingOccurrences(of: "\"scheme\":\"dark\"", with: "\"scheme\":\"light\""))
+    feed.collectionView.layoutIfNeeded()
+    check((visibleCell(feed, "u")?.configureCount ?? -1) > beforeTheme, "changed theme reconfigures cells")
   }
 
   // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
