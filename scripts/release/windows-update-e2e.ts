@@ -411,8 +411,8 @@ async function main(): Promise<void> {
 
     // 9. #4766: herdr-core (resources\bin\hc.exe: its core and holders) and the console host its holders start keep
     //    running from the install folder after the app quits (a core from before #4766, or one started from the bundled
-    //    hc). While a same-named hc.exe from another folder under the install folder runs, the update cannot run and
-    //    nothing is ended; once only the shipped ones run, the helper ends them and installs.
+    //    hc). The helper ends them by their shipped paths. A same-named hc.exe in another folder under the install folder
+    //    is not GOAT's: it keeps running and is named as what blocks the update; without it the update installs.
     const shippedHc = join(installDir, "resources", "bin", "hc.exe");
     const shippedConsole = join(installDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe");
     const nestedDir = join(installDir, "resources", "nested");
@@ -430,31 +430,34 @@ async function main(): Promise<void> {
     const nested = await startProbe(join(nestedDir, "hc.exe"), "nested", []);
     const kept = await runHelper(setups["1"] as string, [appKept], 10);
     kill(appKept);
-    assert.equal(await kept.exit, 2, "another process under the install folder still blocks the update");
+    assert.equal(await kept.exit, 2, "a same-named process outside the shipped paths still blocks the update");
+    assert.equal(alive(core) || alive(consoleHost), false, "the shipped hc and OpenConsole were ended");
+    assert.ok(alive(nested), "the nested hc.exe is not GOAT's and keeps running");
     const keptResult = await readWindowsInstallResult(updatesDir);
     assert.equal(keptResult?.helperExitCode, 2);
     assert.equal(keptResult?.reason, "blocked");
-    assert.match(keptResult?.blocker ?? "", /^(hc|OpenConsole) \(pid \d+\)$/u, "the person is told what still runs");
-    assert.ok(alive(core) && alive(consoleHost), "nothing is ended for an update that cannot run");
-    assert.ok(alive(nested), "a same-named process outside the shipped paths is never ended");
+    assert.equal(keptResult?.blocker, "hc (pid " + nested + ")", "the person is told what still runs");
+    assert.deepEqual(await listTree(installDir), [...v2Files, "resources\\nested\\hc.exe"].sort());
     const keptRelaunch = await waitForNewMarker(markerDir, "app-v2", [...appsSoFar, appKept], 30_000);
     kill(keptRelaunch);
     kill(nested);
     await waitFor("the nested hc to exit", async () => (alive(nested) ? undefined : true), 30_000);
     await rm(nestedDir, { recursive: true, force: true });
     const appSwept = await startProbe(installedExe, "app", [...appsSoFar, appKept, keptRelaunch]);
+    const coreAgain = await startProbe(shippedHc, "hc", [core]);
+    const consoleAgain = await startProbe(shippedConsole, "console", [consoleHost]);
     const swept = await runHelper(setups["1"] as string, [appSwept], 60);
     kill(appSwept);
     assert.equal(await swept.exit, 0, "the update installs once only the shipped sidecars ran");
-    assert.equal(alive(core) || alive(consoleHost), false, "the shipped hc and OpenConsole were ended");
+    assert.equal(alive(coreAgain) || alive(consoleAgain), false, "the shipped hc and OpenConsole were ended");
     assert.deepEqual(await listTree(installDir), v1Files);
     assert.equal(await regValue("DisplayVersion"), "1.0.0");
     const sweepLog = await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8");
-    assert.match(sweepLog, /keeping the sidecars for now: hc \(pid \d+\) also runs from the install folder/);
     assert.match(sweepLog, /stopping lingering owned sidecar .*\\resources\\bin\\hc\.exe \(pid \d+\)/);
     assert.match(sweepLog, /stopping lingering owned sidecar .*\\conpty\\x64\\OpenConsole\.exe \(pid \d+\)/);
+    assert.doesNotMatch(sweepLog, /stopping lingering owned sidecar .*\\resources\\nested\\/);
     kill(await waitForNewMarker(markerDir, "app-v1", [appV1], 30_000));
-    console.log("PASS 9 #4766 shipped hc and OpenConsole: kept while another process blocks, then ended and installed");
+    console.log("PASS 9 #4766 shipped hc and OpenConsole ended by path, a nested hc.exe left and named, then installed");
 
     // 5. Uninstall removes what the update installed.
     await new Promise((r) => setTimeout(r, 1_000));

@@ -248,14 +248,13 @@ pub fn read_only_volume(path: &Path) -> bool {
         let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
-        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-        // SAFETY: path is NUL-terminated and stat is writable memory for one statvfs.
-        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        // SAFETY: statvfs is plain old data; all zero bytes (padding included) is a valid value.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: path is NUL-terminated and stat is a live statvfs for the call to fill.
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
             return false;
         }
-        // SAFETY: statvfs answered 0, so it filled stat.
-        let stat = unsafe { stat.assume_init() };
-        stat.f_flag & libc::ST_RDONLY != 0
+        (stat.f_flag & libc::ST_RDONLY) != 0
     }
     #[cfg(not(unix))]
     {

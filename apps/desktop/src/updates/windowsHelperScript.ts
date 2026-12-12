@@ -175,47 +175,41 @@ function Get-Blocker([string]$Dir) {
   return $null
 }
 
-# W4 (strictly bounded): only after appPid exited and the grace expired, end the sidecars this install ships, matched
-# by their whole path in $Dir: a same-named process of a nested install, a data dir inside the folder or the system
-# OpenConsole.exe is never touched and keeps blocking. cua-driver starts cua-driver-uia and cua-cursor-theme beside it.
-# hc.exe is herdr-core (#4766): its core and holders run that file,
-# and its holders start conpty\x64\OpenConsole.exe. Since #4766 a core runs from the data dir; one started before that,
-# or from the bundled hc when its data-dir copy failed, would block every update. Its terminals end with it.
-# Nothing is ended while any other process runs from $Dir (it blocks the update anyway, and a GOAT started again is one):
-# the answer is $false and the caller looks again on its next turn. $true once the sidecars were ended.
+# W4 (strictly bounded): once, after appPid exited and the grace expired, end what GOAT itself starts from its
+# resources\bin and what can outlive the app, matched by whole path (ordinal, ignoring case) in $Dir: a same-named process
+# of a nested install, a data dir inside the folder or the system OpenConsole.exe is never touched and keeps blocking, and
+# so does anything else (the goat2.exe CLI a person runs too). Ending the host closes the jobs its screen cells and MCP
+# bridges run in; cua-driver starts cua-driver-uia and cua-cursor-theme. hc.exe is herdr-core (#4766): its core and
+# holders run that file and the holders start conpty\x64\OpenConsole.exe. Since #4766 a core runs from the data dir; one
+# started before that, or from the bundled hc when its data-dir copy failed, would block every update. Its terminals end
+# with it.
+function Test-OwnedPath([string[]]$Paths, [string]$Path) {
+  foreach ($candidate in $Paths) {
+    if ([string]::Equals($candidate, $Path, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $root = $Dir.TrimEnd('\')
-  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
   $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
-  $prefix = $root + '\'
-  $sidecars = @()
   foreach ($p in (Get-Process)) {
     $path = $null
     try { $path = $p.Path } catch { }
-    if (-not $path) { continue }
-    if ($paths -contains $path) { $sidecars += $p; continue }
-    if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-      if (-not $script:sidecarsKeptLogged) {
-        Write-Log "keeping the sidecars for now: $($p.ProcessName) (pid $($p.Id)) also runs from the install folder"
-        $script:sidecarsKeptLogged = $true
-      }
-      return $false
-    }
-  }
-  foreach ($p in $sidecars) {
+    if (-not $path -or -not (Test-OwnedPath $paths $path)) { continue }
     try {
       # Pin the process first: the handle the Process object opens and keeps stops its pid from being reused while the
       # path is read again, and Kill() ends the process through that same handle.
       [void]$p.Handle
       $handlePath = $p.MainModule.FileName
-      if ($handlePath -and $paths -contains $handlePath) {
+      if ($handlePath -and (Test-OwnedPath $paths $handlePath)) {
         Write-Log "stopping lingering owned sidecar $handlePath (pid $($p.Id))"
         $p.Kill()
         [void]$p.WaitForExit(3000)
       }
     } catch { } finally { $p.Dispose() }
   }
-  return $true
 }
 
 # W3: Non-destructive FileShare.None probe absorbing transient Defender scans, strictly disposed in finally.
@@ -297,17 +291,12 @@ try {
   }
 
   $sidecarGraceDone = $false
-  $sidecarsSwept = $false
-  $sidecarsKeptLogged = $false
   $blocker = Get-Blocker $installDir
   while ($null -ne $blocker -and [DateTime]::UtcNow -lt $deadline) {
-    if (-not $sidecarsSwept -and -not (Test-Watched $appPid)) {
-      if (-not $sidecarGraceDone) {
-        Start-Sleep -Milliseconds 1500
-        $sidecarGraceDone = $true
-      }
-      $sidecarsSwept = Stop-OwnedInstallSidecars $installDir
-      if (-not $sidecarsSwept) { Start-Sleep -Milliseconds 500 }
+    if (-not $sidecarGraceDone -and -not (Test-Watched $appPid)) {
+      Start-Sleep -Milliseconds 1500
+      Stop-OwnedInstallSidecars $installDir
+      $sidecarGraceDone = $true
     } else {
       Start-Sleep -Milliseconds 500
     }

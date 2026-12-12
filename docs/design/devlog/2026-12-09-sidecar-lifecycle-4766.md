@@ -169,33 +169,28 @@ issue stayed open. Each finding of #4766 against that tip:
 ### Plan (C4)
 
 - **U1, the Windows update helper ends a terminal core left in the install folder**
-  (`apps/desktop/src/updates/windowsHelperScript.ts`). `Stop-OwnedInstallSidecars` matches its sidecars by their exact
-  shipped paths instead of by process name anywhere under the install folder: `resources\bin\goat2-host.exe`,
-  `resources\bin\goat2-pen.exe` and `resources\bin\cua-driver.exe` (the three it ended before), the two helpers
-  cua-driver starts beside it (`cua-driver-uia.exe`, `cua-cursor-theme.exe`: C-Gate P2, left running they would hold
-  the sweep back until the update timed out), plus the
-  terminal daemon `resources\bin\hc.exe` (the core and its holders run that one file) and
-  `resources\bin\conpty\x64\OpenConsole.exe` (the console host the holders start); that is the layout
-  `scripts/release/package-platform-release.ts` stages. A same-named process anywhere else (a nested install of another
-  channel, a data dir inside the install folder, a system OpenConsole) is never touched and still blocks. Each match is
-  pinned before it is checked again and ended: `$p.Handle` opens the process and the .NET `Process` keeps that handle, so
-  the pid cannot be reused while `MainModule` is read, and `Kill` uses the same handle. A path written in another form
-  (a reparse point) does not match and fails closed: the update waits and reports the blocker as before. The sweep runs
-  once, after the app exited and the 1.5 s grace, at the first wait turn where nothing but these files runs from the
-  install folder (refined during the build, after the A-Gate; reviewed at the C-Gate): an update another process blocks
-  anyway ends no terminals, Electron or crashpad children only delay it, and a GOAT started again is such a process, so
-  its new host is never ended (only pids from the sweep's own snapshot are). Terminals running in such a core end with
-  it, those of another channel's host too (the core is per user session): an update cannot replace a folder they run
-  from, and waiting only blocks it (300 s, then the old version again). Cores started from the data dir (every core
-  since #4791 unless its copy failed) are never touched.
-  Tests: `apps/desktop/src/updates/windowsUpdateInstaller.test.ts` (red first): the helper ends exactly those seven
-  shipped paths, compares whole paths, keeps everything while another process runs there, and pins the handle before
-  reading the path again and killing. Real Windows
-  (`scripts/release/windows-update-e2e.ts`, a new case): probe copies at `resources\bin\hc.exe` and
-  `resources\bin\conpty\x64\OpenConsole.exe` keep running after the app quits and a probe named `hc.exe`
-  runs from another folder under the install folder: the helper ends the two shipped ones and reports the third as
-  the blocker; with only the shipped ones running, the update installs. Case 3 still shows that an unknown process
-  blocks.
+  (`apps/desktop/src/updates/windowsHelperScript.ts`). `Stop-OwnedInstallSidecars` matches by exact shipped path instead of by process name
+  anywhere under the install folder, and covers everything GOAT itself starts from `resources\bin` that can outlive the
+  app: `goat2-host.exe` and the screen cells and MCP bridges it starts (`goat2-screen-cell.exe`, `goat2-acp-mcp-bridge.exe`),
+  `goat2-pen.exe`, `cua-driver.exe` and the two helpers it starts (`cua-driver-uia.exe`, `cua-cursor-theme.exe`), the terminal
+  daemon `hc.exe` (the core and its holders run that one file) and `conpty\x64\OpenConsole.exe` (the console host the
+  holders start), the layout `scripts/release/package-platform-release.ts` stages. Paths compare ordinally, ignoring case
+  (`Test-OwnedPath`, no culture rules). A same-named process anywhere else (a nested install of another channel, a data
+  dir inside the install folder, a system OpenConsole) and anything else, the `goat2.exe` CLI a person runs included, is
+  never touched and still blocks. Each match is pinned before it is checked again and ended: `$p.Handle` opens the process
+  and the .NET `Process` keeps that handle, so the pid cannot be reused while `MainModule` is read, and `Kill` uses the same
+  handle. A path written in another form (a reparse point) does not match and fails closed. The sweep keeps its timing:
+  once, after the app exited and the 1.5 s grace; ending the host closes the jobs its other children run in. Terminals
+  running in a core from the install folder end with it, those of another channel's host too (the core is per user
+  session): an update cannot replace a folder they run from, and waiting only blocks it (300 s, then the old version
+  again). Cores started from the data dir (every core since #4791 unless its copy failed) are never touched.
+  Tests: `apps/desktop/src/updates/windowsUpdateInstaller.test.ts` (red first): the helper ends exactly those nine shipped
+  paths, compares whole paths ordinally, pins the handle before reading the path again and killing, and sweeps once
+  after the grace. Real Windows (`scripts/release/windows-update-e2e.ts` case 9): probe copies at the shipped `hc.exe` and
+  `OpenConsole.exe` paths keep running after the app quits while a probe named `hc.exe` runs from another folder under the
+  install folder: the helper ends the shipped two, leaves the nested one and names it as the blocker (exit 2); with only
+  the shipped ones running, it ends them and the update installs. Cases 4 and 8 now expect the result record's current
+  shape (`helperExitCode`, `reason`), which they had not followed.
 - **U2, a Pen service never moves onto a temporary folder** (`crates/goat2-host-mesh/src/pen_node.rs`; the caller,
   `crates/goat2-host/src/pen_supervisor/external.rs`, is unchanged, so `goat2-host-src-lines` does not grow). Before
   `refresh_service` changes or restarts anything it resolves
@@ -237,9 +232,11 @@ issue stayed open. Each finding of #4766 against that tip:
   and updating the standalone install in place, plus a run on a real Windows account. Left as it is: the host reports
   it and attaches. A Pen task running from a desktop install folder is already ended by the helper (`goat2-pen` is an
   owned name) and the host then runs its own node from the new bundled goat2-pen.
-- **A respawned or late sidecar (A-Gate round 1, P2):** not swept again. Sweeping on every wait-loop turn (round 2 draft)
-  could end the host of a GOAT the person starts again between the check and the kill (round 2, P1); the single sweep
-  stays, and a sidecar that starts after it blocks the update as any other process would.
+- **One sweep, no holding back (A-Gate round 1 P2, round 2 P1; C-Gate round 1 P1):** a sidecar that starts after the
+  sweep blocks the update as any other process would. Sweeping on every wait turn could end the host of a GOAT the
+  person starts again (A-Gate round 2). Holding the sweep back while any other process ran from the folder (tried during
+  the build) deadlocked on children that end only with the host's kill-on-close job (screen cells, cua-driver helpers;
+  C-Gate Grok round 1), so the sweep stays where it was: once, right after the app quit and its grace.
 - **#4791 P2s:** unchanged. A failed restart whose core then does not answer drops `.hc.prev`, and #4767's reactive
   restart covers that core. A quit during `catch_up_node` is aborted at the 8 s budget, after the reload in the normal
   case.
