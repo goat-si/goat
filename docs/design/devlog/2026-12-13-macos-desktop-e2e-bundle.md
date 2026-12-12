@@ -137,15 +137,50 @@ links before queued files, so a file opened before a settings link can end on th
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/06891004` | macOS Desktop E2E bundle lane | this bundle | base `39158532b969` (2026-12-13) |
+| `goat/06891004` | macOS Desktop E2E bundle lane | this bundle | code head `83311d00ab`, base `39158532b969` merged with `65621485a3` (2026-12-13) |
 
 ## Verification Proofs
 
-Planned per issue: the regression test run on the base (fails) and on the fix (passes), named here with its command
-once run. Gates: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `pnpm check:frontend --changed origin/goat2`,
-`node scripts/check-discipline.ts origin/goat2`, touched web unit and browser tests, `apps/desktop` tests,
-`cargo test -p goat2-engine-codex` and `-p goat2-host-projects`, `cargo clippy` on both crates.
+Regression tests, run before and after each fix (before = base `39158532b969` sources unless noted):
+
+| Issue | Test | Before | After |
+|---|---|---|---|
+| #5628 | `apps/web/src/composer/useThreadComposerState.crossWindow.test.tsx` | 4 failed, 1 passed | 5 passed |
+| #5628 (C-gate round 3) | `apps/web/src/composerPasteSendHold.test.tsx` (real BotChat and ThreadMode) | bot: 2 failed on `edd269859f`; thread: 2 failed with the previous `ThreadColumn.tsx` | 4 passed |
+| #5629 | `apps/web/src/composer/PastedTextViewer.browser.test.tsx` | 2 failed, 4 passed | 6 passed |
+| #5630 | live Electron probe on real `BrowserWindow`s, popouts made by `installThreadPopouts` (PR body table) | no lifecycle listeners, stale traffic lights | all four listeners, lights re-centred |
+| #5635 | `cargo test -p goat2-engine-codex state_volume` | 2 failed, 7 passed | 10 passed |
+| #5621 | `apps/web/src/desktop/useDesktopBridges.test.ts`; `apps/desktop/src/app/deepLinks.test.ts` and `preload.deepLinks.test.ts` | web 1 failed of 14; desktop 3 failed of 7 | 14 passed; 10 passed |
+| #5661 | `apps/web/src/features/stage/StageViewport.browser.test.tsx` | 2 failed, 8 passed | 10 passed |
+| #5662 | `cargo test -p goat2-host-projects task_folder` | 3 failed, 8 passed | 11 passed |
+
+Gates on code head `83311d00ab` (2026-12-13, worktree clean), all exit 0 unless noted: `pnpm -r typecheck`;
+`pnpm check:ratchets` (`host-core-src-lines` 119809 / 119810); `pnpm check:i18n`; `pnpm check:frontend --changed origin/goat2`;
+`node scripts/check-discipline.ts origin/goat2` (0 findings); `pnpm lint:oxlint`; `pnpm check:parity` (0 findings);
+`pnpm -C apps/desktop test` (1790 passed, 6 skipped); `pnpm -C apps/web test` (1189 files, 8084 passed, 1 skipped);
+`pnpm -C apps/web test:browser` (195 files, 980 passed); `cargo fmt --check`;
+`cargo clippy --workspace --all-targets --locked -- -D warnings`; `cargo test --locked -p goat2-engine-codex -p goat2-host-projects`
+(618 passed, 6 ignored); `cargo test --locked -p goat2-host --lib` (110 passed); `node scripts/react-compiler-bailouts.ts` on
+`BotChat.tsx`, `ThreadColumn.tsx` and `useComposerAttachmentUploads.ts` (CLEAN).
+
+Known failures, not from this bundle:
+
+- `cargo test --locked -p goat2-host-core`: 808 passed, 5 failed, all in `worktree::host_tests::removal_tests`, where a
+  worktree the test backdated is kept as "made less than an hour ago". The same filter fails 4 of 40 on the merged base
+  sources (`65621485a3`) and 4 of 40 on this head, with a set that changes between runs.
+- The first `test:browser` run, beside a Rust build, failed 5 tests in 5 files this bundle does not touch; with the machine
+  idle those files passed 27 of 27 twice and the full suite passed 980 of 980.
+
+NOT RUN: `apps/mobile` tests and the iOS Simulator (`apps/mobile` unchanged). NOT RUN: Pen (Go) and the `ci:*` opt-in
+jobs (no `pen/` change; Fast CI only by owner policy, local runs above instead). NOT RUN: a Windows or Linux run of the
+desktop and Rust changes (#5662's Windows path form is covered by unit tests only). NOT RUN: the OS opening
+`goat2-nightly://settings` on a signed Nightly build (#5621 is proven in the main-process, preload and renderer tests).
+NOT RUN: #5661 with a real co-driven phone (browser test only).
 
 ## Open Gaps
 
 - #5637 stays open (see above).
+- C-gate round 4 P2 (fix forward): when a held send settles while no composer shows its draft, an upload whose chip
+  left the draft is let go only when that draft's composer mounts again.
+- C-gate P3s kept: on a cold start the main process flushes queued links before queued files; holds are per window, so
+  a second window on the same draft can still send its own copy; GOAT 1 forwards trackpad scroll begin, GOAT 2 only end.
