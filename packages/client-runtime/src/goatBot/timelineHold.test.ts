@@ -154,7 +154,7 @@ function withLiveText(
   held: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   raw: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): GoatBotRow[] {
-  const streaming = new Set(
+  const streaming = new Set<string>(
     held.flatMap(({ item }) =>
       item.type === "assistant_message" && item.streaming ? [item.id] : [],
     ),
