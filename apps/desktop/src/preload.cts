@@ -81,10 +81,7 @@ interface Goat2HostEndpoint {
   /** pending: the host is starting; ready: wsUrl and token are set; down: the host is not coming by itself. */
   readonly status: "pending" | "ready" | "down";
   readonly serviceVersion?: string;
-  readonly reason?: string;
-  /** A cause the page names in the person's language (#5624; app/hostEndpoint.ts). */
-  readonly reasonKind?: "port_busy";
-  readonly port?: number;
+  readonly reason?: string; readonly reasonKind?: "port_busy"; readonly port?: number; // #5624: a cause the page names (app/hostEndpoint.ts)
 }
 const NO_ENDPOINT: Goat2HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
 /** Main trusts this page: it answered goat2:host-info with a build. A refused page never holds an endpoint. */
@@ -97,10 +94,7 @@ const endpointOf = (value: unknown): Goat2HostEndpoint => {
     return Object.freeze({ wsUrl, token, status: "ready", ...(typeof serviceVersion === "string" ? { serviceVersion } : {}) });
   }
   const safeReason = typeof reason === "string" && reason.trim().length > 0 ? reason.trim().slice(0, 240) : undefined;
-  const portBusy = reasonKind === "port_busy" && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
-  return status === "down"
-    ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}), ...(portBusy ? { reasonKind: "port_busy" as const, port } : {}) })
-    : NO_ENDPOINT;
+  return status === "down" ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}), ...(reasonKind === "port_busy" && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535 ? { reasonKind: "port_busy" as const, port } : {}) }) : NO_ENDPOINT;
 };
 let hostEndpoint: Goat2HostEndpoint = hostTrusted ? endpointOf(info) : NO_ENDPOINT;
 const hostEndpointListeners = new Set<(endpoint: Goat2HostEndpoint) => void>();

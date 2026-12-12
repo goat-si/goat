@@ -565,7 +565,10 @@ export function startMainCompileCache(input: {
   readonly resourcesDir: string | null;
   /** The folder main.js and its chunks load from. */
   readonly distDir: string;
+  /** Why this run turns the cache off (#5639: a data folder GOAT cannot use); nothing is enabled or written then. */
+  readonly skip?: string | null;
 }): MainCompileCache {
+  if (input.skip) return skippedMainCompileCache(input.skip);
   const root = compileCacheRoot(input);
   const versionKey = compileCacheVersionKey(input.version, input.commit);
   const warmMode = compileCacheWarmMode(input.env);

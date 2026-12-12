@@ -13,15 +13,14 @@ import { openExternalUrlSafe } from "./shell/openExternal.ts";
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
 import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from "node:fs";
-import { homedir, release as osRelease } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
   clipboard,
-  ClipboardItem,
-  crashReporter,
+  ClipboardItem, crashReporter,
   dialog,
   globalShortcut,
   ipcMain,
@@ -60,10 +59,7 @@ import {
   validatePowerSaveKey,
 } from "./app/DesktopPowerGuard.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
-import { DATA_DIR_EXIT_CODE, dataDirProblemLine, prepareDesktopDataDir, type DataDirProblem } from "./app/dataDirBootstrap.ts";
-import { buildDesktopDiagnostics, countCrashReports, readLogFileTail } from "./app/desktopDiagnostics.ts";
-import { showFatalStartupError, type FatalStartupDialogDeps } from "./app/fatalStartupDialog.ts";
-import { crashDumpsDir, startLocalCrashDumps } from "./app/localCrashDumps.ts";
+import { checkDataDir, dataDirProblemLine, helpMenuActions, showStartupFailure, startCrashReports } from "./app/startupDiagnostics.ts";
 import {
   getDesktopUrlForScheme,
   registerDesktopProtocol,
@@ -101,7 +97,7 @@ import { createBackgroundThrottlingController } from "./window/backgroundThrottl
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
 import { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
-import { skippedMainCompileCache, startMainCompileCache } from "./runtime/compileCache.ts";
+import { startMainCompileCache } from "./runtime/compileCache.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import {
   PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
@@ -209,61 +205,16 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
 const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
-const logsDir = join(DATA_DIR, "logs");
-// #5639: GOAT must be able to write to its data folder before anything below writes there. A folder it cannot use
-// (read-only, wrong owner, a full disk) used to throw from this module's evaluation, which leaves Electron running with
-// no window, no dialog and nothing on stderr. Now the run says why (stderr at once, a dialog at ready) and exits 78;
-// every later write to the folder below is skipped, and nothing at module scope throws on this path, so ready fires.
-const dataDirProblem = prepareDesktopDataDir({ dataDir: DATA_DIR, logsDir, pid: process.pid });
-if (dataDirProblem !== null) failStartupOnDataDir(dataDirProblem);
-// Used once ready (after this module finished), by the data folder check above and the subsystem load below.
-const fatalDialogDeps: FatalStartupDialogDeps = {
-  showMessageBoxSync: (options) => dialog.showMessageBoxSync({ ...options, buttons: [...options.buttons] }),
-  writeClipboard: (text) => clipboard.writeText(text),
-  writeStderr: (line) => void process.stderr.write(line + "\n"),
-  exit: (code) => app.exit(code),
-};
-function failStartupOnDataDir(problem: DataDirProblem): void {
-  process.stderr.write(dataDirProblemLine(problem) + "\n");
-  // A ready that never comes still ends the run.
-  const fallback = setTimeout(() => app.exit(DATA_DIR_EXIT_CODE), 30_000);
-  const [title, help]: [DesktopTextId, DesktopTextId] =
-    problem.kind === "unwritable" ? ["dataDirUnwritable", "dataDirUnwritableHelp"]
-      : problem.kind === "full" ? ["dataDirFull", "dataDirFullHelp"]
-        : ["dataDirFailed", "dataDirFailedHelp"];
-  void app.whenReady().then(
-    () => {
-      clearTimeout(fallback);
-      showFatalStartupError(fatalDialogDeps, {
-        title: DISPLAY_NAME,
-        message: desktopText(title),
-        detail: [problem.path, desktopText(help), problem.message].join("\n\n"),
-        quitLabel: desktopText("residencyQuit"),
-        copyLabel: desktopText("copyDetails"),
-        exitCode: DATA_DIR_EXIT_CODE,
-      });
-    },
-    () => app.exit(DATA_DIR_EXIT_CODE),
-  );
-}
+const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
-// #5631: crash reports stay on this machine in <data dir>/crashes (crashDumps after userData, both before ready).
-const crashDumps = dataDirProblem === null
-  ? startLocalCrashDumps({
-    mkdir: (path) => mkdirSync(path, { recursive: true }),
-    setCrashDumpsPath: (path) => app.setPath("crashDumps", path),
-    startCrashReporter: (options) => crashReporter.start(options),
-  }, DATA_DIR)
-  : { dir: null, summary: "crash reports: not started (the data folder cannot be used)" };
+const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
-const compileCache = dataDirProblem !== null
-  ? skippedMainCompileCache("the data folder cannot be used")
-  : startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
-    userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
-    resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE });
+const compileCache = startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
+  userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
+  resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE, skip: dataDirProblem && "the data folder cannot be used" });
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
 // Handled here until whenReady awaits it; a failed load is reported there.
 subsystemsLoading.catch(() => undefined);
@@ -309,8 +260,7 @@ const windowBackgroundFile = join(app.getPath("userData"), "window-background.js
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
-log(compileCache.summary);
-log(crashDumps.summary);
+log(compileCache.summary + "; " + crashDumps.summary);
 if (droppedSshSessionNames.length > 0) {
   log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
 }
@@ -363,7 +313,6 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_SHELL_ENV: "desktop",
   // This app's id (one per data dir, kept in its settings): the host records it (host.json, /health, server-owner.log), so a later
   // run of this app can prove a running host is its own before "Restart GOAT host" replaces it.
-  // appOwnerId() writes to the data folder: not on a run that cannot use it (#5639), which never starts a host.
   GOAT2_APP_OWNER_ID: dataDirProblem === null ? appOwnerId() : "",
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
@@ -465,43 +414,6 @@ const supervisor = new HostSupervisor({
 function updateTitles(state: HostState): void {
   const title = windowTitle(state, { displayName: DISPLAY_NAME, versionLabel });
   for (const win of liveAppWindows()) win.setTitle(title);
-}
-
-// Help menu (#5631): the folders a bug report needs and a redacted summary of this run.
-function openFolderFromMenu(dir: string): void {
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    // openPath says why below
-  }
-  void shell.openPath(dir).then((failure) => {
-    if (failure) log("help menu: could not open " + dir + ": " + failure);
-  });
-}
-
-function copyDesktopDiagnostics(): void {
-  const state = supervisor.state;
-  clipboard.writeText(buildDesktopDiagnostics({
-    displayName: DISPLAY_NAME,
-    versionLabel,
-    channel: CHANNEL.channel,
-    commit: build.commit,
-    platform: process.platform,
-    osRelease: osRelease(),
-    arch: process.arch,
-    versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
-    dataDir: DATA_DIR,
-    homeDir: homedir(),
-    hostPhase: state.phase,
-    hostLastError: state.lastError ?? state.lastExit ?? null,
-    // The status only: the endpoint itself holds the host's token.
-    endpointStatus: hostEndpointOf(state).status,
-    crashReports: countCrashReports(crashDumps.dir ?? crashDumpsDir(DATA_DIR)),
-    logTail: readLogFileTail(join(logsDir, "desktop.log")),
-  }));
-  const box = { type: "info" as const, message: desktopText("diagnosticsCopied"), detail: desktopText("diagnosticsCopiedDetail"), buttons: [desktopText("ok")] };
-  const win = mainWindow();
-  void (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
 }
 
 const isAppUrl = (url: string | undefined) =>
@@ -782,12 +694,8 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
   // build: the Dev UI shows it in the top bar so the running version is unmistakable (owner 2026-11-28).
   // The endpoint is the current one; later changes arrive as goat2:host-endpoint-changed (window/appWindowLoader.ts).
   const endpoint = hostEndpointOf(supervisor.state);
-  event.returnValue = {
-    wsUrl: endpoint.wsUrl,
-    token: endpoint.token,
-    status: endpoint.status,
-    ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
-    ...(endpoint.reasonKind !== undefined ? { reasonKind: endpoint.reasonKind, port: endpoint.port } : {}),
+  event.returnValue = { // every endpoint field (app/hostEndpoint.ts HostEndpoint), so a new one reaches the preload
+    ...endpoint,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
     ...bench?.hostInfo(),
   };
@@ -944,15 +852,7 @@ const boot = () => {
       // host start, as the same failure in a static import did before SB-02.
       const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
       log("desktop subsystems failed to load: " + detail);
-      // A short reason first, the stack second with Copy Details (#5631).
-      showFatalStartupError(fatalDialogDeps, {
-        title: DISPLAY_NAME,
-        message: desktopText("startupFailed"),
-        detail: [desktopText("startupFailedHelp"), detail].join("\n\n"),
-        quitLabel: desktopText("residencyQuit"),
-        copyLabel: desktopText("copyDetails"),
-        exitCode: 1,
-      });
+      showStartupFailure({ app, dialog, clipboard }, DISPLAY_NAME, detail);
       return;
     }
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
@@ -984,9 +884,8 @@ const boot = () => {
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
       zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
-      showLogs: () => openFolderFromMenu(logsDir),
-      showCrashReports: () => openFolderFromMenu(crashDumps.dir ?? crashDumpsDir(DATA_DIR)),
-      copyDiagnostics: copyDesktopDiagnostics,
+      ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
+        run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });
     refreshApplicationMenu = () => configureApplicationMenu(applicationMenuActions);
     refreshApplicationMenu();
@@ -1026,8 +925,7 @@ const boot = () => {
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
 const hasEntry = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
-// An unusable data folder (#5639): failStartupOnDataDir already waits for ready to say why and exit; nothing boots.
-if (dataDirProblem !== null) log("not starting: " + dataDirProblemLine(dataDirProblem));
+if (dataDirProblem !== null) log("not starting: " + dataDirProblemLine(dataDirProblem)); // the dialog at ready says why
 // GOAT2_WARM_COMPILE_CACHE=1|prepare (packaging hooks): fill the compile cache and exit; no window, tray or host.
 else if (compileCache.warmMode !== null) void compileCache.warm(HERE, log).then((code) => app.exit(code));
 else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
