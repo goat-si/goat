@@ -20,26 +20,30 @@ class GoatPenRsModule : Module() {
   @Synchronized
   private fun existingSockets(): GoatClientCoreSockets? = sockets
 
+  /**
+   * Attaches under the module monitor, so an attach either finishes before OnDestroy takes the table (which then detaches
+   * it) or sees the module destroyed and attaches nothing.
+   */
   @Synchronized
-  private fun socketsForAttach(): GoatClientCoreSockets? {
-    if (destroyed) return null
-    sockets?.let { return it }
-    return GoatClientCoreSockets(
-      onActivity = { socketId, activity ->
+  private fun attach(socketId: String): Boolean {
+    if (destroyed) return false
+    val table = sockets ?: GoatClientCoreSockets(
+      onActivity = { id, activity ->
         sendEvent(
           "onTransportActivity",
           mapOf(
-            "socketId" to socketId,
+            "socketId" to id,
             "sequence" to activity.sequence.toDouble(),
             "frames" to activity.frames.toDouble(),
             "bytes" to activity.bytes.toDouble(),
           ),
         )
       },
-      onError = { socketId, error ->
-        sendEvent("onCoreError", mapOf("socketId" to socketId, "message" to error.toString()))
+      onError = { id, error ->
+        sendEvent("onCoreError", mapOf("socketId" to id, "message" to error.toString()))
       },
     ).also { sockets = it }
+    return table.attach(socketId)
   }
 
   @Synchronized
@@ -58,7 +62,7 @@ class GoatPenRsModule : Module() {
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
     Function("attachSocket") { socketId: String ->
-      socketsForAttach()?.attach(socketId) ?: false
+      attach(socketId)
     }
 
     Function("detachSocket") { socketId: String ->

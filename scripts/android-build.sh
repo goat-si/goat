@@ -44,6 +44,7 @@ apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
 # a build that starts and fails fails this script. Prebuild then gets the outcome as strict settings.
 pen_rs=apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh
 pen_rs_mode=$(node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs mode)
+pen_rs_linked=0
 if [ "$pen_rs_mode" = off ]; then
   echo "android-build: goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0)"
 else
@@ -51,6 +52,7 @@ else
   "$pen_rs" preflight android || pen_rs_preflight=$?
   if [ "$pen_rs_preflight" -eq 0 ]; then
     "$pen_rs" android
+    pen_rs_linked=1
     export GOAT_MOBILE_REQUIRE_PEN_RS=1
     unset GOAT_MOBILE_LINK_PEN_RS
   elif [ "$pen_rs_preflight" -eq 3 ] && [ "$pen_rs_mode" = auto ]; then
@@ -67,8 +69,8 @@ fi
 ( cd apps/mobile/android && nice -n 10 ./gradlew --no-daemon -Pandroid.builder.sdkDownload=false "$task" )
 mkdir -p "$out"
 find apps/mobile/android/app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} "$out"/ \;
-# Play's 16 KB page rule (Android 15+) for every native library in the APKs: libgoat2_client_ffi.so must pass, the
-# others are reported (#5590 tracks libgojni.so).
+# Play's 16 KB page rule (Android 15+) for every native library in the APKs: libgoat2_client_ffi.so must pass (and, when
+# goat-pen-rs is linked, be packaged for every ABI the APK carries); the others are reported (#5590 tracks libgojni.so).
 so_check="$root/target/goat-pen-rs/apk-check"
 for apk in "$out"/*.apk; do
   [ -f "$apk" ] || continue
@@ -81,6 +83,12 @@ for apk in "$out"/*.apk; do
     node apps/mobile/modules/goat-pen-rs/scripts/elf-page-align.cjs "$rust_so" >/dev/null ||
       { echo "android-build: $(basename "$apk"): libgoat2_client_ffi.so is not 16 KB aligned" >&2; exit 1; }
   done < <(find "$so_check/lib" -name 'libgoat2_client_ffi.so' -print0)
+  if [ "$pen_rs_linked" -eq 1 ]; then
+    for abi_dir in "$so_check"/lib/*/; do
+      [ -f "$abi_dir/libgoat2_client_ffi.so" ] ||
+        { echo "android-build: $(basename "$apk") has no libgoat2_client_ffi.so for $(basename "$abi_dir")" >&2; exit 1; }
+    done
+  fi
 done
 rm -rf "$so_check"
 touch "$out" # a rebuild of an existing commit counts as the newest output

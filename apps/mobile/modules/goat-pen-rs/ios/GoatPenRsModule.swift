@@ -30,11 +30,13 @@ public final class GoatPenRsModule: Module {
     return sockets
   }
 
-  private func socketsForAttach() -> GoatClientCoreSockets? {
+  /// Attaches under the module lock, so an attach either finishes before OnDestroy takes the table (which then detaches
+  /// it) or sees the module destroyed and attaches nothing.
+  private func attach(socketId: String) throws -> Bool {
     lock.lock()
     defer { lock.unlock() }
-    if destroyed { return nil }
-    if let sockets { return sockets }
+    if destroyed { return false }
+    if let sockets { return try sockets.attach(socketId: socketId) }
     let events = self.events
     let created = GoatClientCoreSockets(
       onActivity: { socketId, activity in
@@ -50,7 +52,7 @@ public final class GoatPenRsModule: Module {
       }
     )
     sockets = created
-    return created
+    return try created.attach(socketId: socketId)
   }
 
   public func definition() -> ModuleDefinition {
@@ -72,7 +74,7 @@ public final class GoatPenRsModule: Module {
 
     // Each call takes one lock and one short engine call; none waits on I/O.
     Function("attachSocket") { (socketId: String) throws -> Bool in
-      try self.socketsForAttach()?.attach(socketId: socketId) ?? false
+      try self.attach(socketId: socketId)
     }
 
     Function("detachSocket") { (socketId: String) -> Bool in
