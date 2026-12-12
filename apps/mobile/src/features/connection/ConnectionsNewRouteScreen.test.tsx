@@ -1048,6 +1048,20 @@ it("honors params.pen from goat2://pair?pen=<payload> in production, dials into 
   });
   expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
 
+  // A duplicate OS delivery may carry a new delivery marker. While the first pairing is active,
+  // the invite guard ignores it instead of cancelling the in-flight verification.
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken, linkDelivery: "1" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: penToken, linkDelivery: "2" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+
   act(() => emitView?.({ tag: "code", code: "619402" }));
   expect(screen.container.textContent).toContain("619 402");
 });

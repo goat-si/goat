@@ -143,6 +143,7 @@ export function ConnectionsNewRouteScreen({
   // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
   const routePenDeepLink = resolvePenPairingDeepLink(params.pen, currentPenChannel);
+  const penDeepLinkAttemptKey = JSON.stringify([routeIdentity, params.linkDelivery ?? null]);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
@@ -786,11 +787,11 @@ export function ConnectionsNewRouteScreen({
     if (
       !pairingReady ||
       routePenDeepLink === null ||
-      attemptedPenDeepLinkRef.current === routeIdentity
+      attemptedPenDeepLinkRef.current === penDeepLinkAttemptKey
     ) {
       return;
     }
-    attemptedPenDeepLinkRef.current = routeIdentity;
+    attemptedPenDeepLinkRef.current = penDeepLinkAttemptKey;
     if (routePenDeepLink.valid) {
       void startPenPairing(routePenDeepLink.payload);
     } else {
@@ -798,8 +799,8 @@ export function ConnectionsNewRouteScreen({
       setPenPairingError(gt("Invalid pairing link. Scan the QR code again."));
       revealPairingCardAtTop();
     }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per routeIdentity for goat2://pair?pen= deep links.
-  }, [pairingReady, routeIdentity, routePenDeepLink]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per delivered goat2://pair?pen= deep link.
+  }, [pairingReady, penDeepLinkAttemptKey, routePenDeepLink]);
 
   return (
     <SettingsScreen

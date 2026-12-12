@@ -39,7 +39,6 @@ export function connectRouteIdentity(params: ConnectionsNewRouteParams): string 
     params.routeFor,
     params.intent,
     params.replaceEnvironmentId,
-    params.linkDelivery,
   ]);
 }
 
