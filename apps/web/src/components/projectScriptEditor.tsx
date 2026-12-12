@@ -5,31 +5,19 @@ import {
   type EnvironmentId,
   type ProjectScript,
   type ProjectScriptIcon,
-  type ResolvedKeybindingsConfig,
 } from "@goat2/contracts";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-  type AtomCommandResult,
 } from "~/lib/atomCommands.ts";
-import {
-  BugIcon,
-  FlaskConicalIcon,
-  HammerIcon,
-  ListChecksIcon,
-  PlayIcon,
-  WrenchIcon,
-} from "~/components/solar";
 import React, { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 
-import {
-  keybindingValueForCommand,
-  decodeProjectScriptKeybindingRule,
-} from "~/lib/projectScriptKeybindings";
+import { decodeProjectScriptKeybindingRule } from "~/lib/projectScriptKeybindings";
 import { keybindingFromKeyboardEvent } from "~/components/settings/KeybindingsSettings.logic";
 import { commandForProjectScript, nextProjectScriptId } from "~/projectScripts";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useComposerMenuState } from "./chat/useComposerMenuState";
+import { ScriptIcon, type NewProjectScriptInput, type ProjectScriptActionResult, type ProjectScriptEditorRequest } from "../projectScriptEditorModel";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -63,81 +51,6 @@ const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string }> = [
   { id: "build", label: msg("Build") },
   { id: "debug", label: msg("Debug") },
 ];
-
-export function ScriptIcon({
-  icon,
-  className = "size-3.5",
-}: {
-  icon: ProjectScriptIcon;
-  className?: string;
-}) {
-  if (icon === "test") return <FlaskConicalIcon className={className} />;
-  if (icon === "lint") return <ListChecksIcon className={className} />;
-  if (icon === "configure") return <WrenchIcon className={className} />;
-  if (icon === "build") return <HammerIcon className={className} />;
-  if (icon === "debug") return <BugIcon className={className} />;
-  return <PlayIcon className={className} />;
-}
-
-export interface NewProjectScriptInput {
-  name: string;
-  command: string;
-  icon: ProjectScriptIcon;
-  runOnWorktreeCreate: boolean;
-  waitForSetup: boolean;
-  runOnSettle: boolean;
-  stopOnSettle?: boolean;
-  runAsCheck?: boolean;
-  checkInSharedCheckout?: boolean;
-  /** Omit to preserve the current shortcut when the form did not edit it. */
-  keybinding?: string | null;
-  previewUrl: string | null;
-  autoOpenPreview: boolean;
-}
-
-export type ProjectScriptActionResult = AtomCommandResult<void, unknown>;
-
-export const EMPTY_PROJECT_SCRIPT_INPUT: NewProjectScriptInput = {
-  name: "",
-  command: "",
-  icon: "play",
-  runOnWorktreeCreate: false,
-  waitForSetup: false,
-  runOnSettle: false,
-  stopOnSettle: false,
-  keybinding: null,
-  previewUrl: null,
-  autoOpenPreview: false,
-};
-
-export interface ProjectScriptEditorRequest {
-  scriptId: string | null;
-  initial: NewProjectScriptInput;
-  error?: string;
-}
-
-export function editorRequestForScript(
-  script: ProjectScript,
-  keybindings: ResolvedKeybindingsConfig,
-): ProjectScriptEditorRequest {
-  return {
-    scriptId: script.id,
-    initial: {
-      name: script.name,
-      command: script.command,
-      icon: script.icon,
-      runOnWorktreeCreate: script.runOnWorktreeCreate,
-      waitForSetup: script.runOnWorktreeCreate && script.async === false,
-      runOnSettle: script.runOnSettle ?? false,
-      stopOnSettle: script.stopOnSettle ?? false,
-      runAsCheck: script.runAsCheck ?? false,
-      checkInSharedCheckout: script.runAsCheck === true && script.checkInSharedCheckout === true,
-      keybinding: keybindingValueForCommand(keybindings, commandForProjectScript(script.id)),
-      previewUrl: script.previewUrl ?? null,
-      autoOpenPreview: script.autoOpenPreview ?? false,
-    },
-  };
-}
 
 export function ProjectScriptEditorDialog({
   environmentId,

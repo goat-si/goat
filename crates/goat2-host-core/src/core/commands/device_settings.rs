@@ -86,7 +86,10 @@ pub(crate) async fn run(
         DeviceSettingsRequest::PhysicalIosList => devices
             .settings_physical_ios_devices()
             .await
-            .map_err(unavailable),
+            .map_err(|e| CommandError {
+                details: e.details(),
+                ..unavailable(e.message)
+            }),
         DeviceSettingsRequest::PhysicalIosControlMode {
             udid,
             allow_control,

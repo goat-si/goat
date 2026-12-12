@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 
@@ -18,7 +19,7 @@ export function FleetMachineSshRecovery({ name, lastSeen, onClose }: { readonly 
   // oxlint-disable-next-line goat/react-effect-budget -- modal keyboard handling and focus containment
   useEffect(() => {
     const detach = ref.current ? attachModalFocusTrap(ref.current) : undefined;
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close.current(); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && !isImeComposingEvent(event)) close.current(); };
     document.addEventListener("keydown", key);
     return () => { detach?.(); document.removeEventListener("keydown", key); };
   }, [close]);

@@ -159,6 +159,23 @@ pub struct FleetMachine {
     #[ts(optional)]
     #[schemars(with = "FleetLiveHeads")]
     pub live_heads: Option<FleetLiveHeads>,
+    /// The Pen 2 node this remote machine is bound to (26 lowercase base32 characters): the id `code_join_start`
+    /// answers with and an account approval names (`qrApproverNodeId`), so a client can find the machine a join
+    /// handshake named without matching names (#5550, #5551). Absent for this machine and from older hosts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_pen_node_opt"
+    )]
+    #[ts(optional = nullable)]
+    #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
+    pub pen_node_id: Option<String>,
+}
+fn write_pen_node_opt<S: Serializer>(value: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(id) => super::write_pen_node(id, s),
+        None => s.serialize_none(),
+    }
 }
 impl<'de> Deserialize<'de> for FleetMachine {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -174,15 +191,24 @@ impl<'de> Deserialize<'de> for FleetMachine {
             work: Option<FleetMachineWork>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             live_heads: Option<FleetLiveHeads>,
+            #[serde(default)]
+            pen_node_id: Option<String>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetMachine"))?;
+        if r.pen_node_id
+            .as_deref()
+            .is_some_and(|id| !super::valid_pen_node(id))
+        {
+            return Err(serde::de::Error::custom("invalid FleetMachine"));
+        }
         Ok(Self {
             status: r.status,
             sample: r.sample,
             cached: r.cached,
             work: r.work,
             live_heads: r.live_heads,
+            pen_node_id: r.pen_node_id,
         })
     }
 }

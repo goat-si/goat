@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 // SB-01 readback of main.ts's ready handler: the gate itself is unit-tested in app/afterFirstPaint.test.ts; this pins
 // that work the first frame does not need stays behind it, and that the tray and system wake follow createWindow().
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+const attachMainWindow = readFileSync(new URL("./window/attachMainWindow.ts", import.meta.url), "utf8");
 const body = (start: string, end: string) => {
   const from = main.indexOf(start);
   assert.notEqual(from, -1, `main.ts lost ${start}`);
@@ -25,10 +26,10 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
 
   it("registers protocol clients only through the gate", () => {
     const handler = ready();
-    const at = handler.indexOf("registerDefaultProtocolClients(app,");
-    assert.ok(at > 0, "ready handler lost registerDefaultProtocolClients");
+    const at = handler.indexOf("registerProtocolClients({");
+    assert.ok(at > 0, "ready handler lost registerProtocolClients");
     const gate = handler.lastIndexOf("afterFirstPaint.run(", at);
-    assert.ok(gate > 0 && !handler.slice(gate, at).includes("});\n"), "registerDefaultProtocolClients must run inside an afterFirstPaint.run task");
+    assert.ok(gate > 0 && !handler.slice(gate, at).includes("});\n"), "registerProtocolClients must run inside an afterFirstPaint.run task");
   });
 
   it("configures the updater before the first window, outside the gate", () => {
@@ -50,13 +51,15 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     assert.ok(handler.indexOf("startHost();") > handler.indexOf("lazy.installDesktopTray("), "the host starts after the tray");
   });
 
-  it("arms the gate when a window is created and opens it on that window's first paint or page load", () => {
+  it("reveals the first window once on ready-to-show or a successful Linux app load", () => {
     const create = body("function createWindow(): BrowserWindow {", "\n}\n");
     assert.match(create, /afterFirstPaint\.arm\(\);/u);
+    assert.match(create, /const revealOnLaunch = createInitialWindowReveal\(win,/u);
+    assert.match(attachMainWindow, /if \(shown \|\| win\.isDestroyed\(\)\) return;\s*shown = true;/u);
     const show = create.slice(create.indexOf('win.once("ready-to-show", () => {'));
-    assert.match(show.slice(0, 200), /afterFirstPaint\.painted\("ready-to-show"\);/u);
+    assert.match(show.slice(0, 200), /afterFirstPaint\.painted\("ready-to-show"\);\s*revealOnLaunch\(\);/u);
     const loaded = create.slice(create.indexOf('win.webContents.on("did-finish-load", () => {'));
-    assert.match(loaded.slice(0, 600), /isAppUrl\(win\.webContents\.getURL\(\)\)\) return;[\s\S]*if \(process\.platform === "linux"\) afterFirstPaint\.painted\("did-finish-load"\);/u);
+    assert.match(loaded.slice(0, 600), /isAppUrl\(win\.webContents\.getURL\(\)\)\) return;[\s\S]*if \(process\.platform === "linux"\) \{\s*afterFirstPaint\.painted\("did-finish-load"\);\s*revealOnLaunch\(\);/u);
   });
 
   it("reads whether a service host runs when the deferred shim sync runs, not when the host first was ready", () => {
@@ -70,4 +73,3 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     assert.match(quit.slice(0, 300), /afterFirstPaint\.cancel\(\);/u);
   });
 });
-

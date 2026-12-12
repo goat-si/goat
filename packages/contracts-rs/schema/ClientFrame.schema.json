@@ -3560,6 +3560,75 @@
       "description": "The literal true, required on a refusal.",
       "type": "boolean"
     },
+    "OrchestrationRequest": {
+      "description": "What the person's UI asks for in the `orchestration_change` frame: a thread group change or a force stop.",
+      "oneOf": [
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupCreateInput"
+            },
+            "op": {
+              "const": "create_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupUpdateInput"
+            },
+            "op": {
+              "const": "update_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupDeleteInput"
+            },
+            "op": {
+              "const": "delete_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadForceStopInput"
+            },
+            "op": {
+              "const": "force_stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PermissionGuideOutcome": {
       "anyOf": [
         {
@@ -7126,6 +7195,252 @@
         "worktree"
       ],
       "type": "string"
+    },
+    "ThreadForceStopInput": {
+      "additionalProperties": false,
+      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`\nonly that run is stopped: a thread already on another run answers `already_stopped`, untouched.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "maxLength": 500,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupCreateInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.create` and the `create` op of the `thread_group` frame.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberInput"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rollbackOnEmpty": {
+          "description": "Default: true for an agent (a batch), false for a person (a sidebar section).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ThreadGroupDeleteInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.delete` and the `delete` op of the `thread_group` frame. Member threads are not touched.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        }
+      },
+      "required": [
+        "groupId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadGroupMemberInput": {
+      "additionalProperties": false,
+      "description": "A member to add. Without `machineId` the thread is on the owner machine; without `role` it is a `member`.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGroupRoleKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupMemberRef": {
+      "additionalProperties": false,
+      "description": "A member to remove.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRoleKnown": {
+      "enum": [
+        "parent",
+        "child",
+        "member"
+      ],
+      "type": "string"
+    },
+    "ThreadGroupUpdateInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.update` and the `update` op of the `thread_group` frame. With `expectedRevision` the\nchange applies only to that revision (`revision_conflict` otherwise, nothing changed).",
+      "properties": {
+        "addMembers": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberInput"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        },
+        "position": {
+          "description": "Move the group to this place in the sidebar order (the others shift).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "removeMembers": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberRef"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "rollbackOnEmpty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "New title; an empty string clears it.",
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "groupId"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -14245,6 +14560,56 @@
         "clientRequestId",
         "cwd",
         "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to this host's thread groups (host status `threadGroups`): `thread_groups` with every\ngroup now, then again after each change to a group. Member progress sends nothing: a member's\nstatus is on its card.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_thread_groups",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The person's orchestration change on this host (host status `threadGroups`): create, change or\ndelete a thread group (answered with `value.threadGroup` or `value.threadGroupDeleted`), or force\nstop a thread (`value.forceStop`: the run ends at once, the queue is held, the engine process is\nstopped, one force-stop audit line is written). A repeat with the same `clientRequestId` answers\nwhat the first did.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/OrchestrationRequest"
+        },
+        "type": {
+          "const": "orchestration_change",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },

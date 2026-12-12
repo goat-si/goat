@@ -7,7 +7,8 @@ use goat2_engine_api::LaunchSpec;
 use serde_json::Value;
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 
-fn variable(launch: Option<&LaunchSpec>, key: &str) -> Option<String> {
+/// A launch variable, else the host's own: what the OpenCode child will see.
+pub(super) fn variable(launch: Option<&LaunchSpec>, key: &str) -> Option<String> {
     launch
         .and_then(|s| s.env.get(key))
         .cloned()

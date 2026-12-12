@@ -49,10 +49,6 @@ fn strings(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn same_ignoring_trailing_slash(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
-}
-
 /// RFC 9728 section 3.3: the advertised resource must be the server URL, or the same origin
 /// with a path the server URL starts with.
 pub fn resource_matches(resource: &str, server_url: &str) -> bool {
@@ -112,11 +108,14 @@ async fn probe_challenge(
     Ok(None)
 }
 
+/// The authorization server metadata for `issuer` and the issuer it states. The stated issuer must be exactly one
+/// of `accepted` (RFC 8414 section 3.3: identical, so a trailing slash makes another issuer).
 async fn authorization_server_metadata(
     guard: &NetGuard,
     policy: EndpointPolicy,
     issuer: &str,
-) -> Result<Option<Value>, McpOAuthErrorCode> {
+    accepted: &[String],
+) -> Result<Option<(Value, String)>, McpOAuthErrorCode> {
     let parsed = Url::parse(issuer).map_err(|_| McpOAuthErrorCode::Discovery)?;
     let mut candidates = authorization_server_candidates(&parsed);
     candidates.push(format!(
@@ -131,11 +130,12 @@ async fn authorization_server_metadata(
         match fetch::get_json(guard, policy, &candidate).await {
             Ok(Some(meta)) => {
                 let advertised = meta.get("issuer").and_then(Value::as_str).unwrap_or("");
-                if !same_ignoring_trailing_slash(advertised, issuer) {
+                let Some(stated) = accepted.iter().find(|a| a.as_str() == advertised).cloned()
+                else {
                     foreign = true;
                     continue;
-                }
-                return Ok(Some(meta));
+                };
+                return Ok(Some((meta, stated)));
             }
             Ok(None) => continue,
             Err(err) => {
@@ -212,7 +212,8 @@ pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, 
         }
     }
 
-    let (resource, issuer, prm_scopes) = match &prm {
+    // The issuer identifiers the metadata may state, exactly.
+    let (resource, issuer, accepted, prm_scopes) = match &prm {
         Some(doc) => {
             let resource = doc
                 .get("resource")
@@ -227,23 +228,31 @@ pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, 
                 .ok_or(McpOAuthErrorCode::Discovery)?;
             (
                 resource.to_owned(),
-                issuer,
+                issuer.clone(),
+                vec![issuer],
                 strings(doc.get("scopes_supported")),
             )
         }
-        // Servers from before RFC 9728 put the authorization server at their own origin.
-        None => (
-            server_url.to_owned(),
-            server.origin().ascii_serialization(),
-            Vec::new(),
-        ),
+        // Servers from before RFC 9728 put the authorization server at their own origin. No document names its
+        // identifier, so both spellings of that origin (both read the same metadata location) are candidates, and
+        // the one the metadata states is bound from here on.
+        None => {
+            let origin = server.origin().ascii_serialization();
+            (
+                server_url.to_owned(),
+                origin.clone(),
+                vec![origin.clone(), format!("{origin}/")],
+                Vec::new(),
+            )
+        }
     };
 
-    let meta = match authorization_server_metadata(guard, policy, &issuer).await? {
-        Some(meta) => meta,
-        None if prm.is_none() => return Err(McpOAuthErrorCode::OauthUnsupported),
-        None => return Err(McpOAuthErrorCode::Discovery),
-    };
+    let (meta, issuer) =
+        match authorization_server_metadata(guard, policy, &issuer, &accepted).await? {
+            Some(found) => found,
+            None if prm.is_none() => return Err(McpOAuthErrorCode::OauthUnsupported),
+            None => return Err(McpOAuthErrorCode::Discovery),
+        };
 
     if !strings(meta.get("code_challenge_methods_supported"))
         .iter()
@@ -337,11 +346,17 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
-        let meta = authorization_server_metadata(&NetGuard::system(), policy, &issuer)
-            .await
-            .expect("the tenant's metadata is found")
-            .expect("metadata present");
+        let (meta, stated) = authorization_server_metadata(
+            &NetGuard::system(),
+            policy,
+            &issuer,
+            std::slice::from_ref(&issuer),
+        )
+        .await
+        .expect("the tenant's metadata is found")
+        .expect("metadata present");
         assert_eq!(meta["issuer"], serde_json::json!(issuer));
+        assert_eq!(stated, issuer);
         assert_eq!(
             root_hits.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -367,9 +382,14 @@ mod tests {
         });
         let policy = EndpointPolicy::for_server_class(IpClass::Loopback);
         assert_eq!(
-            authorization_server_metadata(&NetGuard::system(), policy, &issuer)
-                .await
-                .unwrap_err(),
+            authorization_server_metadata(
+                &NetGuard::system(),
+                policy,
+                &issuer,
+                std::slice::from_ref(&issuer)
+            )
+            .await
+            .unwrap_err(),
             McpOAuthErrorCode::Discovery
         );
         server.abort();

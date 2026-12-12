@@ -234,6 +234,12 @@ fn error_response(guard: &HttpGuard, headers: &HeaderMap, err: PhysicalIosError)
     if let Some(hint) = crate::device::physical_ios_recovery_hint(err.code()) {
         body["hint"] = Value::String(hint.to_owned());
     }
+    // A fixed, allowlisted step for the person (Linux usbmuxd); additive, the code stays
+    // `sidecar_unavailable` so older clients keep their generic answer.
+    if let Some(recovery) = err.recovery() {
+        body["recovery"] = Value::String(recovery.id().to_owned());
+        body["hint"] = Value::String(recovery.hint().to_owned());
+    }
     if err.retryable() {
         body["retryable"] = Value::Bool(true);
     }

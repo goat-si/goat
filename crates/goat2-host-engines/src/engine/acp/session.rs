@@ -131,6 +131,9 @@ impl EngineSession for OnLaunch {
     async fn shutdown(&self) {
         self.session.shutdown().await
     }
+    async fn force_shutdown(&self, reason: &str) {
+        self.session.force_shutdown(reason).await
+    }
 }
 
 /// A probe of one instance that went on after it asked for the person's consent.

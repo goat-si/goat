@@ -430,6 +430,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
+                /// `thread_group.*` and `thread.force_stop` agent tools (capability
+                /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                thread_groups: bool,
                 /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
                 /// switch, as a host before this field sends; the UI shows the switch only when present.
                 #[serde(default, skip_serializing_if = "Option::is_none")]

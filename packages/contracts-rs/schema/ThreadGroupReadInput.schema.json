@@ -1,0 +1,21 @@
+{
+  "$defs": {
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread_group.read`.",
+  "properties": {
+    "groupId": {
+      "$ref": "#/$defs/ThreadGroupId"
+    }
+  },
+  "required": [
+    "groupId"
+  ],
+  "title": "ThreadGroupReadInput",
+  "type": "object"
+}

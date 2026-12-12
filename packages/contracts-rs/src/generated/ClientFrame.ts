@@ -63,6 +63,7 @@ import type { MemoryHistoryRunKind } from "./MemoryHistoryRunKind.ts";
 import type { MemoryScope } from "./MemoryScope.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
+import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
@@ -1044,7 +1045,7 @@ contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, ter
  * (another viewer or another client of the core resized it). A host that predates this
  * field ignores it and never sends them.
  */
-resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
 /**
  * Another machine of this fleet does the add (lane RP, mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.

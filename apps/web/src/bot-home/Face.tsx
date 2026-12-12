@@ -3,7 +3,7 @@
 // draws GOAT 1's head; every other bot its own shape with the same eyes. The face reads the bot's session card, its
 // worker threads and what waits on the person. place ranks the page's one moving face (header, then list, then rail).
 import { faceFromId } from "@goat2/bot-face";
-import { V1BotFace } from "../surfaces.ts";
+import { V1BotFace } from "../surfaces.shell.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { workerThreads } from "../host/cardSelectors.ts";

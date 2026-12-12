@@ -127,11 +127,7 @@ pub(super) fn update_checked(
     )?;
     let old = snapshot_unit(&ctx.unit_path, dir)?;
     ctx.require_systemd()?;
-    let exec = old
-        .body
-        .lines()
-        .find_map(|s| s.strip_prefix("ExecStart="))
-        .ok_or("unit has no ExecStart")?;
+    let (exec, _) = unit_exec_start(&old.body).ok_or("unit has no ExecStart")?;
     let (old_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
     if managed_exe(prefix, Path::new(&old_exe), None)? != Path::new(&old_exe) {
         return Err("installed executable path is not canonical; refusing update".into());

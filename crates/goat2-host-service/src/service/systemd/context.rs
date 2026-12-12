@@ -357,10 +357,7 @@ impl Context<'_> {
         {
             return Err("systemd loaded a foreign ExecStart executable; refusing change".into());
         }
-        let exec = body
-            .lines()
-            .find_map(|s| s.strip_prefix("ExecStart="))
-            .ok_or("unit has no ExecStart")?;
+        let (exec, no_env_expand) = unit_exec_start(body).ok_or("unit has no ExecStart")?;
         let (disk_exe, _) = unquote_first(exec).ok_or("invalid unit executable")?;
         if disk_exe != exe {
             return Err("systemd loaded a foreign ExecStart executable; refusing change".into());
@@ -381,10 +378,15 @@ impl Context<'_> {
                 .filter(|entries| entries.len() == 1)
                 .and_then(|entries| entries[0].as_array())
                 .ok_or("invalid systemd ExecStartEx")?;
+            let flags = if no_env_expand {
+                json!(["no-env-expand"])
+            } else {
+                json!([])
+            };
             if start_ex["type"] != "a(sasasttttuii)"
                 || extended.first().and_then(Value::as_str) != Some(exe)
                 || extended.get(1) != Some(&expected)
-                || extended.get(2) != Some(&json!([]))
+                || extended.get(2) != Some(&flags)
             {
                 return Err(
                     "systemd loaded foreign ExecStart execution flags; refusing change".into(),
@@ -629,10 +631,7 @@ impl Context<'_> {
                 if !displaced_matches(&self.unit_path, &snapshot, self.dir) {
                     return None;
                 }
-                let exec = snapshot
-                    .body
-                    .lines()
-                    .find_map(|line| line.strip_prefix("ExecStart="))?;
+                let (exec, _) = unit_exec_start(&snapshot.body)?;
                 let (exe, _) = unquote_first(exec)?;
                 Some(exe)
             });

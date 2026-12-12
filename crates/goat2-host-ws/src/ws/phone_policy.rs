@@ -188,6 +188,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
+        | ClientFrame::SubscribeThreadGroups { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
         | ClientFrame::SubscribeHostStatus { .. }
@@ -263,6 +264,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::OrchestrationChange { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }

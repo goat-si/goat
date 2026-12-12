@@ -14,4 +14,10 @@ work?: FleetMachineWork,
  * verified them, held without a card link. Absent when the hub holds no digest for the machine (an older peer,
  * or none pulled yet).
  */
-liveHeads?: FleetLiveHeads, };
+liveHeads?: FleetLiveHeads,
+/**
+ * The Pen 2 node this remote machine is bound to (26 lowercase base32 characters): the id `code_join_start`
+ * answers with and an account approval names (`qrApproverNodeId`), so a client can find the machine a join
+ * handshake named without matching names (#5550, #5551). Absent for this machine and from older hosts.
+ */
+penNodeId?: string | null, };

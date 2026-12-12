@@ -85,6 +85,33 @@ fn status_wire_shape_and_validation() {
         "update_needed"
     );
     assert!(serde_json::from_value::<FleetMachine>(json!({"status":status})).is_ok());
+    // #5550/#5551: a remote row names the Pen node it is bound to; only a Pen node id is read, and it round-trips.
+    let pen = "tr4fov2pz7xxeexv3efjtt35ou";
+    let row: FleetMachine =
+        serde_json::from_value(json!({"status":status,"penNodeId":pen})).unwrap();
+    assert_eq!(row.pen_node_id.as_deref(), Some(pen));
+    assert_eq!(serde_json::to_value(&row).unwrap()["penNodeId"], pen);
+    let schema = codegen::schema_value::<FleetMachine>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&json!({"status":status,"penNodeId":pen})));
+    for bad in [
+        "n1",
+        "TR4FOV2PZ7XXEEXV3EFJTT35OU",
+        "tr4fov2pz7xxeexv3efjtt35o1",
+        "",
+    ] {
+        let row = json!({"status":status,"penNodeId":bad});
+        assert!(
+            serde_json::from_value::<FleetMachine>(row.clone()).is_err(),
+            "{bad}"
+        );
+        assert!(!validator.is_valid(&row), "{bad}");
+    }
+    let absent = serde_json::to_value(
+        serde_json::from_value::<FleetMachine>(json!({"status":status})).unwrap(),
+    )
+    .unwrap();
+    assert!(absent.get("penNodeId").is_none());
     assert!(serde_json::from_value::<MachineStatus>(json!({"state":"online"})).is_err());
     assert!(
         serde_json::from_value::<MachineStatus>(
