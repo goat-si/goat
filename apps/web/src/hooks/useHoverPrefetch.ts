@@ -14,7 +14,8 @@ function focusVisible(element: Element): boolean {
 /**
  * Props for a control whose click loads something (P14-2, lib/hoverPrefetch.ts): a mouse or pen resting on it, or
  * keyboard focus, for HOVER_PREFETCH_DELAY_MS calls `prefetch` ahead of the click while `enabled`. Leaving,
- * blurring, pressing or unmounting the control drops the pending call; `prefetch` runs as of the latest render.
+ * blurring, pressing or unmounting the control drops the pending call (a pointer leaving keeps a call keyboard focus
+ * still rests on); `prefetch` runs as of the latest render.
  */
 export function useHoverPrefetch(prefetch: () => void, enabled: boolean) {
   const load = useStableCallback(prefetch);
@@ -24,7 +25,9 @@ export function useHoverPrefetch(prefetch: () => void, enabled: boolean) {
     onPointerEnter: (event: PointerEvent<Element>) => {
       if (enabled && event.pointerType !== "touch") intent.start();
     },
-    onPointerLeave: intent.cancel,
+    onPointerLeave: (event: PointerEvent<Element>) => {
+      if (!focusVisible(event.currentTarget)) intent.cancel();
+    },
     onPointerDown: intent.cancel,
     onFocus: (event: FocusEvent<Element>) => {
       if (enabled && focusVisible(event.currentTarget)) intent.start();

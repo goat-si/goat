@@ -688,11 +688,8 @@ async fn native_app_icon_mints_reuses_claim_and_serves_png_over_http() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.headers()["content-type"], "image/png");
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
-    // Named by a hash of its source icon: a changed icon gets another name (P14-2).
-    assert_eq!(
-        resp.headers()["cache-control"],
-        "private, max-age=31536000, immutable"
-    );
+    // Named by a hash of its source icon, not of its bytes: revalidated, never immutable (P14-2).
+    assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
     assert_eq!(resp.bytes().await.unwrap().as_ref(), png64.as_slice());
 
     server.abort();

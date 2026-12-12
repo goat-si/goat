@@ -128,10 +128,10 @@ impl AssetService {
             .collect::<String>()
             .replace('+', "%20");
         // Reuse a still-fresh claim when the exact source AND strong `file_revision` match. A
-        // content-addressed source (icons, thread blobs) always may: its bytes never change, so the same
-        // URL is what lets a second mint (a reload, another window) hit the browser's immutable copy
-        // (P14-2). A mutable file or media path needs `file_revision` to be Some, so any on-disk edit
-        // immediately mints a fresh URL.
+        // content-addressed source (thread blobs, surface icons) always may: its bytes never change, so
+        // the same URL is what lets a second mint (a reload, another window) hit the browser's immutable
+        // copy (P14-2). Any other source (native app icons, mutable files and media) needs
+        // `file_revision` to be Some, so any on-disk rewrite immediately mints a fresh URL.
         let can_reuse = source.is_content_addressed() || file_revision.is_some();
         if can_reuse {
             let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);

@@ -64,6 +64,9 @@ export function MediaVideoPlayer({
   const [retrying, setRetrying] = useState(false);
   const [availableFormatFailure, setAvailableFormatFailure] = useState(failure);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
+  // Bumped to load the same URL again in a fresh element: a content-addressed thread blob keeps its URL while its
+  // claim lives (P14-2), so a refresh after an error can answer the very URL that failed.
+  const [reload, setReload] = useState(0);
   const pendingRestore = useRef<PlaybackState | null>(null);
   const autoRefreshUsed = useRef(false);
   const recoveryFrom = useRef<string | null>(null);
@@ -213,6 +216,7 @@ export function MediaVideoPlayer({
         </span>
       ) : src !== null && !failed ? (
         <video
+          key={reload}
           ref={attachVideo}
           src={src}
           aria-label={label || "Video preview"}
@@ -298,6 +302,13 @@ export function MediaVideoPlayer({
                     : typeof renewed === "string" && renewed !== src
                       ? renewed
                       : null;
+                if (nextSrc === null && renewed === src) {
+                  // The host answered the same URL: load it again in a new element (it resumes at the remembered
+                  // position). A second error there shows the failure, since the automatic refresh is used.
+                  recoveryFrom.current = null;
+                  setReload((n) => n + 1);
+                  return;
+                }
                 if (nextSrc === null) {
                   setFailure({ src, format });
                   return;

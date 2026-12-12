@@ -38,6 +38,8 @@ struct Load {
     wire: usize,
     status: Option<u16>,
     body: Vec<u8>,
+    /// The `ETag` the cache holds after the load.
+    etag: Option<String>,
 }
 
 fn header(res: &reqwest::Response, name: &str) -> Option<String> {
@@ -86,6 +88,7 @@ impl PrivateCache {
                     wire: 0,
                     status: None,
                     body: kept.body.clone(),
+                    etag: kept.etag.clone(),
                 };
             }
             Some(kept) => kept.etag.clone(),
@@ -102,22 +105,25 @@ impl PrivateCache {
             header(&res, "cache-control").unwrap_or_default(),
         );
         let wire = res.bytes().await.expect("reload body").to_vec();
-        let body = if status == 304 {
+        let (body, etag) = if status == 304 {
             let kept = self
                 .stored
                 .get_mut(url)
                 .expect("a 304 answers a stored response");
             kept.cache_control = cache_control;
-            kept.body.clone()
+            // A 304 must name the stored response: the same strong ETag.
+            let same = etag.is_some() && etag == kept.etag;
+            (kept.body.clone(), if same { etag } else { None })
         } else {
-            self.keep(url, etag, cache_control, wire.clone());
-            wire.clone()
+            self.keep(url, etag.clone(), cache_control, wire.clone());
+            (wire.clone(), etag)
         };
         Load {
             requests: 1,
             wire: wire.len(),
             status: Some(status),
             body,
+            etag,
         }
     }
 }
@@ -219,7 +225,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
         res.status().as_u16(),
         res.headers().get("content-encoding").cloned(),
     );
-    let etag = res
+    let png_etag = res
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
@@ -228,7 +234,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     let body = res.bytes().await.expect("png body").to_vec();
     cache.keep(
         &format!("{base}{png_url}"),
-        etag.clone(),
+        png_etag.clone(),
         png_cache_control.clone(),
         body.clone(),
     );
@@ -319,12 +325,15 @@ pub async fn rows(rows: &mut Vec<Row>) {
         || png_hit.status != Some(304)
         || png_hit.wire != 0
         || png_hit.body != png
+        || png_etag.is_none()
+        || png_hit.etag != png_etag
     {
         broken.push(format!(
-            "workspace PNG reload: same URL {}, status {:?}, {} B",
+            "workspace PNG reload: same URL {}, status {:?}, {} B, same strong ETag {}",
             png_again == png_url,
             png_hit.status,
-            png_hit.wire
+            png_hit.wire,
+            png_etag.is_some() && png_hit.etag == png_etag
         ));
     }
     if revalidated != 304

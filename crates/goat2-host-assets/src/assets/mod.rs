@@ -392,21 +392,23 @@ impl AssetSource {
     /// URL (its cached copy is then a hit):
     /// - a thread blob (tool images, generated media, html.render pages, uploaded attachments): `assets.json`
     ///   pins one SHA-256 per attachment id, other bytes under that id are a `Conflict`, `write_new_blob` never
-    ///   replaces a file, and a discarded upload keeps its id as a tombstone, so the id never names other bytes;
-    /// - a surface icon: named by the SHA-256 of its PNG;
-    /// - a native app icon: named by a SHA-256 over the bundle, its icon file, that file's size and mtime, so a
-    ///   changed icon gets a new name (a cached name is reused, never rewritten).
+    ///   replaces a file, and attachment ids are fresh random ids (an upload's record keeps a discarded or swept
+    ///   id, refusing another upload under it); once a discard or sweep drops the entry the token answers 404;
+    /// - a surface icon: named by the SHA-256 of its PNG.
     ///
-    /// Paths whose bytes can change in place (workspace, thread media, host media and thread-referenced files)
-    /// are not: they keep [REVALIDATED_CACHE_CONTROL] and revalidate against their strong `ETag`. The match has
-    /// no wildcard, so a new source has to choose.
+    /// Paths whose bytes can change in place (workspace, thread media, host media and thread-referenced files) are
+    /// not, nor is a native app icon: its cache name hashes the icon's source (bundle, icon file, size, mtime),
+    /// not its bytes, and an evicted name is extracted and written again under a live token. These keep
+    /// [REVALIDATED_CACHE_CONTROL] and revalidate against their strong `ETag`. The match has no wildcard, so a
+    /// new source has to choose.
     pub fn is_content_addressed(&self) -> bool {
         match self {
-            Self::ThreadBlob { .. } | Self::SurfaceIcon { .. } | Self::NativeAppIcon { .. } => true,
+            Self::ThreadBlob { .. } | Self::SurfaceIcon { .. } => true,
             Self::ThreadMediaFile { .. }
             | Self::WorkspaceFile { .. }
             | Self::HostMediaFile { .. }
-            | Self::ThreadReferencedFile { .. } => false,
+            | Self::ThreadReferencedFile { .. }
+            | Self::NativeAppIcon { .. } => false,
         }
     }
 }

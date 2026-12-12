@@ -98,13 +98,24 @@ async function mountLongThread() {
   }
 }
 
-it('a pointer that leaves before 120 ms loads nothing', async () => {
+/**
+ * A mouse arriving on (`pointerover`) or leaving (`pointerout`) the header, dispatched directly so two of them happen
+ * in one task: React derives its onPointerEnter/onPointerLeave from these (EnterLeaveEventPlugin).
+ */
+function pointer(type: 'pointerover' | 'pointerout', target: Element) {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, isPrimary: true, relatedTarget: document.body }))
+}
+
+it('a pointer that leaves before 120 ms loads nothing; one that stays does', async () => {
   const t = await mountLongThread()
-  await userEvent.hover(t.button)
-  await userEvent.unhover(t.button)
+  pointer('pointerover', t.button)
+  pointer('pointerout', t.button)
   await noLoadWindow()
   expect(t.foldPages()).toHaveLength(0)
   expect(t.isFolded()).toBe(true)
+  // The same dispatched pointer, staying: the hover intent is armed by these events.
+  pointer('pointerover', t.button)
+  await until(() => t.foldPages().length === 1, 5_000)
 })
 
 it('120 ms of hover loads the folded turn once, keeps it closed, and the click opens it with no round trip', async () => {
@@ -157,7 +168,7 @@ it('Save-Data, a cellular link and 3G skip the hover load; a fast link does it',
 
 it('an unmount before 120 ms leaves no timer behind', async () => {
   const t = await mountLongThread()
-  await userEvent.hover(t.button)
+  pointer('pointerover', t.button)
   t.unmountNow()
   await noLoadWindow()
   expect(t.foldPages()).toHaveLength(0)
@@ -173,21 +184,30 @@ it('keyboard focus resting on the header loads it too', async () => {
   expect(t.button.getAttribute('aria-expanded')).toBe('false')
 })
 
-it('a failed hover load says so on the closed row, and one click opens the turn and retries', async () => {
+it('a failed hover load stays quiet on the closed row, and one click opens the turn and retries', async () => {
   const t = await mountLongThread()
+  const label = t.button.textContent
   t.failReadPages(true)
   await userEvent.hover(t.button)
-  await until(() => (t.button.textContent ?? '').includes("Couldn't load work"), 5_000)
+  await until(() => t.client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.foldPages?.[t.digest.runId]?.error != null, 5_000)
   expect(t.foldPages()).toHaveLength(1)
+  // Nothing the reader asked for failed: the closed header reads as before.
+  expect(t.button.textContent).toBe(label)
   expect(t.button.getAttribute('aria-expanded')).toBe('false')
   // A failed turn is not loaded again on hover; the click retries it.
   await userEvent.unhover(t.button)
   await userEvent.hover(t.button)
   await noLoadWindow()
   expect(t.foldPages()).toHaveLength(1)
-  t.failReadPages(false)
+  // Opened while the host still fails: the error shows on the open row.
   await userEvent.click(t.button)
   await until(() => t.foldPages().length === 2, 5_000)
+  expect(t.button.getAttribute('aria-expanded')).toBe('true')
+  await until(() => (t.button.textContent ?? '').includes("Couldn't load work"), 5_000)
+  // Clicking the open, failed row retries in place.
+  t.failReadPages(false)
+  await userEvent.click(t.button)
+  await until(() => t.foldPages().length === 3, 5_000)
   expect(t.button.getAttribute('aria-expanded')).toBe('true')
   await until(() => t.timelineText().includes(t.command), 5_000)
 })

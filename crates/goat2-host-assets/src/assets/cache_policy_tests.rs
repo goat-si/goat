@@ -1,4 +1,4 @@
-//! P14-2: content-addressed asset URLs (thread blobs, surface and native app icons) answer
+//! P14-2: content-addressed asset URLs (thread blobs and surface icons) answer
 //! `Cache-Control: private, max-age=31536000, immutable` on every answer that stands for their bytes (200,
 //! 206, HEAD and 304), and a second mint hands out the same URL so the browser's copy is a hit. Files whose
 //! bytes can change under their URL keep `private, max-age=3600` and revalidate. CSP, `nosniff`, CORS and
@@ -254,11 +254,12 @@ fn only_hash_keyed_sources_are_content_addressed() {
         AssetSource::SurfaceIcon {
             cache_filename: format!("{}.png", "a".repeat(64)),
         },
+    ];
+    let mutable = [
+        // Named by its source icon, not its bytes: an evicted name is written again.
         AssetSource::NativeAppIcon {
             cache_filename: format!("{}.png", "b".repeat(64)),
         },
-    ];
-    let mutable = [
         AssetSource::ThreadMediaFile {
             thread_id: thread.clone(),
             path: "shots/a.png".into(),
