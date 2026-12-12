@@ -535,7 +535,7 @@ pub(crate) async fn force_stop_local(
     };
     let had_run = before.active_run_id.is_some();
     let entry = ThreadForceStopAudit {
-        audit_id: format!("fs_{}", uuid::Uuid::new_v4().simple()),
+        audit_id: goat2_host_kit::util::new_id("fs"),
         at: now(),
         thread_id: thread_id.clone(),
         by: by.to_owned(),
@@ -600,7 +600,7 @@ async fn force_stop_remote(
         stop_cascade: true,
         client_request_id: input
             .client_request_id
-            .unwrap_or_else(|| format!("force-stop-{}", uuid::Uuid::new_v4().simple())),
+            .unwrap_or_else(|| goat2_host_kit::util::new_id("force-stop")),
     };
     let answer =
         crate::mcp::remote_dispatch::thread_interrupt_remote(host, caller, &peer, args).await;
@@ -614,7 +614,7 @@ async fn force_stop_remote(
         ThreadForceStopStatus::AlreadyStopped
     };
     let entry = ThreadForceStopAudit {
-        audit_id: format!("fs_{}", uuid::Uuid::new_v4().simple()),
+        audit_id: goat2_host_kit::util::new_id("fs"),
         at: now(),
         thread_id: input.thread_id.clone(),
         by: caller.thread_id.to_string(),

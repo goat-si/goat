@@ -44,6 +44,7 @@ mod streams;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod thread_feed;
+mod thread_groups;
 mod warm_thread;
 use self::cards_answer::*;
 use self::cards_client::*;
