@@ -60,3 +60,34 @@ Baseline `origin/goat2` @ `fb8783cac077` (inferred from reading code):
 `useMobileGoatBotFace`, `useMobileBotPreview` and `MobileBotPeek` also read raw items; they are left
 as they are in this slice.
 
+
+## Audit (A)
+- Grok 4.7 pre-build audit: NEAR-PASS. P1: the row leaf must call its hook on every row (empty atom
+  without a source) and use `liveText ?? row.text` before every text read in the row; it must not
+  mount a child only while streaming. P2: test nonblank -> blank, null `startedAt`, a task-tagged
+  token moving the activity footer, a pending send, and completion. P3: key the leaf by source thread
+  and item.
+- Opus 5.5 advisor (`aside exec`, model `opencodex/anthropic/claude-opus-5-5`): "not ready" until
+  the same leaf contract holds; asked for a differential test (held vs raw timeline), completion
+  ordering and scroll follow. Its claim that status or tool items are held does not apply: only
+  streaming assistant and reasoning items are held, and a task-tagged status line never holds.
+
+## Build (B) decisions
+- `createGoatBotTimelineHold` and `goatBotTimelineVisibleTurnItemsAtom` in
+  `packages/client-runtime/src/state/threadDetail.ts`, as planned.
+- `hostShownKeys` identity: dropped from the build. Observed in the session test: `queue.acknowledge`
+  removes a send in the commit that first confirms it, so a nonempty confirmed set lives for one
+  render and every other render returns the shared empty set. Keeping the Set stable guarded nothing.
+- The leaf hook lives in `apps/mobile/src/features/goat-bot/useGoatBotReplyText.ts`: importing it from
+  `state/use-thread-detail.ts` pulled thread selection, navigation and the outbox into the row.
+- `useMobileGoatBotFace`, `useMobileBotPreview` and `MobileBotPeek` still read raw items, and the session
+  hook still re-renders per token through the resident `historyProjection`; neither rebuilds the
+  timeline.
+
+## Proofs
+- RED (session test, base hook): "expected 0 builds, got 3" for three plain tokens while a send is on
+  its way; `streamingReplySources` missing.
+- RED (client-runtime): `goatBotTimelineVisibleTurnItemsAtom` and `createGoatBotTimelineHold` missing.
+- Mutation: with the hold's GOAT Bot conditions removed, 5 hold tests fail; with the row ignoring live
+  text, 2 row tests fail.
+

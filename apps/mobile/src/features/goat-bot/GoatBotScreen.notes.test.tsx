@@ -307,6 +307,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
     homeConnected: true,
     taskChips: new Map(),
     streamingReplyIds: new Set<string>(),
+    streamingReplySources: new Map<string, string>(),
     visibleTurnItems: [],
     boundedSnapshots: false,
   }),

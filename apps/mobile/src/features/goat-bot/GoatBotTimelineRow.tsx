@@ -44,6 +44,7 @@ import { GoatBotReplyFiles } from "./GoatBotReplyFiles";
 import { GoatBotTaskRow } from "./GoatBotTaskRow";
 import { goatBotVisualScope } from "./goatBotChatRows";
 import type { ThreadSelection } from "./goatBotScreenProps";
+import { useGoatBotReplyText } from "./useGoatBotReplyText";
 
 const LazyGoatBotUserAttachments = lazy(() =>
   import("./GoatBotUserAttachments").then((module) => ({
@@ -98,6 +99,11 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly accent?: GoatBotAccent | null | undefined;
   /** The reply is still arriving; it reads as a document only once it has finished. */
   readonly streaming?: boolean | undefined;
+  /**
+   * The source thread of a reply still arriving. Its row was built from items held through the
+   * reply's plain streamed text, so the row reads that text live; null for every other row.
+   */
+  readonly liveSourceThreadId?: string | null | undefined;
   /** S5c-C2: what this reply ran on (confirmed facts only) and the caption's locale. */
   readonly execution?: { readonly text: string; readonly locale: "en" | "ko" } | undefined;
   /** Primitive form of `execution` so memoized rows avoid fresh object allocations per render. */
@@ -105,7 +111,14 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly executionLocale?: "en" | "ko" | undefined;
   readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
 }) {
-  const { row, canSend, onSend, environmentId, onSelectThread, streaming } = props;
+  const { canSend, onSend, environmentId, onSelectThread, streaming } = props;
+  const liveText = useGoatBotReplyText(
+    environmentId ?? null,
+    props.threadId ?? null,
+    props.row.kind === "bot" ? (props.liveSourceThreadId ?? null) : null,
+    props.row.id,
+  );
+  const row = props.row.kind === "bot" && liveText !== null ? { ...props.row, text: liveText } : props.row;
   const botName = props.botName ?? "GOAT Bot";
   const bodyText = useScaledTextRole("body");
   const [nowMs] = useState(() => Date.now());
