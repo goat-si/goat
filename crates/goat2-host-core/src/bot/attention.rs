@@ -500,13 +500,8 @@ pub fn start(host: &Host) {
             };
             // still unsaved: dirty again at once, so the next wake (or the shutdown flush) writes it
             if backoff.settle(FILE, outcome) {
-                h.inner
-                    .bot
-                    .state()
-                    .attention
-                    .lock()
-                    .expect("attention")
-                    .mark_dirty();
+                let state = h.inner.bot.state();
+                state.attention.lock().expect("attention").mark_dirty();
             }
         }
     });

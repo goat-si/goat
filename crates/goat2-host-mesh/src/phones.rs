@@ -316,7 +316,7 @@ impl PairingState {
         reason: PhoneInviteEndReason,
         now_ms: u64,
     ) -> Option<InviteEnd> {
-        if !self.invite.as_ref().is_some_and(|i| i.id == invite) {
+        if self.invite.as_ref().is_none_or(|i| i.id != invite) {
             return None;
         }
         self.invite = None;
