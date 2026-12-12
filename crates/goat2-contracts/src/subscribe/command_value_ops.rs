@@ -596,6 +596,33 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::IssueWriteResult")]
             pub issue_write: Option<Box<crate::IssueWriteResult>>,
+            /// Result of `thread_group_change` create and update: the group as it is now.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadGroup")]
+            pub thread_group: Option<Box<crate::ThreadGroup>>,
+            /// Result of `thread_group_change` delete.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadGroupDeleteResult")]
+            pub thread_group_deleted: Option<Box<crate::ThreadGroupDeleteResult>>,
+            /// Result of `force_stop_thread`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadForceStopResult")]
+            pub force_stop: Option<Box<crate::ThreadForceStopResult>>,
         }
     };
 }

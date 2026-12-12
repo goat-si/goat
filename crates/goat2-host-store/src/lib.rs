@@ -11,5 +11,6 @@
 
 pub mod artifacts;
 mod store;
+pub mod thread_groups;
 
 pub use store::*;

@@ -223,6 +223,15 @@ closed_frame!(closed_pool_primary_set, (String, String, Option<String>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::pool_brain::read_optional_machine_id")] primary: Option<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.primary));
+closed_frame!(closed_force_stop_thread, (String, String, ThreadId, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default)] reason: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.reason));
+closed_frame!(closed_subscribe_thread_groups, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_thread_group_change, (String, String, crate::ThreadGroupRequest), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    request: crate::ThreadGroupRequest
+}, |r: Raw| (r.req_id, r.client_request_id, r.request));
 closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
