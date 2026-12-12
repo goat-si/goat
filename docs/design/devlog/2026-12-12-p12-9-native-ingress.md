@@ -89,4 +89,40 @@ registers a frame sink, so every frame reaches JS exactly as before.
 
 ## Status
 
-Plan written; A gate pending.
+A gate done (below); build done; C gate and final gates recorded below.
+
+## Audit (A gate)
+
+Grok 4.7 (codex, xhigh), plan review at `9b15aec9cd9`: GO-with-fixes, two P1s. `aside exec` was not usable on this
+machine (its default model is not available for the account), so the A gate had one reviewer; the C gate adds an Opus
+5.5 review.
+
+- P1-1 (taken): consuming every routed `text_append` leaves the JavaScript projection (`state.streaming`,
+  `state.toolOutput`, the 100 ms text flush in `threadMethod.ts`) without live text and without tool output an
+  `item.completed` line omits. Fix: the engine takes nothing while no change drainer is subscribed, so a route only
+  works for a surface that draws from the core (RED -> GREEN: `nothing_is_taken_without_the_change_drainer`, fails with
+  the check removed). The routing slice owns the rest of the contract (README "Socket ingress").
+- P1-2 (taken): a route added mid-stream split an item between JavaScript (its prefix) and Rust (a native resync and the
+  host's replace). Fix: per-item ownership. Rust takes an item only when it saw the item start (offset 0 or a replace);
+  an item whose first frame after the route lands mid-stream stays JavaScript's (passed on, never applied in Rust, never
+  resynced natively), a replace for it included, until `item.completed`, `run.finished`, a reset or its scope going
+  (RED -> GREEN: `an_item_that_started_before_the_route_stays_with_javascript`). Core: `ClientCore::holds_live_item`.
+- Epoch rule (P2, already so): `thread_reset` records `{epoch, seq 0}` first, so the replay's `thread_caught_up` keeps
+  the epoch; a same-epoch reset drops the thread once (`a_thread_reset_drops_the_thread_once`).
+- Failed native reply (P2, taken): when the `resync_item` send fails, goat-pen releases the socket's sink, so JavaScript
+  takes the socket's later frames instead of a stuck gap.
+- `blob: null` is no blob (P3, already so; pinned in `structural_lines_apply_in_rust_and_still_reach_javascript`).
+- 2 ms window (P2, noted): the default `rn` path still sends every frame to JavaScript, so 2 ms restores the window
+  Android and the module comments kept since Phase 0 rather than relying on Rust ingress; #5194 changed iOS alone
+  without a device measurement. The device energy run in that entry's open gaps covers both windows.
+- `page` lines never enter the core (P2, noted): a completion that exists only in history does not clear a Rust stream;
+  live completions arrive as `thread_event`.
+- The process-wide engine P12-8's `GoatPenRsModule` built (heartbeat without a socket id) is gone; JavaScript drops any
+  heartbeat without a string socket id.
+
+## Found on the base
+
+- `apps/mobile/src/freezeGuard.test.ts` failed on `2a29c661ecd`: P12-8's `GoatPenRs` `stats` entries were not reviewed.
+  Every goat-pen-rs entry is registered now.
+- `cargo test -p goat2-client-core` failed on `2a29c661ecd`: #5493 added message footer `actions` to the shared feed
+  fixture after #5495's Rust port of the feed reducer (`tests/support/feed_reducer.rs`); the port now checks them.
