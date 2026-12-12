@@ -128,26 +128,26 @@ it("hides the HUD while the window is hidden or occluded and while the person ho
 });
 
 it("yields in the same task as the person's press or key, under 50 ms after the event", async () => {
+  // When the yield leaves, measured from each event's own timestamp: inside its dispatch, before React renders anything.
   const latencies: number[] = [];
-  let calls = 0;
+  let event: Event | null = null;
   const onYield = vi.fn(() => {
-    calls++;
+    if (event) latencies.push(performance.now() - event.timeStamp);
     return new Promise<boolean>(() => {});
   });
   await act(async () => root.render(view({ onYield })));
   const viewport = q<HTMLDivElement>("[data-stage-viewport]")!;
-  const press = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
-  viewport.dispatchEvent(press);
-  expect(calls).toBe(1);
-  latencies.push(performance.now() - press.timeStamp);
-  await act(async () => {});
+  event = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+  await act(async () => { viewport.dispatchEvent(event!); });
+  expect(onYield).toHaveBeenCalledTimes(1);
   expect(q("[data-stage-in-control]")?.getAttribute("data-stage-in-control")).toBe("pending");
   await act(async () => root.render(view({ onYield, surfaces: [{ ...working, id: "other" }] })));
   const key = new KeyboardEvent("keydown", { key: "x", bubbles: true, cancelable: true });
-  viewport.dispatchEvent(key);
-  expect(calls).toBe(2);
+  event = key;
+  await act(async () => { viewport.dispatchEvent(key); });
+  expect(onYield).toHaveBeenCalledTimes(2);
   expect(key.defaultPrevented).toBe(true);
-  latencies.push(performance.now() - key.timeStamp);
+  expect(latencies).toHaveLength(2);
   expect(Math.max(...latencies)).toBeLessThan(50);
 });
 
@@ -181,6 +181,33 @@ it("keeps the yielding press away from the surface, then moves focus into the li
   target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
   expect(reached).toBe(1);
   expect(viewport.contains(document.activeElement)).toBe(true);
+});
+
+it("moves focus into a held simulator's stream once granted, keeps the yielding press's release and holds scrolls back", async () => {
+  let ups = 0;
+  let wheels = 0;
+  const onYield = vi.fn(() => Promise.resolve(true));
+  const sim: StageSurface = { id: "s", kind: "device", title: "GOAT Dev iPhone", status: "working", yielded: false, yieldMode: "hold", device: { platform: "ios", physical: false } };
+  const stream = () => <div className="size-full" onPointerUp={() => { ups++; }} onWheel={() => { wheels++; }}><div role="application" tabIndex={0} data-device-screen="" style={{ width: 200, height: 400 }} /></div>;
+  await act(async () => root.render(view({ surfaces: [sim], renderPicture: stream, onYield })));
+  const screen = q<HTMLElement>("[role='application']")!;
+  // A scroll over a surface the agent drives neither reaches it nor yields it.
+  await act(async () => { screen.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 40 })); });
+  expect(wheels).toBe(0);
+  expect(onYield).not.toHaveBeenCalled();
+  await act(async () => {
+    screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 7 }));
+    screen.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7 }));
+  });
+  expect(onYield).toHaveBeenCalledTimes(1);
+  expect(ups).toBe(0);
+  await act(async () => root.render(view({ surfaces: [{ ...sim, status: "paused", yielded: true }], renderPicture: stream })));
+  await frames(2);
+  expect(document.activeElement).toBe(q("[role='application']"));
+  screen.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 8 }));
+  expect(ups).toBe(1);
+  await act(async () => { screen.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 40 })); });
+  expect(wheels).toBe(1);
 });
 
 it("lets a co-driven phone take the press itself and makes the picture inert with AppLock off", async () => {

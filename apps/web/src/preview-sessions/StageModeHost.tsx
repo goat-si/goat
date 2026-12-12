@@ -4,7 +4,7 @@
 // screen receipts and todo list, and DeviceServiceState.bootedBy. Loaded only while a thread's stage is open
 // (V1StartedThreadCanvas deferredSurface; apps/web/entryIsolation.ts keeps it out of the entry chunk), so a closed stage
 // costs no subscription, timer or frame.
-import { useState, useSyncExternalStore } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import type { LogLine, TurnItem } from "@goat2/contracts-rs";
 import {
   StageRail,
@@ -77,7 +77,7 @@ function actedOn(row: StageActionRow, card: PreviewCard): boolean {
   const target = row.target;
   if (target === null) return false;
   // A phone cell's label is the device's name, then the app (host-written, e.g. "GOAT Dev iPhone · Settings").
-  if (card.kind === "device") return target.kind === "phone" && (target.label === card.target || target.label.startsWith(card.target + " "));
+  if (card.kind === "device") return target.kind === "phone" && (target.label === card.target || target.label.startsWith(card.target + " · "));
   if (card.kind === "desktop") return target.kind === "app" && target.label === card.target;
   if (card.kind !== "browser" || target.kind !== "tab") return false;
   if (target.tabId && card.tabId) return (extractRuntimeTabId(target.tabId) ?? target.tabId) === card.tabId;
@@ -167,6 +167,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const { lines, running } = useThreadActivity(client, threadId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [appLock, setAppLock] = useState(true);
+  // This stage's own pane: one thread can show in two panes, each with its own chosen surface.
+  const paneKey = useId();
 
   const deviceCards = deviceSessionsToPreviewCards({
     state: deviceState,
@@ -245,16 +247,19 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
   // Esc stops the shown surface while the agent drives it, as its Stop button does, and only while focus is in this
   // stage's own pane: bare Escape anywhere else never stops computer use (#4688). While the person holds the surface,
-  // Escape typed into it is theirs (the app's or phone's own Escape); elsewhere in the pane it does nothing.
-  const shownHeld = surfaces.find((surface) => surface.id === picked?.id)?.yielded === true;
+  // or uses a co-driven phone, Escape typed into it is theirs (the app's Escape, the phone stream's own release);
+  // elsewhere in the pane it stops a co-driven phone and does nothing on a held surface.
+  const shown = surfaces.find((surface) => surface.id === picked?.id);
+  const shownHeld = shown?.yielded === true;
+  const personOwnsKeys = shownHeld || shown?.yieldMode === "codrive";
   useEscapeLayer({
     tier: "overlayPanel",
     enabled: selectedCard !== null && selectedCard.status !== "stopped",
     claims: (event) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
       if (!(event.target instanceof Element) || escapeOwnedAbove(event.target)) return false;
-      if (event.target.closest("[data-stage-surface-pane]")?.getAttribute("data-stage-pane-key") !== threadId) return false;
-      return !(shownHeld && event.target.closest("[data-stage-picture]") !== null);
+      if (event.target.closest("[data-stage-surface-pane]")?.getAttribute("data-stage-pane-key") !== paneKey) return false;
+      return !(personOwnsKeys && event.target.closest("[data-stage-picture]") !== null);
     },
     onEscape: () => {
       if (selectedCard && !shownHeld) controls.stop(selectedCard);
@@ -262,7 +267,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   });
   return (
     <StageViewport
-      paneKey={threadId}
+      paneKey={paneKey}
       copy={copy}
       icons={STAGE_ICONS}
       surfaces={surfaces}

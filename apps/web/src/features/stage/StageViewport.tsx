@@ -7,7 +7,7 @@
 // input passes through to its live-view control or the phone's stream. Resume hands it back; the shell's Escape layer
 // stops the agent while it drives. A co-driven physical phone gets the press itself: the host yields the agent on the
 // person's touch. With AppLock off the picture is inert: view only, nothing reaches the surface and nothing yields.
-import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { STAGE_SURFACE_SHARE, pickStageSurface, stageKeyYields, stageSurfaceYields } from "./stageModel.ts";
 import { followStagePictureRect } from "./stagePictureRect.ts";
@@ -37,6 +37,8 @@ export interface StageViewportProps {
 
 const ICON_BUTTON =
   "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2";
+/** What takes the person's keys once they hold the surface: an app's or tab's live view, or a phone's stream. */
+const SURFACE_INPUT = "[data-live-view-interactive], [data-stage-picture] [role='application']";
 
 function HintButton({ label, hint, children }: { readonly label: string; readonly hint: string; readonly children: ReactNode }) {
   return (
@@ -66,8 +68,9 @@ export function StageViewport({
 }: StageViewportProps) {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [rect, setRect] = useState<StageRect | null>(null);
-  // The viewport element, for moving focus in handlers (never read during render).
-  const [viewport] = useState<{ node: HTMLDivElement | null }>(() => ({ node: null }));
+  // The viewport element, for moving focus in handlers, and the pointer whose press yielded (its release stays here too).
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const yieldingPointer = useRef<number | null>(null);
   const selected = pickStageSurface(surfaces, selectedId);
   // Pending: the yield left but the host has not answered; confirmed: the host reports the agent held off the surface.
   // Resume appears only once confirmed, so a release can never overtake the yield it would undo. A held co-driven phone
@@ -91,15 +94,22 @@ export function StageViewport({
     // the live view (it takes input only once it is the person's), so the next key reaches the surface.
     void onYield(selected).then((granted) => {
       setPendingId((current) => (current === id ? null : current));
-      if (granted) requestAnimationFrame(() => viewport.node?.querySelector<HTMLElement>("[data-live-view-interactive]")?.focus());
+      if (granted) requestAnimationFrame(() => viewport.current?.querySelector<HTMLElement>(SURFACE_INPUT)?.focus());
     });
     return true;
   };
   const onPointerDownCapture = (event: PointerEvent<HTMLDivElement>) => {
     if (!yieldNow()) return;
     // The yielding press stays here: the agent may still own the surface until the host answers.
+    yieldingPointer.current = event.pointerId;
     event.stopPropagation();
     event.currentTarget.focus();
+  };
+  const onPointerUpCapture = (event: PointerEvent<HTMLDivElement>) => {
+    if (yieldingPointer.current !== event.pointerId) return;
+    // A fast grant must not hand the surface the release of a press it never got.
+    yieldingPointer.current = null;
+    event.stopPropagation();
   };
   const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!stageKeyYields(event.nativeEvent)) return;
@@ -107,9 +117,13 @@ export function StageViewport({
     event.preventDefault();
     event.stopPropagation();
   };
+  // A scroll never yields (a press or a key does), but it never reaches a surface the agent still drives either.
+  const onWheelCapture = (event: WheelEvent<HTMLDivElement>) => {
+    if (pending || stageSurfaceYields(selected, appLock, false)) event.stopPropagation();
+  };
   // Created once, so React attaches it once per viewport element (a new ref function each render would re-attach it).
   const [attachViewport] = useState(() => (node: HTMLDivElement | null) => {
-    viewport.node = node;
+    viewport.current = node;
     return node ? followStagePictureRect(node, setRect) : undefined;
   });
   const resume = (surface: StageSurface) => {
@@ -211,7 +225,9 @@ export function StageViewport({
         data-stage-applock={appLock ? "on" : "off"}
         tabIndex={0}
         onPointerDownCapture={onPointerDownCapture}
+        onPointerUpCapture={onPointerUpCapture}
         onKeyDownCapture={onKeyDownCapture}
+        onWheelCapture={onWheelCapture}
         className="relative min-h-0 flex-1 overflow-hidden p-4 outline-none"
       >
         {selected ? (

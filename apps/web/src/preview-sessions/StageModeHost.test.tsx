@@ -31,7 +31,7 @@ vi.mock("./PreviewSessionPicture.tsx", () => ({
 }));
 vi.mock("../device/DeviceLiveView.tsx", () => ({
   DeviceLiveView: (props: { deviceId: string; hostId: string; escapeLayer?: boolean }) => (
-    <div data-test-device-live={props.deviceId} data-host={props.hostId} data-escape-layer={String(props.escapeLayer)} onPointerDown={() => { s.touches.push(props.deviceId); }}><div data-device-screen="" /></div>
+    <div data-test-device-live={props.deviceId} data-host={props.hostId} data-escape-layer={String(props.escapeLayer)} onPointerDown={() => { s.touches.push(props.deviceId); }}><div data-device-screen="" role="application" tabIndex={0} /></div>
   ),
 }));
 
@@ -66,7 +66,7 @@ function makeClient(take: (input: unknown) => Promise<unknown>) {
   };
 }
 async function render(threads: readonly string[] = ["t1"]) {
-  await act(async () => root.render(<HostProvider value={{ client: s.client as never, now: () => new Date(), desktop: false, build: null } as never}>{threads.map((id) => <StageModeSurface key={id} threadId={id} />)}</HostProvider>));
+  await act(async () => root.render(<HostProvider value={{ client: s.client as never, now: () => new Date(), desktop: false, build: null } as never}>{threads.map((id, index) => <StageModeSurface key={`${id}-${index}`} threadId={id} />)}</HostProvider>));
 }
 const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector);
 const viewport = () => q<HTMLDivElement>("[data-stage-viewport]");
@@ -216,6 +216,15 @@ it("co-drives a physical phone, holds a simulator with its first press, and show
   expect(s.touches).toEqual(["UDID"]);
   expect(s.pauseDevice).not.toHaveBeenCalled();
   expect(s.pausePhysicalIos).not.toHaveBeenCalled();
+  // Escape typed into the co-driven phone is the phone stream's; elsewhere in the stage it stops (pauses) the phone.
+  const phoneScreen = q<HTMLElement>("[data-device-screen]")!;
+  phoneScreen.focus();
+  await act(async () => { phoneScreen.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(s.pauseDevice).not.toHaveBeenCalled();
+  viewport()?.focus();
+  await act(async () => { viewport()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(s.pauseDevice).toHaveBeenCalledWith({ deviceId: "UDID", hostId: "studio-host" }, expect.anything());
+  s.pauseDevice.mockClear();
   // A simulator is held: the first press pauses it on its own host and never reaches it.
   const tabs = host.querySelectorAll<HTMLButtonElement>("[data-stage-surface-tab]");
   expect(tabs).toHaveLength(2);
@@ -252,7 +261,6 @@ it("leaves Escape to the surface the person holds, and stops only the stage whos
   ];
   await render(["t1", "t2"]);
   const panes = host.querySelectorAll<HTMLElement>("[data-stage-surface-pane]");
-  expect([...panes].map((pane) => pane.getAttribute("data-stage-pane-key"))).toEqual(["t1", "t2"]);
   const second = panes[1]!.querySelector<HTMLElement>("[data-stage-viewport]")!;
   second.focus();
   await act(async () => { second.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
@@ -267,6 +275,27 @@ it("leaves Escape to the surface the person holds, and stops only the stage whos
   await act(async () => { inside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({});
   expect(client.liveViewReleaseControl).not.toHaveBeenCalled();
+});
+
+it("stops only the focused pane's surface when one thread shows in two panes", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  s.cards = [
+    { id: "tab-a", threadId: "t1", target: "a.example", thread: "A", status: "working", kind: "browser", tabId: "tab-a" },
+    { id: "tab-b", threadId: "t1", target: "b.example", thread: "A", status: "working", kind: "browser", tabId: "tab-b" },
+  ];
+  await render(["t1", "t1"]);
+  const panes = host.querySelectorAll<HTMLElement>("[data-stage-surface-pane]");
+  const keys = [...panes].map((pane) => pane.getAttribute("data-stage-pane-key"));
+  expect(keys[0]).not.toBe(keys[1]);
+  // The first pane shows tab-b; the second (registered last) still shows tab-a.
+  const tabB = [...panes[0]!.querySelectorAll<HTMLButtonElement>("[data-stage-surface-tab]")].find((tab) => tab.textContent?.includes("b.example"))!;
+  await act(async () => tabB.click());
+  const first = panes[0]!.querySelector<HTMLElement>("[data-stage-viewport]")!;
+  first.focus();
+  await act(async () => { first.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  const held = Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers);
+  expect(held.some((id) => id.includes("tab-b"))).toBe(true);
+  expect(held.some((id) => id.includes("tab-a"))).toBe(false);
 });
 
 it("moves focus into the live view once the host grants the yield", async () => {

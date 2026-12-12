@@ -26,15 +26,27 @@ import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
 
 // One ref function per thread, so the stage button's availability flag is set once per mount (a new ref function each
-// render would clear and set it again on every commit).
+// render would clear and set it again on every commit). Counted, so a thread shown in two panes stays available until
+// its last button goes.
 const stageAvailabilityRefs = new Map<string, (node: HTMLButtonElement | null) => (() => void) | undefined>();
+const stageAvailabilityMounts = new Map<string, number>();
 function stageAvailabilityRef(threadId: string): (node: HTMLButtonElement | null) => (() => void) | undefined {
   let ref = stageAvailabilityRefs.get(threadId);
   if (!ref) {
     ref = (node) => {
       if (!node) return undefined;
+      stageAvailabilityMounts.set(threadId, (stageAvailabilityMounts.get(threadId) ?? 0) + 1);
       usePreviewSessionStack.getState().setStageAvailable(threadId, true);
-      return () => usePreviewSessionStack.getState().setStageAvailable(threadId, false);
+      return () => {
+        const left = (stageAvailabilityMounts.get(threadId) ?? 1) - 1;
+        if (left > 0) {
+          stageAvailabilityMounts.set(threadId, left);
+          return;
+        }
+        stageAvailabilityMounts.delete(threadId);
+        stageAvailabilityRefs.delete(threadId);
+        usePreviewSessionStack.getState().setStageAvailable(threadId, false);
+      };
     };
     stageAvailabilityRefs.set(threadId, ref);
   }
