@@ -21,8 +21,10 @@ const isEntry = (value: unknown): value is OutboxEntry => {
     e["target"] !== null && Array.isArray(e["reqIds"]) && typeof e["status"] === "string" && STATUSES.has(e["status"]);
 };
 
+type AdoptingClient = { adoptOutboxEntries(entries: ReadonlyArray<OutboxEntry>): number };
+
 /** Moves a closed popout's kept messages into this client's outbox and drops its stored list. */
-export function adoptThreadPopoutOutbox(client: { readonly outbox: { adopt(entries: ReadonlyArray<OutboxEntry>): number } }, storageKey: string, storage: Storage = localStorage): number {
+export function adoptThreadPopoutOutbox(client: AdoptingClient, storageKey: string, storage: Storage = localStorage): number {
   let parsed: unknown;
   try {
     const raw = storage.getItem(storageKey);
@@ -31,7 +33,8 @@ export function adoptThreadPopoutOutbox(client: { readonly outbox: { adopt(entri
   } catch {
     parsed = null;
   }
-  const joined = Array.isArray(parsed) ? client.outbox.adopt(parsed.filter(isEntry)) : 0;
+  // Queued messages go out at once, as the main window's own would (HostClient.adoptOutboxEntries flushes).
+  const joined = Array.isArray(parsed) ? client.adoptOutboxEntries(parsed.filter(isEntry)) : 0;
   try {
     storage.removeItem(storageKey);
   } catch {
@@ -42,7 +45,7 @@ export function adoptThreadPopoutOutbox(client: { readonly outbox: { adopt(entri
 
 /** The main window takes over each popout's outbox when it closes, and at start the ones no open popout owns. */
 export function startThreadPopoutOutboxAdoption(
-  client: { readonly outbox: { adopt(entries: ReadonlyArray<OutboxEntry>): number } },
+  client: AdoptingClient,
   popouts: DesktopThreadPopoutsBridge | undefined,
   storage: Storage = localStorage,
 ): () => void {

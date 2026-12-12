@@ -116,19 +116,23 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
 }
 
 /**
- * Where a navigation of a popout's page goes: its own page stays (a reload), another page of the app opens in the main
- * window (a popout never becomes a second full app with its own saved place), and anything else goes to the browser.
+ * Where a navigation of a popout's page goes: its own page (same thread on the same machine) stays, a reload; another
+ * page of the app opens in the main window (a popout never becomes a second full app with its own saved place); another
+ * popout's page is refused (it never loads in the main window); anything else goes to the browser.
  */
 export function threadPopoutNavigation(
   url: string,
   ownUrl: string,
   isAppUrl: (url: string) => boolean,
-): "stay" | "main-window" | "external" {
+): "stay" | "main-window" | "refuse" | "external" {
   if (!isAppUrl(url)) return "external";
   try {
-    return new URL(url).pathname === new URL(ownUrl).pathname ? "stay" : "main-window";
+    const target = new URL(url);
+    const own = new URL(ownUrl);
+    if (target.pathname === own.pathname && target.searchParams.get("machine") === own.searchParams.get("machine")) return "stay";
+    return target.pathname.startsWith(THREAD_POPOUT_ROUTE) ? "refuse" : "main-window";
   } catch {
-    return "main-window";
+    return "refuse";
   }
 }
 

@@ -98,7 +98,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
     if (target === "stay") return;
     event.preventDefault();
-    if (kind === "redirect") deps.log("thread popout: stopped a redirect away from its page; nothing was opened");
+    if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
     else if (target === "main-window") deps.openAppUrl(url);
     else void deps.openExternalIfSafe(url);
   };

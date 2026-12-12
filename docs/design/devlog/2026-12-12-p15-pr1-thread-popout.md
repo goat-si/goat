@@ -73,6 +73,15 @@ Observed in code at the baseline:
 - P3 fixed: popout URLs keep safeAppearance=1 from a safe-mode launch; reconcile leaves windows the capture controller
   never attached alone; an OS thread link to a popped-out thread focuses its popout.
 
+### Review round 2 on 7d1a95e4e4 (final round)
+
+- anthropic/claude-opus-5-5 xhigh: PASS (no P0/P1); both round-1 P1s confirmed fixed.
+- xai/grok-4.7 xhigh: FAIL on one P1, fixed forward with a test: an adopted popout message still queued was saved
+  but never sent until the next flush. HostClient.adoptOutboxEntries (packages/goat2-client/src/hostClient/commands.ts)
+  adopts and flushes; threadPopoutOutbox.test.ts drives a real HostClient and sees the send_input go out.
+- P2 fixed: a popout's navigation stays only for its own thread on its own machine (the machine query is compared too),
+  and a navigation to another popout's page is refused instead of loading it in the main window.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -120,6 +129,14 @@ full CI lane (dispatched by the coordinator per batch, never per PR).
   the main window shows it.
 - phone-live-view and cua-stage are reserved reasons with no caller yet; their windows adopt
   holdBackgroundThrottlingOff when they land.
+- Drafts beyond the stored budget (50 drafts or 1.5M characters) now leave memory at the next write instead of at the
+  next reload; near-simultaneous writes from both windows within the storage propagation delay can still drop the
+  first writer's newest draft (per-key updatedAt or tombstones would close it). P3.
+- An adopted message the main client already saw accepted stays "unconfirmed" with Resend until the thread's next
+  accept line (the host dedupes a resend); a popout's write in its last milliseconds may not reach the main page's
+  read of its outbox. P3.
+- A goat-thread link names a raw id, so it focuses only a local thread's popout (the main window resolves raw ids the
+  same way); zoom applies per origin, so zooming a popout zooms every app window. P3.
 - The popout chrome uses px values for its 40px title bar and pill like ThreadFrame does (P3, fix forward with shared
   title bar tokens).
 - P3, not done here: popouts do not forward trackpad scroll-end, the devtools close shortcut, zoom-changed button sync

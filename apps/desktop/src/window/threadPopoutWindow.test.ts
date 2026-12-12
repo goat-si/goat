@@ -391,13 +391,13 @@ describe("thread popout requests and placement", () => {
     );
   });
 
-  it("keeps a popout on its own page: other app pages open in the main window, the rest in the browser", () => {
+  it("keeps a popout on its own page: other app pages open in the main window, other popouts never, the rest in the browser", () => {
     const own = "goat2://app/popout/thread/t-1?machine=node-b";
     const isAppUrl = (url: string) => url.startsWith("goat2://app/");
     assert.equal(threadPopoutNavigation(own, own, isAppUrl), "stay");
-    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-1", own, isAppUrl), "stay");
+    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-1", own, isAppUrl), "refuse", "same id, another machine");
     assert.equal(threadPopoutNavigation("goat2://app/", own, isAppUrl), "main-window", "the full app never loads in a popout");
-    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-2", own, isAppUrl), "main-window");
+    assert.equal(threadPopoutNavigation("goat2://app/popout/thread/t-2", own, isAppUrl), "refuse", "never in the main window");
     assert.equal(threadPopoutNavigation("https://example.com/", own, isAppUrl), "external");
   });
 
