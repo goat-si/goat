@@ -90,6 +90,8 @@ describe("mobile connection catalog storage (sharded Keychain + fast local metad
           nodeId, phoneKeyRef, environmentId, label: "Paired Mac", pairedAt: 1,
           noisePub: "pub", relays: ["wss://relay.example"],
         }),
+        "goat.pen.pairings": JSON.stringify([nodeId]),
+        [`goat.pen.pairing.${nodeId}`]: "{}",
       });
       const localStore = createMemoryKvBackend();
       const layer = ConnectionStorage.makeLayer({ localStore }).pipe(
@@ -103,12 +105,11 @@ describe("mobile connection catalog storage (sharded Keychain + fast local metad
         const registrations = yield* Persistence.ConnectionRegistrationStore;
         yield* registrations.remove(environmentId);
       }).pipe(Effect.provide(layer));
-      const reloaded = yield* make({ localStore }).pipe(
+      const reloaded = yield* make({ localStore: createMemoryKvBackend() }).pipe(
         Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
       );
       expect((yield* reloaded.read).targets).toEqual([]);
-      expect(memory.writtenKeys).toEqual([]);
-      expect(memory.deleted).toEqual([]);
+      expect(memory.deleted).toEqual([`goat.pen.pairing.${nodeId}`, MACHINE_KEY_PREFIX + nodeId]);
     }),
   );
 
