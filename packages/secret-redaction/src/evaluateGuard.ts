@@ -72,23 +72,8 @@ const GET_OWN_PROP_DESC_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyD
 const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnPropertyDescriptors"]);
 /** Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`). */
 const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
-/** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`). */
+/** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every string whatever it holds. */
 const MAX_STRING_DEPTH = 2;
-/** A string is read as code only when it holds one of these (a cheap filter before tokenizing). */
-const STRING_CODE_HINTS: ReadonlyArray<string> = [
-  "cookie",
-  "Storage",
-  "indexedDB",
-  "caches",
-  "credentials",
-  "getEntries",
-  "eval",
-  "Function",
-  "import",
-  "setTimeout",
-  "setInterval",
-  "__lookup",
-];
 
 /** Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest. */
 function buildStrPrefix(tokens: ReadonlyArray<EvalTok>, targets: ReadonlySet<string>): Int32Array {
@@ -284,20 +269,60 @@ function isFunctionLiteralAt(tokens: ReadonlyArray<EvalTok>, s: number): boolean
 }
 
 /**
+ * How often each name is bound: parameter lists (of arrows, `function`s and `catch`), single arrow parameters,
+ * `function NAME`, `const` / `let` / `var` / `class` names and the names inside a declared pattern. Identifiers in a
+ * default value count too, which only fails closed. Mirrors cookie_guard.rs.
+ */
+function bindingCounts(tokens: ReadonlyArray<EvalTok>): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  const bind = (name: string): void => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] as EvalTok;
+    const prevWord = identAt(tokens, i - 1);
+    const dotted = i > 0 && isDot(tokens[i - 1]);
+    let groupEnd = -1;
+    if (tok.kind === "ident") {
+      if (
+        !dotted &&
+        (tokens[i + 1]?.kind === "arrow" ||
+          (prevWord !== null && ["function", "const", "let", "var", "class"].includes(prevWord)))
+      ) {
+        bind(tok.value);
+      }
+    } else if (tok.kind === "lParen") {
+      const end = findMatchingParenEnd(tokens, i);
+      const namedFunction = i >= 2 && identAt(tokens, i - 1) !== null && identAt(tokens, i - 2) === "function";
+      if (end !== -1 && (tokens[end]?.kind === "arrow" || prevWord === "function" || prevWord === "catch" || namedFunction)) {
+        groupEnd = end;
+      }
+    } else if (tok.kind === "lBrace" && (prevWord === "const" || prevWord === "let" || prevWord === "var")) {
+      groupEnd = findMatchingDelimEnd(tokens, i, "lBrace", "rBrace");
+    } else if (tok.kind === "lBracket" && (prevWord === "const" || prevWord === "let" || prevWord === "var")) {
+      groupEnd = findMatchingBracketEnd(tokens, i);
+    }
+    if (groupEnd !== -1) {
+      for (let p = i + 1; p < groupEnd - 1; p += 1) {
+        const name = identAt(tokens, p);
+        if (name !== null && !isDot(tokens[p - 1]) && tokens[p + 1]?.kind !== "colon") bind(name);
+      }
+    }
+  }
+  return counts;
+}
+
+/**
  * Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor, names declared by
- * `function NAME(`, and a `const NAME = <function literal>` declared once, when nothing assigns or declares them
- * otherwise.
+ * `function NAME(`, and a `const NAME = <function literal>`, each bound exactly once in the expression (a parameter that
+ * shadows one, as in `(function (f) { setTimeout(f) })(text)`, disqualifies it) and never assigned again.
  */
 function timerCallbacks(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
   const names = new Set<string>();
-  const constFnAt = new Set<number>();
-  const constFnCount = new Map<string, number>();
   for (let i = 0; i < tokens.length; i += 1) {
     const constName = identAt(tokens, i + 1);
     if (identAt(tokens, i) === "const" && constName !== null && tokens[i + 2]?.kind === "eq" && isFunctionLiteralAt(tokens, i + 3)) {
       names.add(constName);
-      constFnAt.add(i + 1);
-      constFnCount.set(constName, (constFnCount.get(constName) ?? 0) + 1);
     }
     const declaredName = identAt(tokens, i + 1);
     if (identAt(tokens, i) === "function" && declaredName !== null && tokens[i + 2]?.kind === "lParen") {
@@ -322,19 +347,56 @@ function timerCallbacks(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
       if (arg.end === arg.start + 1 && param !== null) names.add(param);
     }
   }
+  const counts = bindingCounts(tokens);
+  for (const name of [...names]) {
+    if (counts.get(name) !== 1) names.delete(name);
+  }
   for (let i = 0; i < tokens.length; i += 1) {
-    if (constFnAt.has(i)) continue;
     const name = identAt(tokens, i);
-    if (name === null) continue;
     const prevWord = identAt(tokens, i - 1);
-    if (tokens[i + 1]?.kind === "eq" || (prevWord !== null && ["let", "var", "const", "class"].includes(prevWord))) {
+    if (name !== null && tokens[i + 1]?.kind === "eq" && !(prevWord === "const" || prevWord === "let" || prevWord === "var")) {
       names.delete(name);
     }
   }
-  for (const [name, count] of constFnCount) {
-    if (count > 1) names.delete(name);
-  }
   return names;
+}
+
+/**
+ * Whether the `{...}` group opening at `open` names a blocked store (or `getEntries*`) as a key, shorthand or `key:` or
+ * a constant computed key, at its own level (an object pattern or literal). Mirrors cookie_guard.rs.
+ */
+function namesStoreKey(tokens: ReadonlyArray<EvalTok>, open: number): boolean {
+  const end = findMatchingDelimEnd(tokens, open, "lBrace", "rBrace");
+  if (end === -1) return true;
+  const blocked = (key: string): boolean => STORE_MEMBERS.has(key) || BLOCKED_PERF_METHODS.has(key);
+  let depth = 0;
+  for (let p = open + 1; p < end - 1; p += 1) {
+    const tok = tokens[p] as EvalTok;
+    if (tok.kind === "lBrace" || tok.kind === "lBracket" || tok.kind === "lParen" || tok.kind === "tmplStart") {
+      if (depth === 0 && tok.kind === "lBracket") {
+        const key = constBracketKey(tokens, p);
+        const after = findMatchingBracketEnd(tokens, p);
+        if (key !== null && blocked(key) && after !== -1 && tokens[after]?.kind === "colon") return true;
+      }
+      depth += 1;
+    } else if (tok.kind === "rBrace" || tok.kind === "rBracket" || tok.kind === "rParen" || tok.kind === "tmplEnd") {
+      if (depth > 0) depth -= 1;
+    } else if ((tok.kind === "ident" || tok.kind === "str") && depth === 0 && blocked(tok.value)) {
+      const next = tokens[p + 1]?.kind;
+      const prev = tokens[p - 1]?.kind;
+      const asKey = next === "colon";
+      const shorthand = (prev === "lBrace" || prev === "comma") && (next === "comma" || next === "rBrace" || next === "eq");
+      if (asKey || shorthand) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a string is a `javascript:` URL as a URL parser reads it: leading C0 controls and spaces dropped, tabs and line breaks removed. */
+function isJavascriptUrl(text: string): boolean {
+  let start = 0;
+  while (start < text.length && text.charCodeAt(start) <= 0x20) start += 1;
+  return text.slice(start).replace(/[\t\n\r]/g, "").slice(0, 11).toLowerCase() === "javascript:";
 }
 
 /**
@@ -401,8 +463,13 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
         return true;
       }
       if (!inString && tok.value === "import" && !precededByDot && tokens[i + 1]?.kind === "lParen") return true;
+      // A PerformanceObserver hands back the entries performance.getEntries* is refused for.
+      if (!inString && tok.value === "PerformanceObserver") return true;
       if (TEXT_TIMERS.has(tok.value) && timerRunsText(tokens, i, callbacks, inString)) return true;
       if (tok.value === "__lookupGetter__" || tok.value === "__lookupSetter__") lookup = true;
+    } else if (tok.kind === "lBrace" && !inString) {
+      // Destructuring reads a store as surely as a member; a data-only object literal holds no value to read from.
+      if (namesStoreKey(tokens, i) && !isDataLiteral(tokens, i)) return true;
     } else if (tok.kind === "lBracket" && !inString) {
       const access = tokens[i - 1]?.kind === "optDot" ? i - 1 : i;
       if (!endsValue(tokens, access)) continue;
@@ -418,14 +485,8 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
       }
     } else if (tok.kind === "str") {
       if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
-      if (!inString && tok.value.trimStart().slice(0, 11).toLowerCase() === "javascript:") return true;
-      if (
-        depth < MAX_STRING_DEPTH &&
-        STRING_CODE_HINTS.some((hint) => tok.value.includes(hint)) &&
-        isBlockedAtDepth(tok.value, depth + 1)
-      ) {
-        return true;
-      }
+      if (!inString && isJavascriptUrl(tok.value)) return true;
+      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1)) return true;
     }
   }
   return lookup && reflectName;
@@ -438,7 +499,10 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
  */
 function isBlockedAtDepth(expression: string, depth: number): boolean {
   if (expression.length === 0) return false;
-  const verdict = checkTokens(tokenizeJsForCookieGuard(expression), depth);
+  const tokenized = tokenizeJsForCookieGuard(expression);
+  // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
+  if (tokenized.ambiguousRegex) return true;
+  const verdict = checkTokens(tokenized.tokens, depth);
   return verdict.blocked;
 }
 

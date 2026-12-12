@@ -53,23 +53,9 @@ const CODE_SINK_KEYS: &[&str] = &[
     "setInterval",
     "execScript",
 ];
-/// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`).
+/// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every
+/// string whatever it holds: text a tokenizer mistake swallowed into a string is judged too.
 const MAX_STRING_DEPTH: u8 = 2;
-/// A string is read as code only when it holds one of these (a cheap filter before tokenizing).
-const STRING_CODE_HINTS: &[&str] = &[
-    "cookie",
-    "Storage",
-    "indexedDB",
-    "caches",
-    "credentials",
-    "getEntries",
-    "eval",
-    "Function",
-    "import",
-    "setTimeout",
-    "setInterval",
-    "__lookup",
-];
 
 /// Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest.
 fn build_str_prefix(tokens: &Toks, targets: &[&str]) -> Vec<u32> {
@@ -218,6 +204,58 @@ fn is_data_literal(tokens: &Toks, open: usize) -> bool {
     })
 }
 
+/// Whether the `{...}` group opening at `open` names a blocked store (or `getEntries*`) as a key,
+/// shorthand or `key:` or a constant computed key, at its own level (an object pattern or literal).
+fn names_store_key(tokens: &Toks, open: usize) -> bool {
+    let Some(end) = find_matching_brace_end(tokens, open) else {
+        return true;
+    };
+    let blocked = |key: &str| STORE_MEMBERS.contains(&key) || BLOCKED_PERF_METHODS.contains(&key);
+    let mut depth = 0usize;
+    for p in open + 1..end.saturating_sub(1) {
+        match &tokens[p] {
+            EvalTok::LBrace | EvalTok::LBracket | EvalTok::LParen | EvalTok::TmplStart => {
+                if depth == 0
+                    && tokens[p] == EvalTok::LBracket
+                    && const_bracket_key(tokens, p).is_some_and(blocked)
+                    && find_matching_bracket_end(tokens, p)
+                        .is_some_and(|after| tokens.get(after) == Some(&EvalTok::Colon))
+                {
+                    return true;
+                }
+                depth += 1;
+            }
+            EvalTok::RBrace | EvalTok::RBracket | EvalTok::RParen | EvalTok::TmplEnd => {
+                depth = depth.saturating_sub(1);
+            }
+            EvalTok::Ident(key) | EvalTok::Str(key) if depth == 0 && blocked(key) => {
+                let next = tokens.get(p + 1);
+                let prev = tokens.get(p - 1);
+                let as_key = next == Some(&EvalTok::Colon);
+                let shorthand = matches!(prev, Some(EvalTok::LBrace | EvalTok::Comma))
+                    && matches!(next, Some(EvalTok::Comma | EvalTok::RBrace | EvalTok::Eq));
+                if as_key || shorthand {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a string is a `javascript:` URL as a URL parser reads it: leading C0 controls and
+/// spaces dropped, tabs and line breaks anywhere removed, the scheme in any case.
+fn is_javascript_url(text: &str) -> bool {
+    let scheme: String = text
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(11)
+        .collect();
+    scheme.eq_ignore_ascii_case("javascript:")
+}
+
 /// Identifiers bound once by `const NAME = {...}` to a data-only literal ([is_data_literal]) and
 /// never re-bound, assigned, passed, destructured or taken as a parameter: plain local objects, whose
 /// `cfg.localStorage` field reads nothing (R1 P2-1). An expression that touches a prototype
@@ -281,14 +319,63 @@ fn is_function_literal_at(tokens: &Toks, s: usize) -> bool {
     }
 }
 
+/// How often each name is bound: parameter lists (of arrows, `function`s and `catch`), single arrow
+/// parameters, `function NAME`, `const` / `let` / `var` / `class` names and the names inside a
+/// declared pattern. Identifiers in a default value count too, which only fails closed.
+fn binding_counts(tokens: &Toks) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for i in 0..tokens.len() {
+        let prev_word = i.checked_sub(1).and_then(|p| ident_at(tokens, p));
+        let dotted = i > 0 && is_dot(tokens.get(i - 1));
+        let group_end = match &tokens[i] {
+            EvalTok::Ident(name) => {
+                if !dotted
+                    && (tokens.get(i + 1) == Some(&EvalTok::Arrow)
+                        || matches!(
+                            prev_word,
+                            Some("function" | "const" | "let" | "var" | "class")
+                        ))
+                {
+                    *counts.entry(name.as_str()).or_default() += 1;
+                }
+                None
+            }
+            EvalTok::LParen => find_matching_paren_end(tokens, i).filter(|&end| {
+                let named_function = i >= 2
+                    && ident_at(tokens, i - 1).is_some()
+                    && ident_at(tokens, i - 2) == Some("function");
+                tokens.get(end) == Some(&EvalTok::Arrow)
+                    || matches!(prev_word, Some("function" | "catch"))
+                    || named_function
+            }),
+            EvalTok::LBrace if matches!(prev_word, Some("const" | "let" | "var")) => {
+                find_matching_brace_end(tokens, i)
+            }
+            EvalTok::LBracket if matches!(prev_word, Some("const" | "let" | "var")) => {
+                find_matching_bracket_end(tokens, i)
+            }
+            _ => None,
+        };
+        if let Some(end) = group_end {
+            for p in i + 1..end.saturating_sub(1) {
+                if let Some(name) = ident_at(tokens, p)
+                    && !is_dot(tokens.get(p - 1))
+                    && tokens.get(p + 1) != Some(&EvalTok::Colon)
+                {
+                    *counts.entry(name).or_default() += 1;
+                }
+            }
+        }
+    }
+    counts
+}
+
 /// Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor,
-/// names declared by `function NAME(`, and a `const NAME = <function literal>` declared once, when
-/// nothing assigns or declares them otherwise.
+/// names declared by `function NAME(`, and a `const NAME = <function literal>`, each bound exactly
+/// once in the expression ([binding_counts]: a parameter that shadows one, as in
+/// `(function (f) { setTimeout(f) })(text)`, disqualifies it) and never assigned again.
 fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
     let mut names: HashSet<&str> = HashSet::new();
-    // Positions of `const NAME = <function literal>` names, and how often each name is declared so.
-    let mut const_fn_at: HashSet<usize> = HashSet::new();
-    let mut const_fn_count: HashMap<&str, usize> = HashMap::new();
     for i in 0..tokens.len() {
         if ident_at(tokens, i) == Some("const")
             && let Some(name) = ident_at(tokens, i + 1)
@@ -296,8 +383,6 @@ fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
             && is_function_literal_at(tokens, i + 3)
         {
             names.insert(name);
-            const_fn_at.insert(i + 1);
-            *const_fn_count.entry(name).or_default() += 1;
         }
         if ident_at(tokens, i) == Some("function")
             && let Some(name) = ident_at(tokens, i + 1)
@@ -336,22 +421,14 @@ fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
             }
         }
     }
+    let counts = binding_counts(tokens);
+    names.retain(|name| counts.get(name) == Some(&1));
     for i in 0..tokens.len() {
-        if const_fn_at.contains(&i) {
-            continue;
-        }
-        let Some(name) = ident_at(tokens, i) else {
-            continue;
-        };
         let prev_word = i.checked_sub(1).and_then(|p| ident_at(tokens, p));
-        if tokens.get(i + 1) == Some(&EvalTok::Eq)
-            || matches!(prev_word, Some("let" | "var" | "const" | "class"))
+        if let Some(name) = ident_at(tokens, i)
+            && tokens.get(i + 1) == Some(&EvalTok::Eq)
+            && !matches!(prev_word, Some("const" | "let" | "var"))
         {
-            names.remove(name);
-        }
-    }
-    for (name, count) in const_fn_count {
-        if count > 1 {
             names.remove(name);
         }
     }
@@ -465,6 +542,16 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
             {
                 return true;
             }
+            // A PerformanceObserver hands back the entries `performance.getEntries*` is refused for.
+            EvalTok::Ident(id) if !in_string && id == "PerformanceObserver" => return true,
+            // Destructuring reads a store as surely as a member: `(({cookie}) => cookie)(document)`,
+            // `const [{cookie}] = [document]`, `catch ({cookie})`. A data-only object literal
+            // (`{ cookie: 'accepted' }`) holds no value to read from.
+            EvalTok::LBrace
+                if !in_string && names_store_key(tokens, i) && !is_data_literal(tokens, i) =>
+            {
+                return true;
+            }
             EvalTok::Ident(id)
                 if TEXT_TIMERS.contains(&id.as_str())
                     && timer_runs_text(tokens, i, &callbacks, in_string) =>
@@ -478,18 +565,10 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
                 if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
                     reflect_name = true;
                 }
-                if !in_string
-                    && text
-                        .trim_start()
-                        .get(..11)
-                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
-                {
+                if !in_string && is_javascript_url(text) {
                     return true;
                 }
-                if depth < MAX_STRING_DEPTH
-                    && STRING_CODE_HINTS.iter().any(|hint| text.contains(hint))
-                    && is_blocked_at_depth(text, depth + 1)
-                {
+                if depth < MAX_STRING_DEPTH && is_blocked_at_depth(text, depth + 1) {
                     return true;
                 }
             }
@@ -510,7 +589,12 @@ fn is_blocked_at_depth(expression: &str, depth: u8) -> bool {
     if expression.is_empty() {
         return false;
     }
-    let tokens = Toks::new(tokenize_js_for_cookie_guard(expression));
+    let tokenized = tokenize_js_for_cookie_guard(expression);
+    // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
+    if tokenized.ambiguous_regex {
+        return true;
+    }
+    let tokens = Toks::new(tokenized.tokens);
     if blocks_without_aliases(&tokens, depth) {
         return true;
     }

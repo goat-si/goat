@@ -330,3 +330,67 @@ fn prototype_tricks_are_not_plain_and_named_function_callbacks_stay_allowed() {
         "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
     );
 }
+
+/// P15-1 Opus review: the tokenizer reads JS as V8 does (Unicode spaces, U+2028/U+2029 line ends,
+/// HTML-like comments, regular expression literals, an ambiguous `/` that would hide text), every
+/// string is judged as code, destructuring reads a store like a member, a shadowed timer callback
+/// is not one, and `PerformanceObserver` and obfuscated `javascript:` URLs are refused.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R3_BLOCKED: &[&str] = &[
+    "// x\u{2028}document.cookie",
+    "// x\u{2029}document.cookie",
+    "document\u{00A0}.cookie",
+    "document\u{FEFF}.cookie",
+    "window\u{00A0}.localStorage.getItem('t')",
+    "/[/*]/; x = document.cookie; /[*/]/; x",
+    "/'/; x = document[\"coo\"+\"kie\"]; //'",
+    "x = 1 <!-- '\ndocument[\"coo\"+\"kie\"] //'",
+    "x = 1\n--> '\ndocument[\"coo\"+\"kie\"] //'",
+    "if (1) /'/; x = arguments[0].cookie; //'",
+    "(({cookie}) => cookie)(document)",
+    "function f({cookie}){return cookie}; f(document)",
+    "const [{cookie}] = [document]",
+    "const {d: {cookie}} = {d: document}",
+    "for (const {cookie} of [document]) cookie",
+    "try { throw document } catch ({cookie}) { cookie }",
+    "const {cookie} = document.body.ownerDocument",
+    "const {['coo'+'kie']: c} = document.body.ownerDocument",
+    "(({localStorage: s}) => s.getItem('t'))(window)",
+    "const f = () => 1; (function (f) { setTimeout(f, 0) })(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "new Promise((r) => { [atob('eA==')].forEach((r) => setTimeout(r)) })",
+    "new PerformanceObserver((l) => l.getEntries()).observe({type: 'resource', buffered: true})",
+    "location.href = 'java\\x09script:' + atob('eA==')",
+    "location.href = '\\x01javascript:' + atob('eA==')",
+    "document.body.innerHTML = '<img src=x onerror=\"x=document[\\'coo\\'+\\'kie\\']\">'",
+];
+
+const P15_R3_ALLOWED: &[&str] = &[
+    "/[a-z]+/.test(document.title)",
+    "document.title.replace(/\\s+/g, ' ')",
+    "const re = /'/; re.test(document.title)",
+    "const a = 4, b = 2; a / b",
+    "(1 + 2) / 3",
+    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "// note: reads the title\ndocument.title",
+    "document.title // the title",
+    "new Promise((resolve) => setTimeout(resolve, 300))",
+];
+
+#[test]
+fn the_guard_reads_js_as_v8_does_and_destructuring_reads_like_a_member() {
+    let missed: Vec<&str> = P15_R3_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R3_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}

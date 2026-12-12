@@ -364,4 +364,51 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     expect(P15_R2_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
     expect(P15_R2_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
+
+  // P15-1 Opus review: the tokenizer reads JS as V8 does, every string is judged as code, destructuring reads like a
+  // member, a shadowed timer callback is not one. Mirrors cookie_guard/tests.rs P15_R3_BLOCKED / P15_R3_ALLOWED.
+  const P15_R3_BLOCKED = [
+    "// x\u2028document.cookie",
+    "// x\u2029document.cookie",
+    "document\u00A0.cookie",
+    "document\uFEFF.cookie",
+    "window\u00A0.localStorage.getItem('t')",
+    "/[/*]/; x = document.cookie; /[*/]/; x",
+    "/'/; x = document[\"coo\"+\"kie\"]; //'",
+    "x = 1 <!-- '\ndocument[\"coo\"+\"kie\"] //'",
+    "x = 1\n--> '\ndocument[\"coo\"+\"kie\"] //'",
+    "if (1) /'/; x = arguments[0].cookie; //'",
+    "(({cookie}) => cookie)(document)",
+    "function f({cookie}){return cookie}; f(document)",
+    "const [{cookie}] = [document]",
+    "const {d: {cookie}} = {d: document}",
+    "for (const {cookie} of [document]) cookie",
+    "try { throw document } catch ({cookie}) { cookie }",
+    "const {cookie} = document.body.ownerDocument",
+    "const {['coo'+'kie']: c} = document.body.ownerDocument",
+    "(({localStorage: s}) => s.getItem('t'))(window)",
+    "const f = () => 1; (function (f) { setTimeout(f, 0) })(atob('ZG9jdW1lbnQuY29va2ll'))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "new Promise((r) => { [atob('eA==')].forEach((r) => setTimeout(r)) })", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "new PerformanceObserver((l) => l.getEntries()).observe({type: 'resource', buffered: true})",
+    "location.href = 'java\\x09script:' + atob('eA==')",
+    "location.href = '\\x01javascript:' + atob('eA==')",
+    "document.body.innerHTML = '<img src=x onerror=\"x=document[\\'coo\\'+\\'kie\\']\">'",
+  ];
+  const P15_R3_ALLOWED = [
+    "/[a-z]+/.test(document.title)",
+    "document.title.replace(/\\s+/g, ' ')",
+    "const re = /'/; re.test(document.title)",
+    "const a = 4, b = 2; a / b",
+    "(1 + 2) / 3",
+    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "// note: reads the title\ndocument.title",
+    "document.title // the title",
+    "new Promise((resolve) => setTimeout(resolve, 300))", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+  ];
+
+  it("reads JS as V8 does and treats destructuring like a member read", () => {
+    expect(P15_R3_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+    expect(P15_R3_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
 });

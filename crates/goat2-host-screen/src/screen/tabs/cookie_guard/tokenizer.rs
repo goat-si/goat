@@ -161,13 +161,94 @@ fn fold_constant_templates(mut input: Vec<EvalTok>) -> (Vec<EvalTok>, bool) {
     (out, changed)
 }
 
-pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
+/// The tokens of an expression, and whether a `/` after `)` or `}` (division or a regular
+/// expression, depending on the statement V8 parses) would, read as a regular expression, hide a
+/// quote, a backtick or a comment opener from this tokenizer: such an expression is refused.
+pub(super) struct Tokenized {
+    pub(super) tokens: Vec<EvalTok>,
+    pub(super) ambiguous_regex: bool,
+}
+
+/// JS line terminators (ECMA-262 LineTerminator).
+fn is_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// JS white space and line terminators: ASCII, every Unicode space (NBSP, U+202F, ...) and the BOM.
+fn is_js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+/// Words after which a `/` starts a regular expression, not a division.
+const REGEX_AFTER_WORDS: &[&str] = &[
+    "return",
+    "typeof",
+    "void",
+    "delete",
+    "in",
+    "of",
+    "instanceof",
+    "new",
+    "case",
+    "do",
+    "else",
+    "throw",
+    "yield",
+    "await",
+];
+
+/// The end (past its flags) and body of a regular expression literal whose `/` is at `start`, or
+/// None when a line ends first (not a regular expression).
+fn scan_regex(chars: &[char], start: usize) -> Option<(usize, String)> {
+    let mut j = start + 1;
+    let mut in_class = false;
+    let mut body = String::new();
+    while j < chars.len() {
+        let c = chars[j];
+        if is_line_terminator(c) {
+            return None;
+        }
+        if c == '\\' {
+            body.push(c);
+            if let Some(&next) = chars.get(j + 1) {
+                if is_line_terminator(next) {
+                    return None;
+                }
+                body.push(next);
+            }
+            j += 2;
+            continue;
+        }
+        match c {
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => {
+                j += 1;
+                while j < chars.len()
+                    && (chars[j].is_ascii_alphanumeric() || chars[j] == '_' || chars[j] == '$')
+                {
+                    j += 1;
+                }
+                return Some((j, body));
+            }
+            _ => {}
+        }
+        body.push(c);
+        j += 1;
+    }
+    None
+}
+
+pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     let chars: Vec<char> = expression.chars().collect();
     let len = chars.len();
     let mut raw_tokens: Vec<EvalTok> = Vec::new();
     let mut template_brace_stack: Vec<usize> = Vec::new();
     let mut brace_depth: usize = 0;
     let mut i = 0;
+    let mut ambiguous_regex = false;
+    // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
+    let mut line_start = true;
 
     let scan_template_chunk = |i: &mut usize,
                                raw_tokens: &mut Vec<EvalTok>,
@@ -204,13 +285,20 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
 
     while i < len {
         let ch = chars[i];
-        if ch.is_ascii_whitespace() {
+        if is_js_space(ch) {
+            if is_line_terminator(ch) {
+                line_start = true;
+            }
             i += 1;
             continue;
         }
-        if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
-            i += 2;
-            while i < len && chars[i] != '\n' && chars[i] != '\r' {
+        // Single-line comments: `//`, the HTML-like `<!--` anywhere and `-->` at a line start (V8
+        // reads both in a classic script); each ends at any line terminator, U+2028 and U+2029 too.
+        let line_comment = (ch == '/' && chars.get(i + 1) == Some(&'/'))
+            || (ch == '<' && chars[i..].starts_with(&['<', '!', '-', '-']))
+            || (line_start && ch == '-' && chars[i..].starts_with(&['-', '-', '>']));
+        if line_comment {
+            while i < len && !is_line_terminator(chars[i]) {
                 i += 1;
             }
             continue;
@@ -218,9 +306,50 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
         if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
             i += 2;
             while i + 1 < len && !(chars[i] == '*' && chars[i + 1] == '/') {
+                if is_line_terminator(chars[i]) {
+                    line_start = true;
+                }
                 i += 1;
             }
             i = (i + 2).min(len);
+            continue;
+        }
+        line_start = false;
+        if ch == '/' {
+            let value_before = match raw_tokens.last() {
+                Some(EvalTok::Ident(word)) => {
+                    !REGEX_AFTER_WORDS.contains(&word.as_str())
+                        || matches!(
+                            raw_tokens
+                                .len()
+                                .checked_sub(2)
+                                .and_then(|p| raw_tokens.get(p)),
+                            Some(EvalTok::Dot | EvalTok::OptDot)
+                        )
+                }
+                Some(EvalTok::Num | EvalTok::Str(_) | EvalTok::RBracket | EvalTok::TmplEnd) => true,
+                _ => false,
+            };
+            let ambiguous = matches!(raw_tokens.last(), Some(EvalTok::RParen | EvalTok::RBrace));
+            if !value_before {
+                let regex = scan_regex(&chars, i);
+                if ambiguous {
+                    // Read here as a division; a regular expression reading would hide text.
+                    if let Some((_, body)) = &regex
+                        && (body.contains(['\'', '"', '`'])
+                            || body.contains("/*")
+                            || body.contains("//"))
+                    {
+                        ambiguous_regex = true;
+                    }
+                } else if let Some((end, _)) = regex {
+                    raw_tokens.push(EvalTok::Other);
+                    i = end;
+                    continue;
+                }
+            }
+            raw_tokens.push(EvalTok::Other);
+            i += 1;
             continue;
         }
         if ch == '\'' || ch == '"' {
@@ -366,5 +495,8 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Vec<EvalTok> {
             break;
         }
     }
-    collapse_string_concat(tokens).0
+    Tokenized {
+        tokens: collapse_string_concat(tokens).0,
+        ambiguous_regex,
+    }
 }
