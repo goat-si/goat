@@ -1,0 +1,194 @@
+//! Inline syntax, links and their targets.
+
+mod support;
+
+use goat2_client_markdown::{BlockedReason, LinkKind, LinkTarget, NodeKind, RichText, parse};
+use support::rich;
+
+fn para(doc: &str) -> RichText {
+    match &parse(doc)[0].nodes[0].kind {
+        NodeKind::Paragraph { text } | NodeKind::Heading { text, .. } => text.clone(),
+        other => panic!("not a paragraph: {other:?}"),
+    }
+}
+
+fn check(doc: &str, want: &str) {
+    assert_eq!(rich(&para(doc)), want, "doc: {doc:?}");
+}
+
+#[test]
+fn emphasis() {
+    check("*a* **b** ***c***", "*a* **b** ***c***");
+    check("_a_ __b__", "*a* **b**");
+    check("snake_case_name", "snake_case_name");
+    check("a*b*c", "a*b*c");
+    check("**a*", "**a*");
+    // The outline marks each run: "b" is emphasis and strong.
+    check("*a **b** c*", "*a ****b**** c*");
+    check("x * a *", "x * a *");
+    // Emphasis inside emphasis is still emphasis: one flat run.
+    check("*(*foo*)*", "*(foo)*");
+}
+
+#[test]
+fn strikethrough_needs_two_tildes() {
+    check("~~gone~~", "~~gone~~");
+    check("~one~", "~one~");
+    check("~/.goat2 and a~b", "~/.goat2 and a~b");
+    check("a ~~~three~~~", "a ~~~three~~~");
+}
+
+#[test]
+fn cjk_emphasis() {
+    check("**한글(강조)**입니다", "**한글(강조)**입니다");
+    check(
+        "**Windows 11 Pro, 버전 10.0.26200 (빌드 26200)**이며",
+        "**Windows 11 Pro, 버전 10.0.26200 (빌드 26200)**이며",
+    );
+    check("「**강조**」를", "「**강조**」를");
+    check("*日本語*です", "*日本語*です");
+}
+
+#[test]
+fn code_spans() {
+    check("`` a ` b ``", "{a ` b}");
+    check("` a `", "{a}");
+    check("`  `", "{  }");
+    check("\\`code`", "`code`");
+    check("`a\nb`", "{a b}");
+    check("```x`", "```x`");
+}
+
+#[test]
+fn escapes_entities_breaks() {
+    check("\\*no\\* \\_", "*no* _");
+    check(
+        "&amp; &copy; &#35; &#x1F600; &bogus; &#0;",
+        "& © # 😀 &bogus; \u{FFFD}",
+    );
+    check("a  \nb\\\nc\nd", "a//b//c/d");
+    check("trailing  ", "trailing");
+    // Spaces from entities are text, not a hard break.
+    check("a&#32;&#32;\nb", "a  /b");
+}
+
+#[test]
+fn links_and_images() {
+    check("[a](https://x.y \"T\")", "[a](https://x.y)");
+    check("[a](<b c>)", "[a](b c)");
+    check("[a](b(c)d)", "[a](b(c)d)");
+    check("[a]( b )", "[a](b)");
+    check("[a](b 'c') [d](e (f))", "[a](b) [d](e)");
+    check("[a] (b)", "[a] (b)");
+    check("[a](b c)", "[a](b c)");
+    // An image inside a link: one link holding the image.
+    check("[![moon](moon.jpg)](/uri)", "[![moon](moon.jpg)](/uri)");
+    // Links cannot contain links: the inner one wins, the outer brackets stay text.
+    check("[a [b](c)](d)", "[a [b](c)](d)");
+    check("![a *b*](i.png)", "![a b](i.png)");
+    // CommonMark: an image description may hold a link; the alt text is its plain text.
+    check("![foo [bar](/url)](/url2)", "![foo bar](/url2)");
+    check("[**bold** link](u)", "[**bold** link](u)");
+    check("*[a*](b)", "*[a*](b)");
+    let t = para("[](u)");
+    assert_eq!(t.links.len(), 1);
+    assert_eq!(t.links[0].display.utf16_len(), 0);
+    let t = para("![](x.png)");
+    assert_eq!(t.links[0].kind, LinkKind::Image);
+}
+
+#[test]
+fn autolinks() {
+    check(
+        "<https://a.b/c> <me@x.io>",
+        "[https://a.b/c](https://a.b/c) [me@x.io](mailto:me@x.io)",
+    );
+    check(
+        "see https://a.b/c). and www.ex.com/p?",
+        "see [https://a.b/c](https://a.b/c)). and [www.ex.com/p](http://www.ex.com/p)?",
+    );
+    check(
+        "(https://a.b/x(y))",
+        "([https://a.b/x(y)](https://a.b/x(y)))",
+    );
+    check(
+        "thread goat-thread://v1/thr_1.",
+        "thread [goat-thread://v1/thr_1](goat-thread://v1/thr_1).",
+    );
+    check("**https://a.b**", "[**https://a.b**](https://a.b)");
+    check(
+        "xhttps://a.b xwww.a.b www.x",
+        "xhttps://a.b xwww.a.b [www.x](http://www.x)",
+    );
+    check(
+        "http://localhost:3000/x",
+        "[http://localhost:3000/x](http://localhost:3000/x)",
+    );
+    check("[https://a.b](https://c.d)", "[https://a.b](https://c.d)");
+}
+
+#[test]
+fn link_targets_are_classified_after_decoding() {
+    let target = |doc: &str| para(doc).links[0].target.clone();
+    let dangerous = LinkTarget::Blocked {
+        reason: BlockedReason::DangerousScheme,
+    };
+    for doc in [
+        "[x](javascript:alert(1))",
+        "[x](JavaScript:alert(1))",
+        "[x](java&#9;script:alert(1))",
+        "[x](java&#x09;script:alert(1))",
+        "[x](&#106;avascript:alert(1))",
+        "[x](<javascript:alert(1)>)",
+        "[x](vbscript:x)",
+        "![x](data:image/png;base64,AA)",
+        "<javascript:alert(1)>",
+    ] {
+        assert_eq!(target(doc), dangerous, "{doc}");
+    }
+    assert_eq!(
+        target("[f](src/lib.rs#L10-L20)"),
+        LinkTarget::File {
+            path: "src/lib.rs".into(),
+            line: Some(10),
+            column: None,
+            end_line: Some(20),
+            network: false,
+        }
+    );
+    assert_eq!(
+        target("[t](goat-thread://v1/thr_abc)"),
+        LinkTarget::Thread {
+            thread_id: "thr_abc".into()
+        }
+    );
+    assert!(matches!(
+        target("[u](file://server/share/a.txt)"),
+        LinkTarget::File { network: true, .. }
+    ));
+    // The decoded destination is kept, blocked or not.
+    assert_eq!(
+        para("[x](java&#9;script:1)").links[0].href,
+        "java\tscript:1"
+    );
+}
+
+#[test]
+fn link_spans() {
+    let doc = "x [ab](u) y";
+    let t = para(doc);
+    let link = &t.links[0];
+    assert_eq!(
+        &t.text[link.display.byte_start as usize..link.display.byte_end as usize],
+        "ab"
+    );
+    assert_eq!(
+        &doc[link.source.byte_start as usize..link.source.byte_end as usize],
+        "[ab](u)"
+    );
+    let run = t.runs.iter().find(|r| r.link.is_some()).expect("link run");
+    assert_eq!(
+        &doc[run.source.byte_start as usize..run.source.byte_end as usize],
+        "ab"
+    );
+}

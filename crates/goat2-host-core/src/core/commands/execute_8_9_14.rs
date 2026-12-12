@@ -214,6 +214,7 @@ pub(super) async fn execute_9(
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_dream_model,
+            memory_dream_authorized_providers,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             provider_order,
@@ -434,6 +435,16 @@ pub(super) async fn execute_9(
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
                     }
+                    if let Some(ref providers) = memory_dream_authorized_providers {
+                        let mut cleaned: Vec<String> = Vec::new();
+                        for p in providers.iter() {
+                            let trimmed = p.trim();
+                            if !trimmed.is_empty() && !cleaned.iter().any(|x| x == trimmed) {
+                                cleaned.push(trimmed.to_owned());
+                            }
+                        }
+                        s.memory_dream_authorized_providers = cleaned;
+                    }
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();
                     }
@@ -476,6 +487,13 @@ pub(super) async fn execute_9(
             }
             if let Some(dream_model) = next_dream_model {
                 host.inner.secrets.memory().update_dream_model(dream_model);
+            }
+            if memory_dream_authorized_providers.is_some() {
+                let authorized = host.inner.settings.get().memory_dream_authorized_providers;
+                host.inner
+                    .secrets
+                    .memory()
+                    .sync_dream_authorized_providers(&authorized);
             }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.host().set_automatic_git_fetch_interval(ms);

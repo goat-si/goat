@@ -488,10 +488,13 @@ impl Host {
     }
 
     pub(crate) fn start_memory_v2_subsystems(&self) {
-        struct HostDreamLookup(Arc<crate::providers::Providers>);
+        struct HostDreamLookup {
+            providers: Arc<crate::providers::Providers>,
+            settings: Arc<crate::settings::SettingsStore>,
+        }
         impl crate::memory::dream::DreamFactoryLookup for HostDreamLookup {
             fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry> {
-                self.0.current().unwrap_or_default()
+                self.providers.current().unwrap_or_default()
             }
             fn factory_for_start(
                 &self,
@@ -500,7 +503,10 @@ impl Host {
                 Arc<dyn goat2_engine_api::EngineFactory>,
                 goat2_engine_api::ProviderTarget,
             )> {
-                self.0.factory_for_start(pid).ok().map(|(f, t, _)| (f, t))
+                self.providers
+                    .factory_for_start(pid)
+                    .ok()
+                    .map(|(f, t, _)| (f, t))
             }
             fn model_price_and_context(&self, model: &str) -> (Option<f64>, Option<u64>) {
                 crate::providers::model_price_and_context(model)
@@ -512,11 +518,28 @@ impl Host {
             ) -> bool {
                 jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(value))
             }
+            fn active_provider_hint(
+                &self,
+            ) -> Option<crate::memory::dream::DreamActiveProviderHint> {
+                let sel = self.settings.get().text_generation_model_selection;
+                let instance_id = sel.instance_id.as_str().trim();
+                if instance_id.is_empty() {
+                    return None;
+                }
+                let model_id = (!sel.model.trim().is_empty()).then(|| sel.model.clone());
+                Some(crate::memory::dream::DreamActiveProviderHint {
+                    provider_instance_id: instance_id.to_owned(),
+                    model_id,
+                })
+            }
         }
         let memory = self.inner.secrets.memory().clone();
         crate::memory::dream::install_dream_bridge(
             memory.dream_engine(),
-            Arc::new(HostDreamLookup(Arc::clone(&self.inner.providers))),
+            Arc::new(HostDreamLookup {
+                providers: Arc::clone(&self.inner.providers),
+                settings: Arc::clone(&self.inner.settings),
+            }),
         );
         let mem_for_providers = memory.clone();
         let mut providers_rx = self.inner.providers.subscribe();
@@ -526,28 +549,13 @@ impl Host {
             }
         });
         self.track(&provider_watch_task);
-        let control_plane = self.control_plane();
-        let pen_links = self.inner.mesh.pen_links_slot().clone();
-
-        // Boot crash recovery + Home-leader oracle + hourly transactional dreaming scheduler.
-        let mem_for_boot = memory.clone();
-        let boot_task = tokio::spawn(async move {
-            let device_id = mem_for_boot
-                .device_id()
-                .await
-                .unwrap_or_else(|_| "local".to_owned());
-            let oracle = Arc::new(crate::memory::HostDreamLeaderOracle::new(
-                device_id,
-                Arc::downgrade(&mem_for_boot),
-                control_plane,
-                pen_links,
-            ));
-            mem_for_boot.dream_engine().set_leader_oracle(oracle);
-            if let Err(err) = mem_for_boot.recover_incomplete_dreams().await {
-                tracing::warn!(%err, "startup memory dream crash recovery failed");
-            }
-            let _ = mem_for_boot.start_transactional_dream_scheduler(Duration::from_secs(3_600));
-        });
+        let boot_task = tokio::spawn(
+            goat2_host_mesh::memory::sync::start_dream_boot_and_scheduler(
+                memory.clone(),
+                self.control_plane(),
+                self.inner.mesh.pen_links_slot().clone(),
+            ),
+        );
         self.track(&boot_task);
 
         // Start 750ms-debounced recursive filesystem watcher on `<dataDir>/memory/`.
@@ -557,26 +565,10 @@ impl Host {
     }
 
     pub(super) fn spawn_memory_sync_trigger_loop(&self) {
-        let memory = self.inner.secrets.memory().clone();
-        let pen_links = self.inner.mesh.pen_links_slot().clone();
-        let mut rx = memory.subscribe_sync_triggers();
-        let task = tokio::spawn(async move {
-            loop {
-                let target = match rx.recv().await {
-                    Ok(crate::memory::service::SyncTrigger::SyncNow { device_id }) => device_id,
-                    Ok(crate::memory::service::SyncTrigger::LocalWrite) => None,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-                if !memory.is_sync_enabled() {
-                    continue;
-                }
-                let links = pen_links.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                if let Some(links) = links {
-                    links.sync_memory_all(&memory, target.as_deref()).await;
-                }
-            }
-        });
+        let task = tokio::spawn(goat2_host_mesh::memory::sync::run_memory_sync_trigger_loop(
+            self.inner.secrets.memory().clone(),
+            self.inner.mesh.pen_links_slot().clone(),
+        ));
         self.track(&task);
     }
 }

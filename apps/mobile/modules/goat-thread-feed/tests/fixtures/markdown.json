@@ -1,0 +1,287 @@
+{
+ "description": "Shared markdown fixture for the native feed's block and inline parser (Swift and Kotlin).",
+ "cases": [
+  {
+   "name": "paragraph with inline runs",
+   "input": "재연결할 때 `resume_from`이 **확인된** 시퀀스가 아니라 *받은* 시퀀스를 가리킵니다. See [docs](https://goat.si/docs).",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "재연결할 때 "
+      },
+      {
+       "t": "code",
+       "s": "resume_from"
+      },
+      {
+       "t": "text",
+       "s": "이 "
+      },
+      {
+       "t": "bold",
+       "s": "확인된"
+      },
+      {
+       "t": "text",
+       "s": " 시퀀스가 아니라 "
+      },
+      {
+       "t": "italic",
+       "s": "받은"
+      },
+      {
+       "t": "text",
+       "s": " 시퀀스를 가리킵니다. See "
+      },
+      {
+       "t": "link",
+       "s": "docs",
+       "url": "https://goat.si/docs"
+      },
+      {
+       "t": "text",
+       "s": "."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "headings, rule and multi-line paragraph",
+   "input": "# Title\n## 원인\nline one\nline two\n\n---\nafter",
+   "blocks": [
+    {
+     "t": "h",
+     "level": 1,
+     "runs": [
+      {
+       "t": "text",
+       "s": "Title"
+      }
+     ]
+    },
+    {
+     "t": "h",
+     "level": 2,
+     "runs": [
+      {
+       "t": "text",
+       "s": "원인"
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "line one\nline two"
+      }
+     ]
+    },
+    {
+     "t": "hr"
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "after"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "fenced code, closed and open",
+   "input": "Before\n```rust\nfn main() {\n\n    let x = 1;\n}\n```\nAfter\n```\nstreaming",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Before"
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "rust",
+     "code": "fn main() {\n\n    let x = 1;\n}",
+     "open": false
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "After"
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "",
+     "code": "streaming",
+     "open": true
+    }
+   ]
+  },
+  {
+   "name": "lists and quotes",
+   "input": "- first `a`\n- second\ncontinued\n\n3. three\n4) four\n\n> quoted **text**\n> more",
+   "blocks": [
+    {
+     "t": "list",
+     "ordered": false,
+     "start": 1,
+     "items": [
+      [
+       {
+        "t": "text",
+        "s": "first "
+       },
+       {
+        "t": "code",
+        "s": "a"
+       }
+      ],
+      [
+       {
+        "t": "text",
+        "s": "second\ncontinued"
+       }
+      ]
+     ]
+    },
+    {
+     "t": "list",
+     "ordered": true,
+     "start": 3,
+     "items": [
+      [
+       {
+        "t": "text",
+        "s": "three"
+       }
+      ],
+      [
+       {
+        "t": "text",
+        "s": "four"
+       }
+      ]
+     ]
+    },
+    {
+     "t": "quote",
+     "runs": [
+      {
+       "t": "text",
+       "s": "quoted "
+      },
+      {
+       "t": "bold",
+       "s": "text"
+      },
+      {
+       "t": "text",
+       "s": "\nmore"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "unmatched markers stay literal",
+   "input": "a * b ** c ` d [e](f",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "a * b ** c ` d [e](f"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "image and underscore emphasis",
+   "input": "![chart](https://x.test/c.png) and _soft_ stress",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "image",
+       "s": "chart",
+       "url": "https://x.test/c.png"
+      },
+      {
+       "t": "text",
+       "s": " and "
+      },
+      {
+       "t": "italic",
+       "s": "soft"
+      },
+      {
+       "t": "text",
+       "s": " stress"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "blank input",
+   "input": "\n\n",
+   "blocks": []
+  },
+  {
+   "name": "heading needs a space",
+   "input": "#tag\n####### seven",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "#tag\n####### seven"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "snake case words keep underscores",
+   "input": "call snake_case_name or *x* now",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "call snake_case_name or "
+      },
+      {
+       "t": "italic",
+       "s": "x"
+      },
+      {
+       "t": "text",
+       "s": " now"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

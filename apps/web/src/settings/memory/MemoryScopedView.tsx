@@ -175,6 +175,30 @@ export function MemoryRemoteScopeView() {
   const dreamModel: MemoryDreamModelConfig = liveSettings?.memoryDreamModel ?? { mode: "auto" };
   const semanticEnabled = liveSettings?.memorySemanticEnabled ?? true;
 
+  const commit = (patch: ScopedMemorySettingsPatch) => {
+    if (!isLive || saving) return;
+    const startGen = scopeGenRef.current;
+    const reqSeq = ++nextSaveIdRef.current;
+    latestSaveIdRef.current = reqSeq;
+    setSaving(true);
+    setSaveError(null);
+    void savePatch(patch)
+      .then((outcome) => {
+        if (scopeGenRef.current !== startGen || latestSaveIdRef.current !== reqSeq) return;
+        setSaving(false);
+        if (outcome.ok) {
+          setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+        } else {
+          setSaveError(outcome.error || webT("settings.memory.scoped.saveFailed"));
+        }
+      })
+      .catch((error: unknown) => {
+        if (scopeGenRef.current !== startGen || latestSaveIdRef.current !== reqSeq) return;
+        setSaving(false);
+        setSaveError(error instanceof Error ? error.message : webT("settings.memory.scoped.saveFailed"));
+      });
+  };
+
   const remoteDreamSelection: ModelSelection | null =
     dreamModel.mode === "pinned" && dreamModel.selection ? dreamModel.selection : null;
   const remoteModelPicker = (
@@ -200,30 +224,6 @@ export function MemoryRemoteScopeView() {
       }
     />
   );
-
-  const commit = (patch: ScopedMemorySettingsPatch) => {
-    if (!isLive || saving) return;
-    const startGen = scopeGenRef.current;
-    const reqSeq = ++nextSaveIdRef.current;
-    latestSaveIdRef.current = reqSeq;
-    setSaving(true);
-    setSaveError(null);
-    void savePatch(patch)
-      .then((outcome) => {
-        if (scopeGenRef.current !== startGen || latestSaveIdRef.current !== reqSeq) return;
-        setSaving(false);
-        if (outcome.ok) {
-          setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
-        } else {
-          setSaveError(outcome.error || webT("settings.memory.scoped.saveFailed"));
-        }
-      })
-      .catch((error: unknown) => {
-        if (scopeGenRef.current !== startGen || latestSaveIdRef.current !== reqSeq) return;
-        setSaving(false);
-        setSaveError(error instanceof Error ? error.message : webT("settings.memory.scoped.saveFailed"));
-      });
-  };
 
   return (
     <V1Boundary

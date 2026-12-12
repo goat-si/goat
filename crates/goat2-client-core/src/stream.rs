@@ -227,11 +227,14 @@ pub enum AppendOutcome {
     },
 }
 
-/// A held item's live text.
+/// A held item's live text. `base_utf16`: UTF-16 units of the stream dropped before `text` (the same `base` its
+/// `TextReplaced` / `TextAppended` changes carry), so a client resuming from a snapshot holds `{ base_utf16, text }`
+/// exactly. A live text restarts at 0 on every replace today, so it is 0 unless that ever changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextSnapshot {
     pub item: ItemKey,
     pub kind: StreamKind,
+    pub base_utf16: u64,
     pub text: String,
 }
 
@@ -790,6 +793,7 @@ impl ThreadStreams {
                 Some(TextSnapshot {
                     item: self.key(live.run_id.as_deref(), &id),
                     kind: live.kind.clone(),
+                    base_utf16: live.text.base(),
                     text: live.text.as_str().to_owned(),
                 })
             })

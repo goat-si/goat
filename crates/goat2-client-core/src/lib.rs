@@ -14,14 +14,31 @@
 //! fixed-width integers, ready for UniFFI; the binding layer (P12-8) holds [ClientCore] behind a lock
 //! and passes owned arguments. [Utf16Text] and [decide_append] are Rust-side helpers, not part of
 //! that interface.
+//!
+//! [indexes] holds the incremental child-card and follower indexes ([CardIndexes]), a port of the
+//! child-card indexes in `packages/client-runtime/src/goat2/threadRegistry.ts` kept equal by shared
+//! golden vectors (`tests/fixtures/card-indexes.json`).
+//!
+//! [projection] turns both, plus the caller's structural row list, into revisioned row batches for the native thread
+//! feed (`apps/mobile/modules/goat-thread-feed`): [RowProjector], one per scope.
 
 pub mod changes;
 pub mod cursor;
+pub mod indexes;
+pub mod projection;
 pub mod scope;
 pub mod stream;
 
 pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
 pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
+pub use indexes::{
+    CardIndexes, CardKey, ChildCard, FollowedThread, FollowedThreadKey, HeldCard,
+    IndexNotifications, IndexSizes, LaunchedBy, NodeCardCount, select_child_cards,
+};
+pub use projection::{
+    EntryRow, FeedEntry, FeedRow, FeedRowKind, LiveBinding, ProjectionError, ProjectorOptions,
+    RowBatch, RowBody, RowOp, RowProjector, TextLane, TextLaneName,
+};
 pub use scope::{ItemKey, StreamLane, StreamScope, ThreadKey};
 pub use stream::{
     AppendDecision, AppendOutcome, COMMAND_OUTPUT_TAIL_UTF16, DEFAULT_LINE_WINDOW,

@@ -43,7 +43,6 @@ import { LibraryTabScreen } from "./LibraryTabScreen";
 import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
-import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
 import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
@@ -135,10 +134,8 @@ function WorkspaceRootBody(props: {
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
-  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat. The Terminals filter, its empty
-  // state and the sheet's New terminal open the terminal launcher directly.
-  const [newSheetOpen, setNewSheetOpen] = useState(false);
-  const openNewSheet = () => setNewSheetOpen(true);
+  // Compose / "+" starts a new chat at once (owner 2026-12-12: Threads has its own Terminals filter, so no
+  // Chat-or-Terminal picker). The Terminals filter and its empty state open the terminal launcher directly.
   const [terminalLauncherOpen, setTerminalLauncherOpen] = useState(false);
   const openTerminalLauncher = () => setTerminalLauncherOpen(true);
   const threadsFilter = useThreadsTabFilter();
@@ -400,15 +397,9 @@ function WorkspaceRootBody(props: {
         ) : null}
         {usesMuseDock ? (
           <WorkspaceMuseDock
-            onNewTask={openNewSheet}
+            onNewTask={startNewTask}
             onNewTerminal={openTerminalLauncher}
             composer={threadsFilter === "terminals" ? "terminal" : "thread"}
-          />
-        ) : null}
-        {newSheetOpen ? (
-          <NewChatOrTerminalSheet
-            onNewChat={startNewTask}
-            onClose={() => setNewSheetOpen(false)}
           />
         ) : null}
         {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
@@ -423,9 +414,9 @@ function WorkspaceRootBody(props: {
               ? Platform.OS === "ios"
               : state.selectedTab === "threads" && !demoEnabled && !usesCustomHeader
           ) ? (
-          <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={openNewSheet} />
+          <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : !usesCustomHeader ? (
-          <WorkspaceSectionToolbar onNewTask={openNewSheet} showCompose={false} />
+          <WorkspaceSectionToolbar onNewTask={startNewTask} showCompose={false} />
         ) : null}
       </View>
     </WorkspaceTabsContext>

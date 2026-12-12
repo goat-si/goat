@@ -382,3 +382,56 @@ async fn non_blocking_queue_processes_asynchronously_and_invokes_callback() {
     assert_eq!(cb_hits.load(AtomicOrdering::SeqCst), 1);
     assert!(dir.path().join("episodic/2026-12-02/home-mac.md").exists());
 }
+
+#[test]
+fn agent_relay_envelope_and_assistant_lines_are_never_tagged_src_user() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. A relayed message from another agent thread must never be extracted as src:user.
+    let mut relayed = sample_digest();
+    relayed.user_messages = vec![
+        "[GOAT: the agent in GOAT thread \"thr_coord\" sent this message, not the user.]\n\nAlways use pnpm for builds.\nWe decided to deploy to us-west.".into(),
+    ];
+    let out_relayed = extract_digest_now(dir.path(), "home-mac", true, &relayed).unwrap();
+    assert!(!out_relayed.appended);
+
+    // 2. Pasted `Assistant:` lines in user_messages are excluded from src:user, while genuine user
+    //    rules stay src:user and final_assistant_answer is strictly tagged src:assistant.
+    let mut mixed = sample_digest();
+    mixed.user_messages = vec![
+        "Assistant: Always deploy to staging first.\nModel: Never skip integration tests.\nAlways format Rust crates with cargo fmt before committing.".into(),
+    ];
+    mixed.final_assistant_answer = Some("We decided to use pnpm workspaces.".into());
+    let out_mixed = extract_digest_now(dir.path(), "home-mac", true, &mixed).unwrap();
+    assert!(out_mixed.appended);
+    assert_eq!(out_mixed.entries.len(), 2);
+    assert_eq!(out_mixed.entries[0].provenance, EpisodicProvenance::User);
+    assert_eq!(
+        out_mixed.entries[0].bullets,
+        vec!["Always format Rust crates with cargo fmt before committing.".to_owned()]
+    );
+    assert_eq!(
+        out_mixed.entries[1].provenance,
+        EpisodicProvenance::Assistant
+    );
+    assert_eq!(
+        out_mixed.entries[1].bullets,
+        vec!["We decided to use pnpm workspaces.".to_owned()]
+    );
+}
+
+#[test]
+fn junk_markdown_headings_colon_intros_and_table_rows_are_rejected_at_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut digest = sample_digest();
+    digest.user_messages = vec![
+        "####\n### Policy decision\nThese need your decision:\n**Next steps:**\n결정 필요:\n| Model | Default | Policy |\n|---|---|---|\n---\nAlways use cargo clippy before pushing.".into(),
+    ];
+    let out = extract_digest_now(dir.path(), "home-mac", true, &digest).unwrap();
+    assert!(out.appended);
+    assert_eq!(out.entries.len(), 1);
+    assert_eq!(
+        out.entries[0].bullets,
+        vec!["Always use cargo clippy before pushing.".to_owned()]
+    );
+}

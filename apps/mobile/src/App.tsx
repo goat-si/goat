@@ -79,6 +79,7 @@ import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/new-task-branch-checkout-store";
+import { installMobilePerfHarness } from "./perf/perfHarness";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -90,6 +91,8 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 void recoverPendingComposerCameraPhoto();
+// Before the navigation container mounts: resolves this launch's Part 12 flags and attaches the perf tracer.
+installMobilePerfHarness();
 
 const appLinking = {
   prefixes: [Linking.createURL("/"), ...APP_SCHEMES.map((scheme) => `${scheme}://`)],

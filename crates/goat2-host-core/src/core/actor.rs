@@ -340,7 +340,9 @@ impl RunDigestCapture {
         use crate::memory::boilerplate::TurnOriginKind;
         let origin = if matches!(q.source, InputSource::Child { .. }) {
             TurnOriginKind::SubagentWorker
-        } else if q.created_by == Some(goat2_contracts::Actor::Agent) {
+        } else if q.created_by == Some(goat2_contracts::Actor::Agent)
+            || q.sender_thread_id.is_some()
+        {
             if q.sender_thread_id.is_some() {
                 TurnOriginKind::PeerBot
             } else {

@@ -61,6 +61,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync isFilePreviewFinished": "reads one field under a lock that is held only to read or write it",
   "goat-native-controls/ios async-main updateFile": MAIN_UI,
   "goat-native-controls/ios async-main shareFileFromSource": MAIN_UI,
+  "goat-native-controls/ios async-main captureAsync":
+    "UIImagePickerController presentation; the access prompt answers off main and the JPEG is written off main",
   "goat-native-controls/ios async-main dismissVideo": MAIN_UI,
   "goat-native-controls/ios async-main releaseVideoAudioSession": "AVAudioSession deactivation, only when inline playback left it active",
   "goat-native-controls/ios async-main dismissFile": MAIN_UI,
@@ -90,8 +92,19 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-review-diff/ios view-async-main setRowsJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensJson": "decodes on payloadDecodeQueue, applies on main",
   "goat-review-diff/ios view-async-main setTokensPatchJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-thread-feed/android view-async-main scrollToRow": VIEW_MAIN,
+  "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-thread-feed/android view-async-main applyRowBatch":
+    "parses the batch JSON on the view's single-thread decoder executor, applies the decoded diff to the adapter on main (a reset batch runs DiffUtil over the row ids without move detection)",
+  "goat-thread-feed/android view-async-main scrollToBottom": "reads the list's scroll range and calls scrollToPositionWithOffset once, constant time",
+  "goat-thread-feed/android view-async-main evaluateInWebView":
+    "looks up the row's pooled WebView and hands the script to WebView.evaluateJavascript, which runs it asynchronously and answers through its callback",
+  "goat-thread-feed/ios view-async-main applyRowBatch": "parses the batch JSON on the view's decodeQueue, applies the decoded diff to the diffable snapshot on main",
+  "goat-thread-feed/ios view-async-main scrollToBottom": "one layoutIfNeeded of the collection view (visible cells only) and one setContentOffset",
+  "goat-thread-feed/ios view-async-main evaluateInWebView":
+    "looks up the row's pooled WKWebView and hands the script to evaluateJavaScript, which runs it asynchronously and answers through its completion handler",
   "goat-widget-expiry/android sync schedule": `${KNOWN_P2}: SharedPreferences.apply and AlarmManager binder calls on the JS thread, per usage snapshot`,
   "goat-widget-expiry/android async-own-queue hasInstalledWidgets": "queries AppWidgetManager.getAppWidgetIds on moduleScope single-thread executor",
 };

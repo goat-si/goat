@@ -453,6 +453,11 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<MemoryDreamModelConfig>", optional)]
     pub memory_dream_model: MemoryDreamModelConfig,
+    /// Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
+    /// for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub memory_dream_authorized_providers: Vec<String>,
     /// Whether local semantic memory embeddings are enabled on this host (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -661,6 +666,7 @@ impl Default for HostSettings {
             memory_dream_enabled: true,
             memory_dream_require_l1_approval: true,
             memory_dream_model: MemoryDreamModelConfig::default(),
+            memory_dream_authorized_providers: Vec::new(),
             memory_semantic_enabled: true,
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
             sidebar_auto_settle_on_merge: true,
@@ -780,6 +786,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_require_l1_approval: bool,
         #[serde(default)]
         memory_dream_model: MemoryDreamModelConfig,
+        #[serde(default)]
+        memory_dream_authorized_providers: Vec<String>,
         #[serde(default = "default_true")]
         memory_semantic_enabled: bool,
         #[serde(
@@ -851,6 +859,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_enabled: f.memory_dream_enabled,
         memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
         memory_dream_model: f.memory_dream_model,
+        memory_dream_authorized_providers: f.memory_dream_authorized_providers,
         memory_semantic_enabled: f.memory_semantic_enabled,
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,
         sidebar_auto_settle_on_merge: f.sidebar_auto_settle_on_merge,

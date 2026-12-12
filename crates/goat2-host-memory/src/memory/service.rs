@@ -285,6 +285,8 @@ pub struct MemoryService {
     ceilings: Mutex<HashMap<ThreadId, MemoryAccessCeiling>>,
     status_tx: watch::Sender<MemoryStatusSnapshot>,
     status_dirty: Arc<Notify>,
+    vector_sync_dirty: Arc<Notify>,
+    vector_sync_debounce_ms: std::sync::atomic::AtomicU64,
     sync_triggers: broadcast::Sender<SyncTrigger>,
     background_started: AtomicBool,
     download_in_flight: Arc<AtomicBool>,
@@ -595,6 +597,8 @@ impl MemoryService {
             ceilings: Mutex::new(HashMap::new()),
             status_tx,
             status_dirty: Arc::new(Notify::new()),
+            vector_sync_dirty: Arc::new(Notify::new()),
+            vector_sync_debounce_ms: std::sync::atomic::AtomicU64::new(2_000),
             sync_triggers,
             background_started: AtomicBool::new(false),
             download_in_flight: Arc::new(AtomicBool::new(false)),
@@ -620,6 +624,23 @@ impl MemoryService {
     /// Returns a strong `Arc<MemoryService>` handle from this service's weak self-pointer.
     pub fn upgrade_arc(&self) -> Option<Arc<Self>> {
         self.self_weak.upgrade()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_vector_sync_debounce_ms_for_test(&self, ms: u64) {
+        self.vector_sync_debounce_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// Signals the debounced background semantic vector sync loop after a local/synced write marks
+    /// files stale, so `semantic.staleFiles` clears automatically without manual rebuilds.
+    pub(super) fn schedule_vector_sync(&self) {
+        if self.is_enabled()
+            && self.is_semantic_enabled()
+            && self.model_manager.is_installed_on_disk()
+            && !self.rebuild_cancel.load(Ordering::Relaxed)
+        {
+            self.vector_sync_dirty.notify_one();
+        }
     }
 
     /// Installs the host's lookup of project names, thread titles and bot names, overlaid on
@@ -707,6 +728,18 @@ impl MemoryService {
             .episodic_retention
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Persists the person-configured list of provider instances authorized for Tier 1 / Tier 2
+    /// dreaming semantic consolidation into `<memory_root>/.dream/model_policy.json`.
+    pub fn sync_dream_authorized_providers(&self, providers: &[String]) {
+        if let Err(err) = self
+            .dream
+            .model_consent_store()
+            .set_authorized_providers(providers.iter().cloned())
+        {
+            tracing::warn!(%err, "failed to persist dream authorized providers");
+        }
     }
 }
 

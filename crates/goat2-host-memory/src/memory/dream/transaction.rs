@@ -46,6 +46,11 @@ impl MemoryDreamEngine {
         // Single-leader check before acquiring dream slot.
         let leader = self.leader_status().await;
         if !leader.is_leader {
+            // Non-hub devices proactively sync with the elected Home / Pen Hub so local episodic
+            // shards reach the leader and consolidated pages flow back without manual intervention.
+            if !opts.dry_run && service.is_sync_enabled() {
+                service.request_sync_now(leader.leader_device.clone());
+            }
             let report = skipped_report(run_id, &ts_str);
             self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
@@ -564,9 +569,9 @@ impl MemoryDreamEngine {
                         // Fact counts are reported once per family.
                         facts_added: if first { added } else { 0 },
                         facts_moved_to_history: if first { moved } else { 0 },
-                        family: Some(path.clone()),
+                        family: is_family.then(|| path.clone()),
                         family_order: out.order,
-                        gate: Some((merged_base.clone(), consolidated.clone())),
+                        gate: is_family.then(|| (merged_base.clone(), consolidated.clone())),
                         // A split shrinks single files; the family gate above already proved no loss.
                         allow_shrink: is_family,
                         archived_demoted_keys: BTreeSet::new(),
@@ -902,6 +907,35 @@ impl MemoryDreamEngine {
                 p.path.clone(),
             )
         });
+
+        // Stage 3 optimistic base-SHA check for pending L1 approvals so any concurrent L1 edit
+        // during gating is detected before Stage 4 commit (Stage 4 re-verifies under lock after
+        // non-L1 commits for cross-file relocation safety).
+        if !pending_l1_list.is_empty() {
+            let mut checked_pending = Vec::new();
+            for pending in pending_l1_list.drain(..) {
+                let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
+                let base_mem = match service.read_file(target_path.clone(), false).await {
+                    Ok(doc) => doc.content,
+                    Err(MemoryError::NotFound { .. }) => String::new(),
+                    Err(e) => return Err(e),
+                };
+                if sha256_str_hex(&base_mem) != pending.base_sha256 {
+                    skipped_paths.insert(target_path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: target_path,
+                        kind: MemoryDreamConflictKind::Contradiction,
+                        existing_fact: String::new(),
+                        candidate_fact: String::new(),
+                        source_turn_id: None,
+                        resolution: "skipped_concurrent_user_edit".to_owned(),
+                    });
+                    continue;
+                }
+                checked_pending.push(pending);
+            }
+            pending_l1_list = checked_pending;
+        }
 
         if opts.dry_run {
             let mut gated_pending_l1_dry = Vec::new();
@@ -1377,6 +1411,18 @@ impl MemoryDreamEngine {
             } else {
                 None
             };
+            let pending_gate_archived = if prior_pending_run_id.is_some() {
+                let root = self.memory_root.clone();
+                let mut combined = tokio::task::spawn_blocking(move || {
+                    collect_archived_demoted_keys_from_disk(&root)
+                })
+                .await
+                .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
+                combined.extend(pending_l1_archived_keys.iter().cloned());
+                combined
+            } else {
+                pending_l1_archived_keys.clone()
+            };
             let _pending_guard = self.lock_pending_l1()?;
             let current_pending_run_id = self.read_pending_l1_approval()?.map(|p| p.run_id);
             let mut surviving = Vec::new();
@@ -1405,7 +1451,7 @@ impl MemoryDreamEngine {
                     &pending.proposed_content,
                     &tombstones,
                     if target_path == "MEMORY.md" {
-                        &pending_l1_archived_keys
+                        &pending_gate_archived
                     } else {
                         static EMPTY: BTreeSet<String> = BTreeSet::new();
                         &EMPTY
@@ -1548,6 +1594,16 @@ impl MemoryDreamEngine {
             duration_ms,
             usage_summary: usage_summary.clone(),
         };
+        tracing::info!(
+            run_id = %report.run_id,
+            executed_tier = ?executed_tier,
+            resolved_model = ?resolved_model,
+            fallback_reason = ?fallback_reason,
+            entries_consumed = consumed_count,
+            facts_written,
+            files_changed = file_changes.len(),
+            "transactional memory dream completed"
+        );
         self.store_last_report(report.clone());
 
         Ok(TransactionalDreamResult {

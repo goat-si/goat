@@ -2,6 +2,7 @@ import { useSetupDetails } from "./use-setup-details";
 import { ThreadStatusLine } from "./thread-status-line";
 import { createPendingTurnAppender } from "./pending-turn-feed";
 import { feedHasLanded, feedHeaderHidden, resolveThreadFeedItemType } from "./thread-feed-landing";
+import { watchFeedSettle } from "./thread-feed-steady-reveal";
 import { useThreadFeedHistoryAndEndPin } from "./useThreadFeedHistoryAndEndPin";
 import { initialFeedViewportWidth } from "./thread-feed-initial-width";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -17,7 +18,7 @@ import {
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
-import type { MessageId, RunId } from "@goat2/contracts";
+import type { MessageId } from "@goat2/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@goat2/client/chat-list";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
@@ -69,8 +70,6 @@ import {
 } from "../../lib/layout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
-  createThreadFeedCache,
-  deriveThreadFeedPresentation,
   threadFeedRunIsUnsettled,
   messageFoldRunId,
 } from "../../lib/threadActivity";
@@ -82,7 +81,6 @@ import {
 } from "./thread-feed-live-follow";
 import {
   appendGuestPendingMessages,
-  appendPendingThreadMessages,
   type ThreadFeedRow,
 } from "./pending-thread-feed";
 import { hasActiveStreamingFeedRow, useStreamingSettlingGuard } from "./threadStreamingPerf";
@@ -106,7 +104,8 @@ import { useThreadFeedMarkdown } from "./thread-feed/useThreadFeedMarkdown";
 import { useThreadFeedReflow } from "./thread-feed/useThreadFeedReflow";
 import { resolveThreadFeedRowFixedSize } from "./thread-feed/threadFeedRowFixedSize";
 import { useThreadFeedListData } from "./thread-feed/useThreadFeedListData";
-import { useStableFeedRows } from "./thread-feed/useStableFeedRows";
+import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentation";
+import { nativeThreadFeedEnabled, ThreadFeedNativeAdapter } from "./ThreadFeedNativeAdapter";
 import { deriveThreadFeedSetupRows } from "./thread-feed/threadFeedSetupRows";
 import { useThreadFeedScrollSession } from "./thread-feed/useThreadFeedScrollSession";
 import { useThreadFeedDisclosureMotion } from "./thread-feed/useThreadFeedDisclosureMotion";
@@ -124,38 +123,23 @@ export {
 } from "./thread-feed/IsolatedFeedEntry";
 export { quantizeMobileWidgetVisibilityBucket };
 
-// A hook's return value is frozen to the compiler, so ThreadFeed's later
-// hooks can't drag this derivation into an uncached scope.
-function useThreadFeedPresentation(
-  props: ThreadFeedProps,
-  expandedTurnIds: ReadonlySet<RunId>,
-  expandedWorkGroups: Record<string, boolean>,
+/**
+ * The thread timeline. With the Part 12 flag `mobile.feedThread` set to `native` (and the native feed linked into
+ * this build) it renders through the native feed; a window the native feed cannot draw yet switches this mount
+ * back to the RN list for good. The flag is frozen per process, so the branch never changes hook order.
+ */
+export const ThreadFeed = memo(function ThreadFeed(
+  props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> },
 ) {
-  const [feedCache] = useState(createThreadFeedCache);
-  return useStableFeedRows(appendPendingThreadMessages(
-    deriveThreadFeedPresentation(
-      props.feed,
-      props.latestRun,
-      expandedTurnIds,
-      new Set(
-        Object.entries(expandedWorkGroups)
-          .filter(([, expanded]) => expanded)
-          .map(([groupId]) => groupId),
-      ),
-      props.activeWorkStartedAt,
-      props.runlessWorkActive ?? false,
-      feedCache,
-      {
-        toolCallVisibility: props.toolCallVisibility ?? "showAll",
-        revealedMessageId: props.jumpToMessageId ?? null,
-      },
-    ),
-    props.feed,
-    props.queuedMessages,
-  ));
-}
+  const [nativeFallback, setNativeFallback] = useState(false);
+  const fallBack = useCallback(() => setNativeFallback(true), []);
+  if (!nativeFallback && nativeThreadFeedEnabled()) {
+    return <ThreadFeedNativeAdapter {...props} onFallback={fallBack} rnFeed={<ThreadFeedRn {...props} />} />;
+  }
+  return <ThreadFeedRn {...props} />;
+});
 
-export const ThreadFeed = memo(function ThreadFeed({
+const ThreadFeedRn = memo(function ThreadFeedRn({
   ref,
   ...props
 }: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> }) {
@@ -324,9 +308,11 @@ export const ThreadFeed = memo(function ThreadFeed({
   // the committed list holds the target row with end maintenance off.
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
-  const landingFallback = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(
-    null,
-  );
+  const landingFallback = useRef<{
+    key: string;
+    timer: ReturnType<typeof setTimeout>;
+    stopSettle: (() => void) | null;
+  } | null>(null);
   const { jumpToMessageId } = props;
   const jumpReady = !!jumpToMessageId && loadedListKey === `${feedThreadKey}:filled`;
   const [appendPendingTurn] = useState(createPendingTurnAppender);
@@ -384,6 +370,15 @@ export const ThreadFeed = memo(function ThreadFeed({
   // current overlay height before the scroll integration's next reaction;
   // on Android the declarative contentInset floor covers this same window.
   const listMountKey = `${feedThreadKey}:${presentedFeed.some((entry) => entry.type !== "thinking") ? "filled" : "empty"}`;
+  // The list whose rows were already on the phone (cached or prepared) when this feed first
+  // rendered. A list that filled in while shown, or emptied and filled again, is an uncached load
+  // and keeps the timed fallbacks.
+  const [residentListKey, setResidentListKey] = useState(() =>
+    listMountKey.endsWith(":filled") ? listMountKey : null,
+  );
+  if (residentListKey !== null && residentListKey !== listMountKey) setResidentListKey(null);
+  // The last offset the native scroll view reported for the mounted list.
+  const nativeScrollRef = useRef<{ key: string; offset: number } | null>(null);
   const {
     loadedListKeyRef,
     listHeaderSizeRef,
@@ -401,6 +396,12 @@ export const ThreadFeed = memo(function ThreadFeed({
     anchorTopInset,
   });
   const settling = feedHeaderHidden(presentedFeed.length > 0, landedListKey === listMountKey);
+  const clearLandingFallback = () => {
+    if (landingFallback.current === null) return;
+    clearTimeout(landingFallback.current.timer);
+    landingFallback.current.stopSettle?.();
+    landingFallback.current = null;
+  };
   // oxlint-disable-next-line goat/react-effect-budget -- A remounted list must cancel its pending reveal fallback and bound how long a large feed stays hidden waiting for onLoad.
   useEffect(() => {
     const mountRevealTimer = listMountKey.endsWith(":filled")
@@ -408,10 +409,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       : null;
     return () => {
       if (mountRevealTimer !== null) clearTimeout(mountRevealTimer);
-      if (landingFallback.current?.key === listMountKey) {
-        clearTimeout(landingFallback.current.timer);
-        landingFallback.current = null;
-      }
+      if (landingFallback.current?.key === listMountKey) clearLandingFallback();
     };
   }, [listMountKey]);
   const { contentInsetEndAdjustment } = props;
@@ -437,8 +435,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       })
     ) {
       setLandedListKey(listMountKey);
-      if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
-      landingFallback.current = null;
+      clearLandingFallback();
     }
   };
   const historyAndEndPin = useThreadFeedHistoryAndEndPin({
@@ -848,10 +845,34 @@ export const ThreadFeed = memo(function ThreadFeed({
             onLoad={() => {
               loadedListKeyRef.current = listMountKey;
               setLoadedListKey(listMountKey);
-              if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
+              clearLandingFallback();
+              const revealKey = listMountKey;
+              const reveal = () => {
+                clearLandingFallback();
+                setLandedListKey(revealKey);
+              };
               landingFallback.current = {
-                key: listMountKey,
-                timer: setTimeout(() => setLandedListKey(listMountKey), 500),
+                key: revealKey,
+                timer: setTimeout(reveal, 500),
+                // Rows that were already here show once the list holds still, not after 500 ms.
+                stopSettle:
+                  residentListKey === revealKey
+                    ? watchFeedSettle({
+                        onFrame: () => reportLanding(true),
+                        read: () => {
+                          const state = listRef.current?.getState();
+                          if (!state) return null;
+                          const native = nativeScrollRef.current;
+                          return {
+                            contentLength: state.contentLength,
+                            scrollLength: state.scrollLength,
+                            scroll: state.scroll,
+                            nativeScroll: native?.key === revealKey ? native.offset : null,
+                          };
+                        },
+                        onSettled: reveal,
+                      })
+                    : null,
               };
               reportLanding(true);
             }}
@@ -860,7 +881,13 @@ export const ThreadFeed = memo(function ThreadFeed({
               listHeaderSizeRef.current = metrics.headerSize;
               reportLanding(loadedListKeyRef.current === listMountKey);
             }}
-            onScroll={historyAndEndPin.handleScroll}
+            onScroll={(event) => {
+              nativeScrollRef.current = {
+                key: listMountKey,
+                offset: event.nativeEvent.contentOffset.y,
+              };
+              historyAndEndPin.handleScroll(event);
+            }}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollBegin={handleMomentumScrollBegin}

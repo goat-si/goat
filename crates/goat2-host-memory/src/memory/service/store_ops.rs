@@ -48,6 +48,7 @@ impl MemoryService {
         if !res.restored_files.is_empty() {
             self.model_manager
                 .mark_files_stale(u32::try_from(res.restored_files.len()).unwrap_or(u32::MAX));
+            self.schedule_vector_sync();
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -84,6 +85,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(run)
@@ -110,6 +112,7 @@ impl MemoryService {
             .await?;
         if res.removed_count > 0 {
             self.model_manager.mark_files_stale(res.removed_count);
+            self.schedule_vector_sync();
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -297,6 +300,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         if pressure::is_shared_l1_path(&res.0.path) {
@@ -336,6 +340,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         Ok(out)
@@ -366,6 +371,7 @@ impl MemoryService {
             })
             .await?;
         self.model_manager.mark_files_stale(1);
+        self.schedule_vector_sync();
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         if pressure::is_shared_l1_path(&res.path) {

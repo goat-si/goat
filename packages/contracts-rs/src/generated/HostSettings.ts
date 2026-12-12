@@ -223,6 +223,11 @@ memoryDreamRequireL1Approval?: boolean,
  */
 memoryDreamModel?: MemoryDreamModelConfig,
 /**
+ * Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
+ * for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
+ */
+memoryDreamAuthorizedProviders?: Array<string>,
+/**
  * Whether local semantic memory embeddings are enabled on this host (default true).
  */
 memorySemanticEnabled?: boolean,

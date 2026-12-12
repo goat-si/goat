@@ -1,0 +1,2210 @@
+{
+ "description": "Shared RowBatch fixture. Every implementation (TS reference reducer, Swift FeedModel, Kotlin FeedModel) applies each case's steps in order from an empty window at revision 0 and must produce exactly these results. Rows are summarized as id, kind and held text lanes [base, value].",
+ "cases": [
+  {
+   "name": "insert, stream and reject gaps",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "Hi"
+          }
+         },
+         {
+          "id": "a1",
+          "kind": "assistant",
+          "streaming": true,
+          "text": {
+           "base": 0,
+           "value": ""
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Hi"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         ""
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "u1",
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 3,
+      "hasMore": true,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 0,
+        "text": "Hel",
+        "base": 0
+       },
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 3,
+        "text": "lo",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 3,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Hi"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Hello"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "a1:text"
+       ]
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 5,
+        "text": "!",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "revision_gap",
+      "opIndex": -1,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 4,
+        "text": "!",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "offset_mismatch",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 3,
+      "hasMore": false,
+      "ops": []
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": -1,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 5,
+        "text": " 세계",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 4,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Hi"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Hello 세계"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "a1:text"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "first delta and replace",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "a1",
+          "kind": "assistant"
+         }
+        ]
+       },
+       {
+        "op": "replaceText",
+        "id": "a1",
+        "lane": "text",
+        "base": 0,
+        "text": "Draft"
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Draft"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "replaceText",
+        "id": "a1",
+        "lane": "text",
+        "base": 7,
+        "text": "Final"
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         7,
+         "Final"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "a1:text"
+       ]
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 12,
+        "text": " answer",
+        "base": 7
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 3,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         7,
+         "Final answer"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "a1:text"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "trimmed command output tail",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "t1",
+          "kind": "tool",
+          "title": "cargo test",
+          "status": "running",
+          "output": {
+           "base": 100,
+           "value": "abcdef"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         100,
+         "abcdef"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "t1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 6,
+        "text": "gh",
+        "base": 100
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "offset_mismatch",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 106,
+        "text": "gh",
+        "base": 104
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         104,
+         "efgh"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "t1:output"
+       ]
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 108,
+        "text": "i",
+        "base": 103
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 2
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 108,
+        "text": "i",
+        "base": 110
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 2
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "text",
+        "offset": 0,
+        "text": "x",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "surrogate pairs are never split",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "t1",
+          "kind": "tool",
+          "title": "echo",
+          "status": "running",
+          "output": {
+           "base": 0,
+           "value": "a😀"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         0,
+         "a😀"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "t1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 3,
+        "text": "b",
+        "base": 2
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 3,
+        "text": "b",
+        "base": 3
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         3,
+         "b"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": [
+        "t1:output"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "insert after, remove, reinsert",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "s1",
+          "kind": "separator",
+          "label": "Today"
+         },
+         {
+          "id": "u1",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "Fix it"
+          }
+         },
+         {
+          "id": "a1",
+          "kind": "assistant",
+          "text": {
+           "base": 0,
+           "value": "On it"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "s1",
+        "kind": "separator"
+       },
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Fix it"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "On it"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "s1",
+        "u1",
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "u1",
+        "rows": [
+         {
+          "id": "st1",
+          "kind": "status",
+          "tone": "info",
+          "text": {
+           "base": 0,
+           "value": "Context compacted"
+          }
+         }
+        ]
+       },
+       {
+        "op": "remove",
+        "ids": [
+         "s1"
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Fix it"
+        ]
+       },
+       {
+        "id": "st1",
+        "kind": "status",
+        "text": [
+         0,
+         "Context compacted"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "On it"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "st1"
+       ],
+       "removed": [
+        "s1"
+       ],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "a1"
+        ]
+       },
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "a1",
+          "kind": "reasoning",
+          "text": {
+           "base": 0,
+           "value": "Thinking"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 3,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "reasoning",
+        "text": [
+         0,
+         "Thinking"
+        ]
+       },
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Fix it"
+        ]
+       },
+       {
+        "id": "st1",
+        "kind": "status",
+        "text": [
+         0,
+         "Context compacted"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [
+        "a1"
+       ],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "zz",
+        "rows": [
+         {
+          "id": "x1",
+          "kind": "separator",
+          "label": "x"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "unknown_id",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "duplicate_id",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "x1",
+          "kind": "user"
+         },
+         {
+          "id": "x1",
+          "kind": "user"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "duplicate_id",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "nope"
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "unknown_id",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "u1",
+         "u1"
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "st1",
+        "rows": [
+         {
+          "id": "x2",
+          "kind": "separator",
+          "label": "Later"
+         }
+        ]
+       },
+       {
+        "op": "appendText",
+        "id": "u1",
+        "lane": "text",
+        "offset": 1,
+        "text": "!",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "offset_mismatch",
+      "opIndex": 1,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": []
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 4,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "reasoning",
+        "text": [
+         0,
+         "Thinking"
+        ]
+       },
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Fix it"
+        ]
+       },
+       {
+        "id": "st1",
+        "kind": "status",
+        "text": [
+         0,
+         "Context compacted"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 4,
+      "revision": 5,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "a1",
+         "u1"
+        ]
+       },
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "a1",
+          "kind": "reasoning"
+         },
+         {
+          "id": "u1",
+          "kind": "user"
+         },
+         {
+          "id": "n1",
+          "kind": "separator",
+          "label": "New"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 5,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "reasoning"
+       },
+       {
+        "id": "u1",
+        "kind": "user"
+       },
+       {
+        "id": "n1",
+        "kind": "separator"
+       },
+       {
+        "id": "st1",
+        "kind": "status",
+        "text": [
+         0,
+         "Context compacted"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "n1"
+       ],
+       "removed": [],
+       "reloaded": [
+        "a1",
+        "u1"
+       ],
+       "updated": [],
+       "text": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "updateItem keeps lanes and kind",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "t1",
+          "kind": "tool",
+          "title": "Run tests",
+          "status": "running",
+          "output": {
+           "base": 0,
+           "value": "ok"
+          }
+         },
+         {
+          "id": "a1",
+          "kind": "assistant",
+          "text": {
+           "base": 0,
+           "value": "A"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         0,
+         "ok"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "A"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "t1",
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "updateItem",
+        "row": {
+         "id": "t1",
+         "kind": "tool",
+         "title": "Run tests",
+         "status": "done",
+         "finished": true
+        }
+       },
+       {
+        "op": "appendText",
+        "id": "a1",
+        "lane": "text",
+        "offset": 1,
+        "text": "B",
+        "base": 0
+       },
+       {
+        "op": "appendText",
+        "id": "t1",
+        "lane": "output",
+        "offset": 2,
+        "text": "!",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         0,
+         "ok!"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "AB"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [
+        "t1"
+       ],
+       "text": [
+        "a1:text"
+       ]
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 2,
+      "revision": 3,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "updateItem",
+        "row": {
+         "id": "a1",
+         "kind": "assistant",
+         "text": {
+          "base": 0,
+          "value": "Rewritten"
+         }
+        }
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 3,
+      "rows": [
+       {
+        "id": "t1",
+        "kind": "tool",
+        "output": [
+         0,
+         "ok!"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Rewritten"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [
+        "a1"
+       ],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "updateItem",
+        "row": {
+         "id": "a1",
+         "kind": "reasoning"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 3
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 3,
+      "revision": 4,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "updateItem",
+        "row": {
+         "id": "zz",
+         "kind": "assistant"
+        }
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "unknown_id",
+      "opIndex": 0,
+      "revision": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "row validation",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": [
+           "accept",
+           "approve"
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": []
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": [
+           "accept",
+           "decline"
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": [
+           "accept",
+           "decline"
+          ],
+          "labels": [
+           "Approve"
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "h1",
+          "kind": "htmlRender",
+          "uri": "javascript:alert(1)",
+          "title": "Chart",
+          "height": 200
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "h1",
+          "kind": "htmlRender",
+          "uri": "https://user@host.test/r",
+          "title": "Chart",
+          "height": 200
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "t1",
+          "kind": "tool",
+          "title": "Run"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "d1",
+          "kind": "diff",
+          "path": "a.rs",
+          "additions": 1,
+          "deletions": 0,
+          "text": {
+           "base": 0,
+           "value": "x"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "d1",
+          "kind": "diff",
+          "path": "a.rs",
+          "additions": -1,
+          "deletions": 0
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "",
+          "kind": "user"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "q1",
+          "kind": "widget"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "shuffle"
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "command": "git push origin main",
+          "decisions": [
+           "accept",
+           "acceptForSession",
+           "decline",
+           "cancel"
+          ],
+          "labels": [
+           "Approve",
+           "Always allow",
+           "Decline",
+           "Cancel"
+          ]
+         },
+         {
+          "id": "pl1",
+          "kind": "plan",
+          "title": "Plan",
+          "items": [
+           {
+            "text": "Audit",
+            "state": "done"
+           },
+           {
+            "text": "Build",
+            "state": "active"
+           }
+          ]
+         },
+         {
+          "id": "sa1",
+          "kind": "subagent",
+          "threadId": "thr_1",
+          "title": "Updater lane",
+          "status": "running",
+          "canSteer": true
+         },
+         {
+          "id": "ar1",
+          "kind": "artifact",
+          "artifactId": "art_1",
+          "title": "PRD Part 12"
+         },
+         {
+          "id": "m1",
+          "kind": "media",
+          "items": [
+           {
+            "id": "img1",
+            "kind": "image",
+            "label": "screenshot.png"
+           }
+          ]
+         },
+         {
+          "id": "b1",
+          "kind": "botActivity",
+          "threadId": "thr_2",
+          "title": "Nightly sweep",
+          "status": "waiting",
+          "machine": "lidge"
+         },
+         {
+          "id": "d1",
+          "kind": "diff",
+          "path": "src/stream.rs",
+          "additions": 12,
+          "deletions": 3,
+          "turnId": "turn_1"
+         },
+         {
+          "id": "h1",
+          "kind": "htmlRender",
+          "uri": "http://127.0.0.1:4100/render/abc",
+          "title": "Chart",
+          "height": 240
+         },
+         {
+          "id": "mc1",
+          "kind": "mcpApp",
+          "title": "Weather",
+          "appUri": "https://apps.example.test/w",
+          "document": "<!doctype html><html></html>",
+          "frameDomains": [
+           "https://*.example.test"
+          ],
+          "height": 320
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "p1",
+        "kind": "approval"
+       },
+       {
+        "id": "pl1",
+        "kind": "plan"
+       },
+       {
+        "id": "sa1",
+        "kind": "subagent"
+       },
+       {
+        "id": "ar1",
+        "kind": "artifact"
+       },
+       {
+        "id": "m1",
+        "kind": "media"
+       },
+       {
+        "id": "b1",
+        "kind": "botActivity"
+       },
+       {
+        "id": "d1",
+        "kind": "diff"
+       },
+       {
+        "id": "h1",
+        "kind": "htmlRender"
+       },
+       {
+        "id": "mc1",
+        "kind": "mcpApp"
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "p1",
+        "pl1",
+        "sa1",
+        "ar1",
+        "m1",
+        "b1",
+        "d1",
+        "h1",
+        "mc1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "reset window",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 5,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "old"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 5,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "old"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "u1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 5,
+      "revision": 9,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "resetWindow",
+        "rows": [
+         {
+          "id": "u9",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "new"
+          }
+         },
+         {
+          "id": "a9",
+          "kind": "assistant"
+         }
+        ]
+       },
+       {
+        "op": "appendText",
+        "id": "a9",
+        "lane": "text",
+        "offset": 0,
+        "text": "Hi",
+        "base": 0
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 9,
+      "rows": [
+       {
+        "id": "u9",
+        "kind": "user",
+        "text": [
+         0,
+         "new"
+        ]
+       },
+       {
+        "id": "a9",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Hi"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": true,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 9,
+      "revision": 10,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "resetWindow",
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user"
+         },
+         {
+          "id": "u1",
+          "kind": "user"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "duplicate_id",
+      "opIndex": 0,
+      "revision": 9
+     }
+    }
+   ]
+  },
+  {
+   "name": "message footer: meta and actions",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "u1",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "Hi"
+          },
+          "meta": "Pending",
+          "actions": [
+           {
+            "id": "edit",
+            "label": "Edit"
+           },
+           {
+            "id": "copy",
+            "label": "Copy",
+            "symbol": "doc.on.doc"
+           }
+          ]
+         },
+         {
+          "id": "a1",
+          "kind": "assistant",
+          "text": {
+           "base": 0,
+           "value": "Done"
+          },
+          "meta": "10:42",
+          "actions": [
+           {
+            "id": "copy",
+            "label": "Copy"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "u1",
+        "kind": "user",
+        "text": [
+         0,
+         "Hi"
+        ]
+       },
+       {
+        "id": "a1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "Done"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "u1",
+        "a1"
+       ],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "a1",
+        "rows": [
+         {
+          "id": "u2",
+          "kind": "user",
+          "actions": [
+           {
+            "id": "copy"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": "a1",
+        "rows": [
+         {
+          "id": "u2",
+          "kind": "user",
+          "meta": 7
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    }
+   ]
+  }
+ ]
+}

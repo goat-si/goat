@@ -1,0 +1,18 @@
+[package]
+name = "goat2-client-markdown"
+version = "0.0.0"
+description = "GOAT 2 incremental Markdown parser for native chat feeds: stable revisioned blocks with UTF-8 and UTF-16 spans."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# No runtime dependencies: plain data and pure functions, ready for a later UniFFI wrapper (P12-8).
+[dependencies]
+
+[lints]
+workspace = true
+
+# Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0

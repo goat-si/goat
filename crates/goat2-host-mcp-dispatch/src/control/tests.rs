@@ -2121,6 +2121,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             memory_dream_enabled,
             memory_dream_require_l1_approval,
             memory_dream_model: _,
+            memory_dream_authorized_providers: _,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             new_worktrees_start_from_origin,

@@ -687,6 +687,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
             memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })
@@ -977,6 +978,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
             memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })
