@@ -86,14 +86,14 @@ fn now() -> String {
     goat2_host_kit::util::now_rfc3339()
 }
 
-fn decode<T: DeserializeOwned>(args: Value) -> Result<T, SurfaceResult> {
+fn decode<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
     serde_json::from_value(args).map_err(|e| {
-        SurfaceResult::err(
+        Box::new(SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
             e.to_string(),
             false,
-        )
+        ))
     })
 }
 
@@ -174,16 +174,16 @@ fn check_local_members(
     host: &Host,
     owner: &str,
     members: &[ThreadGroupMemberInput],
-) -> Result<(), SurfaceResult> {
+) -> Result<(), Box<SurfaceResult>> {
     for member in members {
         let local = member.machine_id.as_deref().is_none_or(|m| m == owner);
         if local && host.store().card(&member.thread_id).is_none() {
-            return Err(SurfaceResult::err(
+            return Err(Box::new(SurfaceResult::err(
                 ErrorCode::NotFound,
                 "thread_not_found",
                 format!("thread {} not found on this machine", member.thread_id),
                 false,
-            ));
+            )));
         }
     }
     Ok(())
@@ -192,7 +192,7 @@ fn check_local_members(
 fn list(host: &Host, args: Value) -> SurfaceResult {
     let input: ThreadGroupListInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     match store(host) {
         Ok(store) => ok(&ThreadGroupListResult {
@@ -205,7 +205,7 @@ fn list(host: &Host, args: Value) -> SurfaceResult {
 fn read(host: &Host, args: Value) -> SurfaceResult {
     let input: ThreadGroupReadInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let store = match store(host) {
         Ok(store) => store,
@@ -225,11 +225,11 @@ fn read(host: &Host, args: Value) -> SurfaceResult {
 async fn create(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let input: ThreadGroupCreateInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let owner = owner_machine(host);
     if let Err(e) = check_local_members(host, &owner, &input.members) {
-        return e;
+        return *e;
     }
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -255,7 +255,7 @@ fn updated_value(outcome: ThreadGroupUpdated) -> Value {
 async fn update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let input: ThreadGroupUpdateInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let owner = owner_machine(host);
     let store = match store(host) {
@@ -273,7 +273,7 @@ async fn update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
         }
     }
     if let Err(e) = check_local_members(host, &owner, &input.add_members) {
-        return e;
+        return *e;
     }
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -288,7 +288,7 @@ async fn update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
 async fn delete(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let input: ThreadGroupDeleteInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let owner = owner_machine(host);
     let store = match store(host) {
@@ -338,7 +338,7 @@ fn child_key(key: &str, index: usize) -> String {
 async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceResult {
     let input: ThreadGroupSpawnInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     if input.tasks.is_empty() || input.tasks.len() > THREAD_GROUP_SPAWN_MAX_TASKS {
         return SurfaceResult::err(
@@ -694,7 +694,7 @@ fn remember_force_stop(store: &ThreadGroupStore, key: &str, result: &ThreadForce
 async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceResult {
     let input: ThreadForceStopInput = match decode(args) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(e) => return *e,
     };
     let host: &Host = surface;
     if let Err(e) = host.own_child_or_launch(caller, &input.thread_id) {
@@ -739,7 +739,8 @@ pub(crate) async fn person_orchestration(
     let key = format!("person:{client_request_id}");
     match request {
         OrchestrationRequest::CreateGroup(input) => {
-            check_local_members(host, &owner, &input.members).map_err(surface_to_command)?;
+            check_local_members(host, &owner, &input.members)
+                .map_err(|e| surface_to_command(*e))?;
             let group = store
                 .create(
                     &owner,
@@ -756,7 +757,8 @@ pub(crate) async fn person_orchestration(
             })
         }
         OrchestrationRequest::UpdateGroup(input) => {
-            check_local_members(host, &owner, &input.add_members).map_err(surface_to_command)?;
+            check_local_members(host, &owner, &input.add_members)
+                .map_err(|e| surface_to_command(*e))?;
             let group_id = input.group_id.clone();
             match store
                 .update(&owner, input, &now(), Some(&key))
@@ -808,8 +810,8 @@ pub(crate) async fn person_orchestration(
 
 #[async_trait::async_trait]
 impl api::OrchestrationUi for McpSurface {
-    fn thread_group_store(&self) -> Result<Arc<ThreadGroupStore>, CommandError> {
-        store(self).map_err(command_err)
+    fn thread_group_store(&self) -> Result<Arc<ThreadGroupStore>, String> {
+        store(self).map_err(|e| e.message)
     }
 
     async fn person_orchestration(

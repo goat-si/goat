@@ -253,6 +253,17 @@ pub(super) async fn projects(
     }
 }
 
+/// What one connection's host status reports about the connection itself.
+#[derive(Clone, Copy)]
+pub(super) struct StatusScope {
+    /// The router answers set_push and subscribe_cards.options (WsOptions::push).
+    pub push: bool,
+    /// A local UI window (a phone socket is not).
+    pub local: bool,
+    /// The router answers the thread group frames (WsOptions::orchestration, P15-6).
+    pub thread_groups: bool,
+}
+
 /// The whole host status at subscribe and after every change (lane C's host_status; never
 /// stored). Changes coalesce: a burst of admission changes sends the latest value once.
 pub(super) async fn host_status(
@@ -260,11 +271,14 @@ pub(super) async fn host_status(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
-    push: bool,
-    local: bool,
+    scope: StatusScope,
     policy: Arc<push::PushPolicy>,
-    thread_groups: bool,
 ) {
+    let StatusScope {
+        push,
+        local,
+        thread_groups,
+    } = scope;
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
     let mut lan = host.watch_lan_connections();

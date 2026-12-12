@@ -52,7 +52,7 @@ pub(super) async fn serve(ui: Option<&dyn OrchestrationUi>, taken: Taken) -> Hos
 /// This host's thread group store, or why there is none.
 pub(super) fn store(ui: Option<&dyn OrchestrationUi>) -> Result<Arc<ThreadGroupStore>, String> {
     match ui {
-        Some(ui) => ui.thread_group_store().map_err(|e| e.message),
+        Some(ui) => ui.thread_group_store(),
         None => Err(thread_groups_not_served().message),
     }
 }

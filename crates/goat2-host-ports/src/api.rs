@@ -1068,10 +1068,10 @@ impl StorageCleanArgs {
 /// (goat2-host-ws `WsOptions::orchestration`).
 #[async_trait]
 pub trait OrchestrationUi: Send + Sync + 'static {
-    /// This host's thread groups, the store `thread_group.*` and the frames share.
+    /// This host's thread groups, the store `thread_group.*` and the frames share; `Err` says why there is none.
     fn thread_group_store(
         &self,
-    ) -> Result<Arc<goat2_host_store::thread_groups::ThreadGroupStore>, goat2_contracts::CommandError>;
+    ) -> Result<Arc<goat2_host_store::thread_groups::ThreadGroupStore>, String>;
     /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
     /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
     async fn person_orchestration(

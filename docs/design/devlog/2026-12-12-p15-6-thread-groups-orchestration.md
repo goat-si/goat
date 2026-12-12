@@ -1,11 +1,13 @@
 # P15-6: cross-machine ThreadGroup, Live Orchestration Board, spawnGroup rollback, thread.force_stop
 
 Base: `origin/goat2` `41e5670357` (2026-12-12). Work class C4 (new MCP and wire contracts, a store on disk,
-process teardown). Also closes the sidebar half of issue #5498 (named, collapsible thread sections).
+process teardown). Also delivers the desktop and web half of issue #5498 (named, collapsible thread sections); the mobile half stays
+tracked there.
 
 ## Status
 
-- P: this file. A: plan audited against the ratchets below. B: in progress.
+- P: this file. A: an independent A-gate (task, 2026-12-12) answered CHANGES; its findings and what closed them are
+  below. B: done. C: local gates below; the dual C-gate review runs on the pushed head. D: the Ready PR.
 
 ## Constraints read at baseline
 
@@ -45,7 +47,44 @@ process teardown). Also closes the sidebar half of issue #5498 (named, collapsib
 7. Wire budget: scenario 31 `thread-groups-progress-60s-panel-closed` holds a sidebar's thread group feed to
    <= 3,000 B over 60 s of member progress.
 
-## Verification
+## A-gate findings and how they closed
 
-Filled in as the work lands.
+- P1 force stop had no run fence and stopped whatever ran: `Msg::ForceStop` carries the run the caller named, and the
+  actor checks it with `stop_fence_matches` when it takes the stop (`crates/goat2-host-core/src/core/actor/handle.rs`),
+  as the fenced Stop does; a run that ended meanwhile is left alone (`already_stopped`). The host also checks before it
+  sends, so a stale request never reaches the actor.
+- P1 the hard teardown ran only after `finish_run`, so a wedged engine never got TERM/KILL: the actor calls
+  `EngineSession::force_shutdown` first, then ends the run and stops the engine. An actor that has not taken the stop
+  after 2 s is busy; the host then runs the same teardown from outside, only while the card still shows the named run
+  on the same session (`crates/goat2-host-mcp-dispatch/src/mcp/thread_groups.rs` `still_targeted`).
+- P1 a pending answer was the end of the audit: a stop still unanswered after 15 s answers `pending` and writes a
+  second audit line with the same `auditId` when the actor takes it (contract doc on `ThreadForceStopAudit`).
+- P1 remote force stop: `thread.force_stop` runs on the machine that runs the thread and refuses a thread it does not
+  have. The board offers Force stop for this machine's members and the ordinary Stop, relayed over Pen 2, for another
+  machine's: that ends the run and holds the queue there but leaves its engine process up. A hard teardown of a remote
+  engine (as GOAT 1 could release or kill one) is a follow-up, not in this slice.
+- P1 `clientRequestId` was dropped: the person's frame replays by its key, and a keyed MCP repeat (same caller, same key)
+  answers what the first call did. A `pending` answer is not kept, so a repeat asks the thread again.
+- `EngineSession::force_shutdown` defaults to nothing: the actor's bounded stop (shutdown budget, then the process group
+  killed) is the teardown for drivers without a hard one; ACP caps its own wait at 2 s.
+- host-core: 119809 / 119810 production lines after the fence (two lines of the stop arm were tidied to pay for it).
+
+## Verification (local, on the branch head before the PR)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --locked -D warnings` on goat2-host-core, -mcp-dispatch, -ws, -ports, engine-api, engine-acp,
+  host-engines, host-store, contracts, goat2-host (`--all-targets`): see the PR for the final run.
+- `cargo test -p goat2-host-mcp-dispatch thread_groups`: the run fence in the actor (a stop for another run stops
+  nothing), the busy-actor teardown from outside with a `pending` answer and its later audit line, keyed replay.
+- `pnpm report:wire`: 31 scenarios, 0 violations; #31 `thread-groups-progress-60s-panel-closed` 656 B of 3,000 B (one
+  snapshot frame, nothing for 24 member progress cards).
+- Web: `features/orchestration` tests (board over the three-machine scene, section menu, fake host changes, the feed
+  hook keeps one watcher across rerenders: RED with the earlier inline subscribe, 3 watches for 3 renders),
+  `ThreadSidebarProjectsView` sections; `e2e/orchestration-board.spec.ts` in light and dark (sections fold, the board
+  force-stops the lead fenced to its run, and opening the board subscribes to nothing new).
+- `pnpm check:i18n` 0 problems (9 locales), `pnpm check:frontend --changed origin/goat2` ok,
+  `node scripts/check-surface-parity.ts` 0 findings (`client:orchestration_change` on mobile tracked in #5498),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Limits: `apps/web` declares no L3 `features` layer in `scripts/frontend-layers.json`, so the checker counts
+  `features/orchestration` as shell code; it keeps the one-barrel shape. Mobile has no sections or board yet.
 

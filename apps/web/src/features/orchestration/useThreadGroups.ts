@@ -1,6 +1,6 @@
 // The host's thread groups (P15-6) for React: one shared subscribe_thread_groups per client however many components
 // read it (@goat2/client ThreadGroupsFeedController counts the watchers), none while host_status.threadGroups is off.
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { ThreadGroupsFeed } from "@goat2/client";
 
 /** The part of HostClient the feed needs. */
@@ -20,15 +20,17 @@ export function currentThreadGroups(client: Partial<ThreadGroupsSource> | null |
 }
 
 export function useThreadGroups(client: Partial<ThreadGroupsSource> | null | undefined): ThreadGroupsFeed {
-  return useSyncExternalStore(
-    (onChange) =>
+  // One watcher per mounted reader for as long as its client stays: a new subscribe function on every render would
+  // drop the last watcher between renders and send unsubscribe and subscribe_thread_groups again.
+  const subscribe = useCallback(
+    (onChange: () => void) =>
       usable(client)
         ? client.watchThreadGroups((feed) => {
             latest.set(client, feed);
             onChange();
           })
         : () => {},
-    () => currentThreadGroups(client),
-    () => EMPTY,
+    [client],
   );
+  return useSyncExternalStore(subscribe, () => currentThreadGroups(client), () => EMPTY);
 }

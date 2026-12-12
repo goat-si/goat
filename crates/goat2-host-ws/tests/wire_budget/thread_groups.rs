@@ -25,7 +25,7 @@ struct StoreOnly(Arc<ThreadGroupStore>);
 
 #[async_trait]
 impl OrchestrationUi for StoreOnly {
-    fn thread_group_store(&self) -> Result<Arc<ThreadGroupStore>, CommandError> {
+    fn thread_group_store(&self) -> Result<Arc<ThreadGroupStore>, String> {
         Ok(self.0.clone())
     }
     async fn person_orchestration(
