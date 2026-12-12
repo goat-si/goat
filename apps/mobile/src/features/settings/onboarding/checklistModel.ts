@@ -20,9 +20,10 @@ export function computerUseChecklistSignal(
 export const CHECKLIST_HEADER_GAP = 8;
 
 /**
- * Whether the checklist header puts its action under the title (#5609): when the title, at its natural one-line width,
- * cannot fit beside the action. All three widths come from the native layout, so translated labels and Android's
- * non-linear font scaling count as they render. One row until everything has been measured.
+ * Whether the checklist header puts its action under the title (#5609): when the title column's text (the wider of the
+ * title and the progress line, at its natural one-line width) cannot fit beside the action. All widths come from the
+ * native layout, so translated labels and Android's non-linear font scaling count as they render. One row until
+ * everything has been measured.
  */
 export function checklistHeaderStacks(input: {
   readonly headerWidth: number;

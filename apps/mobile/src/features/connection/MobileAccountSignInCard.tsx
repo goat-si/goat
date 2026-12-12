@@ -426,7 +426,10 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   };
 
   const takeCallbackLink = useStableCallback((flow: BrowserSignInFlow, url: string) => {
-    if (isMobileOAuthCallbackLink(url, flow.redirectUri)) void completeBrowserFlow(flow, url);
+    // A link from another attempt (or anywhere else) leaves this one waiting; only its own state may end it.
+    if (isMobileOAuthCallbackLink(url, flow.redirectUri, flow.pkce.state)) {
+      void completeBrowserFlow(flow, url);
+    }
   });
   const expirePausedFlow = useStableCallback((flow: BrowserSignInFlow) =>
     failBrowserFlow(flow, timedOutMessage),

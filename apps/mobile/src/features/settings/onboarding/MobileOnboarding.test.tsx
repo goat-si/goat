@@ -336,10 +336,20 @@ describe("MobileSetupChecklistSection: Set up Computer Use", () => {
   it("keeps the last status through a failed refresh", () => {
     mocks.environments = [connected("env-1")];
     mocks.computerUse = {
-      "env-1": { data: { platform: "linux", running: false, tools: "unavailable" }, error: "Socket error" },
+      "env-1": { data: { platform: "linux", running: false, tools: "unavailable" }, error: null },
     };
     renderChecklist();
     expect(container.textContent).toContain("Set up Computer Use");
+    // A refresh that fails may carry no value at all; the row the person already saw stays.
+    mocks.computerUse = { "env-1": { data: null, error: "Socket error" } };
+    renderChecklist();
+    expect(container.textContent).toContain("Set up Computer Use");
+    expect(container.textContent).toContain("2 of 4 complete");
+    // Another computer's last answer is not carried over.
+    mocks.environments = [connected("env-2", "Laptop")];
+    mocks.computerUse = { "env-2": { data: null, error: "Socket error" } };
+    renderChecklist();
+    expect(container.textContent).not.toContain("Set up Computer Use");
   });
 
   it("asks the first connected computer, and follows it when that changes", () => {
@@ -414,5 +424,20 @@ describe("MobileSetupChecklistSection: header at large text sizes", () => {
     titleLines([101]);
     expect(header()?.getAttribute("data-class")).toContain("flex-row");
     expect(toggle()?.getAttribute("data-class")).not.toContain("self-start");
+  });
+
+  it("also makes room for a progress line longer than the title", () => {
+    mocks.environments = [connected("env-1")];
+    renderChecklist();
+    layout("setup-checklist-header", 300);
+    layout("setup-checklist-toggle", 150);
+    titleLines([100]);
+    expect(header()?.getAttribute("data-class")).toContain("flex-row");
+    act(() =>
+      mocks.layout["setup-checklist-progress"]?.onTextLayout?.({
+        nativeEvent: { lines: [{ width: 120 }, { width: 90 }] },
+      }),
+    );
+    expect(header()?.getAttribute("data-class")).not.toContain("flex-row");
   });
 });

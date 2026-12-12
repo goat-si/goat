@@ -46,6 +46,9 @@ import { useConnectHubEntryLabel } from "../connection/useConnectHubEntryLabel";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 import { type SafeGTFn, useSafeGT } from "../../i18n/safeGT";
 
+/** Connection phases in which a machine cannot add a project until something changes (#5649). */
+const UNREACHABLE_PHASES: ReadonlySet<string> = new Set(["offline", "error", "reconnecting", "unsupported"]);
+
 type NewTaskRouteParams = {
   readonly incomingShareId?: string | string[];
   /** An existing draft whose project is gone; the chosen project takes it over. */
@@ -187,20 +190,23 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     fleetTarget,
   } = useNewTaskFlow();
   const { connectedEnvironments } = useRemoteConnectionStatus();
-  const isConnected = (environmentId: EnvironmentId) =>
+  // A machine that cannot answer now. "available" (a saved machine the 1-hop policy dials on demand, which naming it in
+  // the route does) and "connecting" can still answer.
+  const cannotAnswer = (environmentId: EnvironmentId) =>
     connectedEnvironments.some(
       (environment) =>
-        environment.environmentId === environmentId && environment.connectionState === "connected",
+        environment.environmentId === environmentId &&
+        UNREACHABLE_PHASES.has(environment.connectionState),
     );
   // Owner P0 2026-12-07: Add project opened on whichever connected machine sorted first, so a
   // project meant for the machine the new task runs on landed elsewhere. Its route names that
   // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
-  // #5649: a machine the flow only fell back to (the first project's) is not named while it is offline and another
+  // #5649: a machine the flow only fell back to (the first project's) is not named while it cannot answer and another
   // one is connected, so Add project opens on a connected machine instead of one that can add nothing.
   const sendsSelectedEnvironment =
     selectedEnvironmentId !== null &&
     (selectedEnvironmentChosen ||
-      isConnected(selectedEnvironmentId) ||
+      !cannotAnswer(selectedEnvironmentId) ||
       !connectedEnvironments.some((environment) => environment.connectionState === "connected"));
   const addProjectParams =
     sendsSelectedEnvironment && selectedEnvironmentId !== null

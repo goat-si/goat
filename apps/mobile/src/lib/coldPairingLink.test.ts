@@ -12,8 +12,11 @@ const LAUNCH = "goat2://threads";
 function harness(platform: "android" | "ios", initialURL: string | null = PAIR) {
   const urlListeners = new Set<(url: string) => void>();
   const frames: Array<() => void> = [];
+  // The navigation container's own readiness (navigationRef.isReady()), which a remount resets.
+  let navigationReady = false;
   const deferral = createColdLinkDeferral({
     platform,
+    isNavigationReady: () => navigationReady,
     readInitialURL: async () => initialURL,
     fallbackURL: async () => LAUNCH,
     addUrlListener: (listener) => {
@@ -32,6 +35,15 @@ function harness(platform: "android" | "ios", initialURL: string | null = PAIR) 
   });
   return {
     deferral,
+    /** The container reports onReady. */
+    ready: () => {
+      navigationReady = true;
+      deferral.markReady();
+    },
+    /** The container unmounts (activity recreated, dev reload); a new one is not ready yet. */
+    unmountContainer: () => {
+      navigationReady = false;
+    },
     openWarm: (url: string) => {
       for (const listener of [...urlListeners]) listener(url);
     },
@@ -61,12 +73,12 @@ describe("createColdLinkDeferral", () => {
     app.deferral.subscribe(listener);
     app.drawFrames();
     expect(listener).not.toHaveBeenCalled();
-    app.deferral.markReady();
+    app.ready();
     expect(listener).not.toHaveBeenCalled();
     app.drawFrames();
     expect(listener.mock.calls).toEqual([[PAIR]]);
     app.drawFrames();
-    app.deferral.markReady();
+    app.ready();
     app.drawFrames();
     expect(listener).toHaveBeenCalledTimes(1);
   });
@@ -74,7 +86,7 @@ describe("createColdLinkDeferral", () => {
   it("delivers to a listener that attaches after the navigator is ready", async () => {
     const app = harness("android");
     await app.deferral.getInitialURL();
-    app.deferral.markReady();
+    app.ready();
     const listener = vi.fn();
     app.deferral.subscribe(listener);
     app.drawFrames();
@@ -87,7 +99,7 @@ describe("createColdLinkDeferral", () => {
     expect(await app.deferral.getInitialURL()).toBe(LAUNCH);
     const listener = vi.fn();
     app.deferral.subscribe(listener);
-    app.deferral.markReady();
+    app.ready();
     app.drawFrames();
     expect(listener.mock.calls).toEqual([[PAIR]]);
   });
@@ -100,7 +112,7 @@ describe("createColdLinkDeferral", () => {
     // Before the navigator is ready the newer link waits too.
     app.openWarm("goat2://pair?pen=newer");
     expect(listener).not.toHaveBeenCalled();
-    app.deferral.markReady();
+    app.ready();
     app.drawFrames();
     expect(listener.mock.calls).toEqual([["goat2://pair?pen=newer"]]);
   });
@@ -110,7 +122,7 @@ describe("createColdLinkDeferral", () => {
     await app.deferral.getInitialURL();
     const listener = vi.fn();
     app.deferral.subscribe(listener);
-    app.deferral.markReady();
+    app.ready();
     app.openWarm("goat2://pair?pen=warm");
     expect(listener.mock.calls).toEqual([["goat2://pair?pen=warm"]]);
     app.drawFrames();
@@ -122,7 +134,7 @@ describe("createColdLinkDeferral", () => {
     await app.deferral.getInitialURL();
     const first = vi.fn();
     const unsubscribe = app.deferral.subscribe(first);
-    app.deferral.markReady();
+    app.ready();
     unsubscribe();
     app.drawFrames();
     expect(first).not.toHaveBeenCalled();
@@ -139,7 +151,7 @@ describe("createColdLinkDeferral", () => {
     ios.deferral.subscribe(iosListener);
     ios.openWarm("goat2://pair?pen=warm");
     expect(iosListener.mock.calls).toEqual([["goat2://pair?pen=warm"]]);
-    ios.deferral.markReady();
+    ios.ready();
     ios.drawFrames();
     expect(iosListener).toHaveBeenCalledTimes(1);
 
@@ -152,5 +164,25 @@ describe("createColdLinkDeferral", () => {
     expect(threadListener.mock.calls).toEqual([["goat2://settings"]]);
 
     expect(await harness("android", null).deferral.getInitialURL()).toBe(LAUNCH);
+  });
+
+  it("waits for a remounted container to be ready again before delivering", async () => {
+    const app = harness("android");
+    await app.deferral.getInitialURL();
+    const first = vi.fn();
+    const unsubscribe = app.deferral.subscribe(first);
+    app.ready();
+    // The container goes away before the frame draws; the next one is not ready yet.
+    app.unmountContainer();
+    unsubscribe();
+    app.drawFrames();
+    const second = vi.fn();
+    app.deferral.subscribe(second);
+    app.drawFrames();
+    expect(second).not.toHaveBeenCalled();
+    app.ready();
+    app.drawFrames();
+    expect(first).not.toHaveBeenCalled();
+    expect(second.mock.calls).toEqual([[PAIR]]);
   });
 });

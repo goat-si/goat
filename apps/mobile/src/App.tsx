@@ -98,6 +98,7 @@ installMobilePerfHarness();
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({
   platform: Platform.OS,
+  isNavigationReady: () => navigationRef.isReady(),
   readInitialURL: () => Linking.getInitialURL(),
   fallbackURL: () => launchWorkspaceURL(),
   addUrlListener: (listener) => {

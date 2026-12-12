@@ -275,6 +275,19 @@ describe("Google sign-in interrupted on Android", () => {
     expect(container.textContent).toContain("Sign-in isn't finished");
   });
 
+  it("keeps waiting when a callback link carries another attempt's state, and never redeems it", async () => {
+    await pausedAttempt();
+    deepLink(CALLBACK_WRONG_STATE);
+    await settle();
+    expect(mocks.redeem).not.toHaveBeenCalled();
+    expect(errorText()).toBeNull();
+    expect(container.textContent).toContain("Sign-in isn't finished");
+    deepLink(CALLBACK_OK);
+    await settle();
+    expect(mocks.redeem).toHaveBeenCalledTimes(1);
+    expect(mocks.poll).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a callback or browser answer after Cancel", async () => {
     await pausedAttempt();
     await press("Cancel");

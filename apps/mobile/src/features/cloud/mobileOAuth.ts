@@ -374,17 +374,25 @@ export function isNoBrowserAvailableError(err: unknown): boolean {
 }
 
 /**
- * Whether a link is this app's OAuth return (the redirect URI's scheme, host and path). It says nothing about the
- * link's state or code: parseMobileOAuthCallback still verifies those before anything is redeemed.
+ * Whether a link is this attempt's OAuth return: the redirect URI's scheme, host and path, carrying `expectedState`
+ * (constant-time). A link for any other attempt, or from anywhere else, is not. It proves nothing else:
+ * parseMobileOAuthCallback still verifies the whole callback before anything is redeemed.
  */
-export function isMobileOAuthCallbackLink(url: string, redirectUri: string): boolean {
+export function isMobileOAuthCallbackLink(
+  url: string,
+  redirectUri: string,
+  expectedState: string,
+): boolean {
   try {
     const parsed = new URL(url);
     const expected = new URL(redirectUri);
+    const state = parsed.searchParams.get("state") ?? "";
     return (
       parsed.protocol.toLowerCase() === expected.protocol.toLowerCase() &&
       parsed.hostname.toLowerCase() === expected.hostname.toLowerCase() &&
-      parsed.pathname === expected.pathname
+      parsed.pathname === expected.pathname &&
+      state.length > 0 &&
+      constantTimeEqual(state, expectedState)
     );
   } catch {
     return false;

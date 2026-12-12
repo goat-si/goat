@@ -284,15 +284,18 @@ describe("isNoBrowserAvailableError", () => {
   });
 });
 
-// #5593: a paused Android attempt takes only links shaped like its own OAuth return; state is checked afterwards.
+// #5593: a paused Android attempt takes only its own OAuth return; the whole callback is verified afterwards.
 describe("isMobileOAuthCallbackLink", () => {
-  it("matches the redirect URI's scheme, host and path only", () => {
+  it("matches the redirect URI's scheme, host and path with this attempt's state only", () => {
     const redirect = "goat2://oauth/callback";
-    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?state=s&handoff=h", redirect)).toBe(true);
-    expect(isMobileOAuthCallbackLink("GOAT2://OAUTH/callback?state=s", redirect)).toBe(true);
-    expect(isMobileOAuthCallbackLink("goat2-dev://oauth/callback?state=s", redirect)).toBe(false);
-    expect(isMobileOAuthCallbackLink("goat2://pair?pen=x&state=s", redirect)).toBe(false);
-    expect(isMobileOAuthCallbackLink("goat2://oauth/callback/extra", redirect)).toBe(false);
-    expect(isMobileOAuthCallbackLink("not a url", redirect)).toBe(false);
+    const state = "state-0123456789abcdef";
+    expect(isMobileOAuthCallbackLink(`goat2://oauth/callback?state=${state}&handoff=h`, redirect, state)).toBe(true);
+    expect(isMobileOAuthCallbackLink(`GOAT2://OAUTH/callback?state=${state}`, redirect, state)).toBe(true);
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?state=other-attempt-state00", redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?handoff=h", redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2-dev://oauth/callback?state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2://pair?pen=x&state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2://oauth/callback/extra?state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink("not a url", redirect, state)).toBe(false);
   });
 });

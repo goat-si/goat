@@ -13,7 +13,7 @@ export interface ColdLinkDeferral {
   readonly getInitialURL: () => Promise<string | null>;
   /** React Navigation's `linking.subscribe`: every later link, plus a held cold link once the navigator is ready. */
   readonly subscribe: (listener: (url: string) => void) => () => void;
-  /** The navigation container's `onReady`. */
+  /** The navigation container's `onReady`: delivers a held link if there is one. */
   readonly markReady: () => void;
 }
 
@@ -27,6 +27,8 @@ export interface ColdLinkDeferral {
  */
 export function createColdLinkDeferral(options: {
   readonly platform: string;
+  /** The live container's readiness (`navigationRef.isReady()`), so a remounted container is waited for again. */
+  readonly isNavigationReady: () => boolean;
   readonly readInitialURL: () => Promise<string | null>;
   readonly fallbackURL: () => Promise<string | null>;
   readonly addUrlListener: (listener: (url: string) => void) => () => void;
@@ -34,7 +36,6 @@ export function createColdLinkDeferral(options: {
   readonly afterFirstFrame: (run: () => void) => () => void;
 }): ColdLinkDeferral {
   const defers = (url: string) => options.platform === "android" && isPairingSheetLink(url);
-  let ready = false;
   let held: string | null = null;
   let heldInitialURL: string | null = null;
   let listener: ((url: string) => void) | null = null;
@@ -45,12 +46,14 @@ export function createColdLinkDeferral(options: {
     cancelDelivery = null;
   };
   const scheduleDelivery = () => {
-    if (!ready || held === null || listener === null || cancelDelivery !== null) return;
+    if (held === null || listener === null || cancelDelivery !== null) return;
+    if (!options.isNavigationReady()) return;
     cancelDelivery = options.afterFirstFrame(() => {
       cancelDelivery = null;
       const url = held;
       const deliver = listener;
-      if (url === null || deliver === null) return;
+      // A container that went away in the meantime gets the link once its replacement is ready (markReady).
+      if (url === null || deliver === null || !options.isNavigationReady()) return;
       held = null;
       deliver(url);
     });
@@ -72,7 +75,7 @@ export function createColdLinkDeferral(options: {
       listener = next;
       scheduleDelivery();
       const remove = options.addUrlListener((url) => {
-        if (!ready && defers(url)) {
+        if (defers(url) && !options.isNavigationReady()) {
           // A newer pairing link than the held one, before the navigator can show a sheet: it waits instead.
           held = url;
           return;
@@ -92,7 +95,6 @@ export function createColdLinkDeferral(options: {
       };
     },
     markReady() {
-      ready = true;
       scheduleDelivery();
     },
   };

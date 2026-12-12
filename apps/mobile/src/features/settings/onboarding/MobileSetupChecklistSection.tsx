@@ -6,6 +6,7 @@ import {
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
 } from "@goat2/client";
+import type { CuaHostStatus, EnvironmentId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
@@ -89,7 +90,11 @@ export function MobileSetupChecklistSection(props: {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const updatePreferences = useAtomSet(updateMobilePreferencesAtom);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [headerWidths, setHeaderWidths] = useState({ header: 0, action: 0, title: 0 });
+  const [headerWidths, setHeaderWidths] = useState({ header: 0, action: 0, title: 0, progress: 0 });
+  const [lastComputerUse, setLastComputerUse] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly status: CuaHostStatus;
+  } | null>(null);
 
   const preferences = AsyncResult.isSuccess(preferencesResult) ? preferencesResult.value : {};
   const dismissed = preferences.onboardingChecklistDismissed === true;
@@ -107,11 +112,26 @@ export function MobileSetupChecklistSection(props: {
   const computerUseEnvironment =
     connectedEnvironments.find((env) => env.connectionState === "connected") ?? null;
   const checksComputerUse = computerUseEnvironment !== null && (!dismissed || reviewOpen);
-  const computerUseStatus = useEnvironmentQuery(
+  const freshComputerUse = useEnvironmentQuery(
     checksComputerUse
       ? serverEnvironment.computerUse({ environmentId: computerUseEnvironment.environmentId, input: {} })
       : null,
   ).data;
+  // A refresh that fails can come back with no value; the same computer's last answer stays until a new one arrives.
+  if (
+    checksComputerUse &&
+    freshComputerUse !== null &&
+    (lastComputerUse?.status !== freshComputerUse ||
+      lastComputerUse.environmentId !== computerUseEnvironment.environmentId)
+  ) {
+    setLastComputerUse({ environmentId: computerUseEnvironment.environmentId, status: freshComputerUse });
+  }
+  const computerUseStatus = !checksComputerUse
+    ? null
+    : (freshComputerUse ??
+      (lastComputerUse?.environmentId === computerUseEnvironment.environmentId
+        ? lastComputerUse.status
+        : null));
 
   const checkpoint = parseOnboardingCheckpoint(preferences.onboardingCheckpointJson ?? null);
   const recovery = reconcileOnboardingCheckpoint(
@@ -159,7 +179,7 @@ export function MobileSetupChecklistSection(props: {
         skipped: skippedSet.has("providers"),
       },
       computer_use: computerUseChecklistSignal(
-        checksComputerUse ? computerUseStatus : null,
+        computerUseStatus,
         skippedSet.has("computer_use"),
       ),
     },
@@ -217,10 +237,13 @@ export function MobileSetupChecklistSection(props: {
   const headerStacks = checklistHeaderStacks({
     headerWidth: headerWidths.header,
     actionWidth: headerWidths.action,
-    titleWidth: headerWidths.title,
+    titleWidth: Math.max(headerWidths.title, headerWidths.progress),
   });
   const measure = (key: keyof typeof headerWidths, width: number) =>
     setHeaderWidths((current) => (current[key] === width ? current : { ...current, [key]: width }));
+  // The lines' widths add up to a text's one-line width wherever it wraps.
+  const oneLineWidth = (lines: ReadonlyArray<{ readonly width: number }>) =>
+    Math.ceil(lines.reduce((sum, line) => sum + line.width, 0));
 
   return (
     <View className="gap-2">
@@ -235,17 +258,16 @@ export function MobileSetupChecklistSection(props: {
               testID="setup-checklist-title"
               textRole="footnote"
               className="font-goat-medium text-foreground-muted"
-              // The lines' widths add up to the title's one-line width wherever it wraps.
-              onTextLayout={(event) =>
-                measure(
-                  "title",
-                  Math.ceil(event.nativeEvent.lines.reduce((sum, line) => sum + line.width, 0)),
-                )
-              }
+              onTextLayout={(event) => measure("title", oneLineWidth(event.nativeEvent.lines))}
             >
               {gt("Setup checklist")}
             </Text>
-            <Text tabular className="text-xs text-foreground-muted">
+            <Text
+              testID="setup-checklist-progress"
+              tabular
+              className="text-xs text-foreground-muted"
+              onTextLayout={(event) => measure("progress", oneLineWidth(event.nativeEvent.lines))}
+            >
               {progressText}
             </Text>
           </View>

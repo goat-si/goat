@@ -548,4 +548,21 @@ describe("Choose project (phone new-thread flow)", () => {
       { type: "push", name: "AddProject", params: { environmentId: "env-mac" } },
     ]);
   });
+
+  // A healthy saved machine waits in "available" until something asks for it (1-hop policy); naming it in the route
+  // is what dials it (#4208), so a default that is only undialed or still connecting stays named.
+  it("keeps a default machine that is only waiting to be dialed or still connecting", async () => {
+    for (const phase of ["available", "connecting"]) {
+      harness.dispatched = [];
+      harness.environments = ENVIRONMENTS.map((environment) =>
+        environment.environmentId === "env-mac" ? { ...environment, connectionState: phase } : environment,
+      );
+      await render();
+      const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+      await act(async () => actions[0]!.onPress());
+      expect(harness.dispatched).toEqual([
+        { type: "push", name: "AddProject", params: { environmentId: "env-mac" } },
+      ]);
+    }
+  });
 });
