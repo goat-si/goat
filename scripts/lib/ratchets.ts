@@ -22,6 +22,8 @@ import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
+import { MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
+import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
 
@@ -58,6 +60,8 @@ export const RATCHET_IDS = [
   "use-render-phase-calls",
   ...PART_HOT_W4_RATCHET_IDS,
   ...CLIENT_CORE_RATCHET_IDS,
+  ...PERF_SAFETY_RATCHET_IDS,
+  ...LATTICE_RATCHET_IDS,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -133,6 +137,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "use-render-phase-calls": "useRenderPhase(...) calls in apps/web production code: render-time reads and writes kept out of React Compiler's caching (apps/web/src/lib/renderPhase.ts); each is an escape hatch, so the count only goes down",
   ...PART_HOT_W4_DESCRIPTIONS,
   ...CLIENT_CORE_DESCRIPTIONS,
+  ...PERF_SAFETY_DESCRIPTIONS,
+  ...LATTICE_DESCRIPTIONS,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -534,15 +540,9 @@ export function analyzeSource(filePath: string, text: string): RatchetFinding[] 
         const effectName = calledHookName(node.expression, EFFECT_HOOKS);
         if (effectName) {
           const line = lineOf(node);
-          const above = lines[line - 2] ?? "";
-          if (!JUSTIFIED_EFFECT_PATTERN.test(above)) {
-            findings.push({
-              ratchet: "react-effect-hooks",
-              file,
-              line,
-              detail: effectName,
-            });
-          }
+          // A reason comment moves the hook to react-effect-hooks-justified, which is frozen too (Part 13 P13-0).
+          const justified = JUSTIFIED_EFFECT_PATTERN.test(lines[line - 2] ?? "");
+          findings.push({ ratchet: justified ? "react-effect-hooks-justified" : "react-effect-hooks", file, line, detail: effectName });
         }
         const memoName = calledHookName(node.expression, MANUAL_MEMO_HOOKS);
         if (memoName) {
@@ -637,6 +637,7 @@ export function measureRepoRatchets(
     ...(Object.fromEntries(RATCHET_IDS.map((id) => [id, [] as RatchetFinding[]])) as Record<RatchetId, RatchetFinding[]>),
     ...measurePartHotW4(repoRoot),
     ...measureClientCoreRatchets(repoRoot),
+    ...measureLatticeRatchets(repoRoot),
   };
 
   const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();
@@ -652,13 +653,15 @@ export function measureRepoRatchets(
       findings.push(...windowsReadonlySyncFindings(file, text), ...windowsSplitPathsFindings(file, text));
       rustModules.set(file, rustModuleDeclarations(file, text));
     }
-    for (const finding of [...findings, ...analyzeOsSideEffects(file, text)]) {
+    for (const finding of [...findings, ...analyzeOsSideEffects(file, text), ...perfSafetyFindings(file, text)]) {
       byRatchet[finding.ratchet].push(finding);
     }
   }
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
+  for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
+  byRatchet["mobile-unsafe-dynamic-imports"].push(...mobileLazyImportStaleFindings(MOBILE_LAZY_IMPORTS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
