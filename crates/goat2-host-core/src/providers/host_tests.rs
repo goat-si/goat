@@ -1984,6 +1984,61 @@ mod probe_full_usage_tests {
         assert!(host.providers_ready(Duration::ZERO).await.is_some());
     }
 
+    /// #5517: on a headless macOS host one provider check that never ended kept the first list from being published,
+    /// so `goat2 provider list` (and a remote `provider.list`) waited until it gave up. The first list is published
+    /// within the refresh answer bound, the hanging check's row saying so, and the check's own result replaces that
+    /// row when it ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_provider_check_that_hangs_still_lets_the_first_list_out() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: Duration::from_millis(500),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(ScriptedUsageFactory::new(ProbeUsageUpdate::Unchanged));
+        let (entered, release) = factory.arm_hold();
+        let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let started = std::time::Instant::now();
+        let list = host
+            .providers_ready(Duration::from_secs(5))
+            .await
+            .expect("a first list although one check never ends");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the check is running");
+        let held = list
+            .iter()
+            .find(|e| e.probe.message.as_deref() == Some(crate::providers::CHECK_TIMED_OUT))
+            .unwrap_or_else(|| panic!("the hanging check's row says so: {list:?}"))
+            .instance_id
+            .clone();
+
+        release.notify_one();
+        let mut rx = host.providers_subscribe();
+        let settled = tokio::time::timeout(
+            Duration::from_secs(5),
+            rx.wait_for(|list| {
+                list.as_ref().is_some_and(|l| {
+                    l.iter().any(|e| {
+                        e.instance_id == held
+                            && e.probe.status == goat2_contracts::ServerProviderState::Ready
+                    })
+                })
+            }),
+        )
+        .await;
+        assert!(settled.is_ok(), "the late check replaced its row");
+    }
+
+
     /// Lane goat2_p6_fleet_usage review r2 P1: a probe naming another email (a CLI sign-in outside
     /// GOAT) drops the previous account's limits; the probe's own reading lands keyed with the new
     /// account, and a session of the old login can no longer report into it.

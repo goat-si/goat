@@ -487,3 +487,63 @@ fn trash_under_previous_is_swept_for_this_label() {
     assert!(!mine.exists());
     assert!(other.exists());
 }
+
+/// #5517: `current` made by hand as a link to the version folder, and `--host-bin current/goat2-host`. Staging
+/// through the link copied the version folder into itself until "File name too long"; the link is replaced by
+/// GOAT's own folder and the version folder keeps exactly what it was published with.
+#[test]
+fn a_current_link_into_the_version_folder_is_replaced_never_copied_into() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let v1 = publish(prefix, "1.0.0", "one");
+    symlink(&v1, prefix.join(CURRENT_DIR)).unwrap();
+    let source = managed_source(&prefix.join(CURRENT_DIR).join(HOST)).unwrap();
+    assert_eq!(source.dir, fs::canonicalize(&v1).unwrap());
+    let layout = layout(&source.prefix);
+
+    let staged = layout.prepare(&source.dir, &source.version).unwrap();
+    assert!(
+        staged.note().is_some_and(|n| n.contains("was a link")),
+        "{:?}",
+        staged.note()
+    );
+    staged.activate().unwrap().commit().unwrap();
+
+    let current = fs::canonicalize(prefix).unwrap().join(CURRENT_DIR);
+    assert!(!fs::symlink_metadata(&current).unwrap().file_type().is_symlink());
+    assert_eq!(read(layout.exe()), "host one");
+    assert_eq!(layout.version().unwrap().as_deref(), Some("1.0.0"));
+    let mut published: Vec<String> = fs::read_dir(&v1)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    published.sort();
+    assert_eq!(
+        published,
+        ["goat2", "goat2-host", "node", "release-public-key.pem"]
+    );
+}
+
+/// A `current` moved elsewhere (a link outside versions/) keeps working through its link.
+#[test]
+fn a_current_link_outside_the_versions_is_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path().join("prefix");
+    let v1 = publish(&prefix, "1.0.0", "one");
+    let elsewhere = tmp.path().join("other-disk/current");
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, prefix.join(CURRENT_DIR)).unwrap();
+    let layout = layout(&prefix);
+
+    let staged = layout.prepare(&v1, "1.0.0").unwrap();
+    assert_eq!(staged.note(), None);
+    staged.activate().unwrap().commit().unwrap();
+
+    assert!(
+        fs::symlink_metadata(prefix.join(CURRENT_DIR))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(read(elsewhere.join(LABEL).join(HOST)), "host one");
+}

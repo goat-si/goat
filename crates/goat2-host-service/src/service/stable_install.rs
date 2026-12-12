@@ -134,9 +134,11 @@ impl Layout {
         if !fs::symlink_metadata(&host).is_ok_and(|m| m.is_file()) {
             return Err(format!("{} is not a file", host.display()));
         }
-        let parent = self.root.join(CURRENT_DIR);
-        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        let note = self.recover(&parent)?;
+        let (parent, relinked) = self.current_folder(source)?;
+        let note = match (relinked, self.recover(&parent)?) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
         self.remove_leftovers(&parent)?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let staged = Staged {
@@ -173,6 +175,49 @@ impl Layout {
         self.root
             .join(CURRENT_DIR)
             .join(format!(".{}.swap", self.label))
+    }
+
+    /// `<prefix>/current` as a real folder outside `source`, to stage the copy in. A link there that
+    /// leads into `<prefix>/versions` or into `source` (made by hand: `current -> versions/<v>`, #5517)
+    /// is replaced by a real folder: staging through it copied the version folder into itself until
+    /// the path was too long. Only the link goes; the folder it named stays as it is. A link elsewhere
+    /// (a `current` moved to another disk) is followed, and any `current` inside `source` is refused.
+    /// Returns the folder and, when a link was replaced, a note saying so.
+    fn current_folder(&self, source: &Path) -> Result<(PathBuf, Option<String>), String> {
+        let parent = self.root.join(CURRENT_DIR);
+        let source = fs::canonicalize(source)
+            .map_err(|e| format!("version folder {}: {e}", source.display()))?;
+        let mut note = None;
+        if fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
+            let versions = self.root.join("versions");
+            let versions = fs::canonicalize(&versions).unwrap_or(versions);
+            // A dangling link names no folder anything could run from: replaced too.
+            let into_versions = fs::canonicalize(&parent)
+                .ok()
+                .is_none_or(|target| target.starts_with(&versions) || target.starts_with(&source));
+            if into_versions {
+                let named = fs::read_link(&parent)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                fs::remove_file(&parent)
+                    .map_err(|e| format!("replace the link {}: {e}", parent.display()))?;
+                note = Some(format!(
+                    "{} was a link to {named}; it is a folder of its own now (the folder it named is unchanged)",
+                    parent.display()
+                ));
+            }
+        }
+        fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        let resolved =
+            fs::canonicalize(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        if resolved.starts_with(&source) {
+            return Err(format!(
+                "refusing to copy {} into itself: {} is inside it",
+                source.display(),
+                parent.display()
+            ));
+        }
+        Ok((parent, note))
     }
 
     /// Settle a swap an earlier run started but never committed or reverted (it was killed at the

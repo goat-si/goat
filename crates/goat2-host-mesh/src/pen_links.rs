@@ -109,6 +109,11 @@ const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// `MachineState::Online` without keeping persistent links or pooled mux streams open.
 const DEFAULT_UNLINKED_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
+/// How long a status the machine itself sent counts as live for a machine shown online without a card link: three
+/// unlinked probe rounds. Within it the fleet row is not `cached` (a last-known record), so a reachable machine
+/// that has no link yet is not shown greyed out as last known and stays pickable (#5517).
+const LIVE_STATUS_FOR: Duration = Duration::from_secs(45);
+
 /// Most recently opened machines retained per UI connection (docs/design/remote-commands.md §1).
 const MAX_OPENED_PER_CONN: usize = 2;
 
@@ -516,6 +521,8 @@ struct Member {
     last_hello: Option<PeerHello>,
     last_seen_at: Option<String>,
     last_status: Option<PeerHostStatus>,
+    /// When `last_status` arrived from the machine (a link's status refresh or an unlinked probe).
+    last_status_at: Option<std::time::Instant>,
     version_mismatch: bool,
     /// Set when dialing or streaming this member's `goat2` service fails or drops unexpectedly
     /// (not on clean LRU/interest detach), so an unlinked Pen-online peer whose GOAT host is down

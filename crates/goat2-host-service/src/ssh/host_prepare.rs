@@ -331,8 +331,8 @@ impl SshTransport for ProcessSshTransport {
             .await
             .map_err(|_| {
                 SshTransportError::TimedOut(format!(
-                    "ssh command on '{host}' timed out after {}s",
-                    timeout_duration.as_secs()
+                    "ssh command on '{host}' timed out after {}",
+                    timeout_label(timeout_duration)
                 ))
             })?
             .map_err(|e| SshTransportError::Io(format!("ssh wait failed: {e}")))?;
@@ -375,8 +375,8 @@ impl SshTransport for ProcessSshTransport {
             .await
             .map_err(|_| {
                 SshTransportError::TimedOut(format!(
-                    "scp upload to '{host}' timed out after {}s",
-                    timeout_duration.as_secs()
+                    "scp upload to '{host}' timed out after {}",
+                    timeout_label(timeout_duration)
                 ))
             })?
             .map_err(|e| SshTransportError::Io(format!("scp wait failed: {e}")))?;
@@ -508,12 +508,24 @@ impl Drop for LocalTempFile {
 }
 
 /// One health check: whether /health answered 200, the version the running server reports in its
-/// /health body, and the installed launcher's version.
+/// /health body, the installed launcher's version, and whether no goat2-host is installed at all.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct HealthReading {
     healthy: bool,
     running: Option<String>,
     installed: Option<String>,
+    /// `INSTALLED=no`: neither ~/.local/bin/goat2-host nor a goat2-host on PATH exists.
+    missing: bool,
+}
+
+/// A timeout as a person reads it: whole seconds, or milliseconds under one second (#5517: a 100 ms
+/// budget read "timed out after 0s").
+pub(crate) fn timeout_label(duration: Duration) -> String {
+    if duration >= Duration::from_secs(1) {
+        format!("{}s", duration.as_secs())
+    } else {
+        format!("{}ms", duration.as_millis())
+    }
 }
 
 mod checks;
@@ -544,3 +556,5 @@ pub(crate) use windows::pen_identity_command as windows_pen_identity_command;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, unix))]
+mod install_check_tests;

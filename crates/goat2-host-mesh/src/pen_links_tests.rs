@@ -4,6 +4,9 @@ use goat2_contracts::MeshHello;
 #[path = "pen_links_s4c_tests.rs"]
 mod pen_links_s4c_tests;
 
+#[path = "pen_links_join_tests.rs"]
+mod pen_links_join_tests;
+
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const T: &str = "2026-11-30T00:00:00Z";

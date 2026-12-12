@@ -173,7 +173,17 @@ pub(super) async fn execute_join(
                     "machine name must be non-empty printable text (at most 256 UTF-16 units)",
                 );
             }
-            Some(trimmed.to_owned())
+            match pen_node_name(trimmed) {
+                Some(name) => Some(name),
+                None => {
+                    return CliOutcome::error(
+                        "invalid_arguments",
+                        format!(
+                            "machine name {trimmed:?} has no letters or digits a Pen 2 name can use; give 1-32 of a-z 0-9 - _ . starting with a letter or digit, for example --name mac-mini"
+                        ),
+                    );
+                }
+            }
         }
         None => None,
     };
@@ -282,6 +292,31 @@ pub(super) async fn execute_leave(
         account: Some(local),
     };
     serialize_outcome(&result)
+}
+
+
+/// Most bytes of a Pen 2 node name (pen/internal/ident ValidName).
+const PEN_NAME_MAX: usize = 32;
+
+/// The Pen 2 node name for a machine name: 1-32 of a-z 0-9 - _ ., starting with a letter or digit (Pen refuses any
+/// other with only `invalid name "Mac mini"`, #5517). Letters are lowercased and anything else becomes one `-`, so
+/// "Mac mini" joins as `mac-mini`; None when nothing usable is left (no ASCII letter or digit).
+fn pen_node_name(raw: &str) -> Option<String> {
+    let mut name = String::with_capacity(raw.len().min(PEN_NAME_MAX));
+    for c in raw.chars() {
+        let c = c.to_ascii_lowercase();
+        let keep = c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.');
+        if keep {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let start = name.find(|c: char| c.is_ascii_alphanumeric())?;
+    let mut name = name[start..].to_owned();
+    name.truncate(PEN_NAME_MAX);
+    let name = name.trim_end_matches(['-', '_', '.']);
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn sanitize_single_line_message(raw: &str) -> String {

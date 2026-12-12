@@ -390,7 +390,11 @@ impl Host {
             .read_observed_check_state(thread_id, run_id)
     }
 
-    /// Subscribe to the providers list; the first subscription starts the initial probes.
+    /// Subscribe to the providers list; the first subscription starts the initial probes. The first
+    /// list is published within `refresh_answer_within` even when a provider's check hangs (#5517: a
+    /// headless macOS host's `goat2 provider list` waited for every check, so one that never ended
+    /// left it waiting forever): a check still running then shows "The status check timed out." and
+    /// replaces that row when it ends, as refresh_providers does.
     pub(crate) fn providers_subscribe(
         &self,
     ) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
@@ -398,7 +402,18 @@ impl Host {
         if self.inner.providers.claim_initial_probe() {
             let host = self.clone();
             let probes = tokio::spawn(async move {
-                let _ = host.inner.providers.refresh(&host, None).await;
+                let arrived = tokio::time::Instant::now();
+                let _ = host
+                    .inner
+                    .providers
+                    .refresh_for_command(
+                        &host,
+                        None,
+                        crate::engine::ProbeOptions::default(),
+                        arrived + host.inner.opts.refresh_answer_within,
+                        arrived + host.inner.opts.refresh_busy_within,
+                    )
+                    .await;
             });
             self.track(&probes);
         }

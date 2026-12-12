@@ -318,6 +318,7 @@ impl PenLinks {
                     self.work_wake.notify_one();
                 }
                 m.last_status = Some(status.clone());
+                m.last_status_at = Some(std::time::Instant::now());
                 m.version_mismatch = false;
                 m.host_unreachable = false;
                 m.rpc_failures = 0;

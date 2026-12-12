@@ -328,8 +328,25 @@ pub(super) fn build_install_command(
     }
 
     parts.push("--yes".to_owned());
-    parts.join(" ")
+    // An installer that exits 0 must leave a goat2-host that runs: otherwise the install failed
+    // (#5517: versions/ was left empty and the run went on to wait 60 s for a health check that
+    // could never pass), and its own output is the reason the error shows.
+    format!(
+        "{} && {{ {INSTALLED_HOST_CHECK} exit {NOT_INSTALLED_EXIT}; fi; }}",
+        parts.join(" "),
+    )
 }
+
+/// Exit code of an install whose installer exited 0 but left no goat2-host that runs.
+pub(super) const NOT_INSTALLED_EXIT: i32 = 70;
+
+/// The launcher the installer links (~/.local/bin/goat2-host, else goat2-host on PATH) must answer
+/// `version`; else the install exits [NOT_INSTALLED_EXIT] naming what is missing (the caller closes
+/// the `if` after that exit).
+const INSTALLED_HOST_CHECK: &str = "BIN=\"$HOME/.local/bin/goat2-host\"; \
+[ -x \"$BIN\" ] || BIN=$(command -v goat2-host 2>/dev/null) || BIN=\"\"; \
+if [ -z \"$BIN\" ] || ! \"$BIN\" version >/dev/null 2>&1; then \
+printf 'goat2 install: the installer exited 0 but no goat2-host that runs is installed (~/.local/bin/goat2-host is missing or does not start)\\n' >&2;";
 
 pub(super) fn build_service_command(subcommand: &str, data_dir: &str) -> String {
     let data_dir_expr = shell_quote_remote_path(data_dir);
@@ -360,6 +377,9 @@ elif command -v python3 >/dev/null 2>&1; then\n\
   BODY=$(printf '%s\\n' \"$OUT\" | sed '1d')\n\
 fi\n\
 printf 'HTTP_STATUS=%s\\n' \"$CODE\"\n\
+if [ ! -x \"$HOME/.local/bin/goat2-host\" ] && ! command -v goat2-host >/dev/null 2>&1; then\n\
+  printf 'INSTALLED=no\\n'\n\
+fi\n\
 if [ \"$CODE\" = \"200\" ]; then\n\
   printf 'HEALTH_BODY=%s\\n' \"$(printf '%s' \"$BODY\" | tr -d '\\r\\n')\"\n\
   BIN=\"\"\n\
@@ -387,6 +407,9 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
                 "HTTP_STATUS" if v.trim() == "200" => {
                     reading.healthy = true;
                 }
+                "INSTALLED" if v.trim() == "no" => {
+                    reading.missing = true;
+                }
                 "VERSION" => {
                     reading.installed = parse_host_version(v, join_code);
                 }
@@ -405,9 +428,16 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
     reading
 }
 
+/// The shortest SSH budget one health check gets. An attempt started as the wait runs out still
+/// gets time to connect: a 100 ms budget always timed out first, and its "timed out after 0s"
+/// replaced the reason the earlier checks gave (#5517). The worst case adds this past the wait,
+/// within [SshHostPrepareConfig::worst_case_release_upgrade]'s last attempt.
+pub(super) const MIN_HEALTH_ATTEMPT: Duration = Duration::from_secs(5);
+
 /// Waits for /health. With `require_installed` (an upgrade) a server still running another version
 /// than the installed launcher's, or one where either version is missing (a legacy /health), is not
-/// ready yet. Returns the running version, else the launcher's.
+/// ready yet. Returns the running version, else the launcher's. A host with no goat2-host installed
+/// at all fails at once: nothing there can become healthy.
 pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
@@ -424,11 +454,16 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
         let remaining = deadline.saturating_duration_since(now);
         let attempt_timeout = config
             .command_timeout
-            .min(remaining.max(Duration::from_millis(100)));
+            .min(remaining.max(MIN_HEALTH_ATTEMPT));
 
         match exec_on(transport, host, health_cmd, attempt_timeout, join_code).await {
             Ok(out) if out.exit_code == 0 => {
                 let reading = parse_health_output(&out.stdout, join_code);
+                if reading.missing && !reading.healthy {
+                    return Err(
+                        "goat2-host is not installed on the host (no ~/.local/bin/goat2-host and none on PATH), so it cannot become healthy; the install step left nothing to start".to_owned(),
+                    );
+                }
                 // An upgrade is proved only by both versions, equal.
                 let stale = match (&reading.running, &reading.installed) {
                     _ if !require_installed => None,
@@ -477,13 +512,9 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
         sleep(sleep_for).await;
     }
 
-    let timeout_label = if config.health_wait_timeout.as_secs() > 0 {
-        format!("{}s", config.health_wait_timeout.as_secs())
-    } else {
-        format!("{}ms", config.health_wait_timeout.as_millis())
-    };
     Err(format!(
-        "remote host failed to become healthy within {timeout_label}: {last_reason}"
+        "remote host failed to become healthy within {}: {last_reason}",
+        timeout_label(config.health_wait_timeout)
     ))
 }
 
