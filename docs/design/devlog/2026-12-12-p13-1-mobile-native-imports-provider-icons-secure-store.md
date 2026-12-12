@@ -19,8 +19,8 @@ Out of scope (other lanes): `apps/mobile/modules/goat-pen*`, `apps/mobile/src/co
 Baseline `origin/goat2` `b8656ced1c` (2026-12-12). Class C3 (mobile-wide module loading, a workspace package
 boundary, ratchet baselines); no wire, contract or persisted-format change.
 
-- Observed (`perfSafetyFindings` over `git ls-files apps/mobile packages`): 92 findings in 39 files. By package:
-  `expo-file-system` 55, `@goat/mobile-pen-native` 17, `expo-secure-store` 6, `expo-crypto` 4,
+- Observed (`perfSafetyFindings` over `git ls-files apps/mobile packages`): 92 findings in 38 files. By package:
+  `expo-file-system` 49, `@goat/mobile-pen-native` 17, `expo-secure-store` 6, `expo-crypto` 4,
   `expo-image-picker` 2, `expo-document-picker` 2, `expo-clipboard` 2, `expo-device` 2, and one each of
   `expo-sharing`, `expo`, `expo-haptics`, `expo-image-manipulator`, `expo-image`, `expo-video`, `expo-sqlite`,
   `expo-web-browser`.
@@ -29,7 +29,7 @@ boundary, ratchet baselines); no wire, contract or persisted-format change.
   `expo-file-system`, `expo-secure-store`, `expo-crypto`, `expo-device`, `expo`, `expo-clipboard`,
   `expo-haptics`, `expo-image`. Not at app start: `@goat/mobile-pen-native`, `expo-image-picker`,
   `expo-document-picker`, `expo-sharing` (guarded off start by the test), `expo-image-manipulator`, `expo-sqlite`,
-  `expo-web-browser`; `expo-video` starts on iOS only. 27 of the 39 files are themselves on the start graph
+  `expo-web-browser`; `expo-video` starts on iOS only. 27 of the 38 files are themselves on the start graph
   (`lib/composerImages.ts`, `lib/attachmentDownload.ts`, `connection/platform.ts`, ...).
 - Observed (probe test in the mobile `unit` project): a module-scope `require("expo-crypto")` loader is not
   intercepted by `vi.mock("expo-crypto")` and loads the real package in Node, which fails
