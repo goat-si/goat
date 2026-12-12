@@ -158,3 +158,41 @@ Decisions made while building:
   output (no bitcode) and takes the roots from the generated header, never from `nm` of the staticlib.
 - The panic probe first used a non-UTF-8 `String`; UniFFI lifts `String` without a UTF-8 check, so it returned 0. An empty
   record buffer is a real lift failure.
+
+## Verification (lane Mac, macOS 26, Rust 1.95, Swift 6.4 command line tools, Node 26.12.1) on `3b0675fd2e`
+
+RED -> GREEN:
+
+| Change | Proof | Without the change |
+|---|---|---|
+| iOS prelink | `build-goat-pen-rs.sh check-host`: the raw `release-mobile` staticlib linked next to expo-sqlite's vendored SQLite and a caller of it (as ExpoSQLite is) | `ld: 3 duplicate symbols`: `_sqlite3_temp_directory`, `_sqlite3_data_directory`, `_sqlite3_version` |
+| no Rust at launch | `modules/goat-pen-rs/linking.test.ts` "runs no Rust code at launch" | fails against the base `GoatPenRsModule.swift`/`.kt` (`OnCreate` built `GoatClientCoreSockets`) |
+
+- `build-goat-pen-rs.sh check-host`: exit 0. `verified: 197 global UniFFI functions, SQLite local, no bitcode`; panic probe: a Rust
+  panic unwinds into UniFFI's catch (status 2); control: the raw staticlib fails with the three duplicates; the prelinked
+  `GoatClientCoreFFI.framework`, imported with `-F` and linked with `-all_load` next to expo-sqlite, runs the Swift 6 smoke
+  test (`expo-sqlite: SQLite 3.53.3 owns the global sqlite3_* symbols`, `smoke: conversation cache ok (50 cycles)`,
+  `smoke: ok`).
+- `generate-bindings.sh --check` (base, unchanged script): deterministic, 80 engine and 68 cache exports, Swift 6 smoke passes.
+- Real `expo prebuild --clean --no-install --platform all` on this checkout (no artifacts): Podfile
+  `use_expo_modules!(exclude: ['goat-pen-rs'])`, settings.gradle `expoAutolinking.exclude = ['goat-pen-rs']`, one warning per
+  platform naming the build command; with `GOAT_MOBILE_REQUIRE_PEN_RS=1` prebuild fails "goat-pen-rs ios artifacts are not
+  ready". `expo-modules-autolinking resolve` lists pod `GoatPenRs` (both module classes) and Gradle project `goat-pen-rs`, and
+  drops them with `--exclude goat-pen-rs`. The generated `ios/` and `android/` were removed.
+- `node scripts/mobile-testflight.ts --simulator --dry-run`: prints "goat-pen-rs left out of this build: no iOS SDK ..." then
+  prebuild; with `GOAT_MOBILE_REQUIRE_PEN_RS=1` it fails before prebuild. `build-goat-pen-rs.sh preflight ios|android`: exit 3
+  with the missing piece.
+- Tests: `pnpm --filter @goat/mobile test` 1059 files, 9776 passed, 1 skipped, exit 0 (new: `link-state.test.ts` 7,
+  `elf-page-align.test.ts` 4, `linking.test.ts` 3, `plugins/withGoatPenRs.test.mjs` 5). `node --test
+  scripts/mobile-testflight.test.ts` 40 passed (5 new).
+- Gates: `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (the first run caught `scripts/mobile-testflight.ts` at 1012
+  lines; the decision moved to `scripts/lib/mobile-goat-pen-rs.ts`); `pnpm check:frontend --changed origin/goat2` exit 0;
+  `pnpm check:i18n` 0 missing, 0 problems; `node scripts/check-discipline.ts origin/goat2` 0 findings; `shellcheck` clean on
+  `build-goat-pen-rs.sh` (and `android-build.sh` apart from its existing SC1091 info).
+
+NOT RUN: `build-goat-pen-rs.sh ios` and `android` (no machine has the Rust iOS or Android targets; owner-only install, commands
+in the README), so no `pod install`, Xcode Release build, Gradle build, R8 run or `readelf` of a real APK with goat-pen-rs linked.
+NOT RUN: Kotlin compile of the changed `GoatPenRsModule.kt` and the Swift compile of the Expo glue (`GoatPenRsModule.swift`,
+`GoatConversationCacheModule.swift`) against ExpoModulesCore: they compile only when the module is linked.
+NOT RUN: Release Hermes iOS Simulator boot of this head and its PR evidence screenshot (no Xcode on the lane Mac): handed to the
+coordinator's simulator lane. With no artifacts the build leaves goat-pen-rs out, so that boot proves the default path.
