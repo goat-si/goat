@@ -1,6 +1,6 @@
 # Next-prompt suggestions (2026-12-12)
 
-Status: plan, pre-build audit pending. Base `origin/goat2` 79a6a9a942a.
+Status: built; post-build review pending. Base `origin/goat2` 79a6a9a942a.
 
 ## Goal
 
@@ -78,6 +78,40 @@ background provider job. Full plan, independent audit before build, C-gate revie
 - `ThreadComposer`: a neutral one-row chip above the composer (`numberOfLines={1}`, hairline border, no icons
   beyond the x), same gating; tap fills the composer draft (no send), x dismisses for that run.
 - Settings > Keyboard ("Composer" settings live there on mobile): "Prompt suggestions" host switch, gt strings.
+
+## Pre-build audit (A) and how the build answered it
+
+Independent audit of the plan: 1 P0, 4 P1, 3 P2. Decisions:
+
+- P0, mesh relay: a viewing host's relay of a remote thread ends the subscription on any frame type it does not
+  know (`crates/goat2-host-ws/src/ws/remote_thread.rs`, the live-frame allowlist). The suggestion frame is sent only
+  on client sockets (the person's UI and phones, `thread_feed.rs` `local_ui`), never on a `/mesh/thread` peer
+  stream (`peer/thread.rs` subscribes with `local_ui = false`). An older viewer host therefore never sees it.
+  Limitation: a thread opened on another machine through the mesh shows no suggestion; that needs a
+  capability-gated opt-in on the peer thread stream (like the zstd opt-in) and is a follow-up.
+- P1, run identity and late events: the host keeps one entry per thread with the run a suggestion may follow
+  (`eligible`). Every input, run start, ask, plan-mode switch, archive or a run that did not complete clears it under
+  the same lock that `offer_prompt_suggestion` checks, so a late native event or fallback answer for an older run
+  is dropped. Claude's `turn_id` maps to the run through the actor (`last_finished_turn`), set before the run's
+  `run.finished` is published; the actor handles events in order. Offers also check the fold (no active run, no
+  open request, no queued input) and the card (not archived, not plan mode).
+- P1, fallback cost and exposure: the owner asked for default on, so the setting defaults to true. The fallback runs
+  only for a run a person started (`run_context` needs a `user` input; schedules, system input and child reports
+  get no call), has its own one-call host-wide slot, re-checks critical pressure and eligibility after taking the
+  slot, skips when a native suggestion was stored, and sends only the person's message and the final answer, both
+  secret-redacted; the answer is redacted and filtered again. A host that is shutting down starts no fallback.
+- P1, phone policy: a phone may write `promptSuggestions` on this machine only (alone or with its notification
+  fields, scope `settings:write`); a remote machine target or any other field keeps the frame local-UI only.
+- Owner decision, agent access: the owner's spec makes `promptSuggestions` agent writable (`SETTINGS_ACCESS`,
+  host `AGENT_WRITABLE_KEYS`, the MCP settings schema). The audit preferred person-only; turning it on only
+  restores the default, and the background route is the one thread titles already use.
+- P2, session switch: `SessionSpec.prompt_suggestions` (set from the host setting at session start) instead of
+  `SessionSkills`, so Claude asks for native suggestions by default.
+- P2, exhaustive surfaces: the new engine event is handled in the Codex retargeting, SDK secret redaction, the
+  actor's wait accounting and the thread feed.
+
+Scope: the thread composers (web `ComposerPromptEditor` in the thread column, mobile `ThreadComposer`). The GOAT
+Bot chat composers are separate components and show no suggestion yet.
 
 ## Verification
 
