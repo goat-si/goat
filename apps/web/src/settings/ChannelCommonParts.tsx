@@ -282,6 +282,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
     const chosenBot = (availableBots && availableBots.length > 0 ? botId || availableBots[0]?.id || "" : botId).trim();
     if (!trimmedScope) return setError(t("settings.channels.bindings.scopeRequired"));
     if (!chosenBot) return setError(t("settings.channels.bindings.botRequired"));
+    if (platform === "slack" && !isValidSlackChannelId(normalizeSlackChannelId(trimmedScope))) return setError(t("settings.slack.bindings.invalidChannel"));
     if (bindings.some((b) => normalizeChannelScopeId(platform, b.scopeId) === trimmedScope)) return setError(t("settings.channels.bindings.duplicate"));
     const option = scopeOptions?.find((opt) => normalizeChannelScopeId(platform, opt.id) === trimmedScope);
     setError(null);
@@ -507,17 +508,6 @@ export function ChannelConnectionCard({
   };
 
   const saveRouting = async () => {
-    if (connection.platform === "slack") {
-      const invalidAllowed = allowedIds.filter((id) => !isValidSlackChannelId(normalizeSlackChannelId(id)));
-      if (invalidAllowed.length > 0) {
-        setFeedback({ tone: "error", text: t("settings.slack.allowlist.invalidIds", { ids: invalidAllowed.join(", ") }) });
-        return;
-      }
-      if (bindings.some((binding) => !isValidSlackChannelId(normalizeSlackChannelId(binding.scopeId)))) {
-        setFeedback({ tone: "error", text: t("settings.slack.bindings.invalidChannel") });
-        return;
-      }
-    }
     setBusyAction("save");
     setFeedback(null);
     try {
@@ -558,7 +548,12 @@ export function ChannelConnectionCard({
   const addAllowedId = () => {
     const trimmed = normalizeChannelScopeId(connection.platform, allowedInput);
     if (!trimmed) return;
+    if (connection.platform === "slack" && !isValidSlackChannelId(normalizeSlackChannelId(trimmed))) {
+      setFeedback({ tone: "error", text: t("settings.slack.allowlist.invalidIds", { ids: trimmed }) });
+      return;
+    }
     if (!allowedIds.some((id) => normalizeChannelScopeId(connection.platform, id) === trimmed)) setAllowedIds([...allowedIds, trimmed]);
+    setFeedback(null);
     setAllowedInput("");
   };
 
