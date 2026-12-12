@@ -17,7 +17,7 @@ use crate::skills::builtin::{
 mod catalog_index;
 #[path = "instructions_framing.rs"]
 mod framing;
-pub use catalog_index::{mcp_catalog, mcp_catalog_with_options};
+pub use catalog_index::{channel_tools_rule, mcp_catalog, mcp_catalog_with_options};
 use framing::to_single_line;
 pub use framing::{
     MessageSender, REMOTE_DATA_NOTICE, RemoteReport, frame_literal, frame_remote_report,
@@ -438,6 +438,7 @@ pub struct SessionInstructionsContext {
     pub phone_use_skill_path: Option<PathBuf>,
     pub code_mode_listed: bool,
     pub code_mode_skill_path: Option<PathBuf>,
+    pub channel_tools: Option<String>,
     pub artifacts: bool,
     pub artifacts_skill_path: Option<PathBuf>,
     pub memory_block: Option<String>,
@@ -630,9 +631,9 @@ pub fn compose_session_instructions(
         let mut orchestration =
             orchestration_for_session(&listed, ctx.native_subagents, ctx.is_bot);
         let include_screen = ctx.screen_code || ctx.browser || ctx.computer_use || ctx.phone_use;
-        if let Some(cells) = mcp_catalog_with_options(&listed, include_screen, ctx.code_mode_listed)
-        {
-            push_rule(&mut orchestration, &cells);
+        let cells = mcp_catalog_with_options(&listed, include_screen, ctx.code_mode_listed);
+        for rule in cells.iter().chain(&ctx.channel_tools) {
+            push_rule(&mut orchestration, rule);
         }
         sections.push(orchestration);
         if let Some(prs) = pull_requests(&listed) {

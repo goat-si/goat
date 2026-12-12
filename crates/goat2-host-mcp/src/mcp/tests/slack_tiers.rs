@@ -1,14 +1,21 @@
-//! The `slack.*` tools in three tiers (catalog/slack.json): an unconnected host lists, describes
-//! and serves none of them; a connected host offers the Tier 1 tools; each Tier 2 tool appears and
-//! runs only with its own opt-in, and is refused fail-closed otherwise, also when called by name.
+//! The `slack.*` and `discord.*` tools (catalog/slack.json, catalog/discord.json): an unconnected
+//! host lists, describes and serves none of them; a connected host lists every Slack tool but
+//! search (who may run a workspace tool is the host's call-time check), and search appears and
+//! runs only with its opt-in and user token, refused fail-closed otherwise, also when called by name.
 use super::*;
-use goat2_contracts::{SlackToolGate, SlackToolTier};
+use goat2_contracts::{DISCORD_TOOL_PATHS, DiscordToolGate, SlackToolGate, SlackToolTier};
 
-const TIER_ONE: [&str; 4] = [
+const CONNECTED: [&str; 10] = [
     "goat_slack_reply",
     "goat_slack_thread_read",
     "goat_slack_react",
     "goat_slack_upload",
+    "goat_slack_channels_list",
+    "goat_slack_send",
+    "goat_slack_join",
+    "goat_slack_members_list",
+    "goat_slack_user_lookup",
+    "goat_slack_history",
 ];
 
 fn slack_names(list: &Value) -> Vec<String> {
@@ -109,11 +116,11 @@ async fn unconnected_host_carries_zero_slack_tool_bytes() {
 }
 
 #[tokio::test]
-async fn connected_host_without_opt_ins_offers_tier_one_only() {
+async fn connected_host_lists_every_slack_tool_but_search_without_its_opt_in() {
     let (url, host) = serve().await;
     *host.slack_gate.lock().unwrap() = gate(true, false, false, false);
     let list = rpc(&url, "listing-full", "tools/list", json!({})).await;
-    assert_eq!(slack_names(&list), TIER_ONE);
+    assert_eq!(slack_names(&list), CONNECTED);
     // The core listing stays the resident pair: Slack tools are found on demand.
     assert!(slack_names(&rpc(&url, "good", "tools/list", json!({})).await).is_empty());
     let found = call(&url, "good", "goat_describe", json!({"resource": "slack"})).await;
@@ -123,75 +130,68 @@ async fn connected_host_without_opt_ins_offers_tier_one_only() {
         .iter()
         .filter_map(|e| e["path"].as_str())
         .collect();
-    assert_eq!(
-        shown,
-        [
-            "slack.reply",
-            "slack.thread_read",
-            "slack.react",
-            "slack.upload"
-        ]
-    );
+    assert_eq!(shown.len(), 10, "{shown:?}");
+    assert!(!shown.contains(&"slack.search"));
     for (path, tier) in SlackToolTier::PATHS {
         let answer = call_path(&url, path).await;
-        match tier {
-            SlackToolTier::Connected => assert_eq!(answer["value"]["ran"], path, "{answer}"),
-            SlackToolTier::Members => {
-                assert_eq!(answer["error"]["reason"], "slack_members_opt_in_required")
-            }
-            SlackToolTier::History => {
-                assert_eq!(answer["error"]["reason"], "slack_history_opt_in_required")
-            }
-            SlackToolTier::Search => {
-                assert_eq!(answer["error"]["reason"], "slack_search_opt_in_required")
-            }
+        if tier == SlackToolTier::Search {
+            assert_eq!(answer["error"]["reason"], "slack_search_opt_in_required");
+        } else {
+            // Members and history reach the host, which checks the caller and the opt-ins.
+            assert_eq!(answer["value"]["ran"], path, "{answer}");
         }
     }
-    assert_eq!(
-        *host.slack_calls.lock().unwrap(),
-        [
-            "slack.reply",
-            "slack.thread_read",
-            "slack.react",
-            "slack.upload"
-        ]
-    );
+    assert_eq!(host.slack_calls.lock().unwrap().len(), 10);
 }
 
 #[tokio::test]
-async fn each_opt_in_turns_on_only_its_own_tools() {
-    let cases = [
-        (
-            gate(true, true, false, false),
-            SlackToolTier::Members,
-            &["goat_slack_members_list", "goat_slack_user_lookup"][..],
-        ),
-        (
-            gate(true, false, true, false),
-            SlackToolTier::History,
-            &["goat_slack_history"][..],
-        ),
-        (
-            gate(true, false, false, true),
-            SlackToolTier::Search,
-            &["goat_slack_search"][..],
-        ),
-    ];
-    for (gate, on, extra) in cases {
-        let (url, host) = serve().await;
-        *host.slack_gate.lock().unwrap() = gate;
-        let listed = slack_names(&rpc(&url, "listing-full", "tools/list", json!({})).await);
-        let mut expected: Vec<&str> = TIER_ONE.to_vec();
-        expected.extend_from_slice(extra);
-        assert_eq!(listed, expected, "{on:?}");
-        for (path, tier) in SlackToolTier::PATHS {
-            let answer = call_path(&url, path).await;
-            let allowed = tier == SlackToolTier::Connected || tier == on;
-            assert_eq!(
-                answer["value"]["ran"] == path,
-                allowed,
-                "{on:?} {path}: {answer}"
-            );
-        }
+async fn search_appears_and_runs_only_with_its_opt_in() {
+    let (url, host) = serve().await;
+    *host.slack_gate.lock().unwrap() = gate(true, true, true, true);
+    let listed = slack_names(&rpc(&url, "listing-full", "tools/list", json!({})).await);
+    let mut expected: Vec<&str> = CONNECTED.to_vec();
+    expected.push("goat_slack_search");
+    assert_eq!(listed, expected);
+    let answer = call_path(&url, "slack.search").await;
+    assert_eq!(answer["value"]["ran"], "slack.search", "{answer}");
+}
+
+#[tokio::test]
+async fn discord_tools_exist_only_while_discord_is_connected() {
+    let (url, host) = serve().await;
+    for token in ["good", "listing-full"] {
+        let text = rpc(&url, token, "tools/list", json!({})).await.to_string();
+        assert!(!text.contains("goat_discord_"), "{token}");
+    }
+    let described = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"resource": "discord"}),
+    )
+    .await;
+    assert!(
+        !described.to_string().contains("discord.send"),
+        "{described}"
+    );
+    for path in DISCORD_TOOL_PATHS {
+        let answer = call(&url, "good", "goat_call", json!({"path": path, "args": {}})).await;
+        assert_eq!(answer["error"]["reason"], "discord_not_connected", "{path}");
+    }
+    assert!(host.discord_calls.lock().unwrap().is_empty());
+
+    *host.discord_gate.lock().unwrap() = DiscordToolGate { connected: true };
+    let list = rpc(&url, "listing-full", "tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| n.starts_with("goat_discord_"))
+        .collect();
+    assert_eq!(names.len(), 7, "{names:?}");
+    for path in DISCORD_TOOL_PATHS {
+        let answer = call(&url, "good", "goat_call", json!({"path": path, "args": {}})).await;
+        assert_eq!(answer["value"]["ran"], path, "{answer}");
     }
 }

@@ -52,6 +52,7 @@
   "settings.channels.credentials.verifying": "検証中…",
   "settings.channels.disconnected": "チャンネルを管理するにはホストに接続してください。",
   "settings.channels.discord.addAnotherCta": "別のサーバーを接続",
+  "settings.channels.discord.agentTools": "自分の GOAT 会話では、ボットはチャンネルの一覧とメンバーの検索、チャンネルとスレッドの閲覧、メッセージの送信ができます。メンバー一覧には Server Members Intent、メッセージ本文には Message Content Intent が必要です（Developer Portal > Bot > Privileged Gateway Intents）。Discord で話しかける人はこれらのツールを使えません。",
   "settings.channels.discord.appIdDescription": "任意。サーバーにボットを追加するための最小権限 OAuth2 招待 URL の生成にのみ使用します。",
   "settings.channels.discord.appIdLabel": "Application ID（任意）",
   "settings.channels.discord.appIdPlaceholder": "123456789012345678",

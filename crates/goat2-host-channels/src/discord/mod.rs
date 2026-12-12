@@ -15,6 +15,7 @@ pub mod rate_limit;
 pub mod rest;
 #[cfg(test)]
 mod tests;
+pub mod tools;
 
 use std::collections::BTreeMap;
 use std::fmt;

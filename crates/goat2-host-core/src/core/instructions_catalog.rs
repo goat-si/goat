@@ -235,10 +235,20 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "slack.thread_read",
             "slack.react",
             "slack.upload",
+            "slack.channels_list",
+            "slack.send",
+            "slack.join",
             "slack.members_list",
             "slack.user_lookup",
             "slack.history",
             "slack.search",
+            "discord.channels_list",
+            "discord.members_list",
+            "discord.user_lookup",
+            "discord.history",
+            "discord.thread_read",
+            "discord.send",
+            "discord.react",
             "secret.list",
             "computer_use.request",
             "computer_use.update",
@@ -289,4 +299,11 @@ pub fn mcp_catalog_with_options(
         cell_tools.push("`screen.run` (`goat_screen_run`)");
     }
     (!cell_tools.is_empty()).then(|| format!("- Direct cells: {}.", cell_tools.join(", ")))
+}
+
+/// The Slack/Discord workspace tools rule for a new session; None while neither is connected.
+pub fn channel_tools_rule(host: &crate::core::Host) -> Option<String> {
+    let slack = crate::channels::slack_runtime::runtime(host);
+    let tools = slack.as_ref().map(|rt| rt.tools());
+    goat2_host_channels::agent_rule::session_rule(tools, host.bot_channels().as_deref())
 }

@@ -6,6 +6,7 @@ import type { SlackChannelScope } from "./SlackChannelScope.ts";
 import type { SlackConnectionStatus } from "./SlackConnectionStatus.ts";
 import type { SlackDeliveryError } from "./SlackDeliveryError.ts";
 import type { SlackLeaseState } from "./SlackLeaseState.ts";
+import type { SlackScopeReport } from "./SlackScopeReport.ts";
 import type { SlackToolOptIns } from "./SlackToolOptIns.ts";
 
 /**
@@ -25,4 +26,9 @@ toolOptIns?: SlackToolOptIns,
 /**
  * A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
  */
-hasUserToken?: boolean, };
+hasUserToken?: boolean,
+/**
+ * The bot token's scopes against what GOAT uses, from the last Slack answer of the running
+ * connection; absent while the connection has not run or no answer carried the scopes.
+ */
+scopeReport?: SlackScopeReport, };

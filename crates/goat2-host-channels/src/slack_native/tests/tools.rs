@@ -477,3 +477,132 @@ async fn channel_history_paginates_across_31_plus_messages_with_next_cursor() {
         matches!(empty_cursor, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scope_headers_and_missing_scope_survive_transport() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    let initial = h
+        .ok("slack/status", json!({"connectionId":"slack-main"}))
+        .await;
+    assert!(initial.get("grantedScopes").is_none());
+    h.mock.answer(
+        "conversations.join",
+        Answer::json(json!({"ok":false,"error":"missing_scope","needed":"channels:join"}))
+            .header("x-oauth-scopes", "chat:write, channels:read"),
+    );
+    let error = h
+        .req("slack/join", leased(json!({"channelId":"C0OPEN"})))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:?}")
+            .contains("conversations.join failed: missing_scope (needed: channels:join)")
+    );
+    h.mock.answer("conversations.join", Answer::json(json!({"ok":false,"error":"missing_scope","response_metadata":{"messages":["missing scope: channels:join"]}})));
+    let error = h
+        .req("slack/join", leased(json!({"channelId":"C0OPEN"})))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("(needed: channels:join)"));
+    let status = h
+        .ok("slack/status", json!({"connectionId":"slack-main"}))
+        .await;
+    assert_eq!(
+        status["grantedScopes"],
+        json!(["chat:write", "channels:read"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channel_tools_validate_and_page() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    h.mock.answer(
+        "conversations.open",
+        Answer::json(json!({"ok":true,"channel":{"id":"D0A"}})),
+    );
+    assert_eq!(
+        h.ok("slack/open_dm", leased(json!({"userId":"U0A"}))).await["channelId"],
+        "D0A"
+    );
+    h.mock.answer(
+        "conversations.info",
+        Answer::json(json!({"ok":true,"channel":{"id":"C0A","name":"general","is_member":true}})),
+    );
+    assert_eq!(
+        h.ok("slack/channel_info", leased(json!({"channelId":"C0A"})))
+            .await["isMember"],
+        true
+    );
+    h.mock.answer(
+        "conversations.members",
+        Answer::json(
+            json!({"ok":true,"members":["U0A"],"response_metadata":{"next_cursor":"next"}}),
+        ),
+    );
+    let members = h
+        .ok(
+            "slack/member_ids",
+            leased(json!({"channelId":"C0A","maxPages":1})),
+        )
+        .await;
+    assert_eq!(members["memberIds"], json!(["U0A"]));
+    assert_eq!(members["truncated"], true);
+    h.mock.answer("conversations.list", Answer::json(json!({"ok":true,"channels":[{"id":"C0A","name":"general","is_member":true,"topic":{"value":"Deploys"}}]})));
+    let channels = h
+        .ok("slack/channels_list", leased(json!({"query":"DEPLOY"})))
+        .await;
+    assert_eq!(channels["channels"][0]["kind"], "public");
+    assert_eq!(channels["truncated"], false);
+    assert!(
+        h.req("slack/channels_list", leased(json!({"types":"bad"})))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn member_lookup_bounds_individual_requests_without_dropping_ids() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    let ids: Vec<String> = (0..30).map(|i| format!("U{i:03}")).collect();
+    h.mock.answer(
+        "conversations.members",
+        Answer::json(json!({"ok":true,"members":ids})),
+    );
+    let result = h
+        .ok("slack/members", leased(json!({"channelId":"C0A"})))
+        .await;
+    assert_eq!(result["members"].as_array().unwrap().len(), 30);
+    assert_eq!(result["partial"], true);
+    assert_eq!(h.mock.calls("users.info").len(), 25);
+    assert_eq!(h.mock.calls("users.list").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_filters_bots_and_reuses_member_cache() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    h.mock.answer(
+        "users.list",
+        Answer::json(json!({"ok":true,"members":[
+            {"id":"U0A","name":"alice"}, {"id":"U0BOT","name":"alicebot","is_bot":true},
+            {"id":"U0OLD","name":"aliceold","deleted":true}
+        ]})),
+    );
+    let result = h
+        .ok("slack/user_lookup", leased(json!({"query":"alice"})))
+        .await;
+    assert_eq!(result["users"].as_array().unwrap().len(), 1);
+    h.mock.answer(
+        "conversations.members",
+        Answer::json(json!({"ok":true,"members":["U0A"]})),
+    );
+    let result = h
+        .ok("slack/members", leased(json!({"channelId":"C0A"})))
+        .await;
+    assert_eq!(result["members"][0]["name"], "alice");
+    assert_eq!(h.mock.calls("users.list").len(), 1);
+    assert_eq!(h.mock.calls("users.info").len(), 0);
+}

@@ -461,6 +461,7 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         last_error: None,
         last_delivery_error: None,
         lease: None,
+        scope_report: None,
     };
     assert_eq!(cfg.auth_mode, SlackAuthMode::Linked);
 
@@ -877,6 +878,7 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
         last_error: None,
         last_delivery_error: None,
         lease: None,
+        scope_report: None,
     };
 
     // Explicit DM (`is_direct_message: true`) is admitted even though D0123456789 is not in allowed_channel_ids.
@@ -1272,6 +1274,7 @@ fn auth_guard_fails_closed_when_workspace_unverified_or_empty() {
         last_error: None,
         last_delivery_error: None,
         lease: None,
+        scope_report: None,
     };
 
     assert_eq!(

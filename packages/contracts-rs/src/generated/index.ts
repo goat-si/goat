@@ -1182,6 +1182,7 @@ export type * from "./SlackLinkedUserView.ts";
 export type * from "./SlackOutboxEntry.ts";
 export type * from "./SlackOutboxStatus.ts";
 export type * from "./SlackPingView.ts";
+export type * from "./SlackScopeReport.ts";
 export type * from "./SlackToolOptIns.ts";
 export type * from "./SnoozePreset.ts";
 export type * from "./SnoozePresetDay.ts";

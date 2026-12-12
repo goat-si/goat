@@ -52,6 +52,7 @@
   "settings.channels.credentials.verifying": "正在验证…",
   "settings.channels.disconnected": "连接到主机后才能管理频道。",
   "settings.channels.discord.addAnotherCta": "连接另一个服务器",
+  "settings.channels.discord.agentTools": "在你的 GOAT 对话中，机器人可以列出频道、查找成员、读取频道和话题并发送消息。成员列表需要 Server Members Intent，消息文本需要 Message Content Intent（Developer Portal > Bot > Privileged Gateway Intents）。在 Discord 中发消息的人无法使用这些工具。",
   "settings.channels.discord.appIdDescription": "可选。仅用于生成最小权限的 OAuth2 邀请链接，将机器人添加到服务器。",
   "settings.channels.discord.appIdLabel": "Application ID（可选）",
   "settings.channels.discord.appIdPlaceholder": "123456789012345678",

@@ -27,6 +27,13 @@ pub const DISCORD_UNLINKED_THREAD_PREFIX: &str = "thr_discord_unlinked_";
 /// Thread ID prefix for unlinked Telegram senders (must stay isolated).
 pub const TELEGRAM_UNLINKED_THREAD_PREFIX: &str = "thr_telegram_unlinked_";
 
+/// Whether a thread answers a Discord or Telegram conversation, linked or not. One such thread
+/// serves every sender of its conversation, so the prefix proves no sender's identity.
+pub fn is_shared_channel_thread_id(id: &str) -> bool {
+    id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
+        || id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+}
+
 /// Returns `true` when `thread_id` belongs to an external bot-channel conversation
 /// (Slack, Discord, or Telegram).
 pub fn is_external_channel_thread_id(thread_id: &str) -> bool {
@@ -179,6 +186,11 @@ pub struct ChannelConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub remote_revoke_warning: Option<String>,
+    /// Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);
+    /// absent while unknown and on other platforms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope_report: Option<crate::SlackScopeReport>,
 }
 
 /// Write-only credentials for BYOB channel configuration. Never returned in any host frame.

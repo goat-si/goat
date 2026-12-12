@@ -61,6 +61,26 @@ function Feedback(props: { readonly text: string | null; readonly error?: boolea
   );
 }
 
+export function MobileSlackScopeNotice({ report }: { readonly report?: SlackConnectionConfig["scopeReport"] | undefined }) {
+  const gt = useSafeGT();
+  const [open, setOpen] = useState(false);
+  if (!report || !report.granted) return <Text testID="slack-scope-unknown" className="text-foreground-muted">{gt("Permissions not checked yet; they show after the connection runs.")}</Text>;
+  if (!report.missingRequired.length && !report.missingFeature.length) return <Text testID="slack-scope-complete" className="text-foreground-muted">{gt("All permissions present.")}</Text>;
+  const descriptions: Record<string, string> = {
+    "users:read": gt("People lookup"), "im:write": gt("Direct messages"),
+    "channels:join": gt("Read channels the bot is not in"),
+    "chat:write.public": gt("Post without joining"),
+    "mpim:read": gt("Group direct messages"), "mpim:history": gt("Group direct messages"),
+    "team:read": gt("Workspace name"),
+  };
+  return <View className="gap-2">
+    {report.missingRequired.length ? <Text testID="slack-scope-required" accessibilityRole="alert" className="text-warning-foreground">{gt("Required permissions missing: {scopes}. The bot cannot answer.", { scopes: report.missingRequired.join(", ") })}</Text> : null}
+    {report.missingFeature.length ? <View testID="slack-scope-feature"><Text className="text-foreground-muted">{gt("Missing permissions for agent tools:")}</Text>{report.missingFeature.map((scope) => <Text key={scope} className="text-foreground-muted">{scope}{descriptions[scope] ? " — " + descriptions[scope] : ""}</Text>)}</View> : null}
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}><Text className="text-foreground">{gt("How to fix")}</Text></Pressable>
+    {open ? <Text className="text-foreground-muted">{gt("Add the scopes under OAuth & Permissions > Bot Token Scopes, or update the app from the manifest shown here. Then reinstall the app to the workspace; Slack asks for approval again.")}</Text> : null}
+  </View>;
+}
+
 /** Step 1 on the phone: the preset, Create Slack App (Slack's prefilled create link) and Copy Manifest YAML. */
 /** `toolOptIns`: the Slack agent tools whose permissions the manifest asks for. */
 export function MobileSlackManifestCard(props: { readonly toolOptIns?: SlackManifestToolOptIns | null } = {}) {
@@ -239,6 +259,7 @@ export function MobileSlackConnectionPanel(props: {
             ? gt("1 linked account")
             : gt("{count} linked accounts", { count: props.linkedUsers.length })}
         </Text>
+        <MobileSlackScopeNotice report={config.scopeReport} />
         {error ? <Text accessibilityRole="alert" className="text-danger-foreground">{error}</Text> : null}
         <View className="flex-row flex-wrap gap-2 pt-2">
           <SlackButton

@@ -191,6 +191,19 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-channel-disclosure="slack-byob"]')).not.toBeNull();
   });
 
+  it("shows each scope report on the corresponding unified Slack connection", async () => {
+    setWebLocaleForTest("en");
+    const reports = [undefined, { granted: [], missingRequired: ["chat:write"], missingFeature: [] }, { granted: [], missingRequired: [], missingFeature: ["users:read"] }, { granted: [], missingRequired: [], missingFeature: [] }];
+    const connections = reports.map((scopeReport, index) => channelConn({ connectionId: `scope-${index}`, ...(scopeReport ? { scopeReport } : {}) }));
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort: botChannelPortMock({ kind: "ready", connections }) }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    for (const [index, state] of ["unknown", "missing", "missing", "complete"].entries()) {
+      expect(host.querySelector(`[data-channel-connection="scope-${index}"] [data-slack-scope-state="${state}"]`)).not.toBeNull();
+    }
+    expect(host.querySelector('[data-channel-connection="scope-1"] [data-slack-scope-required]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-connection="scope-2"] [data-slack-scope-feature]')).not.toBeNull();
+  });
+
   it("says plainly when the host cannot run Slack or unified channels", async () => {
     setWebLocaleForTest("en");
     const host = await mount(

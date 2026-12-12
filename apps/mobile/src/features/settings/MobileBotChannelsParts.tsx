@@ -28,6 +28,7 @@ import {
   isBotChannelDeepLinkSafeUrl,
 } from "./mobileBotChannels";
 import type { MobileBotChannelConnectOutcome } from "./useMobileBotChannels";
+import { MobileSlackScopeNotice } from "./MobileSlackParts";
 
 function connectErrorText(
   outcome: Extract<MobileBotChannelConnectOutcome, { ok: false }>,
@@ -285,6 +286,7 @@ export function MobileBotChannelConnectionCard(props: {
         </View>
       </View>
 
+      {config.platform === "slack" ? <MobileSlackScopeNotice report={config.scopeReport} /> : null}
       <Text
         testID={"channel-access-" + config.connectionId}
         className="text-sm text-foreground-muted"
@@ -513,6 +515,7 @@ export function MobileBotChannelPlatformSection(props: {
           </Text>
         </View>
       </View>
+      {props.platform === "discord" ? <Text testID="discord-agent-tools" className="text-foreground-muted">{gt("From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.")}</Text> : null}
 
       <View className="flex-row flex-wrap gap-2">
         <ChannelActionButton

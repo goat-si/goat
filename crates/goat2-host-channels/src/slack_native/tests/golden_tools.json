@@ -73,6 +73,7 @@
       "answer": {
         "ok": {
           "channelId": "C0OPEN",
+          "partial": false,
           "members": [
             {
               "deleted": false,
@@ -180,6 +181,13 @@
         "limit": "5"
       },
       "method": "conversations.members"
+    },
+    {
+      "auth": "bot",
+      "body": {
+        "limit": "200"
+      },
+      "method": "users.list"
     },
     {
       "auth": "bot",

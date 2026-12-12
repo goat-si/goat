@@ -94,6 +94,10 @@ pub type Fence = Arc<dyn Fn() -> Result<(), SlackError> + Send + Sync>;
 /// `Some(reason)` once the connection stopped: a failed request is then a shutdown error.
 pub type ShutdownProbe = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+pub(crate) type UserCache = Arc<
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Map<String, Value>)>>,
+>;
+
 /// What one Web API call needs (`SlackWebApiContext`).
 #[derive(Clone)]
 pub struct ApiCtx {
@@ -104,6 +108,8 @@ pub struct ApiCtx {
     pub shutdown: Option<ShutdownProbe>,
     /// Set the moment a `chat.postMessage` request is sent (a post failing after it is ambiguous).
     pub post_started: Option<Arc<AtomicBool>>,
+    pub(crate) scope_observer: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
+    pub(crate) user_cache: UserCache,
 }
 
 impl ApiCtx {
@@ -115,6 +121,8 @@ impl ApiCtx {
             fence: None,
             shutdown: None,
             post_started: None,
+            scope_observer: None,
+            user_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -122,6 +130,7 @@ impl ApiCtx {
     pub fn with_token(&self, token: Arc<SecretToken>) -> Self {
         Self {
             token,
+            scope_observer: None,
             ..self.clone()
         }
     }
@@ -240,6 +249,21 @@ impl ApiCtx {
                 None,
             ))
         })?;
+        if let Some(scopes) = response
+            .headers()
+            .get("x-oauth-scopes")
+            .and_then(|v| v.to_str().ok())
+            && let Some(observer) = &self.scope_observer
+        {
+            observer(
+                scopes
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
         read_web_api_answer(method, response).await
     }
 }
@@ -328,12 +352,63 @@ async fn read_web_api_answer(
                     header,
                 ));
             }
-            return Err(SlackError::api(
-                method,
-                &code,
-                &format!("{method} failed: {code}"),
-                None,
-            ));
+            let needed = if code == "missing_scope" {
+                other
+                    .get("needed")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        other
+                            .pointer("/response_metadata/messages")
+                            .and_then(Value::as_array)
+                            .and_then(|messages| {
+                                messages
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .find_map(|message| {
+                                        let lower = message.to_ascii_lowercase();
+                                        let (pos, marker) = ["missing scope", "missing_scope"]
+                                            .into_iter()
+                                            .find_map(|marker| {
+                                                lower.find(marker).map(|pos| (pos, marker))
+                                            })?;
+                                        let tail = &message[pos + marker.len()..];
+                                        let scopes: Vec<_> = tail
+                                            .split(|c: char| {
+                                                c.is_whitespace()
+                                                    || matches!(
+                                                        c,
+                                                        ',' | '(' | ')' | '\'' | '"' | '[' | ']'
+                                                    )
+                                            })
+                                            .map(|part| {
+                                                part.trim_matches(|c: char| {
+                                                    !c.is_ascii_alphanumeric()
+                                                        && c != ':'
+                                                        && c != '.'
+                                                        && c != '_'
+                                                        && c != '-'
+                                                })
+                                            })
+                                            .filter(|part| {
+                                                part.split_once(':').is_some_and(|(a, b)| {
+                                                    !a.is_empty() && !b.is_empty()
+                                                })
+                                            })
+                                            .collect();
+                                        (!scopes.is_empty()).then(|| scopes.join(","))
+                                    })
+                            })
+                    })
+            } else {
+                None
+            };
+            let message = match needed {
+                Some(scope) => format!("{method} failed: {code} (needed: {scope})"),
+                None => format!("{method} failed: {code}"),
+            };
+            return Err(SlackError::api(method, &code, &message, None));
         }
     };
     Ok(record)
@@ -343,6 +418,7 @@ async fn read_web_api_answer(
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthInfo {
     pub team_id: String,
+    pub granted_scopes: Option<Vec<String>>,
     pub bot_user_id: String,
     pub bot_id: Option<String>,
     pub team: Option<String>,
@@ -373,6 +449,17 @@ pub async fn auth_test(http: &SlackHttp, bot_token: &SecretToken) -> Result<Auth
         .send()
         .await
         .map_err(|err| SlackError::auth("network_error", &net_error(err)))?;
+    let granted_scopes = response
+        .headers()
+        .get("x-oauth-scopes")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
     let record = match read_web_api_answer("auth.test", response).await {
         Ok(record) => record,
         // Same wording as the helper: "auth.test failed: <code>", "... with HTTP <n>", "... invalid JSON".
@@ -406,6 +493,7 @@ pub async fn auth_test(http: &SlackHttp, bot_token: &SecretToken) -> Result<Auth
     };
     Ok(AuthInfo {
         team_id,
+        granted_scopes,
         bot_user_id,
         bot_id: optional("bot_id"),
         team: optional("team"),

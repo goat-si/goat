@@ -42,6 +42,8 @@ const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does 
 pub(crate) struct Switches {
     /// The Slack tool tiers this host's Slack connection turns on (none when it is not connected).
     pub slack: goat2_contracts::SlackToolGate,
+    /// The Discord tools this host's Discord connections turn on (none when none is connected).
+    pub discord: goat2_contracts::DiscordToolGate,
     /// Configured & enabled `media.*` models visible to MCP callers.
     pub media: super::media_gen::MediaToolGate,
     /// `bot.propose` / `bot.proposals`.
@@ -60,15 +62,22 @@ impl Switches {
                 history: true,
                 search: true,
             },
+            discord: goat2_contracts::DiscordToolGate { connected: true },
             media: super::media_gen::MediaToolGate::all_for_tests(),
             proposals: true,
             artifacts: true,
         }
     }
 
+    /// Whether a Slack or Discord tool is held back by its host gate.
+    pub(crate) fn channel_hides(&self, path: &str) -> bool {
+        self.slack.hides(path) || self.discord.hides(path)
+    }
+
     pub(crate) async fn resolve(host: &dyn crate::api::McpHost) -> Self {
         Self {
             slack: host.slack_tool_gate(),
+            discord: host.discord_tool_gate(),
             media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),
@@ -385,7 +394,7 @@ pub(super) fn describe_with_proposals(
             }
             let path_str = e["path"].as_str().unwrap_or("");
             if (!code_mode_exposed && path_str == "code.run")
-                || switches.slack.hides(path_str)
+                || switches.channel_hides(path_str)
                 || switches.media.hides(path_str)
             {
                 continue;

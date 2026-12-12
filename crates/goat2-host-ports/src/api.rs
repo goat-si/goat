@@ -1082,6 +1082,11 @@ pub trait McpHost: Send + Sync + 'static {
     fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
         goat2_contracts::SlackToolGate::default()
     }
+    /// The Discord tools (`discord.*`) this host's Discord connections turn on for agents; the
+    /// default keeps every Discord tool out of listings, goat_describe and calls.
+    fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
+        goat2_contracts::DiscordToolGate::default()
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -2353,6 +2358,21 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
+    }
+    /// Runs one `discord.*` tool for `caller`, after the router checked [McpHost::discord_tool_gate].
+    async fn discord_tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> SurfaceResult {
+        let _ = (caller, path, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "discord_not_connected",
+            "Discord is not connected on this host.",
+            false,
+        )
     }
     /// Runs one `slack.*` tool for `caller`, after the router checked [McpHost::slack_tool_gate].
     async fn slack_tool(

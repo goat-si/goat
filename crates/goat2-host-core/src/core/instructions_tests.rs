@@ -246,6 +246,7 @@ fn every_section_fits_one_codex_instruction_entry() {
         artifacts_skill_path: None,
         memory_block: None,
         worktree_block: None,
+        channel_tools: None,
         final_confirm: false,
     };
     assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
@@ -698,6 +699,7 @@ fn compose_session_instructions_gates_capabilities_accurately() {
         artifacts_skill_path: None,
         memory_block: None,
         worktree_block: None,
+        channel_tools: None,
         final_confirm: false,
     };
     let minimal = compose_session_instructions(&base, crate::mcp::listed);
@@ -1298,6 +1300,7 @@ fn hotfix_compact_instructions_drop_pr_watch_stubs_and_catalog_bloat() {
         artifacts_skill_path: None,
         memory_block: None,
         worktree_block: None,
+        channel_tools: None,
         final_confirm: false,
     };
     let composed = compose_session_instructions(&full_ctx, crate::mcp::listed);
@@ -1665,6 +1668,7 @@ fn final_confirm_block_is_omitted_by_default_and_appended_only_when_enabled() {
     let off = SessionInstructionsContext {
         has_goat_tools: true,
         harness: "Codex".into(),
+        channel_tools: None,
         final_confirm: false,
         ..Default::default()
     };
@@ -1678,6 +1682,7 @@ fn final_confirm_block_is_omitted_by_default_and_appended_only_when_enabled() {
     assert!(!rendered_off.contains("escalate unauthorized push/deploy/send"));
 
     let on = SessionInstructionsContext {
+        channel_tools: None,
         final_confirm: true,
         ..off.clone()
     };
@@ -1687,6 +1692,7 @@ fn final_confirm_block_is_omitted_by_default_and_appended_only_when_enabled() {
 
     let bot_on = SessionInstructionsContext {
         is_bot: true,
+        channel_tools: None,
         final_confirm: true,
         ..off
     };

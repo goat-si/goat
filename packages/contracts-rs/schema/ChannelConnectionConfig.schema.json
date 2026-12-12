@@ -114,6 +114,38 @@
           "type": "string"
         }
       ]
+    },
+    "SlackScopeReport": {
+      "description": "The scopes a Slack app's bot token holds against what GOAT uses, read from the\n`x-oauth-scopes` header Slack sends with Web API answers.",
+      "properties": {
+        "granted": {
+          "description": "The token's scopes; absent while no Slack answer carried the header (unknown, which is\nnot the same as nothing missing).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "missingFeature": {
+          "default": [],
+          "description": "Missing scopes some agent tools use ([SLACK_FEATURE_BOT_SCOPES]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "missingRequired": {
+          "default": [],
+          "description": "Missing scopes the connection needs ([SLACK_REQUIRED_BOT_SCOPES]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -213,6 +245,17 @@
         "string",
         "null"
       ]
+    },
+    "scopeReport": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SlackScopeReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);\nabsent while unknown and on other platforms."
     },
     "status": {
       "$ref": "#/$defs/ChannelConnectionStatus",

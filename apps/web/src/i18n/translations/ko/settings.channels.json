@@ -52,6 +52,7 @@
   "settings.channels.credentials.verifying": "확인 중…",
   "settings.channels.disconnected": "채널을 관리하려면 호스트에 연결해 주세요.",
   "settings.channels.discord.addAnotherCta": "다른 서버 연결",
+  "settings.channels.discord.agentTools": "내 GOAT 대화에서 봇이 채널 목록과 멤버를 찾고 채널과 스레드를 읽고 메시지를 보낼 수 있습니다. 멤버 목록에는 Server Members Intent, 메시지 내용에는 Message Content Intent가 필요합니다 (Developer Portal > Bot > Privileged Gateway Intents). Discord에서 말하는 사람은 이 도구를 사용할 수 없습니다.",
   "settings.channels.discord.appIdDescription": "선택 사항입니다. 서버에 봇을 추가할 최소 권한 OAuth2 초대 URL을 만드는 데만 사용됩니다.",
   "settings.channels.discord.appIdLabel": "애플리케이션 ID (선택)",
   "settings.channels.discord.appIdPlaceholder": "123456789012345678",

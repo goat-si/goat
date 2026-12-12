@@ -68,6 +68,10 @@ struct Fake {
     slack_gate: std::sync::Mutex<goat2_contracts::SlackToolGate>,
     /// `slack.*` paths that reached the host.
     slack_calls: std::sync::Mutex<Vec<String>>,
+    /// What the host's Discord connections turn on (default: none connected).
+    discord_gate: std::sync::Mutex<goat2_contracts::DiscordToolGate>,
+    /// `discord.*` paths that reached the host.
+    discord_calls: std::sync::Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -89,6 +93,13 @@ impl McpHost for Fake {
     }
     async fn slack_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
         self.slack_calls.lock().unwrap().push(path.to_owned());
+        SurfaceResult::ok(json!({"ran": path}))
+    }
+    fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
+        *self.discord_gate.lock().unwrap()
+    }
+    async fn discord_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
+        self.discord_calls.lock().unwrap().push(path.to_owned());
         SurfaceResult::ok(json!({"ran": path}))
     }
     async fn surface_remote(
@@ -2507,10 +2518,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::MediaGenerateVideoArgs>(a).map(|_| ())
                 }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
-                // Slack tools are decoded by goat2-host-channels slack::tools behind McpHost.
-                "surface.describe" | "surface.call" | "slack.reply" | "slack.thread_read"
-                | "slack.react" | "slack.upload" | "slack.members_list" | "slack.user_lookup"
-                | "slack.history" | "slack.search" => {
+                // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
+                p if matches!(p, "surface.describe" | "surface.call")
+                    || goat2_contracts::SlackToolTier::of_path(p).is_some()
+                    || goat2_contracts::is_discord_tool_path(p) =>
+                {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
                     assert!(
                         validator.is_valid(&a),
@@ -3222,10 +3234,10 @@ fn registry_schema_fields_match_structs() {
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
-            // Slack tools (slack::tools_tests covers their arguments).
+            // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),
-            "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
-            | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => (),
+            p if goat2_contracts::SlackToolTier::of_path(p).is_some()
+                || goat2_contracts::is_discord_tool_path(p) => {}
             path => panic!("no schema comparison for {path}"),
         }
     }
@@ -3575,11 +3587,17 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(result["status"], "error", "{path}: {result}");
                     assert_eq!(&recorded[before..], &["decision.read"]);
                 }
-                // The fake host's Slack is not connected: refused before the host is asked.
-                "slack.reply" | "slack.thread_read" | "slack.react" | "slack.upload"
-                | "slack.members_list" | "slack.user_lookup" | "slack.history" | "slack.search" => {
+                // The fake host's Slack and Discord are not connected: refused before the host is asked.
+                p if goat2_contracts::SlackToolTier::of_path(p).is_some() => {
                     assert_eq!(
                         result["error"]["reason"], "slack_not_connected",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
+                }
+                p if goat2_contracts::is_discord_tool_path(p) => {
+                    assert_eq!(
+                        result["error"]["reason"], "discord_not_connected",
                         "{path}: {result}"
                     );
                     assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");

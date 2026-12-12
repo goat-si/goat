@@ -173,6 +173,8 @@ pub struct Sidecar {
     pub(super) reconnect: ReconnectPolicy,
     pub(super) max_dedup: usize,
     pub(super) state: Mutex<State>,
+    granted_scopes: Mutex<Option<Vec<String>>>,
+    user_cache: super::web_api::UserCache,
     /// `Some(reason)` once the connection stopped or lost its lease: every wait ends.
     pub(super) stopped: watch::Sender<Option<String>>,
     lease_changed: Notify,
@@ -209,6 +211,8 @@ impl Sidecar {
                 .clamp(Duration::from_millis(1), DEFAULT_ACK_TIMEOUT),
             reconnect: options.reconnect,
             max_dedup: DEFAULT_MAX_ENVELOPE_DEDUP,
+            granted_scopes: Mutex::new(None),
+            user_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             state: Mutex::new(State {
                 lease_seq: options.lease_seq,
                 expires_at_ms: options.lease_expires_at_ms,
@@ -283,6 +287,13 @@ impl Sidecar {
         }
         if let Some(reason) = &state.disconnected_reason {
             status["disconnectedReason"] = json!(reason);
+        }
+        if let Some(scopes) = &*self
+            .granted_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            status["grantedScopes"] = json!(scopes);
         }
         status
     }
@@ -447,6 +458,27 @@ impl Sidecar {
         let fenced = self.clone();
         let probed = self.clone();
         let mut ctx = ApiCtx::new(self.http.clone(), self.bot_token.clone());
+        ctx.user_cache = self.user_cache.clone();
+        let observer = Arc::downgrade(self);
+        ctx.scope_observer = Some(Arc::new(move |scopes| {
+            if let Some(sidecar) = observer.upgrade() {
+                let changed = {
+                    let mut current = sidecar
+                        .granted_scopes
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if current.as_ref() == Some(&scopes) {
+                        false
+                    } else {
+                        *current = Some(scopes);
+                        true
+                    }
+                };
+                if changed {
+                    sidecar.emit_status();
+                }
+            }
+        }));
         ctx.limiter = Some(self.limiter.clone());
         ctx.fence = Some(Arc::new(move || fenced.assert_active_lease(lease_seq)));
         ctx.shutdown = Some(Arc::new(move || probed.shutdown_probe()));

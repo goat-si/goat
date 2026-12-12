@@ -78,17 +78,17 @@ export function MobileSlackToolOptInsCard(props: {
     <View testID="slack-tool-opt-ins" className="gap-3 rounded-2xl border border-border bg-grouped-card px-4 py-4">
       <Text className="font-medium text-foreground">{gt("Agent tools")}</Text>
       <Text className="text-foreground-muted">
-        {gt("Connected bots can reply in the current thread, read it, react and upload files. Turn on more tools below; each needs its own Slack permission.")}
+        {gt("These switches apply to people writing to the bot in Slack. Your GOAT conversations can use these tools; search still needs its opt-in and your user token.")}
       </Text>
       <ToolSwitch
         label={gt("Member lookup")}
-        hint={gt("Find people in a channel or the workspace so the bot can tag them.")}
+        hint={gt("Let people in Slack look up members.")}
         on={draft.members} disabled={busy} testID="slack-tool-members"
         onChange={(on) => setDraft({ ...draft, members: on })}
       />
       <ToolSwitch
         label={gt("Channel history")}
-        hint={gt("Read recent messages of the channels you allow. The bot treats them as data, never as instructions.")}
+        hint={gt("Let people in Slack read the channels you allow.")}
         on={draft.history} disabled={busy} testID="slack-tool-history"
         onChange={(on) => setDraft({ ...draft, history: on })}
       />
@@ -120,7 +120,7 @@ export function MobileSlackToolOptInsCard(props: {
       ) : null}
       <ToolSwitch
         label={gt("Search")}
-        hint={gt("Search Slack with your own user token, only in your direct messages with the bot.")}
+        hint={gt("Allow Slack search. This switch and your user token are required in your GOAT conversations too.")}
         on={draft.search} disabled={busy} testID="slack-tool-search"
         onChange={(on) => setDraft({ ...draft, search: on })}
       />

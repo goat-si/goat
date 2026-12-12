@@ -286,4 +286,41 @@ fn only_a_slack_user_linked_to_the_owner_counts_as_the_owner() {
     assert!(mgr.is_linked_user(CONN, "T01234567", "U0OTHER01"));
     assert!(!mgr.is_owner_linked(CONN, "T01234567", "U0OTHER01"));
     assert!(!mgr.is_owner_linked(CONN, "T01234567", "U0NOBODY1"));
+
+    // The lineage walk: any link keeps personal capabilities, only the owner's link opens the
+    // workspace tools (notes given), and the conversations met are recorded.
+    use super::tools::{SlackLineage, lineage_sender_ok};
+    let (conn, team) = (CONN.to_owned(), "T01234567".to_owned());
+    let sender = |user: &str, channel: &str| (user.to_owned(), channel.to_owned());
+    let (other, shared) = sender("U0OTHER01", "C0SHARED01");
+    assert!(lineage_sender_ok(
+        None,
+        Some(&mgr),
+        [&conn, &team, &other, &shared]
+    ));
+    let mut notes = SlackLineage::default();
+    assert!(!lineage_sender_ok(
+        Some(&mut notes),
+        Some(&mgr),
+        [&conn, &team, &other, &shared]
+    ));
+    let (owner, dm) = sender("U0OWNER01", "D0DIRECT01");
+    let mut notes = SlackLineage::default();
+    assert!(lineage_sender_ok(
+        Some(&mut notes),
+        Some(&mgr),
+        [&conn, &team, &owner, &dm]
+    ));
+    let caller = notes.caller(true);
+    assert!(caller.owner && caller.search_ok);
+    assert_eq!(caller.lineage_connections, [CONN]);
+    // A shared channel in the lineage keeps search away from it; no Slack state links nobody.
+    let mut notes = SlackLineage::default();
+    assert!(lineage_sender_ok(
+        Some(&mut notes),
+        Some(&mgr),
+        [&conn, &team, &owner, &shared]
+    ));
+    assert!(!notes.caller(true).search_ok);
+    assert!(!lineage_sender_ok(None, None, [&conn, &team, &owner, &dm]));
 }

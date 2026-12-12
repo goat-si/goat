@@ -214,6 +214,7 @@ export function DiscordSettingsPage({
             <span>{t("settings.channels.platform.discord")}</span>
           </h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{t("settings.channels.discord.subtitle")}</p>
+          <p data-discord-agent-tools="" style={{ ...text(12, MUTED), margin: 0 }}>{t("settings.channels.discord.agentTools")}</p>
         </header>
 
         {loading && connections.length === 0 ? (

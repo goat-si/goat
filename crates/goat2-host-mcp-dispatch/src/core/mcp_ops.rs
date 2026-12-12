@@ -261,13 +261,38 @@ impl McpHost for McpSurface {
     }
     async fn slack_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
         let ran = match crate::channels::slack_runtime::runtime(self) {
-            Some(rt) => rt.tools().run(caller.thread_id.as_str(), path, args).await,
+            Some(rt) => {
+                let who = workspace_caller(self, &caller.thread_id);
+                rt.tools()
+                    .run(caller.thread_id.as_str(), &who, path, args)
+                    .await
+            }
             None => Err(goat2_host_channels::slack::tools::SlackToolError::not_connected()),
         };
         ran.map_or_else(
             |e| SurfaceResult::err(e.surface_code(), e.code, e.message, e.retryable),
             SurfaceResult::ok,
         )
+    }
+    fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
+        self.bot_channels()
+            .map_or_else(Default::default, |m| m.discord_tools().gate())
+    }
+    async fn discord_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        let Some(channels) = self.bot_channels() else {
+            let off = goat2_contracts::DiscordToolGate::default().refusal();
+            let (reason, message) = off.map_or(("", ""), |r| (r.code, r.message));
+            return SurfaceResult::err(ErrorCode::Unavailable, reason, message, false);
+        };
+        let owner = crate::bot::capabilities::workspace_tool_caller(self, &caller.thread_id).owner;
+        match channels.discord_tools().run(owner, path, args).await {
+            Ok(value) => SurfaceResult::ok(value),
+            Err(e) => {
+                let mut error = SurfaceError::new(e.surface_code(), e.code, e.message, e.retryable);
+                error.details = e.details;
+                SurfaceResult::Error { error }
+            }
+        }
     }
     async fn provider_list(
         &self,
@@ -2168,3 +2193,17 @@ mod start_admission_tests;
 
 #[cfg(test)]
 mod thread_set_model_tests;
+
+/// Who a Slack workspace tool call works for: the lineage walk, plus the caller's bot name.
+fn workspace_caller(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> goat2_host_channels::slack::tools::SlackCaller {
+    let mut who = crate::bot::capabilities::workspace_tool_caller(host, thread_id);
+    who.bot_name = (host.store().card(thread_id))
+        .and_then(|card| card.bot_id)
+        .filter(|id| id.as_str() != "goat")
+        .and_then(|id| host.bot(&id))
+        .map(|bot| bot.name);
+    who
+}

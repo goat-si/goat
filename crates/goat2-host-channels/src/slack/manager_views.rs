@@ -231,6 +231,7 @@ pub fn slack_to_unified_config(
     } else {
         ChannelConnectionMode::Byob
     };
+    let scope_report = cfg.scope_report.clone();
     ChannelConnectionConfig {
         connection_id: cfg.connection_id,
         platform: goat2_contracts::ChannelPlatform::Slack,
@@ -275,5 +276,6 @@ pub fn slack_to_unified_config(
         },
         last_error: cfg.last_error,
         remote_revoke_warning: None,
+        scope_report,
     }
 }

@@ -1,10 +1,15 @@
-//! Slack agent tools in three tiers (`catalog/slack.json` in goat2-host-mcp-catalog):
+//! Slack agent tools (`catalog/slack.json` in goat2-host-mcp-catalog):
 //!
-//! - Tier 0, Slack not connected on this host: no Slack tool is listed, described or callable.
-//! - Tier 1, connected: reply in the current Slack thread, read that thread, react, upload a file.
-//! - Tier 2, each behind its own opt-in and Slack scope: member lookup (`users:read`), channel
-//!   history (`channels:history` / `groups:history`, only allowlisted channels) and search
-//!   (`search:read`, only with a user token, only in the owner's own DM with the bot).
+//! - Slack not connected on this host: no Slack tool is listed, described or callable.
+//! - Connected: every tool but search is listed. The current conversation tools (reply, thread
+//!   read, react, upload) act on the Slack conversation the caller answers. The workspace tools
+//!   (list conversations, send, read any thread or channel, members, user lookup) run for an
+//!   owner caller: a GOAT thread whose lineage crosses no external boundary.
+//! - For an external caller (a Slack conversation with a sender not linked to the owner, any
+//!   Discord or Telegram conversation, their children), member lookup and channel history keep
+//!   their opt-ins ([SlackToolGate::external_refusal]; history only for allowlisted channels) and
+//!   the other workspace tools are refused.
+//! - Search needs its opt-in and a saved user token for every caller.
 //!
 //! Every gate here fails closed: a missing connection, opt-in, allowlist or token refuses the call.
 
@@ -44,11 +49,14 @@ pub enum SlackToolTier {
 
 impl SlackToolTier {
     /// Every Slack tool path with its tier, in catalog order.
-    pub const PATHS: [(&'static str, SlackToolTier); 8] = [
+    pub const PATHS: [(&'static str, SlackToolTier); 11] = [
         ("slack.reply", Self::Connected),
         ("slack.thread_read", Self::Connected),
         ("slack.react", Self::Connected),
         ("slack.upload", Self::Connected),
+        ("slack.channels_list", Self::Connected),
+        ("slack.send", Self::Connected),
+        ("slack.join", Self::Connected),
         ("slack.members_list", Self::Members),
         ("slack.user_lookup", Self::Members),
         ("slack.history", Self::History),
@@ -81,8 +89,9 @@ pub struct SlackToolRefusal {
     pub message: &'static str,
 }
 
-/// What this host's Slack connection turns on for agents, as plain switches cheap enough to read
-/// on every tool listing. The default (all off) is Tier 0.
+/// What this host's Slack connections turn on for agents, as plain switches cheap enough to read
+/// on every tool listing. The default (all off) lists no Slack tool. `members` and `history` are
+/// the opt-ins for external callers only; an owner caller never needs them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SlackToolGate {
     pub connected: bool,
@@ -103,6 +112,19 @@ impl SlackToolGate {
         }
     }
 
+    /// The gate of several connections: a tool is on when any running connection turns it on.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            connected: self.connected || other.connected,
+            members: self.members || other.members,
+            history: self.history || other.history,
+            search: self.search || other.search,
+        }
+    }
+
+    /// Why `tier` is unavailable to every caller: Slack not connected, or search without its
+    /// opt-in and user token. Member lookup and history are listed whenever Slack is connected;
+    /// an external caller's opt-ins are checked at call time ([Self::external_refusal]).
     pub fn refusal(self, tier: SlackToolTier) -> Option<SlackToolRefusal> {
         if !self.connected {
             return Some(SlackToolRefusal {
@@ -110,17 +132,30 @@ impl SlackToolGate {
                 message: "Slack is not connected on this host.",
             });
         }
+        match tier {
+            SlackToolTier::Search => self.tier_refusal(tier),
+            _ => None,
+        }
+    }
+
+    /// Why `tier` is unavailable to an external caller (a Slack user not linked to the owner, a
+    /// Discord or Telegram conversation, or their children): the opt-ins of the old tiers.
+    pub fn external_refusal(self, tier: SlackToolTier) -> Option<SlackToolRefusal> {
+        self.refusal(tier).or_else(|| self.tier_refusal(tier))
+    }
+
+    fn tier_refusal(self, tier: SlackToolTier) -> Option<SlackToolRefusal> {
         let (on, code, message) = match tier {
             SlackToolTier::Connected => return None,
             SlackToolTier::Members => (
                 self.members,
                 "slack_members_opt_in_required",
-                "Member lookup is off. Turn it on in Settings > Channels > Slack (needs users:read).",
+                "Member lookup for people writing in Slack is off. Turn it on in Settings > Channels > Slack (needs users:read).",
             ),
             SlackToolTier::History => (
                 self.history,
                 "slack_history_opt_in_required",
-                "Channel history is off or has no allowed channels. Turn it on in Settings > Channels > Slack.",
+                "Channel history for people writing in Slack is off or has no allowed channels. Turn it on in Settings > Channels > Slack.",
             ),
             SlackToolTier::Search => (
                 self.search,
@@ -135,6 +170,87 @@ impl SlackToolGate {
     /// Paths outside the Slack tools are never held back here.
     pub fn hides(self, path: &str) -> bool {
         SlackToolTier::of_path(path).is_some_and(|tier| self.refusal(tier).is_some())
+    }
+}
+
+/// Bot scopes GOAT needs to answer in Slack at all: a missing one breaks the connection.
+pub const SLACK_REQUIRED_BOT_SCOPES: [&str; 3] = ["chat:write", "im:history", "app_mentions:read"];
+
+/// Bot scopes the agent tools use: a missing one turns one tool or case off.
+pub const SLACK_FEATURE_BOT_SCOPES: [&str; 19] = [
+    "assistant:write",
+    "channels:history",
+    "groups:history",
+    "channels:read",
+    "groups:read",
+    "im:read",
+    "im:write",
+    "mpim:read",
+    "mpim:history",
+    "users:read",
+    "users:read.email",
+    "team:read",
+    "chat:write.public",
+    "chat:write.customize",
+    "channels:join",
+    "reactions:write",
+    "files:read",
+    "files:write",
+    "mpim:write",
+];
+
+/// The scopes a Slack app's bot token holds against what GOAT uses, read from the
+/// `x-oauth-scopes` header Slack sends with Web API answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackScopeReport {
+    /// The token's scopes; absent while no Slack answer carried the header (unknown, which is
+    /// not the same as nothing missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub granted: Option<Vec<String>>,
+    /// Missing scopes the connection needs ([SLACK_REQUIRED_BOT_SCOPES]).
+    #[serde(default)]
+    pub missing_required: Vec<String>,
+    /// Missing scopes some agent tools use ([SLACK_FEATURE_BOT_SCOPES]).
+    #[serde(default)]
+    pub missing_feature: Vec<String>,
+}
+
+impl SlackScopeReport {
+    /// The report for an observed header value (comma separated, as Slack sends it); None when
+    /// no answer carried the header yet.
+    pub fn from_header(header: Option<&str>) -> Self {
+        let Some(header) = header else {
+            return Self::default();
+        };
+        let mut granted: Vec<String> = header
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        granted.sort();
+        granted.dedup();
+        let missing = |wanted: &[&str]| -> Vec<String> {
+            wanted
+                .iter()
+                .filter(|w| !granted.iter().any(|g| g == *w))
+                .map(|w| (*w).to_owned())
+                .collect()
+        };
+        Self {
+            missing_required: missing(&SLACK_REQUIRED_BOT_SCOPES),
+            missing_feature: missing(&SLACK_FEATURE_BOT_SCOPES),
+            granted: Some(granted),
+        }
+    }
+
+    /// Whether the token is known to hold `scope`; None while unknown.
+    pub fn holds(&self, scope: &str) -> Option<bool> {
+        self.granted
+            .as_ref()
+            .map(|granted| granted.iter().any(|g| g == scope))
     }
 }
 
@@ -154,21 +270,21 @@ mod tests {
     #[test]
     fn unconnected_hides_every_slack_tool_even_with_every_opt_in() {
         let gate = SlackToolGate::new(false, &opt_ins(true, true, &["C0123456789"], true), true);
-        for (path, _) in SlackToolTier::PATHS {
+        for (path, tier) in SlackToolTier::PATHS {
             assert!(gate.hides(path), "{path}");
+            assert_eq!(
+                gate.external_refusal(tier).map(|r| r.code),
+                Some("slack_not_connected")
+            );
         }
         assert_eq!(
             SlackToolGate::default(),
             SlackToolGate::new(false, &SlackToolOptIns::default(), false)
         );
-        assert_eq!(
-            gate.refusal(SlackToolTier::Connected).map(|r| r.code),
-            Some("slack_not_connected")
-        );
     }
 
     #[test]
-    fn connected_without_opt_ins_shows_tier_one_only() {
+    fn connected_without_opt_ins_lists_every_tool_but_search() {
         let gate = SlackToolGate::new(true, &SlackToolOptIns::default(), true);
         let shown: Vec<&str> = SlackToolTier::PATHS
             .iter()
@@ -181,28 +297,41 @@ mod tests {
                 "slack.reply",
                 "slack.thread_read",
                 "slack.react",
-                "slack.upload"
+                "slack.upload",
+                "slack.channels_list",
+                "slack.send",
+                "slack.join",
+                "slack.members_list",
+                "slack.user_lookup",
+                "slack.history",
             ]
         );
     }
 
     #[test]
-    fn each_tier_two_tool_needs_its_own_opt_in_and_precondition() {
+    fn external_callers_keep_each_opt_in_and_its_precondition() {
+        let off = SlackToolGate::new(true, &SlackToolOptIns::default(), true);
+        assert_eq!(
+            off.external_refusal(SlackToolTier::Members).map(|r| r.code),
+            Some("slack_members_opt_in_required")
+        );
+        assert_eq!(off.external_refusal(SlackToolTier::Connected), None);
+
         let members = SlackToolGate::new(true, &opt_ins(true, false, &[], false), false);
-        assert!(!members.hides("slack.members_list") && !members.hides("slack.user_lookup"));
-        assert!(members.hides("slack.history") && members.hides("slack.search"));
+        assert_eq!(members.external_refusal(SlackToolTier::Members), None);
+        assert!(members.external_refusal(SlackToolTier::History).is_some());
 
         let history_no_channels =
             SlackToolGate::new(true, &opt_ins(false, true, &[], false), false);
         assert_eq!(
             history_no_channels
-                .refusal(SlackToolTier::History)
+                .external_refusal(SlackToolTier::History)
                 .map(|r| r.code),
             Some("slack_history_opt_in_required")
         );
         let history =
             SlackToolGate::new(true, &opt_ins(false, true, &["C0123456789"], false), false);
-        assert!(!history.hides("slack.history") && history.hides("slack.members_list"));
+        assert_eq!(history.external_refusal(SlackToolTier::History), None);
 
         let search_no_token = SlackToolGate::new(true, &opt_ins(false, false, &[], true), false);
         assert_eq!(
@@ -211,8 +340,49 @@ mod tests {
                 .map(|r| r.code),
             Some("slack_search_opt_in_required")
         );
+        assert!(search_no_token.hides("slack.search"));
         let search = SlackToolGate::new(true, &opt_ins(false, false, &[], true), true);
-        assert!(!search.hides("slack.search") && search.hides("slack.history"));
+        assert!(!search.hides("slack.search"));
+    }
+
+    #[test]
+    fn union_turns_a_tool_on_when_any_connection_does() {
+        let a = SlackToolGate::new(true, &SlackToolOptIns::default(), false);
+        let b = SlackToolGate::new(false, &opt_ins(true, false, &[], true), true);
+        let both = a.union(b);
+        assert!(both.connected && !both.members && !both.search);
+        let c = SlackToolGate::new(true, &opt_ins(false, false, &[], true), true);
+        assert!(a.union(c).search);
+    }
+
+    #[test]
+    fn scope_report_tells_unknown_from_complete() {
+        let unknown = SlackScopeReport::from_header(None);
+        assert_eq!(unknown.granted, None);
+        assert!(unknown.missing_required.is_empty() && unknown.missing_feature.is_empty());
+        assert_eq!(unknown.holds("chat:write"), None);
+
+        let old = SlackScopeReport::from_header(Some(
+            " chat:write,im:history , app_mentions:read,channels:history",
+        ));
+        assert!(old.missing_required.is_empty());
+        assert!(old.missing_feature.contains(&"users:read".to_owned()));
+        assert!(old.missing_feature.contains(&"channels:join".to_owned()));
+        assert!(!old.missing_feature.contains(&"channels:history".to_owned()));
+        assert_eq!(old.holds("chat:write"), Some(true));
+        assert_eq!(old.holds("im:write"), Some(false));
+
+        let broken = SlackScopeReport::from_header(Some(""));
+        assert_eq!(broken.granted, Some(vec![]));
+        assert_eq!(broken.missing_required, SLACK_REQUIRED_BOT_SCOPES);
+        let wire = serde_json::to_value(&old).unwrap();
+        assert!(wire["granted"].is_array() && wire["missingFeature"].is_array());
+        assert!(
+            serde_json::to_value(&unknown)
+                .unwrap()
+                .get("granted")
+                .is_none()
+        );
     }
 
     #[test]

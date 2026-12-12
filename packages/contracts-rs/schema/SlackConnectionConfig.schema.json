@@ -153,6 +153,38 @@
       ],
       "type": "object"
     },
+    "SlackScopeReport": {
+      "description": "The scopes a Slack app's bot token holds against what GOAT uses, read from the\n`x-oauth-scopes` header Slack sends with Web API answers.",
+      "properties": {
+        "granted": {
+          "description": "The token's scopes; absent while no Slack answer carried the header (unknown, which is\nnot the same as nothing missing).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "missingFeature": {
+          "default": [],
+          "description": "Missing scopes some agent tools use ([SLACK_FEATURE_BOT_SCOPES]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "missingRequired": {
+          "default": [],
+          "description": "Missing scopes the connection needs ([SLACK_REQUIRED_BOT_SCOPES]).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "SlackToolOptIns": {
       "description": "The Slack tools a person turned on beyond the connected defaults (Settings > Channels > Slack).\nAll are off until turned on; each needs its own scope in the Slack app.",
       "properties": {
@@ -259,6 +291,17 @@
           "type": "null"
         }
       ]
+    },
+    "scopeReport": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SlackScopeReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The bot token's scopes against what GOAT uses, from the last Slack answer of the running\nconnection; absent while the connection has not run or no answer carried the scopes."
     },
     "status": {
       "$ref": "#/$defs/SlackConnectionStatus",

@@ -193,6 +193,11 @@ pub struct SlackConnectionConfig {
     #[serde(default)]
     #[ts(optional, as = "Option<bool>")]
     pub has_user_token: bool,
+    /// The bot token's scopes against what GOAT uses, from the last Slack answer of the running
+    /// connection; absent while the connection has not run or no answer carried the scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope_report: Option<crate::SlackScopeReport>,
 }
 
 /// Lifecycle state of an outbound Slack message in the durable outbox ledger.

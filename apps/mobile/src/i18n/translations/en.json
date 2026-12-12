@@ -3678,5 +3678,22 @@
   "f681d58ae03992a1": "Could not revoke web session.",
   "fa0ac0cea24517b9": "Too many QR approval attempts. Wait a few minutes and try again.",
   "fb159400e1b93773": "Verified website origin",
-  "fdbcba8f511cae6f": "Could not revoke device."
+  "fdbcba8f511cae6f": "Could not revoke device.",
+  "01b9e7aea224f7e1": "Required permissions missing: {scopes}. The bot cannot answer.",
+  "0df8611d9ab52b03": "How to fix",
+  "14dde593f6f374fb": "Let people in Slack look up members.",
+  "2b5dac1528fd9670": "All permissions present.",
+  "2ceac946674b04dd": "These switches apply to people writing to the bot in Slack. Your GOAT conversations can use these tools; search still needs its opt-in and your user token.",
+  "320fd167d7364534": "Missing permissions for agent tools:",
+  "3aeefbb0053b2649": "Workspace name",
+  "584c843d97d0907a": "Post without joining",
+  "7208e96569c0f060": "Let people in Slack read the channels you allow.",
+  "772c458fae1118f9": "People lookup",
+  "8512162f7721b5fd": "Add the scopes under OAuth & Permissions > Bot Token Scopes, or update the app from the manifest shown here. Then reinstall the app to the workspace; Slack asks for approval again.",
+  "88a05756f3987139": "Group direct messages",
+  "9302a29a5e198197": "From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent; message text needs Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). People writing in Discord cannot use these tools.",
+  "a45e6582cc56c734": "Direct messages",
+  "e7e31d6db8891721": "Read channels the bot is not in",
+  "e8188cfc4f6ed8be": "Permissions not checked yet; they show after the connection runs.",
+  "424e9d370b3a1718": "Allow Slack search. This switch and your user token are required in your GOAT conversations too."
 }

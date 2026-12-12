@@ -714,6 +714,7 @@ impl Actor {
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
+                        channel_tools: crate::core::instructions::channel_tools_rule(&host),
                         artifacts: session_skills
                             .built_in_skills
                             .iter()

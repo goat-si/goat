@@ -10,6 +10,13 @@ fn availability(entry: &Value, caller: &api::Caller, switches: &Switches) -> Val
     {
         return json!({"now": false, "reason": refusal.message});
     }
+    if let Some(refusal) = entry["path"]
+        .as_str()
+        .filter(|p| goat2_contracts::is_discord_tool_path(p))
+        .and_then(|_| switches.discord.refusal())
+    {
+        return json!({"now": false, "reason": refusal.message});
+    }
     if entry["path"]
         .as_str()
         .is_some_and(|p| switches.media.hides(p))
@@ -90,7 +97,7 @@ pub(in crate::mcp) fn listed_in_full(
         Some(caller) => is_available_to_caller(entry, caller, switches),
         None => {
             let path = entry["path"].as_str().unwrap_or("");
-            !switches.slack.hides(path)
+            !switches.channel_hides(path)
                 && !switches.media.hides(path)
                 && (switches.artifacts || !super::super::artifacts::handles(path))
                 && (switches.proposals || !matches!(path, "bot.propose" | "bot.proposals"))
@@ -110,7 +117,7 @@ pub(super) fn visible_in_describe(
     let p = e["path"].as_str().unwrap_or("");
     (screen_capable || p != "screen.run")
         && (code_mode_exposed || p != "code.run")
-        && !switches.slack.hides(p)
+        && !switches.channel_hides(p)
         && !switches.media.hides(p)
 }
 
