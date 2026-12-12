@@ -39,14 +39,13 @@ function fiveMegabytes(): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyz      0123456789";
   for (let line = 0; line < LINES; line += 1) {
     const head = NEEDLES.includes(line) ? "needle-unique-" + line + " " : "";
-    let text = head + "ln " + String(line).padStart(5, "0") + " ";
+    const prefix = head + "ln " + String(line).padStart(5, "0") + " ";
     const chars: string[] = [];
-    for (let i = text.length; i < 79; i += 1) {
+    for (let i = prefix.length; i < 79; i += 1) {
       seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff;
       chars.push(alphabet[seed % alphabet.length] ?? "x");
     }
-    text += chars.join("");
-    out.push(text);
+    out.push(prefix + chars.join(""));
   }
   return out.join("\n") + "\n";
 }
