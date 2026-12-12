@@ -13,6 +13,9 @@ uses) builds there, and its tests run. glibc 2.38+, macOS, Windows and release b
 - Observed: the archive ort-sys 2.0.0-rc.15 downloads for x86_64-unknown-linux-gnu (dist `ms@1.31.0`) has 32 undefined
   references to `__isoc23_strto{l,ll,ll_l,ul,ull,ull_l}` (glibc 2.38) and to `basic_string<char|wchar_t>::_M_replace_cold`
   (GCC 13 libstdc++) (`nm -u libonnxruntime.a`). Ubuntu 22.04 has glibc 2.35 and GLIBCXX_3.4.30.
+- Observed: the aarch64-unknown-linux-gnu archive of the same dist (SHA-256 matches ort-sys's `dist.tsv` pin) has the
+  same undefined `__isoc23_strto*` and `_M_replace_cold` references (`readelf -Ws`), so the 2.38 floor holds for the
+  native aarch64 builds the check also covers.
 - Observed (RED, real Ubuntu 22.04.5 userland: official ubuntu-base 22.04.5 tarball, SHA-256 checked, glibc 2.35,
   GCC 11.4; pinned Rust 1.95; separate target dir): at `e91104ef8ff5`,
   `cargo test --locked --no-run -j 8 -p goat2-host --test ssh_connect_ws` compiled 293 crates and exited 101 with 13
@@ -51,12 +54,19 @@ uses) builds there, and its tests run. glibc 2.38+, macOS, Windows and release b
   elsewhere (`pkg-config`) are invisible to goat2-memory's build script.
 - Reviews: architect (gpt-6.1-terra xhigh) proposal D1-D7 and a reflection (MISALIGNED, 1 P1 + 4 P2, all folded in);
   A-Gate (gpt-6.1-terra xhigh) round 1 FAIL (1 P1, 3 P2, 1 P3) and round 2 FAIL (1 mechanical P1), both resolved before
-  Build.
+  Build. C-Gate on `37ff5c22eb`: grok-4.7 xhigh PASS and claude-opus-5-5 xhigh PASS, no P0/P1. Fixed forward in
+  `6b670097f7`: the `bekko_rss` remedy names goat2-host-memory's own `semantic-onnx` as well (grok P2; checked with
+  `cargo check -p goat2-host-memory --example bekko_rss --features semantic-onnx,goat2-memory/semantic-onnx-dynamic`);
+  `rerun-if-env-changed` only on static builds (opus P3); "Linux and Windows releases" in goat2-host's comment (opus P3).
+  Rebutted: grok P3 said cargo-zigbuild's `<triple>.2.28` never reaches the check; cargo-zigbuild strips the suffix
+  before Cargo runs (the release workflow builds `--target "${RUST_TARGET}.2.28"` and reads `target/$RUST_TARGET/release`),
+  so `TARGET` equals `HOST`; the module doc now says so. Kept: the build.rs env/FFI/print wiring has no automated test
+  (opus P2); the Ubuntu 22.04 runs below are its proof, and a fixture-crate harness is a possible follow-up.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_issue5544_static_ort_glibc` | issue #5544 lane | build-script diagnostic, tests, docs | `830c364a3946` (code), devlog on top (2026-12-13) |
+| `goat2_issue5544_static_ort_glibc` | issue #5544 lane | build-script diagnostic, tests, docs | `830c364a3946` (code), `37ff5c22eb23` (devlog), `6b670097f7` (review fixes), devlog update on top (2026-12-13) |
 
 ## Verification Proofs
 Ubuntu 24.04 lane machine (glibc 2.39), commit `830c364a3946`:
@@ -89,6 +99,10 @@ Ubuntu 22.04.5 userland (glibc 2.35), commit `830c364a3946`, same target dir as 
   made `remote_ui_thread_start` pass 24/24.
 Repository gates on the branch: `python3 scripts/check-layers.py --manifests` (ok, 61 crates),
 `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings), `pnpm check:ratchets` (exit 0).
+After the review fixes, commit `6b670097f7`: the 13 unit tests, Clippy `-D warnings` in all three feature sets and
+`cargo fmt --check` pass on Ubuntu 24.04; on the Ubuntu 22.04.5 userland the default command again stops with five
+diagnostic lines and no linker-origin line, and the goat2-memory check cycle again gives 101 / 0 (ORT_SKIP_DOWNLOAD=1) /
+101 / 0 (dynamic).
 NOT RUN: a macOS or Windows build of the changed build script (none here; those hosts take the non-glibc branch, which
 the unit tests cover through the build facts). NOT RUN: the whole goat2-host suite on Ubuntu 22.04 (the six audited
 targets above ran). NOT RUN: Debian 12 or aarch64 Ubuntu 22.04 (same check, glibc 2.36 / native aarch64 covered by unit
