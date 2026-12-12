@@ -21,7 +21,8 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
-import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
+import { resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
+import { writeReleaseChecksums } from "./release-checksums.ts";
 import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
@@ -102,8 +103,8 @@ async function verifyAppBundle(
     if (issues.length === 0) ctx.checks.push(`${label}: Info.plist metadata and bundle ID`);
     else for (const issue of issues) ctx.problems.push(`${label}: Info.plist: ${issue}`);
   }
-  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // the Linux/Windows fuse policy, read from the shipped .app
-  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks });
+  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // fuses 7/7 in every framework slice; signed: codesign-verified bytes
+  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks, signing: { requireSigned: ctx.requireSigning, team: ctx.team, runner: ctx.runner } });
 
   const entRes = await readXmlDict(ctx.runner, "codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   if (!entRes.ok) {
@@ -485,6 +486,7 @@ export async function verifyPlatformArtifacts(
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
             const { checkDesktopFuses } = await import("./desktop-fuses.ts");
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
+            await (await import("../../apps/desktop/scripts/prepare-compile-cache.ts")).checkPreparedCompileCache({ platform: "linux", arch, appPath: appRoot, version, shortSha, label: desktopName, problems, checks });
             const desktopCuaOk = await verifyCuaDriverFiles({ binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin", platform: "linux", arch, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
@@ -523,9 +525,10 @@ export async function verifyPlatformArtifacts(
         bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
           stagedAppDir, channel: options.channel, arch, problems, checks,
         });
-        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
+        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity; reported signed: read post-sign
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
-        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
+        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks, signing: { requireSigned: authenticodeScopes.includes("desktop-exe"), ...(options.authenticode !== undefined ? { trust: options.authenticode.trust } : {}), runner } });
+        await (await import("../../apps/desktop/scripts/prepare-compile-cache.ts")).checkPreparedCompileCache({ platform: "win32", arch, appPath: stagedAppDir, version, shortSha, label: `${desktopName} installed`, problems, checks });
         await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
         const installedLabel = `${desktopName} installed`;
         await checkAuthenticodeScope({ expected: options.authenticode, scope: "desktop-exe", label: installedLabel, files: [join(stagedAppDir, exeName)], runner, problems, checks });
@@ -838,19 +841,7 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   const latestPath = join(dir, "latest");
   await writeFile(latestPath, `${options.tag}\n`, "utf8");
 
-  const sumEntries: Array<{ readonly name: string; readonly sha256: string }> = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name === "SHA256SUMS" || entry.name === "SHA256SUMS.sig" || entry.name === SHA256SUMS_MLDSA65_SIG_FILE) continue;
-    if (!entry.isFile() || entry.isSymbolicLink()) throw new Error(`Release directory contains non-regular file entry: ${entry.name}`);
-    sumEntries.push({ name: entry.name, sha256: (await rt.hashFile(join(dir, entry.name))).sha256 });
-  }
-  const sha256SumsContent = rt.formatSha256Sums(sumEntries);
-  const sha256SumsPath = join(dir, "SHA256SUMS");
-  await writeFile(sha256SumsPath, sha256SumsContent, "utf8");
-  const readBack = await readFile(sha256SumsPath, "utf8");
-  if (readBack !== sha256SumsContent || rt.parseSha256Sums(readBack).length !== sumEntries.length) {
-    throw new Error("SHA256SUMS read-back verification failed.");
-  }
+  const { sha256SumsPath, sha256SumsContent } = await writeReleaseChecksums(dir, derivedPubPem);
 
   const sha256SumsSigPath = join(dir, "SHA256SUMS.sig");
   if (hasPrivateKey && derivedPubPem !== undefined) {
@@ -867,7 +858,7 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   } else {
     await rm(sha256SumsSigPath, { force: true });
   }
-  const sha256SumsMldsa65SigPath = await writeMldsa65SumsSignature(dir, readBack, mldsaSigning);
+  const sha256SumsMldsa65SigPath = await writeMldsa65SumsSignature(dir, sha256SumsContent, mldsaSigning);
 
   return {
     manifestPath, feedPath, hostFeedPath, latestPath, sha256SumsPath,

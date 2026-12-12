@@ -43,6 +43,7 @@ import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityCont
 import { useAgents } from "../agents/useAgents.ts";
 import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
+import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../composer/threadComposerBanners.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
@@ -221,10 +222,12 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         pasteChipId: chip.id,
         fileName: chip.fileName,
         text: chip.text,
-        contentHash: chip.contentHash,
       });
     },
     onReleasePasteUpload: uploads.removeByPasteChipId,
+    pasteUploadsAvailable: uploads.available,
+    pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
+    pasteUploadsHeld: uploads.sendInFlight === true,
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -491,31 +494,38 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       return;
     }
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
+    const inlineRefusal = pastedTextInlineSendRefusal(polish.quoteOutgoing(outgoingText, expanded), snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    if (!(await dock.beforeSend(outgoingText))) return;
-    if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    setError(null);
-    // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
-    const quotedReply = polish.reply;
-    const sendText = polish.quoteOutgoing(outgoingText, expanded);
-    client.sendMessage(
-      bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
-      sendText,
-      followUpModeOf(bot.card, {
-        followUpBehavior,
-        running,
-        alternateModifier: options?.alternateModifier,
-      }),
-      sentAttachments.length > 0 ? sentAttachments : undefined,
-      snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
-    );
-    polish.afterSend(sendText !== outgoingText ? quotedReply : null);
-    // Text typed while the approval was being declined stays.
-    if (expanded) composer.recordSent(expanded);
-    composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-    if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+    // #5628: one send from this draft at a time, also across a remount (another chat opened and this one again). Its
+    // message names the staged uploads, held until it has gone out or been refused; a second Enter meanwhile does nothing.
+    const endSend = uploads.beginSend?.();
+    if (endSend === null) return;
+    await (async () => {
+      if (!(await dock.beforeSend(outgoingText))) return;
+      if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
+      setError(null);
+      // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
+      const quotedReply = polish.reply;
+      const sendText = polish.quoteOutgoing(outgoingText, expanded);
+      client.sendMessage(
+        bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
+        sendText,
+        followUpModeOf(bot.card, {
+          followUpBehavior,
+          running,
+          alternateModifier: options?.alternateModifier,
+        }),
+        sentAttachments.length > 0 ? sentAttachments : undefined,
+        snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
+      );
+      polish.afterSend(sendText !== outgoingText ? quotedReply : null);
+      // Text typed while the approval was being declined stays.
+      if (expanded) composer.recordSent(expanded);
+      composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+    })().finally(() => endSend?.());
   };
   // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
   // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
@@ -717,7 +727,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !modelDock.holdsDraft) && !fenced;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight && !modelDock.holdsDraft) && !fenced;
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
   const sendLabels = followUpSendButtonLabels({
     editing: editing !== null,
@@ -725,6 +735,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     card: bot.card,
     followUpBehavior,
     macPlatform,
+    locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
@@ -803,6 +814,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   };
   const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
   const stopAndSend = (
     <ComposerPrimaryActionButton
@@ -841,6 +853,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          onShortcutStop={running && bot.threadId && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
           onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {
             const threadId = bot.threadId;
@@ -949,7 +962,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
-              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})}
+              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: uploads.available, onRetryPasteUpload: uploads.retry } : {})}
             />
           }
           dropTargetKey={`bot:${bot.botId}`}

@@ -26,13 +26,14 @@ import {
   toggleThreadDiffPanel,
   toggleThreadBrowser,
   toggleThreadRightPanel,
-} from "../surfaces.ts";
+} from "../surfaces.shell.ts";
 import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import { remoteActionDetail } from "../host/remoteAction.ts";
 import { canGoBackInUiHistory, canGoForwardInUiHistory } from "./history.ts";
+import { composerStopActions } from "./escapeStack.ts";
 import {
   deriveSidebarThreadIds,
   hasMountedSidebarThreadList,
@@ -216,8 +217,11 @@ export function dispatchDailyShortcut(
         ? (cur.bot?.threadId ?? null)
         : null;
   const activeCard = activeThreadId ? (cur.cards[activeThreadId] ?? null) : null;
-  const canStopTurn = activeCard !== null && activeCard.status === "running" && activeCard.fenced == null;
   const doc = deps.doc ?? (typeof document !== "undefined" ? document : null);
+  const focus = typeof Element !== "undefined" && event.target instanceof Element ? event.target : doc?.activeElement;
+  const composer = focus?.closest?.('[data-chat-composer-form="true"]');
+  const stop = composer ? composerStopActions.get(composer) : undefined;
+  const canStopTurn = composer ? stop !== undefined : activeCard?.status === "running" && activeCard.fenced == null;
   const ctx = readDomShortcutContext(event, {
     confirmDialogActive: deps.confirmDialogActive ?? isConfirmDialogActive(),
     canStopTurn,
@@ -318,9 +322,14 @@ export function dispatchDailyShortcut(
     }
 
     case "stop_turn":
-      if (!activeThreadId || !canStopTurn) return false;
+      if (stop) {
+        stop();
+      } else if (activeCard && canStopTurn) {
+        void deps.client.command({ type: "stop_thread", threadId: activeCard.id, ...(activeCard.machine ? { machine: activeCard.machine } : {}) });
+      } else {
+        return false;
+      }
       event.preventDefault();
-      void deps.client.command({ type: "stop_thread", threadId: activeThreadId });
       return true;
 
     case "toggle_model_picker": {

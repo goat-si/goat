@@ -1,0 +1,4 @@
+{
+  "featureSlots.hostTooOld.body": "此应用连接的 GOAT 主机版本过旧，无法使用此部分。请在那台机器上更新 GOAT 后再使用。",
+  "featureSlots.hostTooOld.title": "需要更新的 GOAT 主机"
+}

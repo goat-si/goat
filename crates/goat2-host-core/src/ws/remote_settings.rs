@@ -656,8 +656,10 @@ pub(crate) async fn execute_peer_settings_frame(
                     return Err(goat2_contracts::CommandError {
                         code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
                         reason: "providers_unavailable".into(),
-                        message: "Provider checks are still running; call again in a minute."
-                            .into(),
+                        message: goat2_host_ports::mcp::remote_dispatch::format_providers_loading_message(
+                            "Provider checks are still running; call again in a minute.",
+                            &host.inner.providers.pending_instances(),
+                        ),
                         retryable: true,
                         details: None,
                     });

@@ -53,6 +53,7 @@ func TestTheMDNSRecordAdvertisesPrivateAddressesOnlyAndNoVersion(t *testing.T) {
 // A node with no private address sends no mDNS record at all, neither at start nor in answer to a query, nor a
 // goodbye at stop; it still browses.
 func TestANodeWithoutAPrivateAddressAdvertisesNothing(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -115,6 +116,7 @@ func TestANodeWithoutAPrivateAddressAdvertisesNothing(t *testing.T) {
 // addrs record: a node that started with no private address starts advertising when it gets one, and a move to
 // another LAN advertises the new address.
 func TestTheMDNSRecordFollowsTheNetwork(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()

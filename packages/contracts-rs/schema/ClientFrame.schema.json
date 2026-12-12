@@ -3560,6 +3560,75 @@
       "description": "The literal true, required on a refusal.",
       "type": "boolean"
     },
+    "OrchestrationRequest": {
+      "description": "What the person's UI asks for in the `orchestration_change` frame: a thread group change or a force stop.",
+      "oneOf": [
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupCreateInput"
+            },
+            "op": {
+              "const": "create_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupUpdateInput"
+            },
+            "op": {
+              "const": "update_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadGroupDeleteInput"
+            },
+            "op": {
+              "const": "delete_group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/ThreadForceStopInput"
+            },
+            "op": {
+              "const": "force_stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PermissionGuideOutcome": {
       "anyOf": [
         {
@@ -7126,6 +7195,252 @@
         "worktree"
       ],
       "type": "string"
+    },
+    "ThreadForceStopInput": {
+      "additionalProperties": false,
+      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`\nonly that run is stopped: a thread already on another run answers `already_stopped`, untouched.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "maxLength": 500,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupCreateInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.create` and the `create` op of the `thread_group` frame.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberInput"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rollbackOnEmpty": {
+          "description": "Default: true for an agent (a batch), false for a person (a sidebar section).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ThreadGroupDeleteInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.delete` and the `delete` op of the `thread_group` frame. Member threads are not touched.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        }
+      },
+      "required": [
+        "groupId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadGroupMemberInput": {
+      "additionalProperties": false,
+      "description": "A member to add. Without `machineId` the thread is on the owner machine; without `role` it is a `member`.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGroupRoleKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupMemberRef": {
+      "additionalProperties": false,
+      "description": "A member to remove.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRoleKnown": {
+      "enum": [
+        "parent",
+        "child",
+        "member"
+      ],
+      "type": "string"
+    },
+    "ThreadGroupUpdateInput": {
+      "additionalProperties": false,
+      "description": "`thread_group.update` and the `update` op of the `thread_group` frame. With `expectedRevision` the\nchange applies only to that revision (`revision_conflict` otherwise, nothing changed).",
+      "properties": {
+        "addMembers": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberInput"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        },
+        "position": {
+          "description": "Move the group to this place in the sidebar order (the others shift).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "removeMembers": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMemberRef"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "rollbackOnEmpty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "New title; an empty string clears it.",
+          "maxLength": 120,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "groupId"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -14214,6 +14529,56 @@
     },
     {
       "additionalProperties": false,
+      "description": "Subscribe to this host's thread groups (host status `threadGroups`): `thread_groups` with every\ngroup now, then again after each change to a group. Member progress sends nothing: a member's\nstatus is on its card.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_thread_groups",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The person's orchestration change on this host (host status `threadGroups`): create, change or\ndelete a thread group (answered with `value.threadGroup` or `value.threadGroupDeleted`), or force\nstop a thread (`value.forceStop`: the run ends at once, the queue is held, the engine process is\nstopped, one force-stop audit line is written). A repeat with the same `clientRequestId` answers\nwhat the first did.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/OrchestrationRequest"
+        },
+        "type": {
+          "const": "orchestration_change",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Browse the host's folders by a typed path (C5-23, P5-U's Add project; v1 `filesystem.browse`,\n`FilesystemBrowseInput` filesystem.ts:29-33 @ 916b5ccc1b2). Closed. `partialPath` and `cwd`\nare trimmed (ECMAScript whitespace, as v1 `TrimmedNonEmptyString`), non-empty and at most\n[crate::limits::BROWSE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative; the schema's\n`maxLength` counts code points before trimming). Answer: `command_result` with\n`directoryBrowse`.\n\nThe host follows v1 `WorkspaceEntries.ts` (`resolveBrowseTarget` :131-155, `browse`\n:245-310): `~`, `~/` and `~\\` expand to the host's home, in `partialPath` and in `cwd`\n(not `~user`); `/` and `\\` are both separators on every host. A relative `partialPath`\n(`.`, `..`, or starting with `./`, `../`, `.\\`, `..\\`) resolves against `cwd`; without\n`cwd` it is refused. GOAT 2: so is a bare name such as `foo` without `cwd` (v1 resolved it\nagainst the server process's folder); with `cwd` it resolves against `cwd`. A `partialPath`\nthat ends in a separator, or is `~`, lists that folder; any other lists its parent, keeping\nnames that start with the last segment of the resolved path, compared case-insensitively\n(no Unicode normalization: a client filters its own results too). Entries starting with `.`\nare listed only when a folder is listed (separator or `~`) or the prefix starts with `.`.\nOnly folders and symlinks to folders are listed: a symlink's target is checked with a 1 s\ntimeout, at most 2 checks at once on the whole host, and a link past that limit or that does\nnot answer is left out. Entries are sorted by name in natural order (case-insensitive, runs\nof digits compared as numbers; GOAT 2's fixed stand-in for v1's `localeCompare` with\n`numeric: true`). A folder the host may not read (EACCES, EPERM) answers an empty list. At\nmost [crate::limits::BROWSE_ENTRIES_MAX] entries are kept, the first in that order, with\n`truncated` set; a client that sees `truncated` while it filters a listed folder itself sends\nthe typed name without the trailing separator, so the host does the filtering.\n\nRefusals (`code` / `reason`; v1 `FilesystemBrowseFailure`): `invalid_request` /\n`windows_path_unsupported` (a Windows `partialPath` on a host that is not Windows; `cwd` is\nnot checked), `failed_precondition` / `current_project_required` (a relative or bare\n`partialPath` without `cwd`), `not_found` / `path_missing` (the folder does not exist; v1's\n`pathMissing` flag on `read_directory_failed`), `failed_precondition` /\n`read_directory_failed` (any other read failure, as the files module refuses an unreadable\nfolder). A message never carries the path. It is a read: the `clientRequestId` is reserved\nwith its arguments (another command or other arguments on it are an `idempotency_conflict`),\nbut each identical frame reads afresh and is never replayed. A host build that does not\nserve it yet answers `unavailable` / `not_available` (passing: a resend runs again once it\ndoes).",
       "properties": {
         "clientRequestId": {
@@ -18991,6 +19356,45 @@
         },
         "type": {
           "const": "dismiss_dev_import_offer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Local UI only (the source folder is on this computer; refused on phone sockets, and\nMCP agents cannot send it): import GOAT 1 thread history from a GOAT 1 data folder\n(#5518). The source is read, never written or locked; threads already in GOAT 2 are\nleft alone, so a second run imports only what is new. Answers `goat1Import`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dryRun": {
+          "description": "Report what an import would do and write nothing.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Absolute path of the GOAT 1 `userdata` folder holding `statev2.sqlite`; absent:\nthe first of `~/.goat/desktop/userdata` and `~/.goat/desktop-nightly/userdata`\nthat exists.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "import_goat1_threads",
           "type": "string"
         }
       },

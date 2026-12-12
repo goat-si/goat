@@ -5,7 +5,7 @@ import type { CuaLocale, ThreadComputerUseDockState } from "./surfaces.screens.t
 
 export interface V1ComposerDraftChips { readonly pullRequestChips: ReadonlyArray<{ readonly tabId: string; readonly title: string; readonly url: string; readonly source: string; readonly isPullRequest?: boolean }>; readonly skillChips: ReadonlyArray<{ readonly name: string; readonly label: string; readonly source: string }> }
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("./env.d.ts").DesktopSnapShotContext; pasteChipId?: string };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("./env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; addPastedText?: (input: { readonly pasteChipId: string; readonly fileName: string; readonly text: string; readonly contentHash: string }) => string | null; remove: (id: string) => void; removeByPasteChipId?: (pasteChipId: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) => ReadonlySet<string>; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("./env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; addPastedText?: (input: { readonly pasteChipId: string; readonly fileName: string; readonly text: string }) => string | null; remove: (id: string) => void; removeByPasteChipId?: (pasteChipId: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void; readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) => ReadonlySet<string>; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean; sendInFlight?: boolean; beginSend?: () => (() => void) | null };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -84,6 +84,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly input: ReactNode;
   readonly picker: ReactNode;
   readonly send: ReactNode;
+  readonly onShortcutStop?: (() => void) | undefined;
   readonly banner?: ReactNode;
   readonly bannerDock?: ReactNode;
   readonly statusStrip?: ReactNode;
@@ -401,6 +402,8 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly largePastes?: ReadonlyArray<V1LargePasteChip>;
     readonly pasteUploadItems?: ReadonlyArray<ComposerUploadItem> | undefined;
     readonly onRetryPasteUpload?: ((uploadId: string) => void) | undefined;
+    readonly pasteUploadsAvailable?: boolean | undefined;
+    readonly onReplaceLargePaste?: ((id: string, next: V1LargePasteChip) => boolean) | undefined;
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
@@ -526,6 +529,9 @@ export declare function useV1ThreadComposerState(input: {
   readonly suspended?: boolean;
   readonly onPasteUpload?: ((chip: V1LargePasteChip) => void) | undefined;
   readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
+  readonly pasteUploadsAvailable?: boolean | undefined;
+  readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
+  readonly pasteUploadsHeld?: boolean | undefined;
 }): {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
@@ -539,6 +545,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
   readonly expandLargePaste: (chipId: string) => void;
+  readonly replaceLargePaste: (chipId: string, next: V1LargePasteChip) => boolean;
   readonly buildSubmitPayload: (
     textOverride?: string,
     uploadedPasteChipIds?: ReadonlySet<string>,

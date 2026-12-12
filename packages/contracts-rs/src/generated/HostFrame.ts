@@ -52,6 +52,7 @@ import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
+import type { PhoneInviteEndReason } from "./PhoneInviteEndReason.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhonePushTarget } from "./PhonePushTarget.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
@@ -81,6 +82,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -99,6 +101,11 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
  * True when the artifact was deleted. Omitted when false.
  */
 deleted?: boolean, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
+/**
+ * The frame contract level this host serves ([crate::HOST_CONTRACTS_VERSION]); omitted by a host
+ * before it (and when 0), which clients read as 0.
+ */
+contractsVersion?: number,
 /**
  * True when the selected source-control text generator is ready.
  */
@@ -389,6 +396,12 @@ artifacts?: boolean,
  */
 remoteArtifacts?: boolean,
 /**
+ * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
+ * `thread_group.*` and `thread.force_stop` agent tools (capability
+ * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+ */
+threadGroups?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */
@@ -560,7 +573,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */

@@ -8,7 +8,7 @@ import {
   type ThreadWorkspaceStatus,
   type ThreadWorkspaceRestoreResult,
 } from "@goat2/contracts";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "./host/HostProvider";
 import { threadWorkspaceNeedsAttention } from "./components/chat/ThreadWorkspaceBanner";

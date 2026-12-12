@@ -410,6 +410,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
     expect(tpl).toContain("## History");
     expect(tpl).toContain("[2026-12-02] Page created.");
     expect(tpl).not.toContain("—");
+    expect(extractMarkdownCurrentLines(tpl)).toEqual([]);
   });
 
   it("extracts ## Current bullets, strips noisy updated: frontmatter diff churn, and parses word-level unified diffs", () => {

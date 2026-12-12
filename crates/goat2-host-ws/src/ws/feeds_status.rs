@@ -253,6 +253,17 @@ pub(super) async fn projects(
     }
 }
 
+/// What one connection's host status reports about the connection itself.
+#[derive(Clone, Copy)]
+pub(super) struct StatusScope {
+    /// The router answers set_push and subscribe_cards.options (WsOptions::push).
+    pub push: bool,
+    /// A local UI window (a phone socket is not).
+    pub local: bool,
+    /// The router answers the thread group frames (WsOptions::orchestration, P15-6).
+    pub thread_groups: bool,
+}
+
 /// The whole host status at subscribe and after every change (lane C's host_status; never
 /// stored). Changes coalesce: a burst of admission changes sends the latest value once.
 pub(super) async fn host_status(
@@ -260,10 +271,14 @@ pub(super) async fn host_status(
     mut rx: tokio::sync::watch::Receiver<u64>,
     tx: Tx,
     sub_id: String,
-    push: bool,
-    local: bool,
+    scope: StatusScope,
     policy: Arc<push::PushPolicy>,
 ) {
+    let StatusScope {
+        push,
+        local,
+        thread_groups,
+    } = scope;
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
     let mut lan = host.watch_lan_connections();
@@ -291,6 +306,7 @@ pub(super) async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
@@ -382,6 +398,8 @@ pub(super) async fn host_status(
                         // A phone or the hosted web reads another machine's artifacts from that
                         // machine itself (1-hop, phone_frame_policy), never through this host.
                         remote_artifacts: local && host.watch_artifacts().is_some(),
+                        // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
+                        thread_groups,
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.
@@ -631,10 +649,10 @@ pub(super) async fn storage_cleanup_feed(
 
 /// This machine's phones (R-D phones slice 3b): the whole list on subscribe and on every change, then a
 /// phone_pairing for every pairing still waiting (so a reconnect mid-pairing shows it again, R-E), then each
-/// pairing as it starts and ends. Local UI socket only (the peer router refuses the frame; the phone router never
-/// allows it).
+/// pairing as it starts and ends, and phone_invite_ended when this machine's live invite stops pairing (#5642). Local
+/// UI socket only (the peer router refuses the frame; the phone router never allows it).
 pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
-    use crate::phones::{PairingEvent, PairingView};
+    use crate::phones::{InviteEnd, PairingEvent, PairingView};
     let pairing = |v: PairingView| HostFrame::PhonePairing {
         sub_id: sub_id.clone(),
         pairing_id: v.pairing_id,
@@ -643,6 +661,11 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
         name: v.name,
         platform: v.platform,
         expires_at: v.expires_at,
+    };
+    let invite_ended = |end: InviteEnd| HostFrame::PhoneInviteEnded {
+        sub_id: sub_id.clone(),
+        invite_id: end.invite_id,
+        reason: end.reason,
     };
     let mut rx = phones.subscribe();
     // before the snapshot of the waiting pairings, so none starts or ends unseen in between
@@ -679,8 +702,10 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
                     shown.remove(&pairing_id);
                     send(&tx, HostFrame::PhonePairingEnded { sub_id: sub_id.clone(), pairing_id, outcome });
                 }
+                Ok(PairingEvent::InviteEnded(end)) => send(&tx, invite_ended(end)),
                 // fell behind: show what waits now; one shown that no longer waits has ended (how is not known
-                // any more, and the list feed shows an accepted phone)
+                // any more, and the list feed shows an accepted phone); every invite end the host still keeps is sent
+                // again, so a QR whose end was lost leaves the screen (the client ignores one it already has)
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let waiting = phones.waiting();
                     let gone: Vec<String> = shown
@@ -700,6 +725,9 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
                         if shown.insert(view.pairing_id.clone()) {
                             send(&tx, pairing(view));
                         }
+                    }
+                    for end in phones.recent_invite_ends() {
+                        send(&tx, invite_ended(end));
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,

@@ -131,8 +131,8 @@ func (f *fakeListens) taken() []string {
 	return out
 }
 
-// tailnetFounder is switchableFounder on a machine whose interfaces the test sets, its listens faked, mDNS transport
-// opens counted, and the tailnet watcher's ticks left to the test.
+// tailnetFounder is switchableFounder on a macOS or Linux machine (asNonWindows) whose interfaces the test sets, its
+// listens faked, mDNS transport opens counted, and the tailnet watcher's ticks left to the test.
 func tailnetFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, ifaces *atomic.Pointer[[]IfaceAddr], clk *clock) (*node, *fakeListens, *atomic.Int32) {
 	t.Helper()
 	return tailnetFounderFn(t, ctx, rs, func() []IfaceAddr { return *ifaces.Load() }, clk)
@@ -141,6 +141,7 @@ func tailnetFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, ifa
 // tailnetFounderFn is tailnetFounder with the interface table read through read.
 func tailnetFounderFn(t *testing.T, ctx context.Context, rs *relaytest.Server, read func() []IfaceAddr, clk *clock) (*node, *fakeListens, *atomic.Int32) {
 	t.Helper()
+	asNonWindows(t)
 	st := shortDir(t)
 	id := identity(t, st, rs.URL, "a")
 	if _, err := mesh.Found(st, id, "a", 1); err != nil {
@@ -407,6 +408,7 @@ func waitMember(t *testing.T, n *node, nodeID string) {
 
 // A node started in tailnet mode (GOAT2_PEN_DIRECT=tailnet) binds its Tailscale addresses only and never starts mDNS.
 func TestStartupInTailnetModeBindsTailscaleOnlyWithoutMDNS(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()

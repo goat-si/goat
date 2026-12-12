@@ -1328,7 +1328,10 @@ name = "goat2-client-ffi"
 version = "0.0.0"
 dependencies = [
  "camino",
+ "goat2-client-cache",
  "goat2-client-core",
+ "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1790,6 +1793,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-mesh",
+ "goat2-thread-store",
  "libc",
  "reqwest",
  "serde",
@@ -2405,6 +2409,7 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-secrets",
  "goat2-host-service",
+ "goat2-host-store",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-sandbox",
@@ -2590,6 +2595,7 @@ dependencies = [
 name = "goat2-host-store"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "goat2-contracts",
  "goat2-thread-store",
  "libc",
@@ -2599,6 +2605,8 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
  "uuid",
  "windows-sys 0.61.2",
  "zstd",

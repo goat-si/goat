@@ -29,7 +29,7 @@ import {
   type DeviceStreamSession,
   IDLE_DEVICE_STREAM_STATE,
 } from "./deviceStreamSession";
-import type { DeviceHardwareButton, DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceHardwareButton, DeviceScreenSize } from "~/device/stream.ts";
 import { observeResize } from "~/lib/observeResize";
 
 const NO_SESSION_ATOM = Atom.make<DeviceStreamSession | null>(null).pipe(
@@ -105,6 +105,8 @@ export type DeviceStreamViewProps = {
   readonly viewId?: string;
   /** Called when pressing Escape yields/releases live device control capture (`PD-204`). */
   readonly onYieldControl?: () => void;
+  /** False where an outer surface owns Escape on this view: Stage Mode stops the agent with it (Part 15 P15-4). */
+  readonly escapeLayer?: boolean;
 };
 
 export function DeviceStreamView(props: DeviceStreamViewProps) {
@@ -378,7 +380,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   // also closes the panel or stops the turn behind the preview.
   useEscapeLayer({
     tier: "liveDeviceControl",
-    enabled: true,
+    enabled: props.escapeLayer !== false,
     duringComposition: true,
     claims: (event) =>
       (event.target === hostContainerRef.current || event.target === imeInputRef.current) &&

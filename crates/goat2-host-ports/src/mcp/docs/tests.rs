@@ -1,5 +1,29 @@
 use super::*;
 
+/// #5518: a person or agent looking for how to bring GOAT 1 history over finds the guide.
+#[test]
+fn searching_for_a_goat1_import_finds_the_migration_guide() {
+    for query in ["import GOAT 1 threads", "statev2.sqlite", "reindex-threads"] {
+        let res = search_docs(
+            DocsSearchArgs {
+                query: query.into(),
+                limit: Some(3),
+                scope: Some(DocsScope::Bundled),
+                cursor: None,
+            },
+            None,
+            None,
+        );
+        let SurfaceResult::Ok { value, .. } = res else {
+            panic!("expected ok: {res:?}");
+        };
+        assert_eq!(
+            value["matches"][0]["path"], "bundled/moving-from-goat1.md",
+            "{query}: {value}"
+        );
+    }
+}
+
 #[test]
 fn bundled_docs_search_ranks_paginates_and_truncates() {
     let res = search_docs(

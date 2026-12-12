@@ -1,6 +1,7 @@
 // Menu-bar residency UI prompts: one-time dismissible first-close notice and active-run quit dialog.
 import { useId, type KeyboardEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   SANS_FONT,
   compactButtonStyle,
@@ -138,7 +139,7 @@ export function ActiveRunQuitDialog({
         : webT("residency.quitTitleMany", { count: Math.floor(activeRunCount) });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !isImeComposingEvent(event)) {
       event.preventDefault();
       if (onCancel) {
         onCancel();

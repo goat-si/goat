@@ -148,3 +148,25 @@ it("shows signed-in greeting instead of 'Sign-in comes later' when identity is a
   expect(container.textContent).not.toContain("Use without an account");
   expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Continue")).toBe(true);
 });
+
+it("names a full disk when the welcome progress cannot be saved, and the same button retries (#5619)", async () => {
+  bridge.write
+    .mockResolvedValueOnce({ ok: false, error: "appearance settings not saved: No space left on device (os error 28)", unsupported: false })
+    .mockResolvedValueOnce({ ok: true, value: {} });
+  await mount();
+  await click("Use without an account · Tailscale only");
+  const alert = container.querySelector('[data-onboarding-diagnostics-banner="disk_full"]');
+  expect(alert?.textContent).toContain("Not enough free storage");
+  expect(alert?.textContent).toContain("Free up disk space on this device");
+  expect(container.textContent).not.toContain("Could not save your welcome progress");
+  await click("Use without an account · Tailscale only");
+  expect(container.querySelector("[data-onboarding-diagnostics-banner]")).toBeNull();
+  expect(container.querySelector('[data-welcome-step="greeting"]')).toBeNull();
+  expect(bridge.write).toHaveBeenCalledTimes(2);
+});
+it("keeps the generic copy for a save failure it cannot name", async () => {
+  bridge.write.mockResolvedValueOnce({ ok: false, error: "The host did not persist the requested settings.", unsupported: false });
+  await mount();
+  await click("Use without an account · Tailscale only");
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Could not save your welcome progress. Please try again.");
+});

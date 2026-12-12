@@ -217,6 +217,11 @@
   color: var(--fg-muted, var(--goat2-muted));
 }
 
+.add-machine-help-link {
+  color: var(--signal-needs);
+  text-decoration: underline;
+}
+
 .add-machine-input {
   box-sizing: border-box;
   width: 100%;

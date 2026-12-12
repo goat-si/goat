@@ -82,7 +82,12 @@ pub struct EngineTurnRef {
 #[serde(rename_all = "camelCase")]
 pub struct RunAccepted {
     pub run_id: RunId,
-    pub engine_turn_ref: EngineTurnRef,
+    /// The engine's own id for the turn. Absent when the run has no engine turn: history imported
+    /// from GOAT 1 is engine-less (#5518). A line that spells it `null` reads as absent, the same
+    /// as `run.started`'s `engineRef`, so one such line never makes a whole thread unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub engine_turn_ref: Option<EngineTurnRef>,
     /// What this run's reply runs on, written by a host with the bot model policy on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

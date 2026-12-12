@@ -26,7 +26,7 @@ import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   decodeMarkdownLinkEscapes,
   remarkAssistantInsights,
-} from "~/markdownPipeline.ts";
+} from "~/lib/markdownPipeline.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
@@ -43,7 +43,7 @@ import {
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
@@ -73,7 +73,7 @@ import { defaultUrlTransform } from "react-markdown";
 import { CodexArtifactTemplateCard } from "./chat/CodexArtifactTemplateCard";
 import { parseAssistantCitationHref } from "@goat2/shared/assistantCitations";
 import { parseComposerContextHref } from "@goat2/shared/composerContextReferences";
-import { parseThreadLinkHref } from "~/runtime-overrides/shared/threadLinks.ts";
+import { parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { mathKind } from "@goat2/shared/markdownMath";

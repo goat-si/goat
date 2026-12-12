@@ -1,9 +1,11 @@
 // Perf-R1: tells the desktop app when this page let go of a view (a thread switch, a closed panel) and whether a turn
 // is streaming, so the app's main process can give the renderer's memory back once the window is quiet
 // (apps/desktop/src/window/idleMemoryReclaim.ts). Signals only: no timer and no polling here. Outside the desktop app
-// (window.goat2Desktop has no noteRendererActivity) nothing is sent.
+// (window.goat2Desktop has no noteRendererActivity) nothing is sent to it. P14-6: the same signals start the page's
+// own reclaim pass (lib/idleMemoryReclaim.ts) in every browser.
 import { useEffect, useRef } from "react";
 import type { DesktopRendererActivity } from "../env.d.ts";
+import { noteIdleReclaimCandidate, setIdleReclaimBusy } from "../lib/idleMemoryReclaim.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { ThreadCard } from "./wire.ts";
 
@@ -55,22 +57,20 @@ export function hasRunningThread(cards: Readonly<Record<string, Pick<ThreadCard,
   return false;
 }
 
-/** True in the desktop app, whose preload offers the signal (only to a page main trusts). */
-export function desktopIdleReclaimAvailable(): boolean {
-  return typeof window !== "undefined" && typeof window.goat2Desktop?.noteRendererActivity === "function";
-}
-
 export function useDesktopIdleReclaimSignals(view: IdleReclaimView): void {
   const previous = useRef<IdleReclaimView | null>(null);
   const { viewKey, panelOpen, panelThreadId, splitThreadId, busy } = view;
-  // ratchet-allow react-effect-hooks -- reports committed view changes to the desktop main process (external system)
+  // ratchet-allow react-effect-hooks -- reports committed view changes to the desktop main process and the page's reclaim (external systems)
   useEffect(() => {
     const next: IdleReclaimView = { viewKey, panelOpen, panelThreadId, splitThreadId, busy };
     const before = previous.current;
     previous.current = next;
+    const signals = idleReclaimSignals(before, next);
+    setIdleReclaimBusy(busy);
+    for (const kind of signals) if (kind !== "stream-busy") noteIdleReclaimCandidate(kind);
     const bridge = typeof window === "undefined" ? undefined : window.goat2Desktop;
     if (typeof bridge?.noteRendererActivity !== "function") return;
-    for (const kind of idleReclaimSignals(before, next)) {
+    for (const kind of signals) {
       try {
         bridge.noteRendererActivity(kind);
       } catch {

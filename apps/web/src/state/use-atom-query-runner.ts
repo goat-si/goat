@@ -7,7 +7,7 @@ import {
   executeAtomQuery,
   type AtomCommandResult,
   type AtomQueryOptions,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import { useContext } from "react";
 

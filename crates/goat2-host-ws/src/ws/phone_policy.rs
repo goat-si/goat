@@ -187,6 +187,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
+        | ClientFrame::SubscribeThreadGroups { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
         | ClientFrame::SubscribeHostStatus { .. }
@@ -262,6 +263,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::OrchestrationChange { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }
@@ -434,6 +436,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             thread_id: None,
             ..
         } => PhoneFramePolicy::LocalUiOnly,
+        // The GOAT 1 import reads a GOAT 1 data folder on this computer (#5518): desktop only.
+        ClientFrame::ImportGoat1Threads { .. } => PhoneFramePolicy::LocalUiOnly,
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. }

@@ -24,7 +24,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
   private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
-    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
   }
 
   protected onState(s: HostConnectionState) {

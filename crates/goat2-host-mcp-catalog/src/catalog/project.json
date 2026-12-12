@@ -920,7 +920,7 @@
     "name": "goat_project_update",
     "summary": "Update a registered project's settings.",
     "description": "Update a registered project's settings. Omitted fields stay unchanged.",
-    "guide": "Updates go through the same project service as the app. Retry an identical request with the same clientRequestId: only an identical retained key and arguments are deduplicated, for 24 hours after the first outcome; after that the key is free again and a repeat can apply the update again. After an uncertain response, read the project with project.read before retrying; never infer non-execution from a missing receipt, which may have expired.",
+    "guide": "The same clientRequestId with identical arguments is deduplicated for 24 hours after the first outcome; after that a repeat applies again. After an uncertain response, check with project.read before retrying: a missing receipt may have expired.",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "project.read",
@@ -1101,7 +1101,7 @@
           "description": "v1 `ProjectIconOverride`: only the known kinds are accepted from a tool."
         },
         "projectId": {
-          "description": "A project the thread belongs to (card index column).",
+          "description": "The project to update.",
           "type": "string"
         },
         "scripts": {

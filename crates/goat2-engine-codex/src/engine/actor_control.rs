@@ -181,6 +181,9 @@ impl Actor {
                     pending_finish: None,
                     answered_turn: None,
                     streamed_text: HashSet::new(),
+                    saw_user_message: false,
+                    hook_block_reason: None,
+                    reported_hooks: HashSet::new(),
                 });
                 self.goal_activating = true;
                 self.goal_activation_stopped = false;
@@ -443,6 +446,13 @@ impl Actor {
             request: ServerRequest::Elicitation(p),
             ..
         } = inbound
+            && p.turn_id.is_none()
+        {
+            return self.owned.is_none();
+        }
+        // Thread-scoped hook completions (turnId: null) that arrive while turn/start is in flight
+        // belong to the starting turn and must not be dropped before self.owned is populated (#5531).
+        if let Inbound::Notification(Notification::HookCompleted(p)) = inbound
             && p.turn_id.is_none()
         {
             return self.owned.is_none();

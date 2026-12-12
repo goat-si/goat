@@ -34,6 +34,7 @@ pub mod handles;
 pub mod handoff_receipt;
 pub mod home_path;
 pub mod include;
+pub mod index_refresh;
 pub mod inventory_core;
 pub mod lease;
 pub mod lease_registry;
@@ -60,5 +61,11 @@ pub use goat2_engine_api::verbatim;
 // The tests drive real git, sh and Unix permissions.
 #[cfg(all(test, unix))]
 mod folder_access_tests;
+// Real git on every OS: the index refresh matters most on Windows.
+#[cfg(test)]
+mod index_refresh_tests;
+// #5650: worktree listing with a git before 2.36 (no `worktree list -z`).
+#[cfg(all(test, unix))]
+mod list_legacy_tests;
 #[cfg(all(test, unix))]
 mod tests;

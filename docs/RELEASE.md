@@ -39,7 +39,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 - **GitHub Release Titles & Flags**:
   - Nightly (`prerelease: true`, `make_latest: "false"`): `GOAT 2 Nightly <version> (<shortSha>)`
   - Stable (`prerelease: false`, `make_latest: "true"`): `GOAT 2 <version> (<shortSha>)`
-- **Required Release Assets** (all 17 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig` = 19 assets on production releases):
+- **Required Release Assets** (18 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
   - **Desktop**:
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg`
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip`
@@ -60,12 +60,43 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `nightly.json` (nightly) or `latest.json` (stable) — Ed25519-signed desktop update feed, also synced to `feeds/<channel>.json` on `goat-si/goat2-releases` `main`
     - `host-nightly.json` (nightly) or `host-latest.json` (stable) — headless server feed, also synced to `feeds/host-<channel>.json` on `goat-si/goat2-releases` `main`
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
+    - `release-public-key.pem` — standalone Ed25519 public key matching the key in the packaged runtimes
     - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
     - `SHA256SUMS.mldsa65.sig` (FIPS 204 ML-DSA-65 signature over the same `SHA256SUMS` bytes, context `goat2-release-sha256sums-v1`, one line of canonical base64): made exactly when the release commit carries the ML-DSA-65 public key (section 6), required on every stable publish, and never dropped once a channel shipped one. Hosts built with that key verify it whenever it is published; stable hosts (and hosts set to `require`) refuse a release without it (section 6). Older hosts never ask for it.
+
+### Verify a release download
+
+Download the artifact, `SHA256SUMS`, `SHA256SUMS.sig` and `release-public-key.pem` from the official release. The release notes list the SHA-256 of the PEM file. For independent verification, compare the downloaded key with a release key you already trust. For older releases that use the checked-in [Ed25519 release key](../apps/desktop/resources/release-public-key.pem), get the PEM from the release's source commit.
+
+Use OpenSSL 3 (on macOS, the `openssl@3` package provides it). Verify the signature over the exact bytes of the checksums file before checking the artifact hash.
+
+```sh
+openssl base64 -d -in SHA256SUMS.sig -out SHA256SUMS.sig.raw &&
+  openssl pkeyutl -verify -pubin -inkey release-public-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.raw
+```
+
+After the signature verifies, run `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS or `sha256sum -c SHA256SUMS --ignore-missing` on Linux from the download directory. Confirm that the output includes `OK` for your artifact.
 
 ### Start the Linux desktop
 
 Extract the desktop tarball as your normal user. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
+The first launch registers the app in your desktop menu and associates its GOAT links with the extracted launcher. If you move the folder, run the launcher again to update those paths.
+
+On minimal Ubuntu, install the runtime libraries before opening the launcher. On Ubuntu 22.04:
+
+```sh
+sudo apt install libglib2.0-0 libgtk-3-0 libnss3 libnspr4 libdbus-1-3 libatk1.0-0 \
+  libatk-bridge2.0-0 libatspi2.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+  libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2
+```
+
+On Ubuntu 24.04:
+
+```sh
+sudo apt install libglib2.0-0t64 libgtk-3-0t64 libnss3 libnspr4 libdbus-1-3 libatk1.0-0t64 \
+  libatk-bridge2.0-0t64 libatspi2.0-0t64 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+  libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2t64
+```
 
 The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
 
@@ -76,8 +107,10 @@ The launcher uses Electron’s normal sandbox when the bundled helper is configu
 - **macOS (arm64) & Linux (x64, arm64)**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --base-url https://github.com/goat-si/goat2-releases/releases/latest/download
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s --
 ```
+
+The shell installer defaults to Stable. If the Stable feed is unavailable because there is no Stable host release yet, add `--channel nightly` after `sh -s --` to opt in to Nightly.
 
 - **Windows (x64, arm64 — PowerShell)**:
 
@@ -121,6 +154,7 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 
 - **Stable (`channel=stable`)**: selects the latest published release with `draft == false` and `prerelease == false` (GitHub `/repos/goat-si/goat2-releases/releases/latest`, `make_latest: "true"`), or reads `feeds/latest.json` / `feeds/host-latest.json`.
 - **Nightly (`channel=nightly`)**: selects the newest published release with `draft == false` and `prerelease == true` whose tag matches `goat2-v*-nightly.*`, or reads `feeds/nightly.json` / `feeds/host-nightly.json`.
+- **Android beta**: selects the newest published release whose tag matches `goat2-android-v*` and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The page is deployed outside this repository; as of 2026-12-13 the live page still has that fixed fallback until the owner deploys the fix.
 - Every release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
 
 ## Stable Promotion (Immutable-Commit Rebuild)
@@ -223,7 +257,7 @@ Always run from a clean checkout at the exact commit you are releasing (`git fet
 
 ### 0. Full CI before a release
 
-A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck`, `pnpm check:ratchets`, the `@goat2/client` suite and the web/mobile core parity gate, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web/mobile core parity gate, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash
 scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there

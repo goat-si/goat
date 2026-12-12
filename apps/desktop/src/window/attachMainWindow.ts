@@ -1,7 +1,5 @@
 import { screen, type BrowserWindow } from "electron";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
-import { type MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
-import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
 import {
   MIN_MAIN_WINDOW_HEIGHT,
   MIN_MAIN_WINDOW_WIDTH,
@@ -29,12 +27,26 @@ export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => vo
   reconcile(win);
 }
 
-/** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
-export function zoomMain(direction: MainWindowZoomDirection, win: BrowserWindow | undefined): void {
-  if (win === undefined) return;
-  const contents = win.webContents;
-  contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
-  if (process.platform === "darwin") syncMacosWindowButtons(win);
+export function createInitialWindowReveal(
+  win: BrowserWindow,
+  maximized: boolean | undefined,
+  takeBackgroundLaunch: () => boolean,
+  reconcile: (win: BrowserWindow) => void,
+): () => void {
+  let shown = false;
+  return () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    // A swap helper can relaunch the first window after an automatic update without stealing focus.
+    if (takeBackgroundLaunch()) {
+      win.showInactive();
+      if (maximized) win.maximize();
+      reconcile(win);
+      return;
+    }
+    if (maximized) win.maximize();
+    reveal(win, reconcile);
+  };
 }
 
 export function attachPreviewWebviews(
@@ -156,4 +168,3 @@ export function attachMainWindowBounds(
   win.on("unmaximize", scheduleBoundsPersist);
   win.on("close", persistBounds);
 }
-

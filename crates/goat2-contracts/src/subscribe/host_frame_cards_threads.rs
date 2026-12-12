@@ -11,6 +11,12 @@ macro_rules! host_frame_cards_threads {
                 sub_id: String,
                 projects: Vec<crate::Project>,
             },
+            /// Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each
+            /// change to a group (never on member progress; a member's status is on its card).
+            ThreadGroups {
+                sub_id: String,
+                groups: Vec<crate::ThreadGroup>,
+            },
             Providers {
                 sub_id: String,
                 /// Present when this feed serves another Pen-linked machine; absent for the local host.

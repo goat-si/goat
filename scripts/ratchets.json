@@ -142,7 +142,7 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 106,
+      "max": 105,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
@@ -151,7 +151,11 @@
     },
     "goat2-client-impure-imports": {
       "max": 0,
-      "description": "@goat2/client imports, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own files (vitest and node: in tests): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)"
+      "description": "@goat2/client Zone A (src/) imports, lib/types references, declared globals, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own src/ files (vitest and node: in tests; the manifest may also name Zone B's packages): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)"
+    },
+    "goat2-client-runtime-zone-impure-imports": {
+      "max": 0,
+      "description": "@goat2/client Zone B (runtime/) imports beyond effect, @goat2/contracts, @goat2/contracts-rs, @goat2/client/<subpath> and its own runtime/ files (vitest and node: in tests), barrels, lib/types references, globals off its allowlist, a runtime/tsconfig.json lib or types beyond ESNext, or exports into runtime/ other than ./runtime/* (scripts/lib/ratchet-client-core.ts)"
     },
     "react-effect-hooks-justified": {
       "max": 397,
@@ -178,28 +182,36 @@
       "description": "Frontend layer violations not in scripts/frontend-layer-allowlist.json (or past its import sites), stale allowlist entries and workspace packages without a layer (scripts/check-frontend-layers.py)"
     },
     "frontend-layer-allowlist": {
-      "max": 1943,
+      "max": 1935,
       "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
     },
     "web-runtime-overrides": {
-      "max": 40,
+      "max": 0,
       "description": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "web-components-dir-files": {
-      "max": 713,
+      "max": 712,
       "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "client-runtime-nonshim-prod-files": {
-      "max": 464,
+      "max": 415,
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 62,
+      "max": 46,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {
       "max": 0,
       "description": "Entries of scripts/lifted-v1-package-files.json whose file is gone: prune them so a deleted path cannot come back outside the code budget"
+    },
+    "core-imports-feature": {
+      "max": 0,
+      "description": "Imports of apps/web/src/slot-features/ from the rest of apps/web/src (types and import() included); only the generated feature index loads each feature's entry with import() (P15-10, scripts/lib/ratchet-features.ts)"
+    },
+    "feature-imports-core-internal": {
+      "max": 0,
+      "description": "Imports in apps/web/src/slot-features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)"
     }
   }
 }

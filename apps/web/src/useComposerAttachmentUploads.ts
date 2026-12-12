@@ -32,7 +32,9 @@ import { isHeicImageFile, prepareImageForAttachment } from "./lib/imageCompressi
 import type { ComposerImageAttachment } from "./composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "./state/attachments";
 import {
+  beginComposerAttachmentSend,
   composerAttachmentDraftKey,
+  composerAttachmentSendInFlight,
   readComposerAttachmentDraft,
   subscribeComposerAttachmentDrafts,
   writeComposerAttachmentDraft,
@@ -64,17 +66,28 @@ export type ComposerUploads = {
     readonly pasteChipId: string;
     readonly fileName: string;
     readonly text: string;
-    readonly contentHash: string;
   }) => string | null;
   remove: (id: string) => void;
   removeByPasteChipId?: (pasteChipId: string) => void;
   retry: (id: string) => void;
-  clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void;
+  /**
+   * Drops what a send took. Uploads it sent go locally only (the host owns them now); the uploads of the sent pasted-text
+   * chips that went inline instead (failed, not sent) are released.
+   */
+  clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void;
   readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<ChatAttachmentInput>) => ReadonlySet<string>;
   items: ComposerUploadItem[];
   attachments: ChatAttachmentInput[];
   pending: boolean;
+  /** A failure that blocks sending. A failed pasted-text upload does not: its chip is sent inline (largePaste.ts). */
   hasFailed: boolean;
+  /**
+   * True while a send from this draft is in flight, started here or by a composer that unmounted meanwhile: its message
+   * may already name a staged upload, so none is let go and no second send starts until it settles (#5628).
+   */
+  sendInFlight?: boolean;
+  /** Starts a send from this draft: the function that ends it, or null while another send from the draft is in flight. */
+  beginSend?: () => (() => void) | null;
 };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -180,6 +193,8 @@ export function useComposerAttachmentUploads({
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
+  const readSending = () => composerAttachmentSendInFlight(client, key);
+  const sendInFlight = useSyncExternalStore(subscribeComposerAttachmentDrafts, readSending, readSending);
   const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
 
   useEffect(() => installTimelineHost(client), [client]);
@@ -403,14 +418,15 @@ export function useComposerAttachmentUploads({
     readonly pasteChipId: string;
     readonly fileName: string;
     readonly text: string;
-    readonly contentHash: string;
   }): string | null => {
     if (!available) return null;
+    // Idempotent per chip: the composer asks again for chips restored from a saved draft (useThreadComposerState).
+    const existing = read().find((entry) => entry.pasteChipId === input.pasteChipId);
+    if (existing) return existing.attachment.id;
     const file = new File([input.text], input.fileName, { type: "text/plain;charset=utf-8" });
-    return appendFiles([file], {
-      pasteChipId: input.pasteChipId,
-      contentHash: input.contentHash,
-    });
+    // No content-hash dedup: chips are already unique by content in their draft, and a match on another chip's entry
+    // would leave this chip with no upload (sent inline without saying so). Each chip owns exactly one upload.
+    return appendFiles([file], { pasteChipId: input.pasteChipId });
   };
 
   const remove = (id: string) => {
@@ -446,8 +462,9 @@ export function useComposerAttachmentUploads({
     });
   };
 
-  const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {
+  const clearSent = (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => {
     const sentSet = sentAttachmentIds ? new Set(sentAttachmentIds) : null;
+    const sentChips = new Set(sentPasteChipIds);
     const remaining: FileEntry[] = [];
     const current = read();
     for (const entry of current) {
@@ -460,6 +477,10 @@ export function useComposerAttachmentUploads({
       if (isSent) {
         if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
         else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      } else if (entry.pasteChipId !== undefined && sentChips.has(entry.pasteChipId)) {
+        // Its chip went inline in this send: the upload was never sent, so the host can drop it.
+        releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       } else {
         remaining.push(entry);
       }
@@ -542,6 +563,8 @@ export function useComposerAttachmentUploads({
     items,
     attachments,
     pending: items.some((item) => item.status === "uploading"),
-    hasFailed: items.some((item) => item.status === "failed"),
+    hasFailed: items.some((item) => item.status === "failed" && item.pasteChipId === undefined),
+    sendInFlight,
+    beginSend: () => beginComposerAttachmentSend(client, key),
   };
 }

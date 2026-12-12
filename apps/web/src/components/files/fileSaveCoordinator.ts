@@ -1,4 +1,4 @@
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 
 export interface FileSaveCoordinatorOptions<A, E> {
   readonly debounceMs: number;

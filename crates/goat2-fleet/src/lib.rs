@@ -179,6 +179,8 @@ pub fn this_device(
             work,
             // remote machines only: this machine's own threads reach its clients as cards
             live_heads: None,
+            // remote machines only: a join handshake names the machine joined through, never this one
+            pen_node_id: None,
         }],
         // host-raised alerts (identity) are added by the host (R-D)
         alerts: Vec::new(),

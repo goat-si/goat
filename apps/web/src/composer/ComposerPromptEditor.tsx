@@ -5,6 +5,7 @@ import { toastManager } from "../components/ui/toast";
 import type { ComposerUploadItem } from "../useComposerAttachmentUploads.ts";
 import {
   clipboardHtmlImageContent,
+  composerNodeHasText,
   dispatchPlainTextPaste,
   extractComposerDocCached,
   isDngOrSvgFile,
@@ -119,6 +120,10 @@ export interface ComposerPromptEditorProps {
   /** Upload items backing collapsed pasted-text `.txt` chips (for progress/retry UI in LargePasteStrip). */
   readonly pasteUploadItems?: ReadonlyArray<ComposerUploadItem> | undefined;
   readonly onRetryPasteUpload?: ((uploadId: string) => void) | undefined;
+  /** Whether chips upload here (false in side chats and while uploads are unavailable: chips are sent inline). */
+  readonly pasteUploadsAvailable?: boolean | undefined;
+  /** Swaps a chip for a revision edited in the pasted-text viewer (useThreadComposerState.replaceLargePaste). */
+  readonly onReplaceLargePaste?: ((id: string, next: LargePasteChip) => boolean) | undefined;
   /** Saved structured context records (e.g. `@tab` sidecars) used to rehydrate chips across draft restores. */
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly className?: string;
@@ -336,25 +341,19 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return false;
             }
 
-            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends), Esc drops it.
+            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends).
             const offered = cb.suggestion;
-            if (offered !== null && !cb.disabled && view.state.doc.textContent.length === 0) {
+            if (offered !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
               const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
               if (plain && (event.key === "Tab" || event.key === "ArrowRight")) {
                 event.preventDefault();
                 acceptSuggestion(view, offered);
                 return true;
               }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                offered.onDismiss();
-                return true;
-              }
             }
 
-            // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
-            if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
+            // W5-S2 trigger menu keyboard routing runs before Enter-to-send and prompt history.
+            if (event.key !== "Escape" && !cb.disabled && cb.onEditorKeyDown?.(event)) {
               if (event.key === "Enter") {
                 lastMenuEnterPickAtRef.current = now;
               }
@@ -540,6 +539,24 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return false;
           },
           handleDOMEvents: {
+            keydown(view, event) {
+              if (event.key !== "Escape" || event.defaultPrevented) return false;
+              if (event.isComposing || event.keyCode === 229 || view.composing) {
+                event.stopPropagation();
+                return true;
+              }
+              const cb = callbacksRef.current;
+              if (cb.suggestion !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
+                event.preventDefault();
+                event.stopPropagation();
+                cb.suggestion.onDismiss();
+                return true;
+              }
+              if (!cb.disabled && cb.onEditorKeyDown?.(event)) return true;
+              // ProseMirror otherwise calls preventDefault on bare Escape, even when it takes no action.
+              // Skip its key handler so the unclaimed key can reach the window's Escape stack.
+              return !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+            },
             compositionend(view) {
               if (!deferredImeUpdateRef.current || syncingExternalRef.current) return false;
               deferredImeUpdateRef.current = false;
@@ -566,7 +583,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           if (syncingExternalRef.current) return;
           const cb = callbacksRef.current;
           const wasEmpty = lastSerializedRef.current.length === 0;
-          const isNowEmpty = updated.state.doc.textContent.length === 0 && updated.state.doc.childCount <= 1;
+          // P14-6: bounded (childCount first, then the first text): never a whole-document scan per IME update.
+          const isNowEmpty = updated.state.doc.childCount <= 1 && !composerNodeHasText(updated.state.doc);
           // Defer intermediate IME composition updates for non-empty editors, but never defer
           // empty<->non-empty transitions so the placeholder never overlaps active CJK text.
           if (updated.view.composing && !wasEmpty && !isNowEmpty) {
@@ -939,11 +957,13 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           <LargePasteStrip
             pastes={largePastes}
             uploadItems={pasteUploadItems}
+            uploadsAvailable={props.pasteUploadsAvailable === true}
             draftChars={value.length}
             disabled={disabled}
             onRemove={onRemoveLargePaste}
             {...(onExpandLargePaste ? { onExpandInline: onExpandLargePaste } : {})}
             {...(onRetryPasteUpload ? { onRetryUpload: onRetryPasteUpload } : {})}
+            {...(props.onReplaceLargePaste ? { onReplace: props.onReplaceLargePaste } : {})}
           />
         ) : null}
         <div className="relative w-full">

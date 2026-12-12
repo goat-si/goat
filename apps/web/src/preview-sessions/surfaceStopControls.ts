@@ -198,6 +198,11 @@ export interface DeviceStopTarget {
   readonly physical?: boolean | undefined;
 }
 
+/** A physical iPhone attached to this machine: the physical-iOS service pauses it. One on another device host goes
+ * through the device hub's own pause with its host, like every other device there. */
+const isLocalPhysicalIos = (target: DeviceStopTarget) =>
+  target.platform === "ios" && target.physical === true && (target.hostId === undefined || target.hostId === "local");
+
 /**
  * Pause agent control on a physical or simulated device without killing the chat turn
  * or closing the session card.
@@ -210,7 +215,7 @@ export function stopDeviceTarget(
   },
 ): Promise<unknown> | undefined {
   if (!target.deviceId) return undefined;
-  if (target.platform === "ios" && target.physical) {
+  if (isLocalPhysicalIos(target)) {
     return (deps?.pausePhysicalIos ?? devicePhysicalPause)(
       { udid: target.deviceId },
       GOAT2_ENVIRONMENT_ID,
@@ -235,7 +240,7 @@ export function resumeDeviceTarget(
   },
 ): Promise<unknown> | undefined {
   if (!target.deviceId) return undefined;
-  if (target.platform === "ios" && target.physical) {
+  if (isLocalPhysicalIos(target)) {
     return deps.resumePhysicalIos({ udid: target.deviceId }, GOAT2_ENVIRONMENT_ID);
   }
   if (target.platform === "android" && target.physical) {

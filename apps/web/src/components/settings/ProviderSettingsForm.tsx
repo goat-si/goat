@@ -1,7 +1,7 @@
 import { useGT, msg, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { supportsProviderHome } from "@goat2/client-runtime/state/provider-instance-display";
-import { isMiniMaxCode } from "~/runtime-overrides/provider-acp-registry/settings.ts";
+import { isMiniMaxCode } from "~/lib/providers/acp-registry/settings.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -24,7 +24,7 @@ import { SecretReferencePicker } from "./SecretReferencePicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
-import type { ProviderClientDefinition } from "~/runtime-overrides/provider-core/client.ts";
+import type { ProviderClientDefinition } from "~/lib/providers/core/client.ts";
 
 export type SettingsFormDefinition = Pick<ProviderClientDefinition, "settingsSchema"> & {
   readonly driverKind?: ProviderClientDefinition["driverKind"];

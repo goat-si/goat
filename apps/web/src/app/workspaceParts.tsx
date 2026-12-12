@@ -1,5 +1,5 @@
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
@@ -8,7 +8,7 @@ import { useReadBaselines } from "../threads/useReadBaselines.ts";
 import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "../desktop/useDesktopBridges.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
-import { desktopIdleReclaimAvailable, hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
+import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -27,9 +27,9 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
     hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
-  // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim (nothing outside the desktop app).
-  const tracksIdleReclaim = desktopIdleReclaimAvailable();
-  const streaming = useHostSelector((s) => tracksIdleReclaim && hasRunningThread(s.state.cards), Object.is);
+  // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim; P14-6: and for the page's own
+  // (lib/idleMemoryReclaim.ts), which keeps highlighters while a turn streams, in every browser.
+  const streaming = useHostSelector((s) => hasRunningThread(s.state.cards), Object.is);
   useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
 }
@@ -55,24 +55,45 @@ function readDesktopDownReason(): string | null {
   return endpoint?.status === "down" && endpoint.reason ? endpoint.reason : null;
 }
 
+/** The port another server holds when the desktop says the host could not bind it (#5624). */
+function readDesktopBusyPort(): number | null {
+  const endpoint = desktopHostEndpoint();
+  return endpoint?.status === "down" && endpoint.reasonKind === "port_busy" && endpoint.port !== undefined ? endpoint.port : null;
+}
+
+const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
+const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
+
 export function Disconnected() {
   const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
   // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
+  const busyPort = useSyncExternalStore(subscribeDesktopDownReason, readDesktopBusyPort, () => null);
+  const showDown = !refused && connection !== "open" && downReason !== null;
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
       <div>{refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>
-      {!refused && connection !== "open" && downReason ? (
-        <div role="alert" data-host-down-reason="" style={{ maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" }}>
-          {downReason}
-        </div>
+      {showDown && busyPort !== null ? (
+        <>
+          <div role="alert" data-host-port-busy="" style={{ display: "flex", flexDirection: "column", gap: 4, maxWidth: 480 }}>
+            <div style={{ color: "var(--goat2-ink, #111215)", fontWeight: 600 }}>{webT("app.hostPortBusy.title", { port: busyPort })}</div>
+            <div style={{ fontSize: 12, lineHeight: "17px" }}>{webT("app.hostPortBusy.guidance")}</div>
+          </div>
+          <details data-host-down-reason="" style={{ maxWidth: 480, fontSize: 12, lineHeight: "17px" }}>
+            <summary style={{ cursor: "pointer" }}>{webT("onboardingDiag.technicalDetails")}</summary>
+            <div style={{ ...DOWN_REASON_STYLE, marginTop: 6, textAlign: "start" }}>{downReason}</div>
+          </details>
+        </>
       ) : null}
-      {!refused && connection !== "open" && downReason ? (
-        <div style={{ maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" }}>
-          {webT("app.hostStartMenuHint")}
-        </div>
+      {showDown && busyPort === null ? (
+        <>
+          <div role="alert" data-host-down-reason="" style={DOWN_REASON_STYLE}>
+            {downReason}
+          </div>
+          <div style={DOWN_HINT_STYLE}>{webT("app.hostStartMenuHint")}</div>
+        </>
       ) : null}
     </div>
   );

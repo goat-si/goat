@@ -13,6 +13,8 @@ import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevIm
 import { type FakeWorld } from "./types.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
+import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
+import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
 
 export abstract class FakeHostScenes extends FakeHostState {
 
@@ -158,6 +160,43 @@ export abstract class FakeHostScenes extends FakeHostState {
   /** subscribe_fleet_usage subscribers (lane goat2_p6_fleet_usage); the feed is served only after serveFleetUsage(). */
   protected fleetUsageSubs = new Set<string>();
   protected fleetUsageMachines: FleetMachineUsage[] | null = null;
+  /** subscribe_thread_groups subscribers (P15-6); the feed is served only after serveThreadGroups(). */
+  protected threadGroupSubs = new Set<string>();
+  protected threadGroups: ThreadGroup[] | null = null;
+  private threadGroupSeq = 0;
+  /** Serve subscribe_thread_groups and orchestration_change (host_status.threadGroups) with these groups, as goat2-host does. */
+  serveThreadGroups(groups: ThreadGroup[]) {
+    this.threadGroups = groups.map((group) => ({ ...group, members: [...group.members] }));
+    this.emitThreadGroups();
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** The groups as the host sends them (sidebar order); null while the feed is off. */
+  currentThreadGroups(): ThreadGroup[] | null {
+    return this.threadGroups === null ? null : orderedGroups(this.threadGroups);
+  }
+  protected emitThreadGroups() {
+    const groups = this.currentThreadGroups();
+    if (groups === null) return;
+    for (const subId of this.threadGroupSubs) this.emit({ type: "thread_groups", subId, groups });
+  }
+  /** The person's orchestration_change: a group change, or a force stop (the run ends as a Stop ends it here). */
+  protected changeOrchestration(request: OrchestrationRequest, now: string): Omit<CommandResult, "reqId"> {
+    if (this.threadGroups === null) return this.fail("not_available", "this host keeps no thread groups");
+    if (request.op === "force_stop") {
+      const t = this.world.threads[request.input.threadId];
+      if (!t) return this.fail("thread_not_found", "No such thread.");
+      const runId = t.card.activeRunId ?? undefined;
+      const live = runId !== undefined || t.card.status === "running" || t.card.status === "queued";
+      if (request.input.runId !== undefined && request.input.runId !== runId) return this.ok(forceStopValue(t.card.id, false, now, request.input.reason));
+      if (live) this.stopRun(t);
+      return this.ok(forceStopValue(t.card.id, live, now, request.input.reason, runId));
+    }
+    const change = applyGroupChange(this.threadGroups, request, now, "tg-" + (++this.threadGroupSeq).toString().padStart(4, "0"));
+    if (!change.ok) return this.fail(change.reason, change.message);
+    this.threadGroups = change.groups;
+    queueMicrotask(() => this.emitThreadGroups());
+    return this.ok(change.value);
+  }
   /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
@@ -229,6 +268,12 @@ export abstract class FakeHostScenes extends FakeHostState {
   scanPhoneInvitesAutomatically(phone: { readonly name: string; readonly platform: string; readonly code: string }) {
     this.phoneAutoScan = phone;
   }
+  /** `goat2 connect invite` on this machine made a new invite: the live one ends as replaced (#5642), as goat2-host says. */
+  replacePhoneInviteElsewhere() {
+    const replaced = this.phoneInvite;
+    this.phoneInvite = { inviteId: `demo-invite-${String(++this.phoneSeq).padStart(4, "0")}`, qr: "goat-pair-demo-cli", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+    if (replaced !== null) this.endPhoneInvite(replaced.inviteId, "replaced");
+  }
   /** e2e: replace the served projects and push them to open subscribe_projects feeds, as goat2-host does on a change. */
   replaceProjects(projects: NonNullable<FakeWorld["projects"]>) {
     this.world.projects = projects;
@@ -245,6 +290,10 @@ export abstract class FakeHostScenes extends FakeHostState {
   protected endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
+  }
+  /** The live invite stopped pairing (phone_invite_ended). */
+  protected endPhoneInvite(inviteId: string, reason: "replaced" | "expired" | "cancelled" | "used" | "ended") {
+    for (const subId of this.phoneSubs) this.emit({ type: "phone_invite_ended", subId, inviteId, reason });
   }
   enableMemoryScene(kind: MemorySceneKind = "memory"): FakeMemory {
     this.memory = new FakeMemory(kind, { emit: (f) => this.emit(f), now: this.opts.now });
@@ -330,6 +379,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
+      ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
@@ -561,4 +611,15 @@ export abstract class FakeHostScenes extends FakeHostState {
       ],
     };
   }
+}
+
+/** A force stop's answer and its audit line, as goat2-host returns them. */
+function forceStopValue(threadId: string, stopped: boolean, now: string, reason: string | undefined, runId?: string): CommandValue {
+  const status = stopped ? "stopped" : "already_stopped";
+  return {
+    forceStop: {
+      threadId, status,
+      audit: { auditId: "fs-demo-" + threadId, at: now, threadId, by: "person", status, hadRun: runId !== undefined, hadSession: stopped, ...(reason ? { reason } : {}), ...(stopped && runId ? { stoppedRunId: runId } : {}) },
+    },
+  };
 }

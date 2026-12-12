@@ -45,3 +45,4 @@ export type {
   StoragePort,
   TimerPort,
 } from "./ports.ts";
+export * from "./threadGroups.ts";

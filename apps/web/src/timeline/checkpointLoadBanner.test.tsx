@@ -143,7 +143,29 @@ describe("checkpoint load banner", () => {
     expect(banner()).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(total + 5000); });
     expect(banner()?.textContent).toContain("Checkpoints didn't load");
+    expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("busy");
     // Queue attempts per read (3) times the first read plus every retry.
     expect(turnListReads(client)).toBe(3 * (CHECKPOINT_BUSY_RETRY_DELAYS_MS.length + 1));
+  });
+
+  it("explains disk pressure and remote unreachable reasons in the checkpoint load banner (#5532)", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-disk-pressure");
+    const lines = twoTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("This turn's checkpoint could not be taken (disk_pressure: low disk space on host)."));
+    await act(async () => { render(client, card.id, lines); });
+    await vi.waitFor(() => expect(banner()).not.toBeNull(), { timeout: 2000 });
+    expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("disk_pressure");
+    expect(banner()?.textContent).toContain("Checkpoints didn't load (low disk space on host)");
+
+    const card2 = makeCard("t-remote-unreachable");
+    world.threads[card2.id] = { card: card2, lines: twoTurnLines(card2.id) };
+    const client2 = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client2, "vcsDiff").mockRejectedValue(new Error("Remote machine is unavailable (peer_unreachable)"));
+    await act(async () => { render(client2, card2.id, twoTurnLines(card2.id)); });
+    await vi.waitFor(() => expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("remote_unreachable"), { timeout: 2000 });
+    expect(banner()?.textContent).toContain("Checkpoints didn't load (remote machine unreachable)");
   });
 });

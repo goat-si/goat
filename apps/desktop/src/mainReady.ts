@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { app, dialog, Menu, nativeImage, shell, Tray, type BrowserWindow } from "electron";
 import type { DesktopChannelIdentity } from "./app/desktopChannel.ts";
+import { registerDefaultProtocolClients } from "./app/deepLinks.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import {
@@ -50,7 +51,7 @@ export function setDesktopAboutPanel(displayName: string, versionLabel: string):
   });
 }
 
-export function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean; readonly scheme: string; readonly log: (line: string) => void }) {
+function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean; readonly scheme: string; readonly log: (line: string) => void }) {
   const { IS_DEV_CHANNEL, scheme, log } = input;
   return {
       // Dev, Nightly, and Release each register their own scheme (goat2-dev / goat2-nightly / goat2) and
@@ -67,6 +68,22 @@ export function protocolClientOptions(input: { readonly IS_DEV_CHANNEL: boolean;
       defaultApp: process.defaultApp,
       log,
   };
+}
+
+export function registerProtocolClients(input: Parameters<typeof protocolClientOptions>[0]): void {
+  const register = () => registerDefaultProtocolClients(app, protocolClientOptions(input));
+  if (process.platform !== "linux" || !app.isPackaged) {
+    register();
+    return;
+  }
+  void import("./app/linuxDesktopEntry.ts").then(async ({ registerLinuxTarballDesktopEntry, refreshLinuxDesktopEntries }) => {
+    if (await registerLinuxTarballDesktopEntry({ execPath: process.execPath, log: input.log })) return;
+    await refreshLinuxDesktopEntries({ execPath: process.execPath, log: input.log });
+    register();
+  }).catch((error: unknown) => {
+    input.log(`Linux desktop registration failed: ${String(error)}`);
+    register();
+  });
 }
 
 export function beginDesktopHostStart(input: {
@@ -150,6 +167,10 @@ export function desktopMenuActions(input: {
   readonly mainWindow: () => BrowserWindow | undefined;
   /** Loaded in safe mode when the main window's page has crashed and has no URL of its own. */
   readonly applicationUrl: string;
+  /** Help menu (#5631). */
+  readonly showLogs: () => void;
+  readonly showCrashReports: () => void;
+  readonly copyDiagnostics: () => void;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
   const applicationMenuActions = {
@@ -188,6 +209,9 @@ export function desktopMenuActions(input: {
       activateTrayWindow();
       resetAppearanceFromMenu(mainWindow()?.webContents, MENU_ACTION_CHANNEL, input.applicationUrl);
     },
+    showLogs: input.showLogs,
+    showCrashReports: input.showCrashReports,
+    copyDiagnostics: input.copyDiagnostics,
   };
   return applicationMenuActions;
 }
@@ -260,4 +284,3 @@ export function installDesktopTraySafe(
     ) ?? undefined
   );
 }
-

@@ -1,9 +1,1 @@
-import type { EnvironmentId, VcsRef as ContractVcsRef } from "@goat2/contracts";
-
-export interface VcsRefTarget {
-  readonly environmentId: EnvironmentId | null;
-  readonly cwd: string | null;
-  readonly query?: string | null;
-}
-
-export type VcsRef = ContractVcsRef;
+export * from "@goat2/client/runtime/state/vcsRef";

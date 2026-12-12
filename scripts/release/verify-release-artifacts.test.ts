@@ -427,7 +427,8 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
       assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       for (const archive of [".dmg", ".zip"]) {
-        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=DISABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses 7/7 (1 wire): RunAsNode=DISABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith("Electron fuses read from validly signed bytes (mach-o)")), `${archive} app fuses read post-sign`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
       }
       assert.equal(state.attached, true);
@@ -639,6 +640,19 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
         "platform", "--platform", "windows", "--arch", "x64", "--dir", dir, "--version", STABLE_VERSION, "--channel", "stable",
         "--sha", TEST_SHA, "--report", join(work, "r.json"), "--expect-authenticode", "release",
       ]), /go together/u);
+
+      // A desktop exe reported signed: the fuses are read from it with a valid signature (post-sign); a signature that
+      // no longer verifies fails the fuse readout as well as the Authenticode scope check.
+      assert.ok(all.checks.some((c) => c.endsWith("installed GOAT 2.exe: Electron fuses read from validly signed bytes (authenticode)")), all.checks.join("\n"));
+      assert.ok(!plain.checks.some((c) => c.includes("validly signed bytes")), "nothing claimed signed: no post-sign claim");
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { ...options, reportPath: join(work, "stale.json"), authenticode: { trust: "release", scopes: ["desktop-exe"] } },
+          withAuthenticode([], "GOAT 2.exe"),
+        ),
+      );
+      const stale = (JSON.parse(await readFile(join(work, "stale.json"), "utf8")) as PlatformVerifyReport).problems;
+      assert.ok(stale.some((p) => /installed GOAT 2\.exe: Electron fuse post-sign audit: GOAT 2\.exe: no Authenticode signature/u.test(p)), stale.join("\n"));
     } finally {
       await rm(work, { recursive: true, force: true });
     }
@@ -830,19 +844,23 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       const expectedHostKeys = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
       assert.deepEqual(Object.keys(assembled.hostFeed.archives).sort(), expectedHostKeys.sort());
 
-      // SHA256SUMS covers 15 files (excludes SHA256SUMS and SHA256SUMS.sig).
+      // SHA256SUMS includes the standalone public key and excludes the checksum file and signatures.
       const sumsBytes = await readFile(assembled.sha256SumsPath);
       const sums = parseSha256Sums(sumsBytes.toString("utf8"));
-      assert.equal(sums.length, 15);
+      assert.equal(sums.length, 16);
       const names = sums.map((s) => s.name);
       assert.ok(names.includes("latest") && names.includes("latest.json") && names.includes("host-latest.json"));
       assert.ok(names.includes(releaseManifestFileName("stable", STABLE_VERSION, TEST_SHORT_SHA)));
+      assert.ok(names.includes("release-public-key.pem"));
       assert.ok(!names.includes("SHA256SUMS") && !names.includes("SHA256SUMS.sig"));
 
       // R2-P1-4: SHA256SUMS.sig is written and verifies against the exact bytes of SHA256SUMS.
       assert.equal(assembled.sha256SumsSigPath, join(dir, "SHA256SUMS.sig"));
       const sumsSig = (await readFile(join(dir, "SHA256SUMS.sig"), "utf8")).trim();
       assert.equal(verifyEd25519Base64(sumsBytes, sumsSig, publicPem), true);
+      const publishedKey = await readFile(join(dir, "release-public-key.pem"), "utf8");
+      assert.equal(publishedKey, publicPem);
+      assert.equal(verifyEd25519Base64(sumsBytes, sumsSig, publishedKey), true);
 
       // R4-PQ-1: SHA256SUMS.mldsa65.sig beside it, outside SHA256SUMS, over the same bytes, release context only.
       assert.equal(assembled.sha256SumsMldsa65SigPath, join(dir, SHA256SUMS_MLDSA65_SIG_FILE));

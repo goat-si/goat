@@ -66,8 +66,12 @@ function missingWebString(key: string): string {
 let localeOverride: WebLocale | null = null;
 const listeners = new Set<() => void>();
 let langObserver: MutationObserver | null = null;
+// Moves on every notification (a catalog loaded, the language changed): a value derived from the catalogs that is
+// memoized on its arguments (React Compiler) takes it as one, so it follows both (#5632).
+let catalogRevision = 0;
 
 function notifyListeners(): void {
+  catalogRevision += 1;
   for (const listener of listeners) {
     listener();
   }
@@ -237,6 +241,15 @@ export const webT = t;
 
 export function useWebLocale(): WebLocale {
   return useSyncExternalStore(subscribeWebLocale, getWebLocale, () => DEFAULT_WEB_LOCALE);
+}
+
+/** A number that changes whenever a web catalog finishes loading or the language changes. */
+export function useWebCatalogRevision(): number {
+  return useSyncExternalStore(subscribeWebLocale, getWebCatalogRevision, getWebCatalogRevision);
+}
+
+function getWebCatalogRevision(): number {
+  return catalogRevision;
 }
 
 export function useWebT(): (key: WebTranslationKey, vars?: WebTranslationVars) => string {

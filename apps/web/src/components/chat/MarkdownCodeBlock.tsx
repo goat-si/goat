@@ -11,7 +11,7 @@ import {
   highlightCodeToHast,
 } from "../../lib/incrementalHighlighting";
 import { LRUCache } from "~/lib/highlightLruCache.ts";
-import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
 import {
   hasSpecificPierreIconForFileName,
@@ -344,6 +344,7 @@ function UncachedShikiCodeBlock({
   isStreaming,
   preserveLines,
 }: UncachedShikiCodeBlockProps) {
+  useSyntaxHighlighterLease();
   const highlighter = use(getSyntaxHighlighterPromise(language));
   const incrementalHighlight = preserveLines
     ? createIncrementalHighlightedDocument(highlighter, language, themeName)

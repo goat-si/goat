@@ -10,6 +10,13 @@ import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  describePreparedCompileCache,
+  desktopDistChunks,
+  prepareBundledCompileCache,
+  type PreparedCompileCacheResult,
+} from "../../apps/desktop/scripts/prepare-compile-cache.ts";
+import { compileCacheVersionKey } from "../../apps/desktop/src/runtime/compileCache.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
@@ -50,6 +57,13 @@ export interface PackagePlatformReleaseOptions {
    * makensis cannot open paths over MAX_PATH.
    */
   readonly windowsStageDir?: string;
+  /**
+   * prepare: after the fuses are flipped, run the staged app once (GOAT2_WARM_COMPILE_CACHE=prepare) so the package
+   * ships a prepared compile cache in resources/node-compile-cache (apps/desktop/scripts/prepare-compile-cache.ts);
+   * skipped with a printed reason where the target does not run natively, and any failure stops packaging. The CLI
+   * default; unset (tests with fake binaries) or skip ships none.
+   */
+  readonly compileCache?: "prepare" | "skip";
 }
 
 export interface PackagePlatformReleaseResult {
@@ -58,6 +72,8 @@ export interface PackagePlatformReleaseResult {
   readonly shortSha: string;
   readonly hostArchivePath: string;
   readonly desktopPackagePath: string | null;
+  /** What the compile cache step did (null: not asked for, or no desktop package). */
+  readonly compileCache: PreparedCompileCacheResult | null;
 }
 
 export function expectedBinariesForPlatform(platform: CrossPlatform): readonly string[] {
@@ -286,6 +302,18 @@ export function buildLinuxDesktopWrapper(exeName: string): string {
     '  case "$target" in /*) script="$target" ;; *) script="$dir/$target" ;; esac',
     "done",
     'dir=$(CDPATH= cd "$(dirname "$script")" && pwd) || exit 1',
+    'if command -v ldd >/dev/null 2>&1; then',
+    '  missing=$({',
+    `    LC_ALL=C ldd "$dir/${exeName}" 2>/dev/null`,
+    '    node="$dir/resources/node/bin/node"',
+    '    [ ! -x "$node" ] || LC_ALL=C ldd "$node" 2>/dev/null',
+    "  } | awk '$2 == \"=>\" && $3 == \"not\" && $4 == \"found\" { print $1 }' | sort -u)",
+    '  if [ -n "$missing" ]; then',
+    "    printf 'GOAT 2: Missing Linux runtime libraries:\\n%s\\n' \"$missing\" >&2",
+    '    echo "Install the runtime packages for your Ubuntu version: https://github.com/goat-si/goat/blob/goat2/docs/RELEASE.md#start-the-linux-desktop" >&2',
+    '    exit 127',
+    '  fi',
+    'fi',
     'helper="$dir/chrome-sandbox"',
     // Match GOAT 1's helper check. Probe as the invoking user because sysctls alone miss per-process restrictions.
     'if ! { [ -f "$helper" ] && [ -x "$helper" ] && [ "$(stat -Lc %u:%a -- "$helper" 2>/dev/null)" = 0:4755 ]; }; then',
@@ -597,7 +625,7 @@ export async function packagePlatformRelease(
     },
     runner,
   );
-  if (options.hostOnly === true) return { platform, arch, shortSha, hostArchivePath, desktopPackagePath: null };
+  if (options.hostOnly === true) return { platform, arch, shortSha, hostArchivePath, desktopPackagePath: null, compileCache: null };
 
   const electronDistDir = await resolveElectronDistDir(repoRoot, options.electronDist);
   const desktopFileName = rt.desktopPackageFileName(options.channel, version, shortSha, platform, arch);
@@ -746,6 +774,23 @@ export async function packagePlatformRelease(
     await mkdir(outputDir, { recursive: true });
     await rm(desktopPackagePath, { force: true });
 
+    // Runs the fused staged app (a normal Electron main process; RunAsNode stays off) before tar or NSIS packs the
+    // folder, so the Windows uninstall list includes the cache files.
+    let compileCache: PreparedCompileCacheResult | null = null;
+    const prepareCompileCache = async (exeName: string): Promise<void> => {
+      if (options.compileCache !== "prepare") return;
+      compileCache = await prepareBundledCompileCache({
+        platform: platform === "windows" ? "win32" : "linux",
+        arch,
+        appPath: appDir,
+        exeName,
+        versionKey: compileCacheVersionKey(version, shortSha),
+        chunks: await desktopDistChunks(desktopDist),
+        electronVersion: (await readFile(join(electronDistDir, "version"), "utf8")).trim(),
+      });
+      process.stdout.write(`${desktopFileName}: ${describePreparedCompileCache(compileCache)}\n`);
+    };
+
     if (platform === "linux") {
       const linuxExe = linuxDesktopExeName(options.channel);
       const electronBin = join(appDir, "electron");
@@ -756,6 +801,7 @@ export async function packagePlatformRelease(
       // Same fuse policy as the macOS app (scripts/build-dev-app.sh), flipped and read back before archiving.
       await fuseDesktopExecutable(platform, appDir, join(appDir, linuxExe));
       await assertDesktopFuses(platform, appDir, join(appDir, linuxExe), desktopFileName);
+      await prepareCompileCache(linuxExe);
       const wrapperName = linuxDesktopWrapperName(options.channel);
       const wrapperPath = join(appDir, wrapperName);
       await writeFile(wrapperPath, buildLinuxDesktopWrapper(linuxExe), "utf8");
@@ -779,6 +825,7 @@ export async function packagePlatformRelease(
       // so verify-release-artifacts checks the installed folder again).
       await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
       await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
+      await prepareCompileCache(winExe);
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
       const nsiPath = join(keptStageRoot ?? workDir, "installer.nsi");
       await writeFile(
@@ -797,7 +844,7 @@ export async function packagePlatformRelease(
       await rt.requireCommand(runner, "makensis", [nsiPath]);
     }
 
-    return { platform, arch, shortSha, hostArchivePath, desktopPackagePath };
+    return { platform, arch, shortSha, hostArchivePath, desktopPackagePath, compileCache };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
@@ -837,6 +884,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
   let branch: string | undefined;
   let buildVersion: string | undefined;
   let windowsStageDir: string | undefined;
+  let compileCache: "prepare" | "skip" = "prepare";
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -859,7 +907,11 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     else if (arg === "--branch") branch = readRequiredArg(argv, ++i, "--branch");
     else if (arg === "--build-version") buildVersion = readRequiredArg(argv, ++i, "--build-version");
     else if (arg === "--windows-stage-dir") windowsStageDir = readRequiredArg(argv, ++i, "--windows-stage-dir");
-    else throw new Error(`Unknown option: ${String(arg)}`);
+    else if (arg === "--compile-cache") {
+      const val = readRequiredArg(argv, ++i, "--compile-cache");
+      if (val !== "prepare" && val !== "skip") throw new Error(`--compile-cache must be prepare or skip, got: ${val}`);
+      compileCache = val;
+    } else throw new Error(`Unknown option: ${String(arg)}`);
   }
 
   if (!platform) throw new Error("Missing required flag: --platform");
@@ -888,6 +940,7 @@ export function parsePackagePlatformArgs(argv: readonly string[]): PackagePlatfo
     ...(branch !== undefined ? { branch } : {}),
     ...(buildVersion !== undefined ? { buildVersion } : {}),
     ...(windowsStageDir !== undefined ? { windowsStageDir } : {}),
+    compileCache,
   };
 }
 

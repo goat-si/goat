@@ -1,4 +1,4 @@
-//! Wire-budget gate (Perf-R3, P14-1): what a client receives in 30 deterministic scenarios in six
+//! Wire-budget gate (Perf-R3, P14-1): what a client receives in 31 deterministic scenarios in six
 //! buckets, each held to four assertions read from `scripts/metrics/wire/budgets.json`:
 //! `wire <= ceilingWire`, `decoded <= ceilingDecoded`, `wire / decoded >= floorRatio` and
 //! integrity (the payload rebuilds its source losslessly or hashes to the source's SHA-256).
@@ -29,6 +29,8 @@ mod host;
 mod media;
 #[path = "wire_budget/streaming.rs"]
 mod streaming;
+#[path = "wire_budget/thread_groups.rs"]
+mod thread_groups;
 #[path = "wire_budget/thread_open.rs"]
 mod thread_open;
 
@@ -36,9 +38,9 @@ use axum::{Router, http::header, routing::get};
 use goat2_host_ws::http_wire;
 use serde_json::{Value, json};
 
-/// The 30 scenarios, in order (#24 and #25 need the unix fake terminal core).
+/// The 31 scenarios, in order (#24 and #25 need the unix fake terminal core).
 #[test]
-fn wire_budget_30_scenarios() {
+fn wire_budget_scenarios() {
     let mut rows = Vec::new();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -53,6 +55,7 @@ fn wire_budget_30_scenarios() {
         #[cfg(unix)]
         fanout_terminal::terminal(&mut rows).await;
         media::rows(&mut rows).await;
+        thread_groups::rows(&mut rows).await;
     });
     drop(rt);
     streaming::rows(&mut rows);
@@ -69,7 +72,7 @@ fn wire_budget_30_scenarios() {
     }
     gate::print_table(&rows);
     let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
-    let expected: Vec<u32> = (1..=30)
+    let expected: Vec<u32> = (1..=31)
         .filter(|id| cfg!(unix) || (*id != 24 && *id != 25))
         .collect();
     assert_eq!(ids, expected, "every scenario measured once");
@@ -145,19 +148,19 @@ fn a_bloated_scenario_fails_its_budget() {
     assert!(found[0].contains("budget says #1 B1 ring A"), "{found:?}");
 }
 
-/// budgets.json is well formed: 30 scenarios numbered 1..=30 in their buckets, ceilings set,
+/// budgets.json is well formed: 31 scenarios numbered 1..=31 in their buckets, ceilings set,
 /// floors in (0, 1].
 #[test]
-fn the_budgets_file_names_the_30_scenarios() {
+fn the_budgets_file_names_the_scenarios() {
     let budgets = gate::load_budgets();
     let ids: Vec<u32> = budgets.iter().map(|b| b.id).collect();
-    assert_eq!(ids, (1..=30).collect::<Vec<_>>());
+    assert_eq!(ids, (1..=31).collect::<Vec<_>>());
     let bucket = |id: u32| match id {
         1..=5 => "B1",
         6..=10 => "B2",
         11..=16 => "B3",
         17..=21 => "B4",
-        22..=25 => "B5",
+        22..=25 | 31 => "B5",
         _ => "B6",
     };
     for b in &budgets {
@@ -182,7 +185,7 @@ fn the_budgets_file_names_the_30_scenarios() {
     }
 }
 
-/// Perf-R3's HTTP guard rows (kept beside the 30 scenarios): the snapshot middleware compresses
+/// Perf-R3's HTTP guard rows (kept beside the 31 scenarios): the snapshot middleware compresses
 /// diagnostics and help docs, answers 304 on a match and never touches a `no-store` body.
 struct HttpRow {
     scenario: &'static str,

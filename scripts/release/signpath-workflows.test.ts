@@ -275,8 +275,19 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
     "Upload platform release assets",
     "Upload platform verification reports",
     "Upload the Windows handoff manifest",
+    "Audit Electron fuses 7/7 on the signed desktop exe",
     "Fail when SignPath did not sign every part",
   ]);
+  // Post-sign fuse audit: after the uploads (evidence kept), on the exe SignPath returned, enforced exactly when
+  // windows-signing.ts isSigningEnforced says so (GOAT2_SIGNPATH_ENABLED, GOAT2_SIGNPATH_REQUIRED, DRY_RUN).
+  const fuseAudit = jobSteps(desktop).get("Audit Electron fuses 7/7 on the signed desktop exe") ?? "";
+  NodeAssert.match(fuseAudit, /\n        if: steps\.signpath_plan\.outputs\.mode == 'sign'\n/);
+  NodeAssert.doesNotMatch(fuseAudit, /continue-on-error/);
+  NodeAssert.match(fuseAudit, /\n          GOAT2_SIGNPATH_ENABLED: \$\{\{ vars\.GOAT2_SIGNPATH_ENABLED \}\}\n/);
+  NodeAssert.match(fuseAudit, /\n          GOAT2_SIGNPATH_REQUIRED: \$\{\{ vars\.GOAT2_SIGNPATH_REQUIRED \}\}\n/);
+  NodeAssert.match(fuseAudit, /audit-electron-fuses\.ts --platform windows --app "\$RUNNER_TEMP\/ws\/app\/\$APP_EXE" \\\n\s+--signing-from-env --trust "\$SIGNPATH_TRUST"/);
+  NodeAssert.match(fuseAudit, /\n          exit "\$status"$/);
+  NodeAssert.match(String(jobField(desktop, "      ", "DRY_RUN")), /needs\.prepare\.outputs\.dry_run/, "DRY_RUN reaches every step from the job");
   const gate = jobSteps(desktop).get("Fail when SignPath did not sign every part") ?? "";
   NodeAssert.match(gate, /\n        if: steps\.signpath_result\.outputs\.blocking == 'true'\n/);
   NodeAssert.doesNotMatch(gate, /continue-on-error/);

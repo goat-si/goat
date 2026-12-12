@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { commandFailureMessage } from "./surfaceStopControls.ts";
 
 /**
@@ -19,8 +20,8 @@ interface ControlState {
 }
 
 export interface DesktopHoldClient {
-  readonly liveViewTakeControl?: (input: { readonly threadId: string; readonly surface: "desktop" }) => unknown;
-  readonly liveViewReleaseControl?: (input: { readonly threadId: string; readonly surface: "desktop" }) => unknown;
+  readonly liveViewTakeControl?: (input: { readonly threadId: string; readonly surface: "desktop"; readonly machine?: MachineRef }) => unknown;
+  readonly liveViewReleaseControl?: (input: { readonly threadId: string; readonly surface: "desktop"; readonly machine?: MachineRef }) => unknown;
   readonly subscribeLiveViewControl?: (cb: (control: ControlState) => void) => () => void;
   readonly subscribe?: (listener: () => void) => () => void;
   readonly getSnapshot?: () => { readonly connection?: string };
@@ -63,22 +64,45 @@ function setHolding(threadId: string, client: DesktopHoldClient): void {
 
 const failed = (res: unknown): boolean => Boolean(res && typeof res === "object" && "ok" in res && res.ok === false);
 
-/** Takes the thread's desktop app over for the person. False when this client cannot hold it (the caller decides). */
-export function holdDesktopThread(threadId: string, client: DesktopHoldClient | null | undefined, onError: (error: unknown) => void): boolean {
+/**
+ * Takes the thread's desktop app over for the person. False when this client cannot hold it (the caller decides).
+ * `onSettled` hears whether the host granted the hold, once its answer arrives. `machine` names the machine of a thread
+ * that runs on another one, so the hold goes to the machine whose desktop the agent drives.
+ */
+export function holdDesktopThread(
+  threadId: string,
+  client: DesktopHoldClient | null | undefined,
+  onError: (error: unknown) => void,
+  onSettled?: (granted: boolean) => void,
+  machine?: MachineRef,
+): boolean {
   if (!client || typeof client.liveViewTakeControl !== "function") return false;
   const holder = client;
-  void Promise.resolve(holder.liveViewTakeControl?.({ threadId, surface: "desktop" })).then((res) => {
-    if (failed(res)) onError(commandFailureMessage(res, "Failed to take over the desktop app."));
-    else setHolding(threadId, holder);
-  }, onError);
+  void Promise.resolve(holder.liveViewTakeControl?.({ threadId, surface: "desktop", ...(machine ? { machine } : {}) })).then((res) => {
+    if (failed(res)) {
+      onError(commandFailureMessage(res, "Failed to take over the desktop app."));
+      onSettled?.(false);
+    } else {
+      setHolding(threadId, holder);
+      onSettled?.(true);
+    }
+  }, (error: unknown) => {
+    onError(error);
+    onSettled?.(false);
+  });
   return true;
 }
 
 /** Hand back: the agent may act on the app again (after its next observation). */
-export function releaseDesktopThread(threadId: string, client: DesktopHoldClient | null | undefined, onError: (error: unknown) => void): void {
+export function releaseDesktopThread(
+  threadId: string,
+  client: DesktopHoldClient | null | undefined,
+  onError: (error: unknown) => void,
+  machine?: MachineRef,
+): void {
   clearHold(threadId);
   if (!client || typeof client.liveViewReleaseControl !== "function") return;
-  void Promise.resolve(client.liveViewReleaseControl({ threadId, surface: "desktop" })).then((res) => {
+  void Promise.resolve(client.liveViewReleaseControl({ threadId, surface: "desktop", ...(machine ? { machine } : {}) })).then((res) => {
     if (failed(res)) onError(commandFailureMessage(res, "Failed to hand the desktop app back."));
   }, onError);
 }

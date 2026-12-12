@@ -20,6 +20,7 @@ pub mod gateway;
 mod inject;
 pub mod net_guard;
 mod port;
+mod records;
 #[cfg(test)]
 mod tests;
 

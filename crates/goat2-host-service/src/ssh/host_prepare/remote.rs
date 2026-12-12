@@ -61,8 +61,30 @@ pub(super) fn classify_scp_failure(exit_code: i32, stderr: &str) -> SshTransport
     })
 }
 
-pub(super) fn build_probe_command(data_dir: &str, port: u16) -> String {
+/// The probe. With a port, whether /health answers there; with none (#5677), whether the installed launcher's
+/// `status` finds the data folder's host answering as itself: the host then listens on a port the OS picked, and a
+/// fixed port could only reach nothing or another server.
+pub(super) fn build_probe_command(data_dir: &str, port: Option<u16>) -> String {
     let data_dir_expr = shell_quote_remote_path(data_dir);
+    let health_probe = match port {
+        Some(port) => format!(
+            "if command -v curl >/dev/null 2>&1; then\n\
+  CODE=$(curl -sS -o /dev/null -w '%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
+  [ \"$CODE\" = \"200\" ] && HEALTH=\"yes\"\n\
+elif command -v wget >/dev/null 2>&1; then\n\
+  wget -q -T 3 -O /dev/null \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
+elif command -v python3 >/dev/null 2>&1; then\n\
+  python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); sys.exit(0 if r.status==200 else 1)' \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
+elif [ -n \"$BIN\" ]; then\n\
+  \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1 && HEALTH=\"yes\" || true\n\
+fi\n"
+        ),
+        None => format!(
+            "if [ -n \"$BIN\" ] && \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1; then\n\
+  HEALTH=\"yes\"\n\
+fi\n"
+        ),
+    };
     format!(
         "OS=$(uname -s 2>/dev/null || printf unknown)\n\
 ARCH=$(uname -m 2>/dev/null || printf unknown)\n\
@@ -77,17 +99,7 @@ if [ -n \"$BIN\" ]; then\n\
   VER=$(\"$BIN\" version 2>/dev/null | head -n 1 | tr -d '\\r') || VER=\"\"\n\
 fi\n\
 HEALTH=\"no\"\n\
-if command -v curl >/dev/null 2>&1; then\n\
-  CODE=$(curl -sS -o /dev/null -w '%{{http_code}}' --max-time 3 \"http://127.0.0.1:{port}/health\" 2>/dev/null || printf 000)\n\
-  [ \"$CODE\" = \"200\" ] && HEALTH=\"yes\"\n\
-elif command -v wget >/dev/null 2>&1; then\n\
-  wget -q -T 3 -O /dev/null \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
-elif command -v python3 >/dev/null 2>&1; then\n\
-  python3 -c 'import urllib.request,sys; r=urllib.request.urlopen(sys.argv[1],timeout=3); sys.exit(0 if r.status==200 else 1)' \"http://127.0.0.1:{port}/health\" 2>/dev/null && HEALTH=\"yes\" || true\n\
-elif [ -n \"$BIN\" ]; then\n\
-  \"$BIN\" status --data-dir {data_dir_expr} >/dev/null 2>&1 && HEALTH=\"yes\" || true\n\
-fi\n\
-WRITABLE=\"no\"\n\
+{health_probe}WRITABLE=\"no\"\n\
 if mkdir -p \"$HOME/.local/share/goat2-host\" \"$HOME/.local/bin\" 2>/dev/null && [ -w \"$HOME/.local/share/goat2-host\" ] && [ -w \"$HOME/.local/bin\" ]; then\n\
   WRITABLE=\"yes\"\n\
 fi\n\
@@ -395,8 +407,39 @@ fi"
     )
 }
 
+/// The health check with no port (#5677): the host listens on a port the OS picked, so the installed launcher's
+/// `status --data-dir` answers (host_process.rs `status`: exit 0 and `running` only when the server its host.json
+/// names answers /health as itself, same pid and instance). Its exit code and one-line JSON go to
+/// [parse_health_output], which reads only `running`, `version` and `reason`; VERSION is the launcher's.
+pub(super) fn build_host_status_health_command(data_dir: &str) -> String {
+    let data_dir_expr = shell_quote_remote_path(data_dir);
+    format!(
+        "BIN=\"\"\n\
+if [ -x \"$HOME/.local/bin/goat2-host\" ]; then\n\
+  BIN=\"$HOME/.local/bin/goat2-host\"\n\
+elif command -v goat2-host >/dev/null 2>&1; then\n\
+  BIN=$(command -v goat2-host)\n\
+fi\n\
+if [ -z \"$BIN\" ]; then\n\
+  printf 'HOST_STATUS_EXIT=127\\nINSTALLED=no\\n'\n\
+  exit 0\n\
+fi\n\
+CODE=0\n\
+OUT=$(\"$BIN\" status --data-dir {data_dir_expr} 2>/dev/null) || CODE=$?\n\
+printf 'HOST_STATUS_EXIT=%s\\n' \"$CODE\"\n\
+printf 'HOST_STATUS_JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\r\\n')\"\n\
+VER=$(\"$BIN\" version 2>/dev/null | head -n 1 | tr -d '\\r') || VER=\"\"\n\
+printf 'VERSION=%s\\n' \"$VER\""
+    )
+}
+
+/// Most bytes of the reason `goat2-host status` gives for a host that does not answer.
+const MAX_STATUS_REASON_BYTES: usize = 256;
+
 pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> HealthReading {
     let mut reading = HealthReading::default();
+    let mut status_exit: Option<i64> = None;
+    let mut status: Option<serde_json::Value> = None;
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed == "200" {
@@ -409,6 +452,8 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
                 "INSTALLED" if v.trim() == "no" => {
                     reading.missing = true;
                 }
+                "HOST_STATUS_EXIT" => status_exit = v.trim().parse().ok(),
+                "HOST_STATUS_JSON" => status = serde_json::from_str(v.trim()).ok(),
                 "VERSION" => {
                     reading.installed = parse_host_version(v, join_code);
                 }
@@ -422,6 +467,22 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
                 }
                 _ => {}
             }
+        }
+    }
+    if let Some(code) = status_exit {
+        let status = status.unwrap_or_default();
+        let text = |key: &str| status.get(key).and_then(serde_json::Value::as_str);
+        reading.healthy =
+            code == 0 && status.get("running") == Some(&serde_json::Value::Bool(true));
+        if reading.healthy {
+            // host.json's version: the binary that runs. A legacy record without one names none.
+            reading.running = text("version").and_then(|v| parse_host_version(v, join_code));
+        } else if !reading.missing {
+            reading.not_ready = Some(match text("reason").filter(|r| !r.trim().is_empty()) {
+                Some(reason) => command_output_text(reason, join_code, MAX_STATUS_REASON_BYTES),
+                None if code == 0 => "goat2-host status did not report a running host".to_owned(),
+                None => format!("goat2-host status exited {code}"),
+            });
         }
     }
     reading
@@ -470,9 +531,7 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
                         "the host still runs {running}, not the installed {installed}"
                     )),
                     (Some(_), Some(_)) => None,
-                    (None, _) => {
-                        Some("the host does not report the version it runs in /health".to_owned())
-                    }
+                    (None, _) => Some("the host does not report the version it runs".to_owned()),
                     (Some(_), None) => {
                         Some("the installed goat2-host does not report its version".to_owned())
                     }
@@ -483,6 +542,9 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
                 let trimmed = out.stdout.trim();
                 if let Some(stale) = stale.filter(|_| reading.healthy) {
                     last_reason = stale;
+                } else if let Some(why) = reading.not_ready {
+                    // Only the status reason: the status record also names the host's pid, port and folder.
+                    last_reason = format!("no host answers for the data folder yet ({why})");
                 } else if !trimmed.is_empty() {
                     last_reason = format!(
                         "health endpoint not ready ({})",
@@ -635,22 +697,93 @@ GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
 pub(super) const PROVIDER_PATH_PREFIX: &str =
     "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
 
+/// Each probe (a CLI's --version, an external volume's listing) gets 5 s. GOAT2_PROVIDER_PROBE_SECS (digits only)
+/// overrides it for tests, whose freshly written fake CLIs can wait on macOS's first-run scan under CI load (exit 124
+/// in ci:full 49013330795).
 pub(super) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
+probe_secs=\"${{GOAT2_PROVIDER_PROBE_SECS:-5}}\"\n\
+case \"$probe_secs\" in ''|*[!0-9]*) probe_secs=5 ;; esac\n\
+check_codex_state() {{\n\
+  codex_home=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
+  sqlite_home=\"${{CODEX_SQLITE_HOME:-}}\"\n\
+  if [ -z \"$sqlite_home\" ] && [ -f \"$codex_home/config.toml\" ]; then\n\
+    sqlite_home=$(awk -v sq=\"'\" '\n\
+      /^[[:space:]]*\\[/ {{ exit }}\n\
+      /^[[:space:]]*sqlite_home[[:space:]]*=/ {{\n\
+        sub(/^[^=]*=[[:space:]]*/, \"\")\n\
+        if (substr($0, 1, 1) == \"\\\"\") {{ sub(/^\\\"/, \"\"); sub(/\\\".*$/, \"\"); print; exit }}\n\
+        if (substr($0, 1, 1) == sq) {{ sub(sq, \"\"); idx = index($0, sq); if (idx > 0) print substr($0, 1, idx - 1); exit }}\n\
+      }}\n\
+    ' \"$codex_home/config.toml\" 2>/dev/null || true)\n\
+  fi\n\
+  for raw_dir in \"$sqlite_home\" \"$codex_home\"; do\n\
+    [ -n \"$raw_dir\" ] || continue\n\
+    case \"$raw_dir\" in\n\
+      '~/'*) dir=\"$HOME/${{raw_dir#~/}}\" ;;\n\
+      '~') dir=\"$HOME\" ;;\n\
+      *) dir=\"$raw_dir\" ;;\n\
+    esac\n\
+    case \"$dir\" in\n\
+      /Volumes/*)\n\
+        vol_rest=\"${{dir#/Volumes/}}\"\n\
+        vol_name=\"${{vol_rest%%/*}}\"\n\
+        vol_root=\"/Volumes/$vol_name\"\n\
+        if [ -n \"$vol_name\" ] && [ ! -d \"$vol_root\" ]; then\n\
+          printf 'state volume unavailable: %s (external volume locked or unmounted?)' \"$dir\"\n\
+          return 1\n\
+        fi\n\
+        if [ -n \"$vol_name\" ]; then\n\
+          vol_rc=0\n\
+          if command -v timeout >/dev/null 2>&1; then\n\
+            timeout \"$probe_secs\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+          else\n\
+            ls \"$vol_root\" >/dev/null 2>&1 &\n\
+            ls_pid=$!\n\
+            (sleep \"$probe_secs\"; kill \"$ls_pid\" 2>/dev/null) >/dev/null 2>&1 &\n\
+            wd_pid=$!\n\
+            wait \"$ls_pid\" 2>/dev/null || vol_rc=$?\n\
+            kill \"$wd_pid\" 2>/dev/null; wait \"$wd_pid\" 2>/dev/null || true\n\
+          fi\n\
+          if [ \"$vol_rc\" -ne 0 ]; then\n\
+            printf 'state volume inaccessible from SSH session: %s (unlock volume or check macOS Privacy & Security > Removable Volumes / Full Disk Access)' \"$dir\"\n\
+            return 1\n\
+          fi\n\
+        fi\n\
+        ;;\n\
+    esac\n\
+    if [ -e \"$dir\" ]; then\n\
+      if [ ! -d \"$dir\" ] || [ ! -r \"$dir\" ] || [ ! -w \"$dir\" ]; then\n\
+        printf 'state folder inaccessible: %s (check permissions or macOS Privacy & Security)' \"$dir\"\n\
+        return 1\n\
+      fi\n\
+    fi\n\
+  done\n\
+  return 0\n\
+}}\n\
 for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
     rc=0\n\
     if command -v timeout >/dev/null 2>&1; then\n\
-      out=$(timeout 5 \"$p\" --version </dev/null 2>&1) || rc=$?\n\
+      out=$(timeout \"$probe_secs\" \"$p\" --version </dev/null 2>&1) || rc=$?\n\
     else\n\
       out=$(\"$p\" --version </dev/null 2>&1) || rc=$?\n\
     fi\n\
     line=$(printf '%s\\n' \"$out\" | head -n 1 | tr '\\t\\r\\n' '   ')\n\
     clean_p=$(printf '%s' \"$p\" | tr '\\t\\r\\n' '   ')\n\
     if [ \"$rc\" -eq 0 ]; then\n\
+      if [ \"$cli\" = \"codex\" ]; then\n\
+        state_rc=0\n\
+        state_err=$(check_codex_state 2>/dev/null) || state_rc=$?\n\
+        if [ \"$state_rc\" -ne 0 ]; then\n\
+          clean_err=$(printf '%s' \"$state_err\" | tr '\\t\\r\\n' '   ')\n\
+          printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\t%s\\n' \"$cli\" \"$clean_p\" \"$clean_err\"\n\
+          continue\n\
+        fi\n\
+      fi\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t1\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     else\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\texit %s: %s\\n' \"$cli\" \"$clean_p\" \"$rc\" \"$line\"\n\

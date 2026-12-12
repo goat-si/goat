@@ -3,7 +3,7 @@
 import type {
   EnvironmentId, TerminalAttachInput, TerminalResizeInput, TerminalSummary, TerminalWriteInput,
 } from "@goat2/contracts";
-import type { AtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand } from "~/lib/atomCommands.ts";
 import {
   applyTerminalAttachStreamEvent, nextTerminalAttachSeedState, type TerminalBufferState,
 } from "../../../../packages/client-runtime/src/state/terminalSession";
@@ -78,6 +78,11 @@ export function markTerminalActivity(threadId: string, now = Date.now()) {
 /** Threads whose terminal printed or took input within [TERMINAL_ACTIVITY_WINDOW_MS] (a stable set between changes). */
 export function activeTerminalThreads(): ReadonlySet<string> {
   return activeThreads;
+}
+
+/** When the thread's terminal last printed live output or took a keystroke (Date.now()), within the activity window. */
+export function terminalActivityAt(threadId: string): number | null {
+  return lastActivityByThread.get(threadId) ?? null;
 }
 
 export function subscribeActiveTerminalThreads(listener: () => void): () => void {

@@ -1,5 +1,5 @@
 import { isUsageLimitsCommand } from "@goat2/shared/usageLimits";
-import { parseCodexFeedbackCommand } from "~/runtime-overrides/client-runtime/state/threads.ts";
+import { parseCodexFeedbackCommand } from "~/lib/threadState.ts";
 import { isStandaloneForkCommand } from "../../composer-logic";
 import { sideChatCommandOverAnswer } from "@goat2/client-runtime/state/unsent-question-answers";
 import type { ChatComposerProps } from "./ChatComposer";

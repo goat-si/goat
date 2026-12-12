@@ -441,15 +441,9 @@ pub fn log_event_run_id(event: &LogEvent) -> Option<goat2_contracts::RunId> {
 
 pub fn truncate_log_line_text(line: &mut goat2_contracts::LogLine, max_chars: usize) {
     match &mut line.event {
-        LogEvent::InputAccepted(i) => {
-            i.text = clamp_chars(&i.text, max_chars);
-        }
-        LogEvent::UserNotified(u) => {
-            u.text = clamp_chars(&u.text, max_chars);
-        }
-        LogEvent::ChildReported(c) => {
-            c.summary = clamp_chars(&c.summary, max_chars);
-        }
+        LogEvent::InputAccepted(i) => i.text = clamp_chars(&i.text, max_chars),
+        LogEvent::UserNotified(u) => u.text = clamp_chars(&u.text, max_chars),
+        LogEvent::ChildReported(c) => c.summary = clamp_chars(&c.summary, max_chars),
         LogEvent::ItemCompleted(ic) => match &mut ic.item.body {
             goat2_contracts::TurnItemBody::UserMessage { text, .. }
             | goat2_contracts::TurnItemBody::AssistantMessage { text, .. }

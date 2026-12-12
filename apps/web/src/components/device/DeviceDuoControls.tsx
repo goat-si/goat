@@ -5,7 +5,7 @@ import {
   type DuoCommand,
   type DuoControlState,
 } from "@goat2/client-runtime/device/duo-control";
-import type { DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize } from "~/device/stream.ts";
 import { DeviceDuoGlyph } from "./DeviceDuoGlyph";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";

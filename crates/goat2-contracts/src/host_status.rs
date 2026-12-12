@@ -41,6 +41,12 @@ pub struct ProviderRouteHealth {
 /// At most this many provider routes in one host status (one per provider instance).
 pub const MAX_PROVIDER_ROUTES: usize = 64;
 
+/// The client-host frame contract level this host serves, sent as `host_status.contractsVersion` (P15-10). A client
+/// feature whose manifest needs a higher level (`requires.contractsMin`, apps/web feature slots) shows "host too old"
+/// instead of running against frames this host does not serve. A host before the field omits it, which clients read as
+/// 0. Raise it when a client feature needs host behavior that no host_status capability flag names.
+pub const HOST_CONTRACTS_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostPressureReason {

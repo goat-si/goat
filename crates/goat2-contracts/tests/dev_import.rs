@@ -47,12 +47,14 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
     let host_validator = jsonschema::validator_for(&host_schema).expect("compile HostFrame schema");
 
     let status_frame = HostFrame::HostStatus {
+        contracts_version: 0,
         remote_thread_commands: false,
         remote_secret_answers: false,
         decision_free_text: false,
         push: false,
         remote_assets: false,
         remote_artifacts: false,
+        thread_groups: false,
         remote_skills: false,
         remote_projects: false,
         checkpoint_revert_markers: false,

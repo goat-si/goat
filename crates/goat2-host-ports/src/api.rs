@@ -55,10 +55,13 @@ pub struct MediaCallerContext {
 }
 
 /// Query parameters for the loopback channel OAuth callback (`GET /api/channels/oauth/callback`).
-/// `Debug` redacts `state` and `handoff`.
+/// `Debug` redacts `state`, `state_ref` and `handoff`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChannelOAuthCallbackQuery {
     pub state: Option<String>,
+    /// The channels bridge's transaction reference (its signed outer state's `jti`), which the bridge sends in
+    /// place of the host's own `state` so the raw host state never appears in a browser-visible URL.
+    pub state_ref: Option<String>,
     pub handoff: Option<String>,
     pub platform: Option<String>,
     pub error: Option<String>,
@@ -68,6 +71,7 @@ impl std::fmt::Debug for ChannelOAuthCallbackQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChannelOAuthCallbackQuery")
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("state_ref", &self.state_ref.as_ref().map(|_| "<redacted>"))
             .field("handoff", &self.handoff.as_ref().map(|_| "<redacted>"))
             .field("platform", &self.platform)
             .field("error", &self.error)
@@ -79,6 +83,8 @@ impl std::fmt::Debug for ChannelOAuthCallbackQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelOAuthCallbackError {
     Disabled,
+    /// The provider reported an error for a transaction this host started (checked before the error is believed).
+    Denied,
     InvalidRequest(String),
     InvalidState,
     Upstream(String),
@@ -1061,6 +1067,29 @@ impl StorageCleanArgs {
         }
         Ok(())
     }
+}
+
+/// What the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`, P15-6) need from
+/// the host. goat2-host-mcp-dispatch's `McpSurface` implements it; goat2-host hands it to the WebSocket router
+/// (goat2-host-ws `WsOptions::orchestration`).
+#[async_trait]
+pub trait OrchestrationUi: Send + Sync + 'static {
+    /// This host's thread groups, the store `thread_group.*` and the frames share; `Err` says why there is none.
+    fn thread_group_store(
+        &self,
+    ) -> Result<Arc<goat2_host_store::thread_groups::ThreadGroupStore>, String>;
+    /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
+    /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
+    async fn person_orchestration(
+        &self,
+        client_request_id: &str,
+        request: goat2_contracts::OrchestrationRequest,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError>;
+}
+
+/// What the person's thread group frames answer on a router without [OrchestrationUi].
+pub fn thread_groups_not_served() -> goat2_contracts::CommandError {
+    command_error(Reason::NotAvailable, "this host keeps no thread groups")
 }
 
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,

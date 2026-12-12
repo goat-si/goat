@@ -19,6 +19,7 @@ import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.
 import { botChatRows } from "../../bot-home/botChatRows.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
+import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
@@ -142,6 +143,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     return out;
   })();
   const uploads = useComposerAttachmentUploads({ threadId: draftThreadId, machine: card?.machine ?? openingThread?.machine ?? null });
+  const busy = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
@@ -156,10 +159,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
               pasteChipId: chip.id,
               fileName: chip.fileName,
               text: chip.text,
-              contentHash: chip.contentHash,
             });
           },
           onReleasePasteUpload: uploads.removeByPasteChipId,
+          pasteUploadsAvailable: uploads.available,
+          // #5628: the chips with an upload staged here, and no upload let go while a send that may name it is in flight.
+          pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
+          pasteUploadsHeld: uploads.sendInFlight === true,
         }
       : {}),
   });
@@ -260,8 +266,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     locale,
   });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
-  const busy = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
   const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
@@ -401,8 +405,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
+    // #5628: one send from this draft at a time, also across a remount (another thread opened and this one again): its
+    // message names the staged uploads, held until it has gone out or been refused. Editing a queued message sends none.
+    const endSend = editing !== null ? undefined : uploads.beginSend?.();
+    if (endSend === null) return;
     busy.current = true; setSubmitting(true);
-    await submitText(expanded, snapshot, sentAttachments, options).finally(() => { busy.current = false; if (mounted.current) setSubmitting(false); });
+    await submitText(expanded, snapshot, sentAttachments, options).finally(() => { endSend?.(); busy.current = false; if (mounted.current) setSubmitting(false); });
   };
   const submitText = async (
     text: string,
@@ -420,6 +428,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
       return;
     }
+    // Pasted text going inline (failed or no upload) must fit the host's message limit with everything appended to it:
+    // otherwise say why and send nothing.
+    const refusesInline = (outgoing: string) => { const reason = pastedTextInlineSendRefusal(outgoing, snapshot.largePastes, uploads.readyPasteChipIdsFor?.(sentAttachments), locale); if (reason) setError(reason); return reason !== null; };
     if (card) {
       // P3-D + S2-15: the thread's line comments and browser annotations ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
@@ -428,13 +439,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         lineComments.messageWith(previewAnnotations.messageWith(text, sentAnnotations), sentComments),
         uploads.items,
       );
+      if (refusesInline(outgoingText)) return;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
         if (!card.machine && displayedSelection) writePersistedLastUsedModel(displayedSelection);
         setError(null);
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-        if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+        if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
         previewAnnotations.remove(card.id, sentAnnotations.map((annotation) => annotation.id));
       } else {
@@ -442,12 +454,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
       return;
     }
+    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
+    if (refusesInline(outgoingText)) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
     if (!newTarget.machine) writePersistedLastUsedModel(startable.selection);
-    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
@@ -456,7 +469,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-      if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       resetNewThreadWorkspace();
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
@@ -532,7 +545,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         }}
       />
     ) : null;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && openingThread === null && (card !== null || !startPending);
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight) && !submitting && openingThread === null && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
@@ -621,6 +634,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     card,
     followUpBehavior,
     macPlatform,
+    locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   // The host's next-prompt suggestion, offered by the empty composer of a thread whose last run finished.
@@ -631,7 +645,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     planMode: interactionMode === "plan",
   });
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
-  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, runningPrimary, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
+  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
   // handlers re-rendered the whole composer on every streamed delta.
   const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
@@ -645,6 +659,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     browserAnnotations.length > 0 ||
     uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
   const primaryActionButton = (
     <ComposerPrimaryActionButton
@@ -746,6 +761,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>}
         <V1ThreadComposer
           variant="thread"
+          onShortcutStop={running && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (
@@ -827,7 +843,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
-            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})} /></>}
+            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}

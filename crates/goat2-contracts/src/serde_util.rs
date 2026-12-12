@@ -947,6 +947,10 @@ pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
 
+pub(crate) fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// An absent-only flag that is only ever written as `true`: `false` and null are refused.
 pub(crate) fn true_when_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     match Option::<bool>::deserialize(d)? {
