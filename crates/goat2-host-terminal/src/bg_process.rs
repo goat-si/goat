@@ -307,7 +307,7 @@ impl BgProcessManager {
         }
 
         enum ReserveStep {
-            Existing(BgProcessSnapshot),
+            Existing(Box<BgProcessSnapshot>),
             Wait(Arc<Notify>),
             Acquired(Arc<Notify>),
         }
@@ -319,7 +319,7 @@ impl BgProcessManager {
                 match reg.idempotency.get(&idem_key) {
                     Some(IdempotencySlot::Ready(existing_id)) => {
                         if let Some(entry) = reg.entries.get(existing_id) {
-                            Ok(ReserveStep::Existing(entry.snapshot(true, None)))
+                            Ok(ReserveStep::Existing(Box::new(entry.snapshot(true, None))))
                         } else {
                             reg.idempotency.remove(&idem_key);
                             reserve_capacity_and_key(&mut reg, &params.thread_id, &idem_key)
@@ -334,7 +334,7 @@ impl BgProcessManager {
                 }
             }?;
             match step {
-                ReserveStep::Existing(snapshot) => return Ok(snapshot),
+                ReserveStep::Existing(snapshot) => return Ok(*snapshot),
                 ReserveStep::Wait(notify) => {
                     let notified = notify.notified();
                     tokio::pin!(notified);

@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use goat2_engine_api::now_rfc3339;
 use goat2_host_kit::process_bg::{
-    BgProcessStatus, MAX_LINE_BUFFER_BYTES, MAX_LOG_FILE_BYTES, MAX_MONITOR_LINE_BYTES,
-    MAX_MONITOR_LINES_PER_WAKE, MAX_MONITOR_WAKES_PER_PROCESS, MONITOR_COALESCE_MS, MonitorMatcher,
-    ProcessWakeMode, format_completion_wake, format_monitor_wake,
+    BgProcessStatus, CompletionWake, MAX_LINE_BUFFER_BYTES, MAX_LOG_FILE_BYTES,
+    MAX_MONITOR_LINE_BYTES, MAX_MONITOR_LINES_PER_WAKE, MAX_MONITOR_WAKES_PER_PROCESS,
+    MONITOR_COALESCE_MS, MonitorMatcher, ProcessWakeMode, format_completion_wake,
+    format_monitor_wake,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -107,7 +108,7 @@ pub(super) async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(
                     )
                     .await;
                     pending.clear();
-                    pending.extend_from_slice(redacted[split..].as_bytes());
+                    pending.extend_from_slice(&redacted.as_bytes()[split..]);
                 }
             }
         }
@@ -298,16 +299,16 @@ pub(super) async fn supervise_process(args: SuperviseArgs) {
 
     if still_should_wake {
         let log_str = entry.log_path.as_ref().map(|p| p.display().to_string());
-        let text = format_completion_wake(
-            &entry.process_id,
-            &entry.label,
-            final_status,
+        let text = format_completion_wake(&CompletionWake {
+            process_id: &entry.process_id,
+            label: &entry.label,
+            status: final_status,
             exit_code,
             duration_ms,
-            &rendered_redacted,
+            redacted_output: &rendered_redacted,
             omitted_bytes,
-            log_str.as_deref(),
-        );
+            log_path: log_str.as_deref(),
+        });
         let key = format!("bgproc:{}:done", entry.process_id);
         if let Err(err) = sink
             .deliver_wake(entry.thread_id.clone(), key, text, wake_mode)
