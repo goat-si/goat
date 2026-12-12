@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { describe, it } from "node:test";
@@ -330,7 +330,9 @@ describe("prepared compile cache on Node itself", () => {
   ].join("\n");
 
   it("a launch uses the shipped entry as it is and never writes the shipped file", () => {
-    const root = mkdtempSync(join(tmpdir(), "goat2-prepared-cache-"));
+    // Resolved: macOS tmpdir() is under /var, a link to /private/var, and Node keys an entry by the chunk's real path
+    // relative to the cache folder, so a /var path here would name an entry Node never wrote.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "goat2-prepared-cache-")));
     try {
       const resources = join(root, "GOAT 2 \u00e9", "resources");
       const dist = join(resources, "app.asar", "dist");

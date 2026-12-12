@@ -16,7 +16,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { projectEnvironment } from "~/state/projects";
 import { useProjectPathSearch } from "~/state/queries";
-import { executeAtomQuery } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { executeAtomQuery } from "~/lib/atomCommands.ts";
 import { revisionedQuery } from "~/state/revisionedQuery";
 
 import { useTimelineThreadId } from "~/state/queries";

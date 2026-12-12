@@ -26,6 +26,8 @@ export interface AccountSignInSheetProps {
   readonly error?: string | null | undefined;
   readonly onCancel?: (() => Promise<void> | void) | undefined;
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
+  /** Replaces the Open sign-in page button's opener, so the page can learn whether the retry opened. */
+  readonly onOpenSignInPage?: ((url: string) => void) | undefined;
 }
 
 const SHEET_STYLE: CSSProperties = {
@@ -125,6 +127,7 @@ export function AccountSignInSheet({
   error = null,
   onCancel,
   onOpenExternalUrl,
+  onOpenSignInPage,
 }: AccountSignInSheetProps) {
   const webT = useWebT();
   const locale = useWebLocale();
@@ -232,7 +235,11 @@ export function AccountSignInSheet({
             <button
               type="button"
               data-account-open-browser=""
-              onClick={() => openSafeExternalUrl(safeVerificationUrl, onOpenExternalUrl)}
+              onClick={() =>
+                onOpenSignInPage
+                  ? onOpenSignInPage(safeVerificationUrl)
+                  : openSafeExternalUrl(safeVerificationUrl, onOpenExternalUrl)
+              }
               style={PRIMARY_BUTTON}
             >
               <span style={INLINE_BUTTON_CONTENT}>

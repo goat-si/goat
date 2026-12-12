@@ -4,7 +4,7 @@ import {
   type ScopedThreadRef,
   type ThreadWorkspaceStatus,
 } from "@goat2/contracts";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { useState } from "react";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";

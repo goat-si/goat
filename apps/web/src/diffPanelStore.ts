@@ -1,4 +1,4 @@
-import type { GitReviewScope } from "~/runtime-overrides/client-runtime/state/review.ts";
+import type { GitReviewScope } from "~/lib/reviewScopes.ts";
 import type { ThreadStructureVisibleTurnItem } from "@goat2/client-runtime/state/models";
 import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";

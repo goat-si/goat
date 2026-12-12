@@ -13,7 +13,7 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
-} from "../runtime-overrides/client-runtime/state/threadRequests.ts";
+} from "../lib/threadRequests.ts";
 import {
   approvalRequestKind,
   decisionItemCommonFields,
