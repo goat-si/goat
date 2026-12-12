@@ -19,7 +19,7 @@ import {
   squashAtomCommandFailure,
 } from "@goat2/client-runtime/state/runtime";
 import * as Haptics from "expo-haptics";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import { sanitizeNewRefName } from "@goat2/shared/git";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -49,15 +49,104 @@ import { useDebouncedValue, usePaginatedBranches } from "../../state/queries";
 import { setPendingConnectionError } from "../../state/use-remote-environment-registry";
 
 import { useEnvironmentPresentation } from "../../state/presentation";
-import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import {
+  useRemoteConnections,
+  useSavedRemoteConnections,
+} from "../../state/use-remote-environment-registry";
 import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import {
   ConnectionDiagnosisDetails,
   useConnectionDiagnosis,
 } from "../connection/ConnectionDiagnosisDetails";
 import { environmentStatusText } from "../connection/environmentStatusText";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import {
+  newTaskFleetMachineSelectable,
+  type NewTaskFleetMachine,
+  type NewTaskFleetMachineStatus,
+} from "./new-task-fleet-machines";
 
 const BRANCH_SEARCH_DEBOUNCE_MS = 150;
+
+function fleetMachineStatusText(status: NewTaskFleetMachineStatus, gt: SafeGTFn): string {
+  switch (status) {
+    case "online":
+      return gt("Online");
+    case "connecting":
+      return gt("Connecting");
+    case "offline":
+      return gt("Offline");
+    case "switched_off":
+      return gt("Switched off");
+    case "update_needed":
+      return gt("Needs a GOAT 2 update");
+  }
+}
+
+function fleetMachineDotState(status: NewTaskFleetMachineStatus) {
+  return status === "online" ? "connected" : status === "connecting" ? "connecting" : "offline";
+}
+
+/** A machine of a paired host's fleet: reached through that host, with the status the host reports for it. */
+function FleetEnvironmentPickerRow(props: {
+  readonly machine: NewTaskFleetMachine;
+  readonly viaLabel: string | null;
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly switching: boolean;
+  readonly isLast: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useSafeGT();
+  const selectable = newTaskFleetMachineSelectable(props.machine.status);
+  const status = fleetMachineStatusText(props.machine.status, gt);
+  const detail =
+    props.viaLabel === null
+      ? status
+      : gt("{status} · via {machine}", { status, machine: props.viaLabel });
+  return (
+    <View className={cn("bg-grouped-card", !props.isLast && "border-b border-border-subtle")}>
+      <Pressable
+        accessibilityRole="radio"
+        accessibilityLabel={`${props.machine.label}, ${detail}`}
+        accessibilityState={{ checked: props.selected, disabled: props.disabled || !selectable }}
+        disabled={props.disabled || !selectable}
+        onPress={props.onPress}
+        className={cn(
+          "min-h-16 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
+          !selectable && "opacity-50",
+        )}
+        testID={`new-task-fleet-machine-${props.machine.machine.nodeId}`}
+      >
+        <EnvironmentMachineSymbol
+          kind={resolveEnvironmentMachineKind(null)}
+          size={20}
+          tintColorClassName="accent-icon-muted"
+        />
+        <View className="min-w-0 flex-1 gap-1">
+          <Text className="text-base font-goat-medium text-foreground" numberOfLines={1}>
+            {props.machine.label}
+          </Text>
+          <View className="flex-row items-center gap-1.5">
+            <ConnectionStatusDot
+              state={fleetMachineDotState(props.machine.status)}
+              pulse={false}
+              size={6}
+            />
+            <Text className="shrink text-xs text-foreground-muted" numberOfLines={2}>
+              {detail}
+            </Text>
+          </View>
+        </View>
+        {props.switching ? (
+          <AppActivityIndicator size="small" />
+        ) : props.selected ? (
+          <SymbolView name="checkmark" size={16} tintColorClassName="accent-icon" />
+        ) : null}
+      </Pressable>
+    </View>
+  );
+}
 
 function EnvironmentPickerRow(props: {
   environmentId: EnvironmentId;
@@ -187,6 +276,14 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  // A fleet machine's row names the paired machine that relays it.
+  const { savedConnectionsById } = useSavedRemoteConnections();
+  const transportLabels = new Map(
+    Object.entries(savedConnectionsById).map(([environmentId, connection]) => [
+      environmentId,
+      connection.environmentLabel,
+    ]),
+  );
   return (
     <View className="flex-1 bg-sheet" collapsable={false}>
       <NativeStackScreenOptions
@@ -213,22 +310,45 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           showsVerticalScrollIndicator={false}
         >
           <PickerSurface>
-            {flow.environments.map((environment, index) => (
-              <EnvironmentPickerRow
-                key={String(environment.environmentId)}
-                environmentId={environment.environmentId}
-                isLast={index === flow.environments.length - 1}
-                disabled={flow.switchingToEnvironmentId !== null}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  void flow.switchEnvironment(environment.environmentId).then((switched) => {
-                    if (switched) navigation.goBack();
-                  });
-                }}
-                selected={flow.selectedEnvironmentId === environment.environmentId}
-                title={environment.environmentLabel}
-              />
-            ))}
+            {flow.environments.map((environment, index) =>
+              environment.fleet ? (
+                <FleetEnvironmentPickerRow
+                  key={String(environment.environmentId)}
+                  machine={environment.fleet}
+                  viaLabel={
+                    transportLabels.get(String(environment.fleet.transportEnvironmentId)) ?? null
+                  }
+                  isLast={index === flow.environments.length - 1}
+                  disabled={flow.switchingToEnvironmentId !== null}
+                  switching={flow.switchingToEnvironmentId === environment.environmentId}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    void flow.switchToFleetMachine(environment.environmentId).then((outcome) => {
+                      if (outcome === "switched") navigation.goBack();
+                      // No project of the draft's repository there: its first one is selected; let the person choose.
+                      else if (outcome === "chooseProject")
+                        navigation.dispatch(StackActions.replace("NewTaskProject"));
+                    });
+                  }}
+                  selected={flow.selectedEnvironmentId === environment.environmentId}
+                />
+              ) : (
+                <EnvironmentPickerRow
+                  key={String(environment.environmentId)}
+                  environmentId={environment.environmentId}
+                  isLast={index === flow.environments.length - 1}
+                  disabled={flow.switchingToEnvironmentId !== null}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    void flow.switchEnvironment(environment.environmentId).then((switched) => {
+                      if (switched) navigation.goBack();
+                    });
+                  }}
+                  selected={flow.selectedEnvironmentId === environment.environmentId}
+                  title={environment.environmentLabel}
+                />
+              ),
+            )}
           </PickerSurface>
         </ScrollView>
       </ScreenContent>
@@ -238,8 +358,11 @@ export function NewTaskEnvironmentPickerRouteScreen() {
 
 export function NewTaskBranchPickerRouteScreen() {
   const flow = useNewTaskFlow();
+  const gt = useSafeGT();
+  // A fleet machine's refs are listed through the paired host that relays it.
+  const { fleetTarget } = flow;
   const canWriteSourceControl = useEnvironmentScope(
-    flow.selectedProject?.environmentId ?? null,
+    fleetTarget === null ? (flow.selectedProject?.environmentId ?? null) : null,
     AuthSourceControlWriteScope,
   );
   const navigation = useNavigation();
@@ -251,9 +374,11 @@ export function NewTaskBranchPickerRouteScreen() {
   const branchSearchQuery = sanitizeNewRefName(branchQuery);
   const debouncedBranchQuery = useDebouncedValue(branchSearchQuery, BRANCH_SEARCH_DEBOUNCE_MS);
   const branchState = usePaginatedBranches({
-    environmentId: flow.selectedProject?.environmentId ?? null,
+    environmentId:
+      fleetTarget?.transportEnvironmentId ?? flow.selectedProject?.environmentId ?? null,
     cwd: flow.selectedProject?.workspaceRoot || null,
     query: debouncedBranchQuery,
+    machine: fleetTarget?.machine ?? null,
   });
   const branchesLoading =
     branchSearchQuery !== debouncedBranchQuery ||
@@ -270,6 +395,23 @@ export function NewTaskBranchPickerRouteScreen() {
       branchWorktreePath: branch.worktreePath,
       workspaceMode: flow.workspaceMode,
     });
+    if (fleetTarget !== null) {
+      // Without a thread there, nothing here checks out a branch on that machine (remote Git writes are thread-scoped).
+      if (needsCheckout) {
+        Dialog.alert(
+          gt("{machine} stays on its branch", { machine: fleetTarget.label }),
+          gt(
+            "Start in a new worktree from this branch, or switch branches on {machine} first.",
+            { machine: fleetTarget.label },
+          ),
+        );
+        return;
+      }
+      void Haptics.selectionAsync();
+      flow.selectBranch(branch);
+      navigation.goBack();
+      return;
+    }
     if (selectingBranchNameRef.current !== null || (needsCheckout && !canWriteSourceControl)) {
       return;
     }

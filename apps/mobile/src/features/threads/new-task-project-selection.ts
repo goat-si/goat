@@ -44,6 +44,14 @@ export function resolveEnvironmentProjectMatch(
   projectsOnTarget: ReadonlyArray<EnvironmentProject>,
   selectedProject: EnvironmentProject | null,
 ): EnvironmentProject | null {
+  return findEnvironmentProjectMatch(projectsOnTarget, selectedProject) ?? projectsOnTarget[0] ?? null;
+}
+
+/** The target's copy of the selected project (same repository, else folder name, else title), or null. */
+export function findEnvironmentProjectMatch(
+  projectsOnTarget: ReadonlyArray<EnvironmentProject>,
+  selectedProject: EnvironmentProject | null,
+): EnvironmentProject | null {
   const repositoryKey = selectedProject?.repositoryIdentity
     ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
     : null;
@@ -78,7 +86,6 @@ export function resolveEnvironmentProjectMatch(
           (project) => !isKnownMismatch(project) && project.title === selectedProject.title,
         )
       : undefined) ??
-    projectsOnTarget[0] ??
     null
   );
 }

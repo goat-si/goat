@@ -123,7 +123,7 @@ function NewTaskHeader(props: {
   readonly subtitle: string | null;
   readonly canAddProject: boolean;
   /** Add project opens on the machine the new task runs on (owner P0 2026-12-07). */
-  readonly addProjectParams: { readonly environmentId: string } | undefined;
+  readonly onAddProject: () => void;
   readonly searchText: string;
   readonly onSearchTextChange: (text: string) => void;
 }) {
@@ -148,7 +148,7 @@ function NewTaskHeader(props: {
                 {
                   accessibilityLabel: gt("Add project"),
                   icon: "plus",
-                  onPress: () => navigation.dispatch(StackActions.push("AddProject", props.addProjectParams)),
+                  onPress: props.onAddProject,
                 },
               ]
             : []
@@ -175,12 +175,28 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const threads = useQuietThreadShells();
   const [searchText, setSearchText] = useState("");
   const searchInputRef = useRef<TextInputInstance | null>(null);
-  const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
+  const { projectScopes, selectedEnvironmentId, setProject, environments, fleetTarget } =
+    useNewTaskFlow();
   // Owner P0 2026-12-07: Add project opened on whichever connected machine sorted first, so a
   // project meant for the machine the new task runs on landed elsewhere. Its route names that
   // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
   const addProjectParams =
     selectedEnvironmentId === null ? undefined : { environmentId: String(selectedEnvironmentId) };
+  // A phone adds projects only on machines it reaches itself (phone_policy.rs keeps browse_directory, create_project
+  // and open_project_folder with machine desktop-only), so on a fleet machine Add project says where to do it.
+  const addProject = () => {
+    if (fleetTarget !== null) {
+      Dialog.alert(
+        gt("Add the project on {machine} from a computer", { machine: fleetTarget.label }),
+        gt(
+          "This phone adds projects only on machines it is paired with. Add it on {machine} from GOAT on a computer, or pair this phone with {machine}.",
+          { machine: fleetTarget.label },
+        ),
+      );
+      return;
+    }
+    navigation.dispatch(StackActions.push("AddProject", addProjectParams));
+  };
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const connectHubLabel = useConnectHubEntryLabel();
@@ -226,15 +242,19 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       .filter((environment) => environment.connectionState === "connected")
       .map((environment) => environment.environmentId),
   );
+  // New Thread's fleet machine counts as reachable here, so its copy of a project is the one picked while it runs it.
+  if (fleetTarget !== null) connectedEnvironmentIds.add(fleetTarget.environmentId);
   const projectRows = buildProjectPickerRows({
     scopes: listScopes,
     threads,
-    environmentLabels: new Map(
-      connectedEnvironments.map((environment) => [
-        environment.environmentId,
-        environment.environmentLabel,
-      ]),
-    ),
+    environmentLabels: new Map([
+      ...connectedEnvironments.map(
+        (environment) => [environment.environmentId, environment.environmentLabel] as const,
+      ),
+      ...environments
+        .filter((environment) => environment.fleet !== undefined)
+        .map((environment) => [environment.environmentId, environment.environmentLabel] as const),
+    ]),
     startsOn: (scope) =>
       getProjectScopeSelectionTarget(scope, selectedEnvironmentId, connectedEnvironmentIds)
         .environmentId,
@@ -384,7 +404,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         title={screenTitle}
         subtitle={incomingShareSubtitle}
         canAddProject={catalogState.hasReadyEnvironment}
-        addProjectParams={addProjectParams}
+        onAddProject={addProject}
         searchText={searchText}
         onSearchTextChange={setSearchText}
       />
@@ -497,7 +517,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     tone="primary"
                     onPress={() =>
                       catalogState.hasReadyEnvironment
-                        ? navigation.dispatch(StackActions.push("AddProject", addProjectParams))
+                        ? addProject()
                         : navigation.navigate("ConnectionsNew")
                     }
                   />
@@ -523,7 +543,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     <Button
                       label={gt("Add new project")}
                       tone="primary"
-                      onPress={() => navigation.dispatch(StackActions.push("AddProject", addProjectParams))}
+                      onPress={addProject}
                     />
                   </View>
                   {canStartScratch ? (

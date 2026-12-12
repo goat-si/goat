@@ -1,6 +1,6 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import * as Dialog from "../../components/ui/Dialog";
-import React, { useCallback, useEffect, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { refuseSideChatWithoutThread } from "./newDraftSideChat";
 import type {
   EnvironmentId,
@@ -95,6 +95,7 @@ import {
   resolveNewTaskDraftWorkspace,
 } from "./new-task-context-presentation";
 import {
+  findEnvironmentProjectMatch,
   isSameRepository,
   resolveEnvironmentProjectMatch,
   workspaceFolderName,
@@ -103,13 +104,47 @@ import { useNewTaskRouteFlow } from "./use-new-task-route-flow";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
 import { findQueuedPendingTask, pendingTaskDraftKey } from "./new-task-pending-task";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
+import {
+  getMobileFleetSnapshots,
+  holdMobileMachineInterest,
+  subscribeMobileFleetSnapshots,
+  type MobileFleetSnapshot,
+} from "@goat2/client/fleet-interest";
+import { useSafeGT } from "../../i18n/safeGT";
+import { readMachineNewThreadOptionsCommand } from "../../state/machine-new-thread-options";
+import { machineTransportId } from "../fleet/threadMachine";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
+import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
+import { queuedWorktreeBranchName } from "../../lib/queuedWorktreeBranch";
+import {
+  clearNewTaskFleetMachineOptions,
+  listNewTaskFleetMachines,
+  newTaskFleetMachineProjects,
+  newTaskFleetMachineProjectsFrom,
+  newTaskFleetMachineSelectable,
+  newTaskFleetMachineServerConfig,
+  newTaskFleetTarget,
+  setNewTaskFleetMachineOptions,
+  useNewTaskFleetMachineOptions,
+  type NewTaskFleetMachine,
+} from "./new-task-fleet-machines";
 
-import type { NewTaskFlowContextValue, WorkspaceMode } from "./new-task-flow-types";
+import type {
+  NewTaskEnvironmentOption,
+  NewTaskFleetSwitchOutcome,
+  NewTaskFleetThreadStart,
+  NewTaskFlowContextValue,
+  WorkspaceMode,
+} from "./new-task-flow-types";
 
 // Track ownership across providers so old unmount flushes cannot drop newer drafts or drain locks.
 let activeEditingMessageId: string | null = null;
 
 const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(null);
+
+const NO_FLEET_SNAPSHOTS: ReadonlyArray<MobileFleetSnapshot> = [];
+const subscribeNothing = () => () => {};
+const readNoFleetSnapshots = () => NO_FLEET_SNAPSHOTS;
 
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
@@ -120,7 +155,13 @@ export function NewTaskFlowProvider(
   }>,
 ) {
   const isActive = props.active !== false;
-  const projects = useProjects();
+  const gt = useSafeGT();
+  const shellProjects = useProjects();
+  // The fleet machine New Thread last opened keeps its projects here (one machine at a time), so its project can be
+  // selected, stamped on the draft and listed like a paired machine's.
+  const fleetOptions = useNewTaskFleetMachineOptions();
+  const fleetProjects = newTaskFleetMachineProjects(fleetOptions);
+  const projects = fleetProjects.length === 0 ? shellProjects : [...shellProjects, ...fleetProjects];
   const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
@@ -225,14 +266,59 @@ export function NewTaskFlowProvider(
             ? (projectsForEnvironment[0] ?? null)
             : null));
 
-  const verifiedThreadHosts = useThreadContextHosts(
-    isActive ? (selectedProject?.environmentId ?? null) : null,
-  );
-  const storedStickyModelSelection = useStickyComposerModelSelection();
-  const projectDefaults = useNewTaskProjectDefaults(isActive ? selectedProject : null);
-  const isScratchDraft = projectDefaults.isScratch;
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
+  // The fleet the phone already follows (no frame of its own); read only while this New Thread is the active one.
+  const fleetSnapshots = useSyncExternalStore(
+    isActive ? subscribeMobileFleetSnapshots : subscribeNothing,
+    isActive ? getMobileFleetSnapshots : readNoFleetSnapshots,
+    isActive ? getMobileFleetSnapshots : readNoFleetSnapshots,
+  );
+  const fleetMachines = listNewTaskFleetMachines({
+    snapshots: fleetSnapshots,
+    connectedTransportIds: new Set(
+      connectedEnvironments
+        .filter((environment) => environment.connectionState === "connected")
+        .map((environment) => String(environment.environmentId)),
+    ),
+    pairedEnvironmentIds: new Set(Object.keys(savedConnectionsById)),
+    preferredTransportId:
+      selectedEnvironmentId === null ? null : machineTransportId(selectedEnvironmentId),
+  });
+  // A fleet machine runs the new thread: its projects, models and branches come through the paired host that relays it.
+  const fleetTarget = newTaskFleetTarget(selectedEnvironmentId, fleetMachines);
+  const fleetTargetOptions =
+    fleetTarget === null ? undefined : fleetOptions.get(String(fleetTarget.environmentId));
+  const fleetServerConfig =
+    fleetTarget === null
+      ? null
+      : newTaskFleetMachineServerConfig(
+          serverConfigs.get(fleetTarget.transportEnvironmentId) ?? null,
+          fleetTargetOptions?.providers ?? [],
+        );
+  const heldFleetTransport =
+    isActive && fleetTarget !== null ? String(fleetTarget.transportEnvironmentId) : null;
+  const heldFleetNodeId = fleetTarget?.machine.nodeId ?? null;
+  const heldFleetName = fleetTarget?.machine.name ?? null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Holds the relaying host's link to New Thread's fleet machine (focus, opened once, which wakes an idle link) while this New Thread shows it, so the thread started there arrives at once; released when New Thread closes or another machine is chosen.
+  useEffect(() => {
+    if (heldFleetTransport === null || heldFleetNodeId === null || heldFleetName === null) return;
+    return holdMobileMachineInterest(
+      heldFleetTransport,
+      { nodeId: heldFleetNodeId, name: heldFleetName },
+      "focus",
+      { open: true },
+    );
+  }, [heldFleetTransport, heldFleetNodeId, heldFleetName]);
+  const verifiedThreadHosts = useThreadContextHosts(
+    isActive && fleetTarget === null ? (selectedProject?.environmentId ?? null) : null,
+  );
+  const storedStickyModelSelection = useStickyComposerModelSelection();
+  const projectDefaults = useNewTaskProjectDefaults(
+    isActive ? selectedProject : null,
+    fleetTarget === null ? undefined : { serverConfig: fleetServerConfig },
+  );
+  const isScratchDraft = projectDefaults.isScratch;
   const selectedProjectDraftKey = editingPendingTask
     ? pendingTaskDraftKey(editingPendingTask.messageId)
     : selectedProject
@@ -287,26 +373,33 @@ export function NewTaskFlowProvider(
   const prompt = selectedProjectDraft.text;
   const attachments = selectedProjectDraft.attachments;
   const projectGitStatus = useEnvironmentQuery(
-    props.active !== false && selectedProject !== null && selectedProject.workspaceRoot !== ""
+    props.active !== false &&
+      fleetTarget === null &&
+      selectedProject !== null &&
+      selectedProject.workspaceRoot !== ""
       ? vcsEnvironment.status({
           environmentId: selectedProject.environmentId,
           input: { cwd: selectedProject.workspaceRoot },
         })
       : null,
   );
-  const currentCheckoutBranchName = projectGitStatus.data?.refName ?? null;
+  const branchEnvironmentId =
+    fleetTarget?.transportEnvironmentId ?? selectedProject?.environmentId ?? null;
+  const branchMachine = fleetTarget?.machine ?? null;
   // The unfiltered ref list also provides repository capability while offline.
   const projectBranches = useBranches({
-    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    environmentId: isActive ? branchEnvironmentId : null,
     cwd: isActive ? selectedProject?.workspaceRoot || null : null,
+    machine: branchMachine,
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
   const { projectSettings, defaultWorkspaceMode, defaultWorkspaceModeSettled } = projectDefaults;
   const canChooseWorkspace = !isScratchDraft;
   const branchState = usePaginatedBranches({
-    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    environmentId: isActive ? branchEnvironmentId : null,
     cwd: isActive ? selectedProject?.workspaceRoot || null : null,
+    machine: branchMachine,
   });
   const branchesLoading = branchState.isPending && branchState.data === null;
   const allBranchRefs = branchState.refs;
@@ -314,6 +407,13 @@ export function NewTaskFlowProvider(
     allBranchRefs,
     Arr.filter((branch) => !branch.isRemote),
   );
+  // A fleet machine's checkout is read from its refs (no git_status of another machine without a thread there).
+  const currentCheckoutBranchName =
+    projectGitStatus.data?.refName ??
+    (fleetTarget === null
+      ? null
+      : (projectBranches.data?.refs.find((ref) => ref.current && ref.isRemote !== true)?.name ??
+        null));
 
   const resolveWorkspaceSelection = (selection: ComposerDraftWorkspaceSelection | undefined) =>
     resolveNewTaskDraftWorkspace({
@@ -505,16 +605,90 @@ export function NewTaskFlowProvider(
     }
     setSelectedEnvironmentId(environmentId);
     setSelectedProjectKey(match ? scopedProjectKey(match.environmentId, match.id) : null);
+    clearNewTaskFleetMachineOptions();
   };
 
   const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const readFleetOptions = useAtomCommand(readMachineNewThreadOptionsCommand, {
+    reportFailure: false,
+  });
   const setSwitchingToEnvironmentId = (switchingToEnvironmentId: EnvironmentId | null) =>
     updateFlow({ switchingToEnvironmentId });
   const { request: latestSwitchRef } = useMemo(
     () => ({ flowKey, request: React.createRef<object | null>() }),
     [flowKey],
   );
+  /**
+   * Opens a fleet machine for the new thread: loads its projects and models through the paired host that relays it,
+   * then selects its project of the draft's repository, else its first project and asks for a choice.
+   */
+  const switchToFleetMachine = async (
+    target: NewTaskFleetMachine,
+  ): Promise<NewTaskFleetSwitchOutcome> => {
+    if (target.environmentId === selectedEnvironmentId) {
+      latestSwitchRef.current = null;
+      setSwitchingToEnvironmentId(null);
+      return "switched";
+    }
+    if (!newTaskFleetMachineSelectable(target.status)) return "failed";
+    const request = {};
+    latestSwitchRef.current = request;
+    setSwitchingToEnvironmentId(target.environmentId);
+    const result = await readFleetOptions({
+      environmentId: target.transportEnvironmentId,
+      input: { machine: target.machine },
+    });
+    if (latestSwitchRef.current !== request) return "failed";
+    latestSwitchRef.current = null;
+    setSwitchingToEnvironmentId(null);
+    if (result._tag !== "Success") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          gt("Could not open {machine}", { machine: target.label }),
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : gt("{machine} did not answer. Try again.", { machine: target.label }),
+        );
+      }
+      return "failed";
+    }
+    const machineProjects = newTaskFleetMachineProjectsFrom(
+      target.environmentId,
+      result.value.projects,
+    );
+    if (machineProjects.length === 0) {
+      Dialog.alert(
+        gt("{machine} has no projects yet", { machine: target.label }),
+        gt(
+          "Add a project on {machine} from GOAT on a computer, or pair this phone with {machine}, then start the thread here.",
+          { machine: target.label },
+        ),
+      );
+      return "failed";
+    }
+    clearNewTaskFleetMachineOptions();
+    setNewTaskFleetMachineOptions(target.environmentId, {
+      projects: machineProjects,
+      providers: result.value.providers,
+      addProject: result.value.addProject,
+    });
+    const match = findEnvironmentProjectMatch(machineProjects, selectedProject);
+    const project = match ?? machineProjects[0]!;
+    carryDraftContentTo(project, {
+      keepPullRequestWorkspace: match !== null && isSameRepository(match, selectedProject),
+    });
+    updateFlow({
+      environmentId: target.environmentId,
+      projectKey: scopedProjectKey(project.environmentId, project.id),
+    });
+    return match !== null ? "switched" : "chooseProject";
+  };
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
+    const fleetMachine = fleetMachines.find((machine) => machine.environmentId === environmentId);
+    if (fleetMachine !== undefined) {
+      return (await switchToFleetMachine(fleetMachine)) !== "failed";
+    }
     if (environmentId === selectedEnvironmentId) {
       latestSwitchRef.current = null;
       setSwitchingToEnvironmentId(null);
@@ -657,7 +831,8 @@ export function NewTaskFlowProvider(
     metadata: TurnCommandMetadata,
     options?: { readonly currentCheckoutBranch?: string | null },
   ): QueuedThreadMessage | null => {
-    if (!selectedProject || !selectedProjectDraftKey) {
+    // A fleet machine's thread starts through its relaying host at once (buildFleetThreadStart), never from the outbox.
+    if (!selectedProject || !selectedProjectDraftKey || fleetTarget !== null) {
       return null;
     }
     const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
@@ -731,6 +906,65 @@ export function NewTaskFlowProvider(
           : {}),
       },
       createdAt: metadata.createdAt,
+    };
+  };
+
+  /**
+   * The start of a new thread on the fleet machine New Thread targets, sent through the paired host that relays it.
+   * Its thread id names that machine ('goat2-remote:<node>:<id>'), which makes the session send start_thread with it.
+   * The machine keeps its own checkout: Local runs there as it is (no checkout without a thread there, as the desktop's
+   * Run on), an existing worktree runs in that worktree, and a new worktree starts from the chosen base.
+   */
+  const buildFleetThreadStart = (metadata: TurnCommandMetadata): NewTaskFleetThreadStart | null => {
+    if (fleetTarget === null || !selectedProject || !selectedProjectDraftKey) {
+      return null;
+    }
+    const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
+    const text = draft.text.trim();
+    const modelSelection =
+      resolveSelectableModelSelection(
+        selectedEnvironmentServerConfig,
+        draft.modelSelection ?? null,
+        selectedProject.id,
+      ) ?? selectedModel;
+    if (text.length === 0 || !modelSelection) {
+      return null;
+    }
+    const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
+    const mode = workspaceSelection.mode;
+    const worktreePath = mode === "worktree" ? null : (workspaceSelection.worktreePath ?? null);
+    const threadId = ThreadId.make(
+      encodeRemoteMachineThreadId(fleetTarget.machine.nodeId, metadata.threadId),
+    );
+    return {
+      transportEnvironmentId: fleetTarget.transportEnvironmentId,
+      machineLabel: fleetTarget.label,
+      threadId,
+      attachmentCount: draft.attachments.length,
+      input: buildProjectThreadStartTurnInput({
+        projectId: selectedProject.id,
+        projectCwd: selectedProject.workspaceRoot,
+        threadId,
+        commandId: metadata.commandId,
+        messageId: metadata.messageId,
+        createdAt: metadata.createdAt,
+        text,
+        ...(draft.context ? { context: draft.context } : {}),
+        uploadedAttachments: [],
+        modelSelection,
+        runtimeMode: draft.runtimeMode ?? defaultRuntimeMode,
+        interactionMode: resolveProviderInteractionMode(
+          selectedEnvironmentServerConfig?.providers.find(
+            (candidate) => candidate.instanceId === modelSelection.instanceId,
+          ),
+          draft.interactionMode,
+        ),
+        workspaceMode: mode,
+        branch: mode === "worktree" || worktreePath !== null ? workspaceSelection.branch : null,
+        worktreePath,
+        startFromOrigin: (workspaceSelection.startFromOrigin ?? startFromOrigin) === true,
+        worktreeBranchName: queuedWorktreeBranchName(metadata.commandId),
+      }),
     };
   };
 
@@ -839,18 +1073,19 @@ export function NewTaskFlowProvider(
   const selectedProjectTitle = selectedProject?.title ?? null;
   const environments = (() => {
     if (isScratchDraft) {
-      return scratchEnvironments.map((environment) => ({
+      return scratchEnvironments.map((environment): NewTaskEnvironmentOption => ({
         environmentId: environment.environmentId,
         environmentLabel: environment.environmentLabel,
       }));
     }
     const seen = new Set<EnvironmentId>();
-    const result: Array<{
-      readonly environmentId: EnvironmentId;
-      readonly environmentLabel: string;
-    }> = [];
+    const result: Array<NewTaskEnvironmentOption> = [];
     const hostsSelectedRepository = (project: EnvironmentProject) => {
-      if (selectedRepositoryKey === null && selectedWorkspaceBasename === null) {
+      // A fleet machine's project may be in a repository no paired machine has: every paired machine stays a way back.
+      if (
+        fleetTarget !== null ||
+        (selectedRepositoryKey === null && selectedWorkspaceBasename === null)
+      ) {
         return true;
       }
       const projectKey = project.repositoryIdentity
@@ -880,6 +1115,19 @@ export function NewTaskFlowProvider(
       result.push({
         environmentId: project.environmentId,
         environmentLabel: environment.environmentLabel,
+      });
+    }
+    // Then every machine of the paired hosts' fleets, whatever projects it has (they load when it is picked).
+    const listed =
+      fleetTarget !== null &&
+      !fleetMachines.some((machine) => machine.environmentId === fleetTarget.environmentId)
+        ? [...fleetMachines, fleetTarget]
+        : fleetMachines;
+    for (const machine of listed) {
+      result.push({
+        environmentId: machine.environmentId,
+        environmentLabel: machine.label,
+        fleet: machine,
       });
     }
     return result;
@@ -927,6 +1175,13 @@ export function NewTaskFlowProvider(
     getSelectedProjectKey: () => readFlow().projectKey,
     selectEnvironment,
     switchEnvironment,
+    switchToFleetMachine: async (environmentId: EnvironmentId) => {
+      const machine = fleetMachines.find((candidate) => candidate.environmentId === environmentId);
+      return machine === undefined ? "failed" : switchToFleetMachine(machine);
+    },
+    fleetTarget,
+    environmentServerConfig: selectedEnvironmentServerConfig,
+    buildFleetThreadStart,
     switchingToEnvironmentId,
     setSelectedModelKey,
     setWorkspaceMode,
