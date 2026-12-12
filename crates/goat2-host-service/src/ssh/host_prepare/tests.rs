@@ -1035,6 +1035,8 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
         .env_clear()
         .env("HOME", home.path())
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        // The fake CLIs are new files; on a loaded macOS runner their first run can exceed the 5 s probe.
+        .env("GOAT2_PROVIDER_PROBE_SECS", "60")
         .output()
         .unwrap();
     assert!(
@@ -1076,6 +1078,8 @@ fn provider_diagnosis_marks_codex_unhealthy_when_sqlite_home_volume_is_missing()
         .env_clear()
         .env("HOME", home.path())
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        // The fake CLIs are new files; on a loaded macOS runner their first run can exceed the 5 s probe.
+        .env("GOAT2_PROVIDER_PROBE_SECS", "60")
         .output()
         .unwrap();
     assert!(
