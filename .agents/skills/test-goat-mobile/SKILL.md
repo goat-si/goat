@@ -21,10 +21,63 @@ changed**, populated: the thread, the GOAT Bot chat, the Settings page or the sh
 show the changed UI does not count, whatever else is on it. The splash-to-live-UI check in `AGENTS.md` section 8 still
 applies; this rule adds what the screenshot must show.
 
+## Iterate fast, then capture evidence once
+
+Climb only as far as the change needs. Tiers 1 to 3 are for iterating; only tier 4 produces PR evidence. The general
+recipes and the rebuild circuit breaker are in the built-in phone-use skill (`references/phone.md` section 5).
+
+1. **Tier 1, `.tsx` and other JS changes (most PRs).** Build the Dev app once and keep it. `pnpm --filter
+   @goat/mobile ios:dev` / `android:dev` run `expo prebuild --clean` and a full native build, so do not use them
+   per edit. Prebuild again only when `apps/mobile/plugins/**`, `app.config.*`, podspecs or the set of native
+   dependencies changed; Swift or Kotlin edits under `apps/mobile/modules/**` need only the incremental build of tier 3;
+   a `pen/**` change needs `GoatPen.xcframework` bound again with
+   `PEN_CHANNEL=dev apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios` (the script defaults to `release`,
+   which cannot pair with a Dev host). On iOS build into the lane's DerivedData folder (`APP_VARIANT=development` for
+   every step, Metro included: Xcode build phases read `app.config.ts` again):
+
+   ```sh
+   cd apps/mobile
+   APP_VARIANT=development EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform ios   # only when ios/ is missing or native config changed
+   APP_VARIANT=development xcodebuild -workspace ios/GOAT2Dev.xcworkspace -scheme GOAT2Dev -configuration Debug \
+     -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' -derivedDataPath ~/.cache/goat2/derived/<lane> build
+   ```
+
+   The Android Dev APK comes from lidge (`scripts/android-build.sh`; Android builds run only there,
+   `docs/lanes/PART9.md`, and that script cleans on every run, so build it once per native change). Then keep Metro running (`pnpm --filter @goat/mobile dev:client`) and let Fast Refresh
+   apply each edit; the paired harness reverses port 8081 for an emulator. Look at a component on its own on the
+   dev-only UI components screen (`--route dev/components`, Debug builds only), pass `--keep-device` so the
+   simulator stays booted between harness runs, and cover logic with `pnpm --filter @goat/mobile test`. Tier 1 to 3 captures are
+   for you, never PR evidence, and `--keep-device` is only for iterating: at the end of the task still run
+   `xcrun simctl shutdown all` and quit the emulator (`AGENTS.md` section 8).
+2. **Tier 2, native Android views** (Kotlin under `apps/mobile/modules/*/android`). Check them on the JVM first:
+   several modules already run Robolectric (`./gradlew :<module>:testDebugUnitTest`, on lidge like every Android
+   build). For pixels, Roborazzi screenshot tests (`verifyRoborazziDebug`, `recordRoborazziDebug` for an intended
+   change) replace emulator rebuild cycles; the repo has no Roborazzi setup yet, so the PR that adds native Android
+   views adds it.
+3. **Tier 3, native iOS code** (Swift under `apps/mobile/modules/*/ios`). Run the tier 1 `xcodebuild` again: the
+   same `-derivedDataPath` makes it incremental. Never `xcodebuild clean` or delete that folder between tweaks.
+   swift-snapshot-testing and HotReloadKit are not set up in the repo today; use them once a PR adds them.
+4. **Tier 4, evidence, once per pushed head.** Release-only code paths (the #4433 splash crash) run only in a Release
+   Hermes bundle, so build the head once in Release for the simulator, still as the Dev variant: the Pen channel
+   follows `appVariant` (`apps/mobile/src/features/connection/pairingClipboard.ts`), and the Dev host refuses a
+   release-channel phone. Keep the dev-channel `GoatPen.xcframework` (`modules/goat-pen/ios/Vendor/GoatPen.channel` reads `dev`), and sign ad hoc
+   as `SIMULATOR_SIGNING_SETTINGS` in `scripts/mobile-testflight.ts` does, so Keychain pairing works (#4772):
+
+   ```sh
+   cd apps/mobile
+   APP_VARIANT=development EXPO_NO_GIT_STATUS=1 xcodebuild -workspace ios/GOAT2Dev.xcworkspace -scheme GOAT2Dev \
+     -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+     -derivedDataPath ~/.cache/goat2/derived/<lane> ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+     CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build
+   ```
+
+   Do not use `node scripts/mobile-testflight.ts --simulator` here: it builds only the production or preview variant
+   on the release Pen channel. Install that app on `GOAT Dev iPhone`, then follow the procedure below.
+
 ## Procedure
 
-1. Build and install the PR head's Dev app on `GOAT Dev iPhone` (or the `goat-dev` emulator), Hermes, as
-   `AGENTS.md` section 8 says. Reuse the shared devices; never create one per task.
+1. Build and install the PR head's Dev app (the tier 4 Release build above) on `GOAT Dev iPhone` (or the
+   `goat-dev` emulator), Hermes, as `AGENTS.md` section 8 says. Reuse the shared devices; never create one per task.
 2. Start the paired host and open the target screen (one command; it holds until Ctrl-C):
 
    ```sh

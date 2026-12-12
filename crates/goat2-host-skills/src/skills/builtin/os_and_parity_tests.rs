@@ -480,6 +480,43 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         "retired external agent-device CLI must not appear in phone-use skill/reference"
     );
 
+    // Fast mobile dev loop: the on-demand SKILL.md and phone.md steer app UI iteration to Fast
+    // Refresh, hot reload, incremental builds and headless snapshots, with a rebuild circuit
+    // breaker; the resident core stays free of it (prompt budget).
+    for required in [
+        "## Fast mobile dev loop (avoid rebuild loops)",
+        "Fast Refresh",
+        "-derivedDataPath",
+        "--build-cache",
+        "Roborazzi",
+        "fullRestart: false",
+        "--pid-file",
+        "Rebuild circuit breaker",
+        "never a third identical run",
+        "references/phone.md section 5",
+    ] {
+        assert!(
+            PHONE_USE_SKILL_MD.contains(required),
+            "PHONE_USE_SKILL_MD missing fast dev loop part `{required}`"
+        );
+    }
+    for required in [
+        "## 5. Fast mobile dev and visual iteration loop (avoid rebuild loops)",
+        "fingerprint:generate",
+        "test-without-building",
+        "verifyRoborazziDebug",
+        "verifyPaparazziDebug",
+        "\"fullRestart\":false",
+        "### Rebuild circuit breaker",
+        "Never start a third identical run",
+    ] {
+        assert!(
+            PHONE_USE_REFERENCE_MD.contains(required),
+            "references/phone.md missing fast dev loop part `{required}`"
+        );
+    }
+    assert!(!PHONE_USE_SKILL_CORE.contains("Fast Refresh"));
+
     // screen-code L0 & L2 document screen.phone() alongside screen.tab() and screen.app().
     assert!(SCREEN_CODE_SKILL_CORE.contains("screen.tab()"));
     assert!(SCREEN_CODE_SKILL_CORE.contains("screen.app()"));
