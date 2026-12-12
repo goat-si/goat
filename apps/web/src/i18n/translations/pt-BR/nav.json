@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Arraste aqui para fixar",
   "nav.expandNeedsYou": "Expandir Precisa de você",
   "nav.fleet": "Frota",
+  "nav.history.back": "Voltar",
+  "nav.history.forward": "Avançar",
   "nav.inbox": "Caixa de entrada",
   "nav.inboxWaitingAria": "Caixa de entrada, {count} aguardando você",
   "nav.inboxWaitingTitle": "Caixa de entrada · {count} aguardando você",
