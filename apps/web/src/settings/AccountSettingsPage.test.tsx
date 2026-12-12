@@ -799,6 +799,7 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
 
   it("shows the host's error and closes the reserved tab when sign-in cannot start", async () => {
     liveStore(async () => jsonResponse({ error: "login service unavailable" }, 503));
+    writeLocalOnlyPreference(true);
     const tab = fakeTab();
     vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
     const { container } = mountAccount({ cloudAuthEnabled: true });
@@ -806,7 +807,8 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     await settle();
     expect(tab.close).toHaveBeenCalled();
     expect(tab.location.replace).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("login service unavailable");
+    expect(container.textContent?.split("login service unavailable").length, "the host's error shows once").toBe(2);
+    expect(readLocalOnlyPreference(), "a sign-in that never started keeps the local-only choice").toBe(true);
     expect(container.querySelector<HTMLButtonElement>("[data-account-sign-in]")?.disabled, "the person can try again").toBe(false);
   });
 

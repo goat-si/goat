@@ -136,6 +136,8 @@ interface PillMeta {
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
+/** A live sign-in that could not start: the account store already shows the host's reason on the session. */
+class SignInStartReported extends Error {}
 const EMPTY_FLEET: FleetFeed = { snapshot: null, unavailable: null };
 const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
 const INLINE_CONTENT: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
@@ -329,9 +331,9 @@ export function AccountSettingsMain({
         ? // Same path as the sign-in gate: a plain browser's tab is reserved inside the tap (phones drop a later
           // window.open); the account store's pending login then draws the code sheet and its Open browser button.
           async () => {
-            if ((await startSignInFromTap("google", onOpenExternalUrl)) === "unavailable") {
-              throw new Error(webT("authGate.signInUnavailable"));
-            }
+            const started = await startSignInFromTap("google", onOpenExternalUrl);
+            if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
+            if (started === "failed") throw new SignInStartReported();
           }
         : undefined);
   const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
@@ -448,7 +450,14 @@ export function AccountSettingsMain({
     const scopeAtStart = baseScope;
     void runAction("sign_in", async () => {
       clearCloudAccountDeletedNotice();
-      const flow = await effectiveOnStartSignIn();
+      let flow: Awaited<ReturnType<typeof effectiveOnStartSignIn>>;
+      try {
+        flow = await effectiveOnStartSignIn();
+      } catch (error) {
+        // Nothing started, so the local-only choice stays; the session already shows why.
+        if (error instanceof SignInStartReported) return;
+        throw error;
+      }
       writeLocalOnlyPreference(false);
       if (mountedRef.current && isAccountSignInFlow(flow)) setScopedInlineFlow({ scope: scopeAtStart, flow });
     });
