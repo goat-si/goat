@@ -18,10 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{
-    ProjectCreate, ProjectKey, ProjectPatch, ProjectThreads, Projects, ProjectsError,
-    WorkspaceRootError,
-};
+use super::{ProjectCreate, ProjectKey, ProjectPatch, ProjectThreads, Projects, ProjectsError};
 use crate::api::CommandError;
 use crate::store::ThreadStore;
 
@@ -300,10 +297,8 @@ pub fn project_for_new_thread(
     }
 }
 
-/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case, as C5-15 documents them;
-/// v1 ProjectOperationError (a store that cannot be read or written, a root that is a file) is
-/// unavailable / project_operation — except a missing workspace root, which answers not_found /
-/// workspace_root_not_found like the assets frames do, so callers can offer to create the folder.
+/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case per C5-15; v1 ProjectOperationError is
+/// unavailable / project_operation, except a missing workspace root: not_found / workspace_root_not_found (#5682).
 pub fn project_error(error: ProjectsError) -> CommandError {
     use AgentSurfaceErrorCode as Code;
     let message = error.to_string();
@@ -319,12 +314,8 @@ pub fn project_error(error: ProjectsError) -> CommandError {
             operation: "dispatch-project-command",
             ..
         } => refusal(Code::Conflict, "idempotency_conflict", message),
-        // A missing workspace root is `not_found` / `workspace_root_not_found`, the reason the
-        // assets frames already use for the same fact and the one the palette's Create & Add
-        // fallback keys on (#5682); every other workspace failure stays `project_operation`.
-        ProjectsError::Workspace(WorkspaceRootError::NotExists { .. }) => {
-            refusal(Code::NotFound, "workspace_root_not_found", message)
-        }
+        ProjectsError::Workspace(super::WorkspaceRootError::NotExists { .. }) =>
+            refusal(Code::NotFound, "workspace_root_not_found", message),
         ProjectsError::Workspace(_)
         | ProjectsError::Unreadable { .. }
         | ProjectsError::Busy { .. }
