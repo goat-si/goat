@@ -84,8 +84,10 @@ A-gate round 1 (Terra xhigh, read-only, on `796dedcff3`): FAIL with one P1 (#562
   links with no query or fragment, with at most three `[a-z0-9-]` page segments, matched case-insensitively and
   opened lowercased (C-gate P2: the plain-segment rule is case-insensitive on purpose). An app link with a query or fragment
   (OAuth's `/settings/channels#state=...` resume) stays a page load as today, and OAuth callbacks are classified first.
-  The link rides the thread-link queue to the main window (cold start included); preload and renderer accept the new
-  kind, and the renderer opens Settings at that path (`resolveSettingsRoute` maps `/settings` to General). Only the
+  The link rides main's deep-link queue to the main window (cold start included); preload and renderer accept the new
+  kind, and the renderer opens Settings at that path (`resolveSettingsRoute` maps `/settings` to General) at once,
+  before the host's cards caught up, when nothing is queued before it, and behind queued links or files in their order
+  otherwise (C-gate P2s: Settings needs no cards; no queued open-file is dropped). Only the
   app's own desktop scheme is accepted, so Nightly never takes Stable's links. Unsupported links are logged by scheme
   and host only.
 - #5661: a press of the same pointer id proves the stored yielding press ended, and `pointercancel` clears it. With
@@ -107,6 +109,11 @@ remove, inline, replace and stash handlers still released uploads during an in-f
 reconciliation once the send settles (`lets go of an upload removed, inlined, replaced or stashed during a send only
 once the send settles`, which released three uploads at once before). GOAT 1 also forwards trackpad scroll begin
 (`DesktopWindow.ts`); GOAT 2's main window never did, so it stays out of this parity fix.
+
+C-gate round 2 on `e4dd5169c2`: Opus PASS. Terra FAIL with one remaining #5628 P1: BotChat let a second Enter start a
+second dock wait whose `finally` ended the first send's hold. BotChat now admits one send at a time
+(`composer/sendInFlight.ts`), and a second Enter while one waits neither waits nor ends the hold. Both C-gate P2s on
+the settings link were folded as described above.
 
 ## Active Branches/SHAs
 
