@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ContentStreamKind, EngineConfig, EngineDriver, EngineItemLocator, EngineRef, InputId,
-    ModelSelection, ProviderFailureClass, ProviderInstanceId, RequestKind, RequestOutcome,
+    ApprovalDecision, ContentStreamKind, EngineConfig, EngineDriver, EngineItemLocator, EngineRef,
+    InputId, ModelSelection, ProviderFailureClass, ProviderInstanceId, RequestKind, RequestOutcome,
     RuntimeMode, ThreadId, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
@@ -928,6 +928,38 @@ async fn command_approval_round_trip() {
     assert!(
         matches!(&item.body, TurnItemBody::ApprovalRequest { prompt: Some(p), .. } if p.contains("touch approved.txt"))
     );
+    // Codex 0.167.0 offers this command no acceptForSession (its availableDecisions are accept,
+    // an execpolicy amendment and cancel): the card leaves it out, and such an answer is refused
+    // before any reply goes out, so the request stays open for the next answer.
+    let TurnItemBody::ApprovalRequest {
+        options: Some(options),
+        ..
+    } = &item.body
+    else {
+        panic!(
+            "the recorded approval declares its options: {:?}",
+            item.body
+        )
+    };
+    assert!(
+        options
+            .iter()
+            .all(|o| o.decision != ApprovalDecision::AcceptForSession),
+        "{options:?}"
+    );
+    assert!(
+        h.session
+            .answer_request(
+                &key,
+                RequestAnswer {
+                    outcome: RequestOutcome::AcceptForSession,
+                    text: None,
+                    answers: None,
+                },
+            )
+            .await
+            .is_err()
+    );
     h.session
         .answer_request(
             &key,
@@ -976,6 +1008,22 @@ fn approval_prefix() -> (Transcript, Vec<Entry>, String, String) {
     (t, prefix, thread, turn)
 }
 
+/// approval_prefix() with the recorded command request also offering acceptForSession, for the
+/// session allowance tests: the recorded request offers none, and an answer it does not offer is
+/// refused (approvals::command_decision_for).
+fn session_approval_prefix() -> (Transcript, Vec<Entry>, String, String) {
+    let (t, mut entries, thread, turn) = approval_prefix();
+    let Some(Entry::EmitInbound { frame, .. }) = entries.last_mut() else {
+        panic!("approval_prefix ends with the recorded request")
+    };
+    let offered = frame["params"]["availableDecisions"]
+        .as_array_mut()
+        .expect("the recorded request lists its availableDecisions");
+    assert!(!offered.contains(&json!("acceptForSession")), "{offered:?}");
+    offered.insert(1, json!("acceptForSession"));
+    (t, entries, thread, turn)
+}
+
 async fn start_approval(t: &Transcript, mode: RuntimeMode) -> (EngineHandle, String) {
     let mut h = start(t, mode.clone(), None, |_| {}).await;
     let turn = accepted(
@@ -989,7 +1037,7 @@ async fn start_approval(t: &Transcript, mode: RuntimeMode) -> (EngineHandle, Str
 
 #[tokio::test]
 async fn decline_and_session_allowance() {
-    let (_, mut entries, thread, turn) = approval_prefix();
+    let (_, mut entries, thread, turn) = session_approval_prefix();
     entries.push(expect(
         json!({"id": 0, "result": {"decision": "acceptForSession"}}),
     ));
@@ -2452,7 +2500,7 @@ fn later_turn(template: &Value, rpc: u64, thread: &str, turn: &str) -> Vec<Entry
 async fn session_allowance_ends_on_a_mode_round_trip() {
     // v1 CodexAdapterV2.ts:1150-1158: any mode change ends the session allowances, so
     // approval-required -> auto-accept-edits -> approval-required asks again.
-    let (t, mut entries, thread, turn) = approval_prefix();
+    let (t, mut entries, thread, turn) = session_approval_prefix();
     let template = t
         .entries
         .iter()
@@ -2624,7 +2672,7 @@ async fn idle_stop_spares_a_resumed_turn_goat_does_not_own() {
 async fn a_late_session_answer_across_a_mode_round_trip_records_nothing() {
     // v1 binds an answer to the approval set of its request (CodexAdapterV2.ts:1144-1170): a
     // request opened in A, answered after A -> B -> A, must not revive a session allowance.
-    let (t, mut entries, thread, turn) = approval_prefix();
+    let (t, mut entries, thread, turn) = session_approval_prefix();
     let template = t
         .entries
         .iter()
