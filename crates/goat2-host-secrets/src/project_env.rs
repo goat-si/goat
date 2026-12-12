@@ -33,6 +33,8 @@ pub fn is_secret_env_key(key: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !goat2_engine_api::process::is_host_runtime_env_key(key)
         && !key.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+        // A name shaped like a credential is a value pasted into the wrong field.
+        && goat2_secret_redaction::redact_text(key) == key
 }
 
 /// Why a project's secrets cannot be stored as given (a person-readable sentence).
@@ -156,16 +158,23 @@ impl ProjectSecretEnv {
     }
 
     /// Registers every value with `goat2-secret-redaction` until the returned guard drops: keep it
-    /// as long as the child that got them runs.
+    /// as long as the child that got them runs. A value's trimmed form and each of its lines are
+    /// registered too, as output is often redacted a line at a time (a PEM key, a JSON blob).
     pub fn register_live(&self) -> LiveSecrets {
-        LiveSecrets(
-            self.vars
-                .iter()
-                .filter_map(|(_, value)| {
-                    goat2_secret_redaction::register_live_secret(value.expose())
-                })
-                .collect(),
-        )
+        let mut registered = Vec::new();
+        for (_, value) in &self.vars {
+            let value = value.expose();
+            let mut parts = vec![value, value.trim()];
+            parts.extend(value.lines().flat_map(|line| [line, line.trim()]));
+            parts.sort_unstable();
+            parts.dedup();
+            registered.extend(
+                parts
+                    .into_iter()
+                    .filter_map(goat2_secret_redaction::register_live_secret),
+            );
+        }
+        LiveSecrets(registered)
     }
 }
 

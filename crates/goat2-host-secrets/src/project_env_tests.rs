@@ -162,6 +162,12 @@ async fn a_start_with_a_failed_secret_is_refused_by_key_without_values() {
     let pasted =
         validate_project_secrets(&secrets(&[("value pasted here", "op://v/i/a")])).unwrap_err();
     assert!(!pasted.contains("pasted"), "{pasted}");
+    let token_key = format!("ghp_{}", "a".repeat(36));
+    assert!(
+        !is_secret_env_key(&token_key),
+        "a credential-shaped name is refused"
+    );
+    assert!(validate_project_secrets(&secrets(&[(&token_key, "op://v/i/a")])).is_err());
 
     let reader = MapReader::with(&[
         ("op://v/i/a", Ok("value-aaaa-1234")),
@@ -231,6 +237,25 @@ async fn a_started_process_s_values_are_redacted_while_registered() {
     assert_eq!(
         goat2_secret_redaction::redact_text("log: p15-live-canary-value"),
         "log: p15-live-canary-value"
+    );
+
+    // A multi-line value (a PEM key, a JSON blob) is redacted line by line, as output is split.
+    let reader = MapReader::with(&[(
+        "op://v/i/pem",
+        Ok("-----BEGIN P15 KEY-----\np15-line-one-of-key\np15-line-two-of-key\n"),
+    )]);
+    let env = resolve_project_env(&reader, &secrets(&[("PEM", "op://v/i/pem")]))
+        .await
+        .unwrap();
+    let live = env.register_live();
+    assert_eq!(
+        goat2_secret_redaction::redact_text("> p15-line-two-of-key"),
+        "> [REDACTED]"
+    );
+    drop(live);
+    assert_eq!(
+        goat2_secret_redaction::redact_text("> p15-line-two-of-key"),
+        "> p15-line-two-of-key"
     );
 }
 

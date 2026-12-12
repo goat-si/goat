@@ -53,6 +53,10 @@ reading code at the baseline:
 - Lane scope (the brief): stay in `goat2-host-secrets`, `goat2-host-projects` and minimal glue, and add as few
   host-core lines as possible. The terminal drawer, worktree setup scripts, agents and a client RPC for the check
   are therefore follow-ups (Open Gaps), stated in the pull request.
+- Trust model (review B round 2): a check script runs repository code the agent may have written, so that code
+  sees the project's secrets; the person who sets secrets on a project accepts that for its settle and check
+  scripts. Values are redacted from stored text only while the script runs, so a value a test writes to a file
+  and an agent reads later is not. Making check injection opt-in per script is a follow-up (Open Gaps).
 
 ## Active Branches/SHAs
 
@@ -80,6 +84,7 @@ last commit changes only validation text, a read-time key check and comments, an
 - Fake-child deadline proof (AGENTS.md), on `40aa95b617`: 50 sequential runs of the AWS fake-CLI tests, the fake-CLI
   check test and the 1Password process-containment tests (15 tests per run) with `RUST_TEST_THREADS=4` and a busy
   loop on every core: 50/50 passed in 354 s, load average 24 on 16 cores at the end; the busy loops were reaped.
+  Same harness on `2f60db2558` for the host-core script-run tests (injection, settle injection): 50/50 in 86 s.
 - `cargo fmt --all --check` clean; `cargo clippy -p goat2-host-secrets -p goat2-host-projects --all-targets -- -D warnings`
   clean, also clean for goat2-secret-redaction, goat2-contracts, goat2-host-ws and goat2-host-core.
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` -> ok, 0 violations.
@@ -92,7 +97,9 @@ last commit changes only validation text, a read-time key check and comments, an
   project with secrets, kept member overrides, symlinked cwd, cache expiry on insert, 8-byte live floor; noted:
   stderr line in failures, Command env copies, Windows group kill). codex `anthropic/claude-opus-5-5` xhigh: FAIL on
   one P1 (no live injection path, check not callable) that it rated P2 if deferred in the devlog and PR; settle
-  and check scripts are wired now and the rest is listed below. Round 2 follows on the new head.
+  and check scripts are wired now and the rest is listed below. Round 2 (same reviewer, `2f60db2558`): PASS, no
+  P0/P1; its P2s on multi-line values (each line is now registered) and credential-shaped variable names (now
+  refused) are fixed in the last commit, the trust model is recorded above, the rest is in Open Gaps.
 - NOT RUN: `cargo test --workspace` (targeted suites above instead), macOS and Windows runs, a real `aws` or `op` CLI
   against a live account (fake CLIs only), `pnpm -r typecheck` beyond `@goat2/contracts-rs` generation.
 
@@ -112,4 +119,8 @@ last commit changes only validation text, a read-time key check and comments, an
 5. No host-wide lock signal exists, so the 1Password cache is cleared by checks (and expires after 60 s); a lock
    event can call `ReferenceReader::forget_cached_values` when one exists.
 6. No settings UI for member roots or secrets (desktop and mobile were out of scope).
+7. Check injection is not opt-in per script, and values injected into an agent's worktree are unregistered when
+   the script ends (see Trust model). Round-2 P3s left: default `op` account / AWS credentials when none is set,
+   no one-read-per-reference dedup or cache priming by a check, AWS numbers through `f64`, `cli_history` in a
+   person's AWS config storing answers on disk, Windows verbatim paths in member matching.
 
