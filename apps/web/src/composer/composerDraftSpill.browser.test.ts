@@ -115,6 +115,12 @@ it("writes an uncommitted big draft inline on pagehide, then moves it to Indexed
   await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
   __resetComposerDraftStoreForTests();
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  // Even with its blob committed, a lifecycle write keeps the draft inline: it never depends on a blob it cannot check.
+  setComposerDraftText(key + "-tail", "small change");
+  window.dispatchEvent(new Event("pagehide"));
+  expect(stored().byKey[key]?.text).toBe(big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  clearComposerDraft(key + "-tail");
 });
 
 it("trusts none of its blobs after another tab rewrote the index, so it never writes a reference to a deleted blob", async () => {

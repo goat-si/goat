@@ -7,9 +7,10 @@
 //   synchronously, so closing or reloading the tab keeps the last keystroke.
 // - A draft whose JSON is larger than COMPOSER_DRAFT_SPILL_MIN_BYTES (UTF-8) is written to IndexedDB
 //   (composerDraftBlobs.ts, loaded with import()) and localStorage keeps a small reference: {"spill":{"bytes"},"updatedAt"}.
-//   The reference is written only after the blob committed; a synchronous lifecycle write keeps a draft whose blob has
-//   not committed inline instead, so a reload never points at a missing blob. Without IndexedDB, or after it refused a
-//   write, every draft stays inline as before.
+//   The reference is written only by an idle write, after the blob committed. A synchronous lifecycle write keeps every
+//   draft it has inline (what the store did before P14-6), so a reload never depends on a blob that write cannot check;
+//   a later idle write moves the big ones back to IndexedDB. Without IndexedDB, or after it refused a write, every draft
+//   stays inline.
 // - Loading reads the inline drafts synchronously and the spilled ones afterwards; a spilled draft is put back only if
 //   the person has not typed into that draft meanwhile. Blobs no written reference names any more are deleted.
 // - Each entry's JSON is computed once per entry object (entries are immutable), so a write re-serializes only the
@@ -113,6 +114,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   const inflight = new Map<string, number>();
   /** What storage holds per key since the last successful write. */
   let written = new Map<string, Written>();
+  /** The last write kept a draft over the spill line inline (a lifecycle write, or IndexedDB refused). */
+  let wroteBigInline = false;
 
   const blobStore = (): Promise<DraftBlobStore | null> => {
     blobs ??= import("./composerDraftBlobs.ts").then((module) => module.openDraftBlobStore(), () => null);
@@ -130,17 +133,16 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     const storage = options.storage();
     if (!storage) return false;
     const next = new Map<string, Written>();
+    let bigInline = false;
     for (const [key, entry] of Object.entries(options.snapshot())) {
       const meta = metaOf(entry);
       const kept = committed.get(key);
       const previous = written.get(key);
-      if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES) {
+      if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES || mode === "sync" || !blobsUsable) {
+        bigInline ||= meta.bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
         next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
       } else if (kept === entry) {
         next.set(key, { fragment: spillJson({ bytes: meta.bytes, updatedAt: entry.updatedAt }), updatedAt: entry.updatedAt, spilled: true });
-      } else if (mode === "sync" || !blobsUsable) {
-        // Durable now: the blob of this version has not committed.
-        next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
       } else if (kept !== undefined && kept.updatedAt >= (previous?.updatedAt ?? -1)) {
         // The blob still holds the last committed version; the newer one is written by the next idle write.
         next.set(key, { fragment: spillJson({ bytes: metaOf(kept).bytes, updatedAt: kept.updatedAt }), updatedAt: kept.updatedAt, spilled: true });
@@ -155,6 +157,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (next.size === 0) storage.removeItem(options.storageKey);
       else storage.setItem(options.storageKey, payloadOf(next));
       written = next;
+      wroteBigInline = bigInline;
       return true;
     } catch {
       return writeQuotaFallback(storage, next);
@@ -171,11 +174,20 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     return '{"version":1,' + (spilled ? '"blobs":1,' : "") + '"byKey":{' + parts.join(",") + "}}";
   }
 
-  /** QuotaExceededError: the spilled references (a few bytes each) and the newest draft's text without pastes. */
+  /**
+   * QuotaExceededError: references to the blobs that hold exactly a current draft and the unread ones (a few bytes
+   * each), plus the newest draft's text without pastes.
+   */
   function writeQuotaFallback(storage: Storage, attempted: ReadonlyMap<string, Written>): boolean {
     const fallback = new Map<string, Written>();
+    const drafts = Object.entries(options.snapshot());
     for (const [key, value] of attempted) if (value.spilled) fallback.set(key, value);
-    const newest = Object.entries(options.snapshot()).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
+    for (const [key, entry] of drafts) {
+      if (!fallback.has(key) && blobsUsable && committed.get(key) === entry) {
+        fallback.set(key, { fragment: spillJson({ bytes: metaOf(entry).bytes, updatedAt: entry.updatedAt }), updatedAt: entry.updatedAt, spilled: true });
+      }
+    }
+    const newest = drafts.sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     if (newest && !fallback.has(newest[0]) && newest[1].text.length > 0) {
       const entry = { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt };
       fallback.set(newest[0], { fragment: JSON.stringify(entry), updatedAt: entry.updatedAt, spilled: false });
@@ -292,15 +304,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     if (!dirty) return true;
     dirty = false;
     const ok = writeIndex("sync");
-    // A draft written inline only because its blob had not committed moves to IndexedDB in a later idle write.
-    if (ok && blobsUsable) {
-      for (const value of written.values()) {
-        if (!value.spilled && value.fragment.length > COMPOSER_DRAFT_SPILL_MIN_BYTES) {
-          schedule(false);
-          break;
-        }
-      }
-    }
+    // A big draft this synchronous write kept inline moves back to IndexedDB in a later idle write.
+    if (ok && blobsUsable && wroteBigInline) schedule(false);
     return ok;
   }
 

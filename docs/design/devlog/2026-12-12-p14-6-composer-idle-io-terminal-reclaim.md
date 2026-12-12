@@ -57,9 +57,11 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
 - **Spill format.** `goat2:composer-drafts:v1` keeps `version: 1`; a spilled draft is
   `{"spill":{"bytes":N},"updatedAt":T}` and the payload carries `"blobs":1` while IndexedDB may hold blobs, so a
   later page sweeps orphans. An older client reads a reference as an empty draft and drops it (no crash).
-- **No dangling references.** A reference is written only after its blob committed; a synchronous lifecycle write
-  keeps an uncommitted big draft inline (then moves it to IndexedDB in a later idle write). Blobs no written
-  reference names are deleted after each write, never while a put for that key is in flight.
+- **No dangling references.** A reference is written only by an idle write, after its blob committed. A synchronous
+  lifecycle write keeps every draft it holds inline, as the store did before P14-6 (it cannot check a blob), and a
+  later idle write moves the big ones back. Blobs no written reference names are deleted after each write, never
+  while a put for that key is in flight. On a quota error the fallback keeps references to blobs that hold exactly the
+  current draft, the unread references, and the newest draft's text.
 - **Hydration never clobbers typing.** Any change to a key whose spilled body is still loading supersedes that body.
 - **Two tabs.** The store was last-writer-wins before P14-6. A storage event for the index makes a tab forget which
   blobs it trusts, so it puts its big drafts again instead of referencing a blob the other tab swept.
