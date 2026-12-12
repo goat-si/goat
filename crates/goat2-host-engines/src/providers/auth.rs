@@ -590,16 +590,13 @@ impl Providers {
                 if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
                     return Err(ProviderRefusal::Invalid(why));
                 }
-                self.recipe_installs
-                    .start(
-                        recipe,
-                        std::path::PathBuf::from("/bin/sh"),
-                        vec!["-c".into(), install_recipes::script(recipe)],
-                        install_recipes::repair_prefix(recipe, found.as_deref()),
-                        tx,
-                        install_recipes::INSTALL_TIMEOUT,
-                    )
-                    .map_err(ProviderRefusal::Internal)?
+                install_recipes::start_for_host(
+                    &self.recipe_installs,
+                    recipe,
+                    install_recipes::repair_prefix(recipe, found.as_deref()),
+                    tx,
+                )
+                .map_err(ProviderRefusal::Internal)?
             }
             None => bounded(factory.install_start(None, tx)).await?,
         };

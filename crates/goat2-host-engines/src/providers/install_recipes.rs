@@ -204,14 +204,23 @@ const RECIPES: &[Recipe] = &[
     },
 ];
 
-/// The recipe for `driver` on this machine: macOS and Linux only. The recipes run as POSIX shell
-/// scripts, and an installer that is cancelled or runs past its deadline is ended with its whole
-/// process group, which only Unix gives here; a Windows install is set up by hand there for now.
+/// The recipe for `driver` on this machine: macOS, Linux, and Windows (native recipes; `fx` has
+/// no native Windows release and returns `None` there).
 pub fn recipe_for(driver: &str) -> Option<&'static Recipe> {
-    if !cfg!(unix) {
-        return None;
+    #[cfg(unix)]
+    {
+        RECIPES.iter().find(|r| r.driver == driver)
     }
-    RECIPES.iter().find(|r| r.driver == driver)
+    #[cfg(windows)]
+    {
+        windows::windows_recipe_for(driver)?;
+        RECIPES.iter().find(|r| r.driver == driver)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = driver;
+        None
+    }
 }
 
 /// Why `recipe` is not run again over the CLI it installs, when it is `installed` here: a
@@ -288,13 +297,20 @@ pub fn script(recipe: &Recipe) -> String {
 /// `package.json` is there. Anything else (a native installer, Homebrew, another package, a
 /// project's `node_modules`) is not proven npm's, and the recipe's usual install runs instead.
 pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(found).ok()?;
-    let parts: Vec<&str> = package.split('/').collect();
-    let mut suffix = PathBuf::from("lib/node_modules");
-    suffix.extend(&parts);
-    let root = real.ancestors().find(|a| a.ends_with(&suffix))?;
-    let prefix = root.ancestors().nth(parts.len() + 2)?;
-    (prefix.is_absolute() && root.join("package.json").is_file()).then(|| prefix.to_path_buf())
+    #[cfg(windows)]
+    {
+        return windows::windows_npm_prefix_of(found, package);
+    }
+    #[cfg(not(windows))]
+    {
+        let real = std::fs::canonicalize(found).ok()?;
+        let parts: Vec<&str> = package.split('/').collect();
+        let mut suffix = PathBuf::from("lib/node_modules");
+        suffix.extend(&parts);
+        let root = real.ancestors().find(|a| a.ends_with(&suffix))?;
+        let prefix = root.ancestors().nth(parts.len() + 2)?;
+        (prefix.is_absolute() && root.join("package.json").is_file()).then(|| prefix.to_path_buf())
+    }
 }
 
 /// The repair prefix for `recipe` when the check found its CLI at `found` ([npm_prefix_of]).
@@ -321,98 +337,64 @@ pub fn remove_script(recipe: &Recipe) -> Option<String> {
     ))
 }
 
-/// What a person reads when removing a CLI fails, from its exit and its (private) output.
-pub fn describe_remove_failure(recipe: &Recipe, exit: Option<i32>, output: &str) -> String {
-    let name = recipe.display_name;
-    match exit {
-        None => format!("Removing {name} did not finish within 5 minutes."),
-        Some(90) => format!(
-            "{name} was installed with npm, and npm is not on this machine's PATH any more. Remove it by hand."
-        ),
-        Some(code) if output.to_ascii_lowercase().contains("eacces") => format!(
-            "npm could not change {name}'s install folder for this user (exit code {code}). Fix that folder's permissions, then Remove again."
-        ),
-        Some(code) => format!("npm could not remove {name} (exit code {code})."),
-    }
-}
-
-/// What a person reads when an install fails, from its exit and its (private) output.
-pub fn describe_failure(recipe: &Recipe, exit: Option<i32>, output: &str) -> String {
-    let name = recipe.display_name;
-    if exit.is_none() {
-        return format!("Installing {name} did not finish within 10 minutes.");
-    }
-    if exit == Some(90) {
-        let missing = output
-            .lines()
-            .rev()
-            .find_map(|l| l.strip_prefix("GOAT2_MISSING\t"))
-            .unwrap_or("");
-        return match missing {
-            "npm" => format!(
-                "{name} installs with npm, and Node.js with npm is not installed on this machine. Install Node.js 18 or newer, then Install again."
-            ),
-            "curl" => format!(
-                "{name}'s installer downloads with curl, which is not installed on this machine. Install curl, then Install again."
-            ),
-            "bash" => format!(
-                "{name}'s installer needs bash, which is not installed on this machine. Install bash, then Install again."
-            ),
-            _ => format!("Installing {name} needs a tool this machine does not have."),
-        };
-    }
-    let lower = output.to_ascii_lowercase();
-    if lower.contains("eacces") || lower.contains("permission denied") {
-        return format!(
-            "{name}'s installer could not write its install folder for this user. Fix that folder's permissions, then Install again."
-        );
-    }
-    if [
-        "enotfound",
-        "econnrefused",
-        "etimedout",
-        "eai_again",
-        "could not resolve host",
-        "failed to connect",
-    ]
-    .iter()
-    .any(|m| lower.contains(m))
-    {
-        return format!("{name}'s installer could not reach the network from this machine.");
-    }
-    format!(
-        "{name}'s installer exited with code {}.",
-        exit.unwrap_or_default()
-    )
-}
+// `describe_remove_failure` and `describe_failure` live in `install_recipes_windows.rs` and are
+// re-exported at the bottom of this module to keep this file under the 1,000-line ratchet.
 
 /// The folders searched for the installed binary after an install: the host's PATH, then the user
 /// folders the installers above write to and those of the Node managers a person may use
 /// ([goat2_engine_acp::probe::support::USER_BIN_DIRS]).
 pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = path
-        .map(|p| goat2_engine_api::path_env::split_paths(p).collect())
-        .unwrap_or_default();
-    if let Some(home) = home {
-        let user = goat2_engine_acp::probe::support::USER_BIN_DIRS;
-        for extra in user.iter().chain(&[".opencode/bin"]) {
-            let dir = home.join(extra);
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
+    #[cfg(windows)]
+    {
+        return windows::windows_search_dirs(
+            path,
+            home.or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .as_deref()
+                    .map(|_| Path::new(""))
+            })
+            .filter(|p| !p.as_os_str().is_empty()),
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .as_deref(),
+            std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let mut dirs: Vec<PathBuf> = path
+            .map(|p| goat2_engine_api::path_env::split_paths(p).collect())
+            .unwrap_or_default();
+        if let Some(home) = home {
+            let user = goat2_engine_acp::probe::support::USER_BIN_DIRS;
+            for extra in user.iter().chain(&[".opencode/bin"]) {
+                let dir = home.join(extra);
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
             }
         }
+        dirs
     }
-    dirs
 }
 
 /// Where `recipe`'s binary (or an alias) is now, if anywhere in `dirs`.
 pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
-    std::iter::once(recipe.binary)
-        .chain(recipe.aliases.iter().copied())
-        .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
-        .find(|p| {
-            is_executable(p) && super::binary_identity::matches_driver_identity(recipe.driver, p)
-        })
+    #[cfg(windows)]
+    {
+        return windows::windows_find_installed(recipe.driver, recipe.binary, recipe.aliases, dirs);
+    }
+    #[cfg(not(windows))]
+    {
+        std::iter::once(recipe.binary)
+            .chain(recipe.aliases.iter().copied())
+            .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
+            .find(|p| {
+                is_executable(p)
+                    && super::binary_identity::matches_driver_identity(recipe.driver, p)
+            })
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -839,11 +821,35 @@ impl Run {
             command.no_console_window();
         }
         let repair = self.repair_prefix.clone().unwrap_or_default();
+        #[cfg(windows)]
+        {
+            let mut ps_args = self.args.clone();
+            if ps_args.len() >= 2 && ps_args[ps_args.len() - 2] == "-File" {
+                let wrapper = self.work.join("wrapper.ps1");
+                if std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]).is_err() {
+                    return Ended::NotStarted;
+                }
+                let last = ps_args.len() - 1;
+                ps_args[last] = wrapper.display().to_string();
+            }
+            command
+                .args(&ps_args)
+                .arg("-WorkDir")
+                .arg(&self.work)
+                .arg("-RepairPrefix")
+                .arg(&repair);
+            use std::os::windows::process::CommandExt;
+            const CREATE_SUSPENDED: u32 = 0x0000_0004;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        }
+        #[cfg(not(windows))]
         command
             .args(&self.args)
             .arg("goat2-install")
             .arg(&self.work)
-            .arg(repair)
+            .arg(repair);
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -858,6 +864,17 @@ impl Run {
         // Spawned under the guard every host child uses (no pipe end leaks into another child).
         let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
             return Ended::NotStarted;
+        };
+        #[cfg(windows)]
+        let _win_job = match goat2_engine_api::windows_job::own(&child)
+            .and_then(|job| goat2_engine_api::windows_job::resume_suspended(&child).map(|()| job))
+        {
+            Ok(job) => job,
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Ended::NotStarted;
+            }
         };
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
@@ -955,6 +972,11 @@ enum Ended {
     TimedOut,
     NotStarted,
 }
+
+pub use windows::{describe_failure, describe_remove_failure, remove_for_host, start_for_host};
+
+#[path = "install_recipes_windows.rs"]
+pub mod windows;
 
 #[cfg(unix)]
 #[path = "install_recipes_group.rs"]

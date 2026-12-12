@@ -10,6 +10,7 @@ pub(crate) mod environment;
 pub mod extra_dispatch;
 pub mod host_status;
 pub mod part5_ops;
+pub(crate) mod provider_lifecycle;
 pub(crate) mod ssh_connect;
 
 pub mod remote_dispatch {

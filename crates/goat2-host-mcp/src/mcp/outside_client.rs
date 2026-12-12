@@ -192,9 +192,16 @@ pub(crate) fn check_outside_client_policy(
         | "bot.create"
         | "bot.update"
         | "skill.set_enabled" => Some(SCOPE_SETTINGS_WRITE),
-        "provider.set_enabled" | "provider.update" | "provider.set_default" | "provider.check" => {
-            Some(SCOPE_PROVIDERS_MANAGE)
-        }
+        "provider.set_enabled"
+        | "provider.update"
+        | "provider.set_default"
+        | "provider.check"
+        | "provider.add"
+        | "provider.remove"
+        | "provider.install"
+        | "provider.login"
+        | "provider.auth_respond"
+        | "provider.logout" => Some(SCOPE_PROVIDERS_MANAGE),
         "machine.connect"
         | "machine.trust"
         | "machine.forget"

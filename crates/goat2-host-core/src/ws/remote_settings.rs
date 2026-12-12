@@ -610,6 +610,21 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::RotateSecret {
         client_request_id, ..
     }
+    | ClientFrame::SetProviderInstance {
+        client_request_id, ..
+    }
+    | ClientFrame::DeleteProviderInstance {
+        client_request_id, ..
+    }
+    | ClientFrame::ProviderInstallStart {
+        client_request_id, ..
+    }
+    | ClientFrame::ProviderInstallCancel {
+        client_request_id, ..
+    }
+    | ClientFrame::ProviderAuthLogout {
+        client_request_id, ..
+    }
     | ClientFrame::RevokeSecret {
         client_request_id, ..
     } = &mut *frame
