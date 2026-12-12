@@ -299,6 +299,7 @@ pub struct MemoryDreamEngine {
     extractor: Arc<dyn CandidateExtractor>,
     running: AtomicBool,
     cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
     stage_tx: watch::Sender<Option<DreamStage>>,
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
     provider_pool: Mutex<Arc<dyn DreamProviderPool>>,
@@ -330,6 +331,7 @@ impl MemoryDreamEngine {
             extractor,
             running: AtomicBool::new(false),
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(Notify::new()),
             stage_tx,
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
             provider_pool: Mutex::new(Arc::new(EmptyDreamProviderPool)),
@@ -451,6 +453,7 @@ impl MemoryDreamEngine {
     pub fn cancel_current_dream(&self) -> bool {
         if self.running.load(Ordering::SeqCst) {
             self.cancel_flag.store(true, Ordering::SeqCst);
+            self.cancel_notify.notify_waiters();
             true
         } else {
             false

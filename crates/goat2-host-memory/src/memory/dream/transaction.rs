@@ -223,6 +223,7 @@ impl MemoryDreamEngine {
         // pressure run. Any model/provider failure or unavailable pool falls back cleanly to Tier 0.
         let mut agentic_fallback_reason: Option<String> = None;
         let mut agentic_stage2: Option<AgenticStage2Outcome> = None;
+        let mut agentic_attempted_for_migration = false;
 
         // Safe deterministic pre-cleanup scan for pre-20261212.2 stores (runs for all users,
         // including offline/Tier 0, and supplies flagged pages to the Agentic Store Audit pass).
@@ -289,9 +290,16 @@ impl MemoryDreamEngine {
                             .as_ref()
                             .map(|c| c.flagged_pages.clone())
                             .unwrap_or_default(),
+                        cancel_flag: Arc::clone(&self.cancel_flag),
+                        cancel_notify: Arc::clone(&self.cancel_notify),
                     };
+                    if needs_cleanup_migration {
+                        agentic_attempted_for_migration = true;
+                    }
+                    // Give the outer timeout +15s headroom so the inner event loop always runs
+                    // `session.interrupt` + `session.shutdown().await` cleanly (no leaked child).
                     match tokio::time::timeout(
-                        bounds.timeout,
+                        bounds.timeout + Duration::from_secs(15),
                         agentic_runner.run_agentic_dream(req),
                     )
                     .await
@@ -366,6 +374,9 @@ impl MemoryDreamEngine {
                         }
                         Err(_) => {
                             agentic_fallback_reason = Some("agentic_timeout".to_owned());
+                        }
+                        Ok(Err(DreamSemanticError::Cancelled)) => {
+                            return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                         }
                         Ok(Err(DreamSemanticError::ModelFailure { reason })) => {
                             agentic_fallback_reason = Some(format!("model_failure:{reason}"));
@@ -718,47 +729,6 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Precompute cross-file surviving claims across all candidate plans & pending L1 edits
-        // during one-time cleanup migration so valid relocations (e.g. tasks/open.md -> concepts/)
-        // pass the claim gate while genuine silent drops stay blocked.
-        let stage3_all_claims: Vec<(String, BTreeSet<String>)> = if needs_cleanup_migration {
-            let mut by_file = Vec::new();
-            for p in &plans {
-                let mut set = BTreeSet::new();
-                for line in p.new_content.lines() {
-                    if is_bullet_line(line) {
-                        let norm = normalize_for_dedup(strip_leading_date_tag(
-                            strip_bullet_prefix(line.trim()),
-                        ));
-                        if !norm.is_empty() {
-                            set.insert(norm);
-                        }
-                    }
-                }
-                by_file.push((p.path.clone(), set));
-            }
-            for pend in &pending_l1_list {
-                let mut set = BTreeSet::new();
-                for line in pend.proposed_content.lines() {
-                    if is_bullet_line(line) {
-                        let norm = normalize_for_dedup(strip_leading_date_tag(
-                            strip_bullet_prefix(line.trim()),
-                        ));
-                        if !norm.is_empty() {
-                            set.insert(norm);
-                        }
-                    }
-                }
-                by_file.push((
-                    pend.path.clone().unwrap_or_else(|| "MEMORY.md".to_owned()),
-                    set,
-                ));
-            }
-            by_file
-        } else {
-            Vec::new()
-        };
-
         // ---- Stage 3: GATE ----
         self.stage_tx.send_replace(Some(DreamStage::Gate));
         if self.cancel_flag.load(Ordering::SeqCst) {
@@ -766,6 +736,10 @@ impl MemoryDreamEngine {
         }
 
         let mut gated_plans: Vec<CandidateFilePlan> = Vec::new();
+        // During one-time cleanup migration, non-L1 plans that remove relocated facts are held in
+        // Phase B until Phase A (additive/destination) plans actually commit, preventing any
+        // cross-file relocation from deleting a fact if the destination fails or is unapproved L1.
+        let mut deferred_relocation_plans: Vec<CandidateFilePlan> = Vec::new();
         let mut conflicts: Vec<MemoryDreamConflict> = l1_conflicts;
         conflicts.extend(family_conflicts);
         let mut skipped_paths: BTreeSet<String> = skipped_paths_pre;
@@ -791,18 +765,7 @@ impl MemoryDreamEngine {
                     plan.new_content.as_str(),
                 ),
             };
-            let cross_file_for_plan: Option<BTreeSet<String>> = if needs_cleanup_migration {
-                let mut merged = BTreeSet::new();
-                for (other_path, claims) in &stage3_all_claims {
-                    if other_path != &plan.path {
-                        merged.extend(claims.iter().cloned());
-                    }
-                }
-                Some(merged)
-            } else {
-                None
-            };
-            if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
+            let phase_a_gate = validate_claim_level_diff_gate_with_cleanup(
                 gate_path,
                 gate_base,
                 gate_new,
@@ -810,24 +773,32 @@ impl MemoryDreamEngine {
                 &plan.archived_demoted_keys,
                 CleanupGateOptions {
                     allow_broken_fragments: needs_cleanup_migration,
-                    cross_file_preserved_claims: cross_file_for_plan.as_ref(),
+                    cross_file_preserved_claims: None,
                 },
-            ) {
-                facts_rejected = facts_rejected.saturating_add(1);
-                skipped_paths.insert(plan.path.clone());
-                if let Some(root) = &plan.family {
-                    failed_families.insert(root.clone());
+            );
+            let defer_for_relocation = match &phase_a_gate {
+                Ok(()) => false,
+                Err(
+                    ClaimGateFailure::SilentCurrentDrop { .. }
+                    | ClaimGateFailure::TopicContentDeleted { .. },
+                ) if needs_cleanup_migration && !plan.is_l1 && plan.family.is_none() => true,
+                Err(gate_err) => {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    if let Some(root) = &plan.family {
+                        failed_families.insert(root.clone());
+                    }
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{gate_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_claim_gate".to_owned(),
+                    });
+                    continue;
                 }
-                conflicts.push(MemoryDreamConflict {
-                    path: plan.path.clone(),
-                    kind: MemoryDreamConflictKind::UnverifiedClaim,
-                    existing_fact: String::new(),
-                    candidate_fact: format!("{gate_err:?}"),
-                    source_turn_id: None,
-                    resolution: "rejected_by_claim_gate".to_owned(),
-                });
-                continue;
-            }
+            };
 
             // SHA-256 optimistic concurrency check: skip any page actively edited by the user.
             let latest_content = match service.read_file(plan.path.clone(), false).await {
@@ -852,7 +823,11 @@ impl MemoryDreamEngine {
                 continue;
             }
 
-            gated_plans.push(plan);
+            if defer_for_relocation {
+                deferred_relocation_plans.push(plan);
+            } else {
+                gated_plans.push(plan);
+            }
         }
         // A family commits whole or not at all: drop members of failed families (the main path
         // stays skipped so the family's entries are retried).
@@ -870,70 +845,52 @@ impl MemoryDreamEngine {
             !failed
         });
 
-        // Also validate every pending L1 approval (`MEMORY.md` and/or `USER.md`) through the same
-        // gate and optimistic SHA check.
-        let mut gated_pending_l1: Vec<PendingL1Approval> = Vec::new();
-        for pending in pending_l1_list.drain(..) {
-            let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
-            let base_mem = match service.read_file(target_path.clone(), false).await {
-                Ok(doc) => doc.content,
-                Err(MemoryError::NotFound { .. }) => String::new(),
-                Err(e) => return Err(e),
-            };
-            if sha256_str_hex(&base_mem) != pending.base_sha256 {
-                skipped_paths.insert(target_path.clone());
-                conflicts.push(MemoryDreamConflict {
-                    path: target_path,
-                    kind: MemoryDreamConflictKind::Contradiction,
-                    existing_fact: String::new(),
-                    candidate_fact: String::new(),
-                    source_turn_id: None,
-                    resolution: "skipped_concurrent_user_edit_or_proposal_change".to_owned(),
-                });
-            } else if let Err(gate_err) = {
-                let cross_file_for_pending: Option<BTreeSet<String>> = if needs_cleanup_migration {
-                    let mut merged = BTreeSet::new();
-                    for (other_path, claims) in &stage3_all_claims {
-                        if other_path != &target_path {
-                            merged.extend(claims.iter().cloned());
+        // For dry_run preview only, evaluate Phase B relocations against Phase A gated plans
+        // (never against unapproved pending_l1_list). Real commits defer Phase B until Phase A
+        // has actually committed to disk!
+        if opts.dry_run && needs_cleanup_migration && !deferred_relocation_plans.is_empty() {
+            let mut phase_a_claims = BTreeSet::new();
+            for p in &gated_plans {
+                if !p.is_l1 {
+                    for line in p.new_content.lines() {
+                        if is_bullet_line(line) {
+                            let norm = normalize_for_dedup(strip_leading_date_tag(
+                                strip_bullet_prefix(line.trim()),
+                            ));
+                            if !norm.is_empty() {
+                                phase_a_claims.insert(norm);
+                            }
                         }
                     }
-                    Some(merged)
-                } else {
-                    None
-                };
-                validate_claim_level_diff_gate_with_cleanup(
-                    &target_path,
-                    &base_mem,
-                    &pending.proposed_content,
+                }
+            }
+            for plan in deferred_relocation_plans.drain(..) {
+                if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
+                    &plan.path,
+                    &plan.base_content,
+                    &plan.new_content,
                     &tombstones,
-                    if target_path == "MEMORY.md" {
-                        &pending_l1_archived_keys
-                    } else {
-                        static EMPTY: BTreeSet<String> = BTreeSet::new();
-                        &EMPTY
-                    },
+                    &plan.archived_demoted_keys,
                     CleanupGateOptions {
-                        allow_broken_fragments: needs_cleanup_migration,
-                        cross_file_preserved_claims: cross_file_for_pending.as_ref(),
+                        allow_broken_fragments: true,
+                        cross_file_preserved_claims: Some(&phase_a_claims),
                     },
-                )
-            } {
-                facts_rejected = facts_rejected.saturating_add(1);
-                skipped_paths.insert(target_path.clone());
-                conflicts.push(MemoryDreamConflict {
-                    path: target_path,
-                    kind: MemoryDreamConflictKind::UnverifiedClaim,
-                    existing_fact: String::new(),
-                    candidate_fact: format!("{gate_err:?}"),
-                    source_turn_id: None,
-                    resolution: "rejected_by_claim_gate".to_owned(),
-                });
-            } else {
-                gated_pending_l1.push(pending);
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{gate_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_claim_gate".to_owned(),
+                    });
+                } else {
+                    gated_plans.push(plan);
+                }
             }
         }
-        pending_l1_list = gated_pending_l1;
 
         // Strict commit ordering: topic pages FIRST, L1 LAST; inside a page family, the order in
         // which every file receiving lines precedes the file losing them.
@@ -947,6 +904,37 @@ impl MemoryDreamEngine {
         });
 
         if opts.dry_run {
+            let mut gated_pending_l1_dry = Vec::new();
+            for pending in pending_l1_list.drain(..) {
+                let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
+                let base_mem = match service.read_file(target_path.clone(), false).await {
+                    Ok(doc) => doc.content,
+                    Err(MemoryError::NotFound { .. }) => String::new(),
+                    Err(e) => return Err(e),
+                };
+                if sha256_str_hex(&base_mem) == pending.base_sha256
+                    && validate_claim_level_diff_gate_with_cleanup(
+                        &target_path,
+                        &base_mem,
+                        &pending.proposed_content,
+                        &tombstones,
+                        if target_path == "MEMORY.md" {
+                            &pending_l1_archived_keys
+                        } else {
+                            static EMPTY: BTreeSet<String> = BTreeSet::new();
+                            &EMPTY
+                        },
+                        CleanupGateOptions {
+                            allow_broken_fragments: needs_cleanup_migration,
+                            cross_file_preserved_claims: None,
+                        },
+                    )
+                    .is_ok()
+                {
+                    gated_pending_l1_dry.push(pending);
+                }
+            }
+            pending_l1_list = gated_pending_l1_dry;
             let mut file_changes = Vec::new();
             let mut facts_written: u32 = 0;
             for plan in &gated_plans {
@@ -1236,9 +1224,122 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Persist pending L1 approval queue (`MEMORY.md` and/or `USER.md`) if enabled, all L2
-        // archive dependencies committed cleanly with verified demotion archive digests, and no L1
-        // file was concurrently edited.
+        // Phase B (cleanup migration cross-file relocations): ONLY after Phase A destination files
+        // have ACTUALLY committed to disk, verify each relocation source against already-on-disk
+        // non-L1 files (NEVER against unapproved pending L1 proposals).
+        if needs_cleanup_migration && !deferred_relocation_plans.is_empty() {
+            let deferred_paths: BTreeSet<String> = deferred_relocation_plans
+                .iter()
+                .map(|p| p.path.clone())
+                .collect();
+            let mut verified_on_disk_by_path: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            if let Ok(files) = service.list_files(None, false).await {
+                for meta in files {
+                    if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
+                        || meta.path.starts_with("episodic/")
+                        || deferred_paths.contains(&meta.path)
+                    {
+                        continue;
+                    }
+                    if let Ok(doc) = service.read_file(meta.path.clone(), false).await {
+                        let mut set = BTreeSet::new();
+                        for line in doc.content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_leading_date_tag(
+                                    strip_bullet_prefix(line.trim()),
+                                ));
+                                if !norm.is_empty() {
+                                    set.insert(norm);
+                                }
+                            }
+                        }
+                        verified_on_disk_by_path.insert(meta.path, set);
+                    }
+                }
+            }
+            for plan in deferred_relocation_plans {
+                let mut preserved = BTreeSet::new();
+                for (other_path, claims) in &verified_on_disk_by_path {
+                    if other_path != &plan.path {
+                        preserved.extend(claims.iter().cloned());
+                    }
+                }
+                if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
+                    &plan.path,
+                    &plan.base_content,
+                    &plan.new_content,
+                    &tombstones,
+                    &plan.archived_demoted_keys,
+                    CleanupGateOptions {
+                        allow_broken_fragments: true,
+                        cross_file_preserved_claims: Some(&preserved),
+                    },
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{gate_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_claim_gate".to_owned(),
+                    });
+                    continue;
+                }
+                let write = FamilyWrite {
+                    req: EditRequest {
+                        path: plan.path.clone(),
+                        content: plan.new_content.clone(),
+                        base_revision: None,
+                        require_base_if_exists: false,
+                        allow_shrink: true,
+                        actor: DREAM_ACTOR.to_owned(),
+                        source: Some(format!("dream:{run_id}")),
+                    },
+                    base_sha256: plan.base_sha256.clone(),
+                    new_sha256: sha256_str_hex(&plan.new_content),
+                };
+                match service
+                    .write_family_v2(vec![write], dream_commit_write_options())
+                    .await
+                {
+                    Ok(mut outcomes) => match outcomes.pop() {
+                        Some(Ok(FamilyWriteOutcome::Written(res))) => {
+                            facts_written = facts_written.saturating_add(plan.facts_added);
+                            file_changes.push(DreamRunFileChange {
+                                path: plan.path.clone(),
+                                before_content: plan.base_content.clone(),
+                                after_content: plan.new_content.clone(),
+                                before_revision: plan.base_revision.clone(),
+                                after_revision: Some(res.revision),
+                                unified_diff: build_simple_unified_diff(
+                                    &plan.path,
+                                    &plan.base_content,
+                                    &plan.new_content,
+                                ),
+                                facts_added: plan.facts_added,
+                                facts_moved_to_history: plan.facts_moved_to_history,
+                                facts_removed: 0,
+                            });
+                        }
+                        Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {}
+                        Some(Err(err)) if is_fatal_store_error(&err) => return Err(err),
+                        _ => {
+                            skipped_paths.insert(plan.path.clone());
+                        }
+                    },
+                    Err(MemoryError::Conflict { .. }) => {
+                        skipped_paths.insert(plan.path.clone());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        // Validate and persist pending L1 approval queue (`MEMORY.md` and/or `USER.md`) AFTER
+        // non-L1 topic pages have committed, so cleanup-migration L1 relocations verify strictly
+        // against files actually on disk (matching `approve_pending_l1_inner`).
         if pending_l1_archive_deps
             .iter()
             .any(|dep| skipped_paths.contains(dep))
@@ -1249,6 +1350,33 @@ impl MemoryDreamEngine {
             pending_l1_list.retain(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
         }
         if !pending_l1_list.is_empty() {
+            let on_disk_non_l1_claims: Option<BTreeSet<String>> = if needs_cleanup_migration {
+                let mut claims = BTreeSet::new();
+                if let Ok(files) = service.list_files(None, false).await {
+                    for meta in files {
+                        if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
+                            || meta.path.starts_with("episodic/")
+                        {
+                            continue;
+                        }
+                        if let Ok(doc) = service.read_file(meta.path, false).await {
+                            for line in doc.content.lines() {
+                                if is_bullet_line(line) {
+                                    let norm = normalize_for_dedup(strip_leading_date_tag(
+                                        strip_bullet_prefix(line.trim()),
+                                    ));
+                                    if !norm.is_empty() {
+                                        claims.insert(norm);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(claims)
+            } else {
+                None
+            };
             let _pending_guard = self.lock_pending_l1()?;
             let current_pending_run_id = self.read_pending_l1_approval()?.map(|p| p.run_id);
             let mut surviving = Vec::new();
@@ -1271,12 +1399,38 @@ impl MemoryDreamEngine {
                         source_turn_id: None,
                         resolution: "skipped_concurrent_user_edit".to_owned(),
                     });
+                } else if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
+                    &target_path,
+                    &live_mem,
+                    &pending.proposed_content,
+                    &tombstones,
+                    if target_path == "MEMORY.md" {
+                        &pending_l1_archived_keys
+                    } else {
+                        static EMPTY: BTreeSet<String> = BTreeSet::new();
+                        &EMPTY
+                    },
+                    CleanupGateOptions {
+                        allow_broken_fragments: needs_cleanup_migration,
+                        cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
+                    },
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(target_path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: target_path,
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{gate_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_claim_gate".to_owned(),
+                    });
                 } else {
                     surviving.push(pending);
                 }
             }
             if !surviving.is_empty() {
-                self.write_pending_l1_approvals(&surviving)?;
+                self.write_pending_l1_approvals(&surviving, needs_cleanup_migration)?;
             }
             pending_l1_list = surviving;
         }
@@ -1296,7 +1450,11 @@ impl MemoryDreamEngine {
         } else {
             cursor.dream_epoch = run_epoch;
             cursor.last_dream_at = Some(ts_str.clone());
-            if needs_cleanup_migration {
+            // Advance cleanup_migration_version ONLY when the migration pass actually completed
+            // without transient agentic failure or skipped cleanup paths.
+            let agentic_migration_ok =
+                !agentic_attempted_for_migration || executed_mode == "agentic";
+            if needs_cleanup_migration && skipped_paths.is_empty() && agentic_migration_ok {
                 cursor.cleanup_migration_version = DREAM_CLEANUP_MIGRATION_VERSION;
             }
             let mut consumed_count = 0usize;

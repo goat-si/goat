@@ -115,7 +115,7 @@ impl Host {
             initial_settings.memory_dream_require_l1_approval,
             initial_settings.memory_semantic_enabled,
         );
-        memory.update_dream_model(initial_settings.memory_dream_model.clone());
+        memory.hydrate_dream_model_from_settings(initial_settings.memory_dream_model.clone());
         let scheduled_tasks = crate::scheduled_tasks::ScheduledTaskService::open(
             &opts.data_dir,
             opts.schedule_clock.clone(),

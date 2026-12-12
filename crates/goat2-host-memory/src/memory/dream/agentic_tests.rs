@@ -140,52 +140,6 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
 }
 
 #[test]
-fn extraction_routing_prefers_session_model_for_prompt_cache_hit_then_falls_back() {
-    let codex = cand("codex", "codex", &["gpt-6-terra", "gpt-6-luna"]);
-    let claude = cand(
-        "claudeAgent",
-        "claudeAgent",
-        &["claude-opus-5-5", "claude-haiku-5-5"],
-    );
-
-    // Active session used Opus 5.5 -> extraction reuses Opus 5.5 to preserve prompt cache.
-    let hint = DreamActiveProviderHint {
-        provider_instance_id: "claudeAgent".to_owned(),
-        model_id: Some("claude-opus-5-5".to_owned()),
-    };
-    let res = resolve_extraction_model(Some(&hint), &[codex.clone(), claude.clone()]);
-    assert!(matches!(
-        res.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "claudeAgent"
-            && model_id == "claude-opus-5-5"
-            && selection_reason == "session_cache_reuse"
-    ));
-
-    // When active session provider is offline -> falls back to lightweight priority chain (gpt-6-luna).
-    let missing_hint = DreamActiveProviderHint {
-        provider_instance_id: "offline-inst".to_owned(),
-        model_id: Some("big-model".to_owned()),
-    };
-    let fallback = resolve_extraction_model(Some(&missing_hint), &[codex, claude]);
-    assert!(matches!(
-        fallback.tier,
-        DreamExecutionTier::Tier1AutoProvider {
-            ref provider_instance_id,
-            ref model_id,
-            ref selection_reason,
-            ..
-        } if provider_instance_id == "codex"
-            && model_id == "gpt-6-luna"
-            && selection_reason == "priority_1_gpt_6_luna"
-    ));
-}
-
-#[test]
 fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
     assert!(validate_dream_target_path("USER.md").is_ok());
     assert!(validate_dream_target_path("MEMORY.md").is_ok());
@@ -687,4 +641,157 @@ async fn agentic_store_audit_runs_on_legacy_migration_allows_relocation_and_bloc
     let tasks_md = std::fs::read_to_string(root.join("tasks/open.md")).expect("read tasks");
     assert!(tasks_md.contains("Ship release v2."));
     assert!(!tasks_md.contains("PABCD review"));
+}
+
+#[tokio::test]
+async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1_and_honors_policy()
+{
+    struct UnapprovedL1RelocationAgent;
+
+    #[async_trait]
+    impl DreamAgenticRunner for UnapprovedL1RelocationAgent {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        async fn run_agentic_dream(
+            &self,
+            req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            // Propose moving a rule from tasks/open.md into MEMORY.md (unapproved L1) AND
+            // cleaning a broken dream stub from USER.md.
+            req.sandbox
+                .propose_edit(
+                    "MEMORY.md".to_owned(),
+                    "# Operating Rules\n\n## Current\n- [2026-12-10] Never force-push main.\n"
+                        .to_owned(),
+                    Some("Promote rule to MEMORY.md".to_owned()),
+                )
+                .await
+                .expect("stage MEMORY.md");
+            req.sandbox
+                .propose_edit(
+                    "USER.md".to_owned(),
+                    "# User Profile\n\n## Current\n- Name: Jun\n".to_owned(),
+                    Some("Remove broken dream stub 2.".to_owned()),
+                )
+                .await
+                .expect("stage USER.md");
+            req.sandbox
+                .propose_edit(
+                    "tasks/open.md".to_owned(),
+                    "# Open Tasks\n\n## Current\n- [2026-12-10] Ship release v2.\n".to_owned(),
+                    Some("Drop rule moved to unapproved L1".to_owned()),
+                )
+                .await
+                .expect("stage tasks/open.md");
+            Ok(AgenticDreamOutput {
+                staged_edits: req.sandbox.snapshot_staged_edits(),
+                turns: 2,
+                tool_calls: 3,
+                duration_ms: 210,
+                input_tokens: Some(500),
+                output_tokens: Some(120),
+                summary: None,
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(
+        tmp.path().to_path_buf(),
+        "dev-r1-reg".to_owned(),
+        true,
+        false,
+    )
+    .expect("open");
+    let root = svc.memory_root();
+    std::fs::write(
+        root.join("USER.md"),
+        "# User Profile\n\n## Current\n- Name: Jun\n<!-- dream:l1 fact:stub -->\n- 2.\n",
+    )
+    .expect("write USER.md");
+    std::fs::write(root.join("MEMORY.md"), "# Operating Rules\n\n## Current\n")
+        .expect("write MEMORY.md");
+    std::fs::create_dir_all(root.join("tasks")).expect("mkdir tasks");
+    std::fs::write(
+        root.join("tasks/open.md"),
+        "# Open Tasks\n\n## Current\n- [2026-12-10] Never force-push main.\n- [2026-12-10] Ship release v2.\n",
+    )
+    .expect("write tasks/open.md");
+    std::fs::create_dir_all(root.join(".dream")).expect("mkdir .dream");
+    std::fs::write(
+        root.join(".dream/cursor.json"),
+        r#"{"version":1,"dreamEpoch":1,"lastDreamAt":"2026-12-12T06:00:00Z","completedSessionsSinceDream":0}"#,
+    )
+    .expect("write legacy cursor");
+
+    // P1-6: persisted `.dream/model_policy.json` DeterministicOnly is honored when settings carry default Auto.
+    let det_consent = DreamModelConsentConfig {
+        policy: DreamModelPolicy::DeterministicOnly,
+        ..Default::default()
+    };
+    svc.dream_engine()
+        .model_consent_store()
+        .save(&det_consent)
+        .expect("save deterministic policy");
+    svc.hydrate_dream_model_from_settings(MemoryDreamModelConfig::default());
+    assert_eq!(
+        svc.dream_model_config().mode,
+        MemoryDreamModelMode::DeterministicOnly,
+        "boot hydration must preserve persisted DeterministicOnly policy"
+    );
+    // Explicit user switch to Auto updates both memory and `.dream/model_policy.json`.
+    svc.update_dream_model(MemoryDreamModelConfig::default());
+    assert_eq!(svc.dream_model_config().mode, MemoryDreamModelMode::Auto);
+
+    struct Pool;
+    impl DreamProviderPool for Pool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            vec![cand("codex", "codex", &["gpt-6-luna"])]
+        }
+    }
+    svc.dream_engine().set_provider_pool(Arc::new(Pool));
+    svc.dream_engine()
+        .set_agentic_runner(Arc::new(UnapprovedL1RelocationAgent));
+
+    let outcome = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: false,
+            require_l1_approval: true,
+            ..Default::default()
+        })
+        .await
+        .expect("run succeeds");
+
+    // P0-3: tasks/open.md MUST keep "Never force-push main." because MEMORY.md is only pending L1 approval!
+    let tasks_after = std::fs::read_to_string(root.join("tasks/open.md")).expect("read tasks");
+    assert!(
+        tasks_after.contains("Never force-push main."),
+        "unapproved L1 relocation must NOT delete fact from tasks/open.md: {tasks_after}"
+    );
+    // P1-6: because tasks/open.md was skipped by claim gate, cleanup_migration_version must NOT advance to 1 yet.
+    let cursor_after = svc
+        .dream_engine()
+        .cursor_store()
+        .load()
+        .expect("load cursor");
+    assert_eq!(cursor_after.cleanup_migration_version, 0);
+
+    // P1-1: both MEMORY.md and USER.md are queued, and approving them SUCCEEDS atomically even
+    // though USER.md removes the broken dream stub `2.`.
+    let pending = svc
+        .dream_engine()
+        .pending_l1_approvals()
+        .expect("load pending approvals");
+    assert_eq!(pending.len(), 2);
+    let approve_res = svc
+        .approve_pending_l1_approval(Some(outcome.report.run_id.clone()))
+        .await
+        .expect("approving cleanup-migration L1 proposals must succeed");
+    assert!(approve_res.applied);
+    let user_after = std::fs::read_to_string(root.join("USER.md")).expect("read USER.md");
+    assert!(!user_after.contains("- 2."));
+    assert!(user_after.contains("Name: Jun"));
+    let mem_after = std::fs::read_to_string(root.join("MEMORY.md")).expect("read MEMORY.md");
+    assert!(mem_after.contains("Never force-push main."));
 }

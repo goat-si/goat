@@ -189,32 +189,47 @@ impl MemoryDreamEngine {
     }
 
     /// On-disk envelope supporting both legacy single-object `.dream/pending_l1_approval.json`
-    /// and multi-file L1 approvals (`MEMORY.md` + `USER.md`).
-    pub(super) fn read_pending_l1_approvals(&self) -> Result<Vec<PendingL1Approval>, MemoryError> {
+    /// and multi-file L1 approvals (`MEMORY.md` + `USER.md`) with optional cleanup-migration flag.
+    pub(super) fn read_pending_l1_envelope(
+        &self,
+    ) -> Result<(Vec<PendingL1Approval>, bool), MemoryError> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum StoredPending {
-            Multi { items: Vec<PendingL1Approval> },
+            Multi {
+                items: Vec<PendingL1Approval>,
+                #[serde(default, rename = "cleanupMigration")]
+                cleanup_migration: bool,
+            },
             Single(PendingL1Approval),
         }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         match fs::read_to_string(&abs) {
             Ok(raw) if !raw.trim().is_empty() => match serde_json::from_str::<StoredPending>(&raw)?
             {
-                StoredPending::Multi { items } => Ok(items),
-                StoredPending::Single(item) => Ok(vec![item]),
+                StoredPending::Multi {
+                    items,
+                    cleanup_migration,
+                } => Ok((items, cleanup_migration)),
+                StoredPending::Single(item) => Ok((vec![item], false)),
             },
-            Ok(_) => Ok(Vec::new()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Ok(_) => Ok((Vec::new(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Vec::new(), false)),
             Err(e) => Err(MemoryError::Io(e)),
         }
     }
 
-    /// Writes pending L1 approvals atomically (single item serialized as the legacy object for
-    /// backwards compatibility; multiple items serialized as `{ "items": [...] }`).
+    pub(super) fn read_pending_l1_approvals(&self) -> Result<Vec<PendingL1Approval>, MemoryError> {
+        Ok(self.read_pending_l1_envelope()?.0)
+    }
+
+    /// Writes pending L1 approvals atomically (single non-migration item serialized as the legacy
+    /// object for backwards compatibility; multi-file or cleanup-migration items serialized with
+    /// the envelope `{ "items": [...], "cleanupMigration": ... }`).
     pub(super) fn write_pending_l1_approvals(
         &self,
         items: &[PendingL1Approval],
+        cleanup_migration: bool,
     ) -> Result<(), MemoryError> {
         ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
@@ -225,10 +240,13 @@ impl MemoryDreamEngine {
                 Err(e) => return Err(MemoryError::Io(e)),
             }
         }
-        let bytes = if items.len() == 1 {
+        let bytes = if items.len() == 1 && !cleanup_migration {
             serde_json::to_vec_pretty(&items[0])?
         } else {
-            serde_json::to_vec_pretty(&serde_json::json!({ "items": items }))?
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "items": items,
+                "cleanupMigration": cleanup_migration,
+            }))?
         };
         atomic_write_bytes_no_symlinks(&abs, &bytes)
     }
@@ -289,7 +307,7 @@ impl MemoryDreamEngine {
         conflict_on_mismatch: bool,
     ) -> Result<Option<(String, String)>, MemoryError> {
         let _guard = self.lock_pending_l1()?;
-        let items = self.read_pending_l1_approvals()?;
+        let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
         let Some(first) = items.first() else {
             return Ok(None);
         };
@@ -312,6 +330,34 @@ impl MemoryDreamEngine {
         })
         .await
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+
+        let on_disk_non_l1_claims: Option<BTreeSet<String>> = if cleanup_migration {
+            let mut claims = BTreeSet::new();
+            if let Ok(files) = service.list_files(None, false).await {
+                for meta in files {
+                    if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
+                        || meta.path.starts_with("episodic/")
+                    {
+                        continue;
+                    }
+                    if let Ok(doc) = service.read_file(meta.path, false).await {
+                        for line in doc.content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_leading_date_tag(
+                                    strip_bullet_prefix(line.trim()),
+                                ));
+                                if !norm.is_empty() {
+                                    claims.insert(norm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(claims)
+        } else {
+            None
+        };
 
         // Validate every pending L1 file (MEMORY.md and/or USER.md) BEFORE writing any of them.
         let mut prepared = Vec::with_capacity(items.len());
@@ -341,13 +387,28 @@ impl MemoryDreamEngine {
                     current_content: current_content.to_owned(),
                 });
             }
-            if let Err(gate_err) = validate_claim_level_diff_gate_with_archive(
-                &target_path,
-                current_content,
-                &pending.proposed_content,
-                &tombstones,
-                &archived_demoted_keys,
-            ) {
+            let gate_res = if cleanup_migration {
+                validate_claim_level_diff_gate_with_cleanup(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                    CleanupGateOptions {
+                        allow_broken_fragments: true,
+                        cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
+                    },
+                )
+            } else {
+                validate_claim_level_diff_gate_with_archive(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                )
+            };
+            if let Err(gate_err) = gate_res {
                 return Err(MemoryError::InvalidRequest(format!(
                     "pending {target_path} approval failed safety gate: {gate_err:?}"
                 )));
@@ -355,34 +416,70 @@ impl MemoryDreamEngine {
             prepared.push((
                 target_path,
                 pending.run_id.clone(),
+                pending.base_sha256.clone(),
                 pending.proposed_content.clone(),
-                current.map(|d| d.revision),
             ));
         }
 
-        let allow_shrink = !archived_demoted_keys.is_empty();
-        let mut last_revision = String::new();
-        for (target_path, run_id, proposed_content, base_revision) in prepared {
-            let (edit_res, _) = service
-                .write_file_v2(
-                    EditRequest {
+        // Commit all pending L1 files through one store-locked `write_family_v2` call so every
+        // member's SHA-256 is verified atomically before any write lands.
+        let allow_shrink = !archived_demoted_keys.is_empty() || cleanup_migration;
+        let summary = if prepared.len() > 1 {
+            "Approved dreamed MEMORY.md and USER.md updates".to_owned()
+        } else {
+            format!("Approved dreamed {} update", prepared[0].0)
+        };
+        let writes: Vec<FamilyWrite> = prepared
+            .iter()
+            .map(
+                |(target_path, run_id, base_sha256, proposed_content)| FamilyWrite {
+                    req: EditRequest {
                         path: target_path.clone(),
-                        content: proposed_content,
-                        base_revision,
+                        content: proposed_content.clone(),
+                        base_revision: None,
                         require_base_if_exists: false,
                         allow_shrink,
                         actor: DREAM_ACTOR.to_owned(),
                         source: Some(format!("dream-l1-approved:{run_id}")),
                     },
-                    WriteV2Options {
-                        pin_preimage: true,
-                        run_kind: MemoryHistoryRunKind::Dreaming,
-                        run_summary: Some(format!("Approved dreamed {target_path} update")),
-                        ..WriteV2Options::default()
-                    },
-                )
-                .await?;
-            last_revision = edit_res.revision;
+                    base_sha256: base_sha256.clone(),
+                    new_sha256: sha256_str_hex(proposed_content),
+                },
+            )
+            .collect();
+        let outcomes = service
+            .write_family_v2(
+                writes,
+                WriteV2Options {
+                    pin_preimage: true,
+                    run_kind: MemoryHistoryRunKind::Dreaming,
+                    run_summary: Some(summary),
+                    ..WriteV2Options::default()
+                },
+            )
+            .await?;
+
+        let mut last_revision = String::new();
+        let mut remaining = Vec::new();
+        let mut first_err: Option<MemoryError> = None;
+        for (item, outcome) in items.into_iter().zip(outcomes) {
+            match outcome {
+                Ok(FamilyWriteOutcome::Written(res)) => {
+                    last_revision = res.revision;
+                }
+                Ok(FamilyWriteOutcome::AlreadyWritten) => {}
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    remaining.push(item);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            // Preserve only the unwritten item(s) so a retry never conflicts on an already-written file.
+            let _ = self.write_pending_l1_approvals(&remaining, cleanup_migration);
+            return Err(err);
         }
         // Do not delete a newer proposal staged during the awaited write.
         let current = self.read_pending_l1_approval()?;

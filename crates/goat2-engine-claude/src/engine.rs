@@ -347,6 +347,8 @@ struct Inner {
     usage_cache: ClaudeUsageCache,
     /// Shared per-instance canonical->wire model routes (Bedrock / Vertex).
     model_routes: ClaudeModelRoutes,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -511,8 +513,26 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_session_parts(options, spec, usage_cache, model_routes, session_gate).await?;
+    start_session_with_strict(options, spec, usage_cache, model_routes, session_gate, None).await
+}
+
+async fn start_session_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
+) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) = start_session_parts_with_strict(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        strict_mcp_only_tools,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -526,6 +546,25 @@ async fn start_session_parts(
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
+) -> Result<
+    (
+        ClaudeSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
+    start_session_parts_with_strict(options, spec, usage_cache, model_routes, session_gate, None)
+        .await
+}
+
+async fn start_session_parts_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
 ) -> Result<
     (
         ClaudeSession,
@@ -662,6 +701,7 @@ async fn start_session_parts(
         home_from_instance,
         usage_cache,
         model_routes,
+        strict_mcp_only_tools,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),

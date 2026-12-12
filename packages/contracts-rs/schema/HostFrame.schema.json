@@ -13745,6 +13745,16 @@
     "MemoryDreamPendingApproval": {
       "description": "A staged L1 (`MEMORY.md` or `USER.md`) dreaming update awaiting a person's review.",
       "properties": {
+        "approvals": {
+          "description": "All staged L1 approvals (`MEMORY.md` and/or `USER.md`) for this dreaming run.",
+          "items": {
+            "$ref": "#/$defs/MemoryPendingL1Approval"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "at": {
           "type": "string"
         },

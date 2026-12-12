@@ -278,23 +278,12 @@ pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     )
 }
 
-/// Returns `true` for GOAT 2 engine drivers verified to run an ephemeral sandboxed Agentic
-/// Dreaming session (`RuntimeMode::ApprovalRequired`, empty private scratch `cwd`, zero external
-/// MCP servers, zero native subagents, connected strictly to our ephemeral memory-only loopback
-/// MCP server, with all non-MCP permission requests declined).
+/// Returns `true` for GOAT 2 engine drivers whose `EngineFactory::start_strict_mcp_session`
+/// enforces strict MCP-only sandboxing (zero built-in shell/fs/read/web/subagent tools, zero
+/// user/global MCP servers, zero `launchArgs` escalation). Live runtime admission additionally
+/// queries `EngineFactory::supports_strict_mcp_session()` directly on the active factory.
 pub fn driver_supports_agentic_dream_sandbox(driver: &str) -> bool {
-    matches!(
-        driver,
-        "codex"
-            | "claudeAgent"
-            | "antigravity"
-            | "grok"
-            | "fx"
-            | "pi"
-            | "omo"
-            | "opencode"
-            | "cursor"
-    )
+    matches!(driver, "codex" | "claudeAgent" | "antigravity")
 }
 
 /// Maps live host [`goat2_contracts::ServerProviderEntry`] probes into [`DreamProviderCandidate`]
@@ -691,48 +680,6 @@ pub fn resolve_agentic_dream_model(
     }
 }
 
-/// Stage 1 of GOAT 2's 2-stage hybrid memory model routing (owner decision 2026-12-12):
-/// post-session episodic extraction prefers the **just-used session model** (`session_hint`) first
-/// to maximize prompt-cache hit rate (avoiding a full-conversation cold cache miss on another
-/// model), and falls back to the lightweight priority chain
-/// (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen` -> T3 lightweight sub-model ->
-/// Tier 0) only when the session provider/model is unavailable or ineligible.
-pub fn resolve_extraction_model(
-    session_hint: Option<&DreamActiveProviderHint>,
-    candidates: &[DreamProviderCandidate],
-) -> DreamModelResolution {
-    if let Some(hint) = session_hint
-        && let Some(cand) = candidates.iter().find(|c| {
-            c.provider_instance_id == hint.provider_instance_id
-                && c.authenticated
-                && c.ready
-                && c.supports_agentic_sandbox
-        })
-        && let Some(model_id) = hint
-            .model_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty() && is_chat_model_id(m))
-    {
-        let model_eligible = match cand.models.iter().find(|m| m.id == model_id) {
-            Some(desc) => is_tier1_eligible_model(desc),
-            None => cand.models.is_empty(),
-        };
-        if model_eligible {
-            return DreamModelResolution {
-                tier: DreamExecutionTier::Tier1AutoProvider {
-                    provider_instance_id: cand.provider_instance_id.clone(),
-                    driver_kind: cand.driver_kind.clone(),
-                    model_id: model_id.to_owned(),
-                    selection_reason: "session_cache_reuse".to_owned(),
-                },
-                fallback_reason: None,
-            };
-        }
-    }
-    resolve_agentic_dream_model(&DreamModelPolicy::Auto, candidates)
-}
-
 /// Hard execution bounds enforced on every Tier 1 / Tier 2 semantic consolidation request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DreamConsolidationBounds {
@@ -795,6 +742,8 @@ pub enum DreamSemanticError {
     ModelFailure { reason: String },
     /// Execution violated sandbox/bounds/policy invariants.
     PolicyViolation { reason: String },
+    /// The person cancelled the in-flight dreaming run.
+    Cancelled,
 }
 
 /// Read-only, tool-disabled semantic consolidation proposal interface for Tier 1 / Tier 2.
@@ -1103,6 +1052,13 @@ pub(super) async fn run_optional_semantic_tier(
             executed_tier: DreamExecutionTier::Tier0Deterministic,
             resolved_model: None,
             fallback_reason: Some("semantic_consolidator_timeout".to_owned()),
+            accepted_rewrites: BTreeMap::new(),
+            conflicts: Vec::new(),
+        },
+        Ok(Err(DreamSemanticError::Cancelled)) => SemanticTierOutcome {
+            executed_tier: DreamExecutionTier::Tier0Deterministic,
+            resolved_model: None,
+            fallback_reason: Some("cancelled".to_owned()),
             accepted_rewrites: BTreeMap::new(),
             conflicts: Vec::new(),
         },

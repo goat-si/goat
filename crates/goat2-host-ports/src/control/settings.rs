@@ -43,7 +43,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 30] = [
+pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -68,6 +68,7 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamModel",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
     "cliProxyEnabled",
@@ -76,7 +77,7 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 50] = [
+pub const ALL_KNOWN_KEYS: [&str; 51] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -119,6 +120,7 @@ pub const ALL_KNOWN_KEYS: [&str; 50] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamModel",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
     "cliProxyEnabled",
@@ -139,7 +141,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -387,6 +389,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
         description: "Require user approval before memory dreaming modifies L1 memory.",
     },
     SettingDescriptor {
+        key: "memoryDreamModel",
+        value_type: "object",
+        agent_writable: false,
+        description: "Dreaming model policy (auto, pinned model selection, or deterministic_only).",
+    },
+    SettingDescriptor {
         key: "memorySemanticEnabled",
         value_type: "boolean",
         agent_writable: false,
@@ -489,6 +497,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryEpisodicRetention" => "Episodic memory retention policy is person-only.",
         "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
+        "memoryDreamModel" => "Memory dreaming model selection is person-only.",
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
         "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
         "remoteLiveAccess" => {
@@ -1255,6 +1264,18 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_provider_order(key, value)?;
             Ok(())
         }
+        "memoryDreamModel" => {
+            let parsed: goat2_contracts::MemoryDreamModelConfig =
+                serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+            if parsed.mode == goat2_contracts::MemoryDreamModelMode::Pinned
+                && parsed.selection.as_ref().is_none_or(|s| {
+                    s.instance_id.as_str().trim().is_empty() || s.model.trim().is_empty()
+                })
+            {
+                return Err(invalid_value_error(key));
+            }
+            Ok(())
+        }
         "blockedBrowserHosts" => {
             parse_blocked_browser_hosts(key, value)?;
             Ok(())
@@ -1384,6 +1405,7 @@ pub fn build_human_update_frame(
     let mut memory_episodic_retention = None;
     let mut memory_dream_enabled = None;
     let mut memory_dream_require_l1_approval = None;
+    let mut memory_dream_model = None;
     let mut memory_semantic_enabled = None;
     let mut automatic_git_fetch_interval = None;
     let mut new_worktrees_start_from_origin = None;
@@ -1482,6 +1504,18 @@ pub fn build_human_update_frame(
             }
             "memoryDreamRequireL1Approval" => {
                 memory_dream_require_l1_approval = Some(parse_bool_value(key, value)?);
+            }
+            "memoryDreamModel" => {
+                let parsed: goat2_contracts::MemoryDreamModelConfig =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+                if parsed.mode == goat2_contracts::MemoryDreamModelMode::Pinned
+                    && parsed.selection.as_ref().is_none_or(|s| {
+                        s.instance_id.as_str().trim().is_empty() || s.model.trim().is_empty()
+                    })
+                {
+                    return Err(invalid_value_error(key));
+                }
+                memory_dream_model = Some(Box::new(parsed));
             }
             "memorySemanticEnabled" => {
                 memory_semantic_enabled = Some(parse_bool_value(key, value)?);
@@ -1599,7 +1633,7 @@ pub fn build_human_update_frame(
         memory_episodic_retention,
         memory_dream_enabled,
         memory_dream_require_l1_approval,
-        memory_dream_model: None,
+        memory_dream_model,
         memory_semantic_enabled,
         automatic_git_fetch_interval,
         new_worktrees_start_from_origin,

@@ -214,7 +214,7 @@ describe("MemoryDreamingBar", () => {
     });
   });
 
-  it("displays honest Deterministic fallback when no provider is ready and allows switching back to Auto from pinned", () => {
+  it("displays honest localized Deterministic fallback for real Rust reason codes and allows switching back to Auto from pinned", () => {
     const onUpdateDreamModel = vi.fn<(next: MemoryDreamModelConfig) => void>();
     const { container } = render(
       <MemoryDreamingBar
@@ -222,7 +222,7 @@ describe("MemoryDreamingBar", () => {
           dreamModel: { mode: "pinned", selection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
           dreamResolvedModel: null,
           dreamResolvedMode: "deterministic",
-          dreamFallbackReason: "pinned_provider_not_ready",
+          dreamFallbackReason: "pinned_provider_not_ready_or_unauthenticated",
           dreamLastRunTier: null,
           dreamLastRunModel: null,
           dreamLastRunSummary: null,
@@ -242,5 +242,26 @@ describe("MemoryDreamingBar", () => {
     const autoBtn = container.querySelector<HTMLButtonElement>('[data-memory-dream-mode-option="auto"]');
     act(() => autoBtn?.click());
     expect(onUpdateDreamModel).toHaveBeenCalledWith({ mode: "auto" });
+
+    // Also verify real Rust sandbox-missing & timeout reason codes localize cleanly (never raw snake_case).
+    const { container: c2 } = render(
+      <MemoryDreamingBar
+        detail={makeDetail({
+          dreamModel: { mode: "auto" },
+          dreamResolvedModel: null,
+          dreamResolvedMode: "deterministic",
+          dreamFallbackReason: "no_agentic_sandbox_provider",
+        })}
+        disabled={false}
+        dreaming={false}
+        dreamNotice={null}
+        onUpdateDreamModel={vi.fn()}
+        onDreamNow={vi.fn()}
+        onCancelDream={vi.fn()}
+      />,
+    );
+    expect(c2.querySelector("[data-memory-dream-bar-status]")?.textContent).toContain(
+      "No sandboxed provider ready",
+    );
   });
 });

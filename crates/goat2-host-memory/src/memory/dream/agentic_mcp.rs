@@ -428,8 +428,7 @@ pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
         return false;
     }
     for allowed in ALLOWED_DREAM_MCP_TOOLS {
-        if normalized == *allowed
-            || normalized == format!("mcp__goat__{allowed}")
+        if normalized == format!("mcp__goat__{allowed}")
             || normalized == format!("goat__{allowed}")
             || normalized == format!("goat:{allowed}")
             || normalized == format!("goat/{allowed}")
@@ -441,7 +440,8 @@ pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
     false
 }
 
-/// Fail-closed permission gate for Dreaming engine approval requests.
+/// Fail-closed permission gate for Dreaming engine approval requests (defense in depth behind
+/// each driver's `start_strict_mcp_session` isolation).
 pub fn is_allowed_dream_permission_request(
     kind: &RequestKind,
     summary: &str,
@@ -457,7 +457,12 @@ pub fn is_allowed_dream_permission_request(
                 prompt,
                 ..
             } => {
-                if !matches!(request_kind, ProviderRequestKind::Permission) {
+                if !matches!(
+                    request_kind,
+                    ProviderRequestKind::Permission
+                        | ProviderRequestKind::McpElicitation
+                        | ProviderRequestKind::Command
+                ) {
                     return false;
                 }
                 if let Some(prompt_text) = prompt
@@ -477,12 +482,8 @@ fn is_single_allowed_tool_text(text: &str) -> bool {
     if matches_allowed_dream_tool_name(trimmed) {
         return true;
     }
-    let head = trimmed.split([':', '(', '\n']).next().unwrap_or("").trim();
-    if matches_allowed_dream_tool_name(head) {
-        return true;
-    }
     for prefix in ["use tool ", "run tool ", "call tool ", "mcp tool ", "tool "] {
-        if let Some(rest) = head.to_ascii_lowercase().strip_prefix(prefix)
+        if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix(prefix)
             && matches_allowed_dream_tool_name(rest.trim())
         {
             return true;
@@ -499,6 +500,14 @@ pub async fn run_agentic_dream_with_factory(
     req: AgenticDreamRequest,
 ) -> Result<AgenticDreamOutput, DreamSemanticError> {
     let started = Instant::now();
+    if req.cancel_flag.load(Ordering::SeqCst) {
+        return Err(DreamSemanticError::Cancelled);
+    }
+    if !factory.supports_strict_mcp_session() {
+        return Err(DreamSemanticError::PolicyViolation {
+            reason: "provider_lacks_strict_mcp_sandbox".to_owned(),
+        });
+    }
     let (provider_instance_id, model_id) = match &req.tier {
         DreamExecutionTier::Tier1AutoProvider {
             provider_instance_id,
@@ -515,6 +524,9 @@ pub async fn run_agentic_dream_with_factory(
             });
         }
     };
+
+    let timeout = req.bounds.timeout.max(Duration::from_secs(5));
+    let deadline = tokio::time::Instant::now() + timeout;
 
     let empty_cwd = EmptyScratchDir::create("goat2-dream-agentic")?;
     let mcp_handle = spawn_ephemeral_dream_mcp_server(Arc::clone(&req.sandbox)).await?;
@@ -542,16 +554,33 @@ pub async fn run_agentic_dream_with_factory(
         first_message_preamble: None,
     });
 
-    let timeout = req.bounds.timeout.max(Duration::from_secs(5));
-    let mut handle =
-        tokio::time::timeout(Duration::from_secs(30).min(timeout), factory.start(spec))
-            .await
-            .map_err(|_| DreamSemanticError::ModelFailure {
+    let allowed_tools: Vec<String> = ALLOWED_DREAM_MCP_TOOLS
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    let start_wait = Duration::from_secs(30)
+        .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+    let mut handle = tokio::select! {
+        biased;
+        _ = req.cancel_notify.notified() => {
+            return Err(DreamSemanticError::Cancelled);
+        }
+        res = tokio::time::timeout(
+            start_wait,
+            factory.start_strict_mcp_session(spec, allowed_tools),
+        ) => {
+            res.map_err(|_| DreamSemanticError::ModelFailure {
                 reason: "agentic_session_start_timeout".to_owned(),
             })?
             .map_err(|err| DreamSemanticError::ModelFailure {
                 reason: format!("agentic_session_start_failed:{err}"),
-            })?;
+            })?
+        }
+    };
+    if req.cancel_flag.load(Ordering::SeqCst) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        return Err(DreamSemanticError::Cancelled);
+    }
 
     let turn_prompt = build_agentic_dream_turn_prompt(&req);
     let turn_input = vec![EngineInput {
@@ -565,31 +594,38 @@ pub async fn run_agentic_dream_with_factory(
         attachments: Vec::new(),
     }];
     let turn_settings = TurnSettings::new(model_selection, RuntimeMode::ApprovalRequired);
-    let start_res = tokio::time::timeout(
-        Duration::from_secs(20).min(timeout),
-        handle.session.start_turn(turn_input, &turn_settings),
-    )
-    .await;
+    let turn_start_wait = Duration::from_secs(20)
+        .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+    let start_res = tokio::select! {
+        biased;
+        _ = req.cancel_notify.notified() => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+            return Err(DreamSemanticError::Cancelled);
+        }
+        res = tokio::time::timeout(
+            turn_start_wait,
+            handle.session.start_turn(turn_input, &turn_settings),
+        ) => res,
+    };
 
     let active_turn_id = match start_res {
         Ok(TurnStartResult::Accepted { turn_id }) => turn_id,
         Ok(TurnStartResult::Declined { reason })
         | Ok(TurnStartResult::RefusedUnowned { reason })
         | Ok(TurnStartResult::Unknown { reason }) => {
-            handle.session.shutdown().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
             return Err(DreamSemanticError::ModelFailure {
                 reason: format!("agentic_turn_start_rejected:{reason}"),
             });
         }
         Err(_) => {
-            handle.session.shutdown().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
             return Err(DreamSemanticError::ModelFailure {
                 reason: "agentic_turn_start_timeout".to_owned(),
             });
         }
     };
 
-    let deadline = tokio::time::Instant::now() + timeout;
     let mut turns: u32 = 1;
     let mut input_tokens: Option<u64> = None;
     let mut output_tokens: Option<u64> = None;
@@ -598,26 +634,52 @@ pub async fn run_agentic_dream_with_factory(
     let mut finished_err: Option<DreamSemanticError> = None;
 
     loop {
+        if req.cancel_flag.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                handle.session.interrupt(&active_turn_id),
+            )
+            .await;
+            finished_err = Some(DreamSemanticError::Cancelled);
+            break;
+        }
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            let _ = handle.session.interrupt(&active_turn_id).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                handle.session.interrupt(&active_turn_id),
+            )
+            .await;
             finished_err = Some(DreamSemanticError::ModelFailure {
                 reason: "agentic_turn_timeout".to_owned(),
             });
             break;
         }
-        let remaining = deadline.saturating_duration_since(now);
-        let next_event = tokio::time::timeout(remaining, handle.events.recv()).await;
-        let Some(event) = (match next_event {
-            Ok(ev) => ev,
-            Err(_) => {
-                let _ = handle.session.interrupt(&active_turn_id).await;
+        let event_opt = tokio::select! {
+            biased;
+            _ = req.cancel_notify.notified() => {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    handle.session.interrupt(&active_turn_id),
+                )
+                .await;
+                finished_err = Some(DreamSemanticError::Cancelled);
+                break;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    handle.session.interrupt(&active_turn_id),
+                )
+                .await;
                 finished_err = Some(DreamSemanticError::ModelFailure {
                     reason: "agentic_turn_timeout".to_owned(),
                 });
                 break;
             }
-        }) else {
+            ev = handle.events.recv() => ev,
+        };
+        let Some(event) = event_opt else {
             finished_err = Some(DreamSemanticError::ModelFailure {
                 reason: "agentic_event_stream_closed".to_owned(),
             });
@@ -649,7 +711,12 @@ pub async fn run_agentic_dream_with_factory(
                 } else {
                     denied_requests = denied_requests.saturating_add(1);
                     RequestAnswer {
-                        outcome: RequestOutcome::Decline,
+                        // Questions must use `Cancel` (Codex rejects `Decline` on UserInput).
+                        outcome: if matches!(kind, RequestKind::Question) {
+                            RequestOutcome::Cancel
+                        } else {
+                            RequestOutcome::Decline
+                        },
                         text: Some(
                             "Dreaming sandbox permits only memory_list, memory_read, memory_search, and memory_edit."
                                 .to_owned(),
@@ -791,7 +858,13 @@ impl<L: DreamFactoryLookup + 'static> super::DreamProviderPool for BridgedDreamR
         let statuses = self.0.list_provider_statuses();
         super::dream_candidates_with_metadata(&statuses, |m| self.0.model_price_and_context(m))
             .into_iter()
-            .filter(|c| self.0.factory_for_start(&c.provider_instance_id).is_some())
+            .filter_map(|mut c| {
+                let (factory, _) = self.0.factory_for_start(&c.provider_instance_id)?;
+                // Live fail-closed check against the real driver factory (never guessed).
+                c.supports_agentic_sandbox =
+                    !c.models.is_empty() && factory.supports_strict_mcp_session();
+                Some(c)
+            })
             .collect()
     }
 }
@@ -932,6 +1005,11 @@ mod tests {
             Some(&perm_item("mcp__goat__memory_read"))
         ));
         assert!(is_allowed_dream_permission_request(
+            &RequestKind::Approval,
+            "goat:memory_edit",
+            Some(&perm_item("goat:memory_edit"))
+        ));
+        assert!(!is_allowed_dream_permission_request(
             &RequestKind::Approval,
             "memory_edit: entities/goat.md",
             Some(&perm_item("memory_edit: entities/goat.md"))

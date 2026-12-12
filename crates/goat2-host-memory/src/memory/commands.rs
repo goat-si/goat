@@ -402,12 +402,13 @@ pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
 }
 
 pub async fn dream_pending(service: &MemoryService) -> CommandReply {
-    let pending = service
+    let all_pending = service
         .dream_engine()
-        .pending_l1_approval()
+        .pending_l1_approvals()
         .map_err(map_cmd_err)?;
+    let first = all_pending.first().cloned();
     Ok(CommandValue {
-        memory_dream_pending: pending.map(|pending| {
+        memory_dream_pending: first.map(|pending| {
             Box::new(goat2_contracts::MemoryDreamPendingApproval {
                 run_id: pending.run_id,
                 at: pending.at,
@@ -415,6 +416,7 @@ pub async fn dream_pending(service: &MemoryService) -> CommandReply {
                 proposed_content: pending.proposed_content,
                 unified_diff: pending.unified_diff,
                 path: pending.path,
+                approvals: Some(all_pending),
             })
         }),
         ..CommandValue::default()

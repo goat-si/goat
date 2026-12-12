@@ -135,6 +135,10 @@ pub struct AgenticDreamRequest {
     pub cleanup_migration_mode: bool,
     /// Existing pages flagged for audit during the one-time legacy cleanup migration.
     pub cleanup_flagged_pages: Vec<String>,
+    /// Shared cancellation flag set by [`MemoryDreamEngine::cancel_current_dream`].
+    pub cancel_flag: Arc<AtomicBool>,
+    /// Notifier woken immediately when [`MemoryDreamEngine::cancel_current_dream`] is called.
+    pub cancel_notify: Arc<tokio::sync::Notify>,
 }
 
 /// Telemetry and staged edits returned by a completed Agentic Dreaming session.
@@ -945,7 +949,7 @@ pub fn build_agentic_dream_turn_prompt(req: &AgenticDreamRequest) -> String {
              This memory store was upgraded from an earlier deterministic Tier 0 build and may contain legacy pollution.\n\
              In addition to any episodic entries above, inspect existing pages (`USER.md`, `MEMORY.md`, `playbooks/`, `entities/`, `tasks/open.md`, `concepts/`, `projects/`) and:\n\
              1. Clean obviously broken dream-owned fragments (e.g. `2.`, empty colon stubs, assistant status narration) and broken `<!-- fact:--------- -->` duplicates.\n\
-             2. Relocate misfiled permanent operating rules out of `tasks/open.md` into `MEMORY.md` or `concepts/` (stage the destination page FIRST via `memory_edit` before editing the source page so cross-file preservation succeeds!).\n\
+             2. Relocate misfiled durable technical rules out of `tasks/open.md` into `concepts/` or `playbooks/` (stage the destination page FIRST via `memory_edit` before editing the source page). When promoting a rule to `MEMORY.md` or `USER.md`, keep it intact in the source page while L1 approval is pending so dismissing L1 approval never loses facts.\n\
              3. Consolidate any legitimate facts out of junk verb-fragment files (e.g. `playbooks/할-수-있.md`) into proper canonical pages and mark the junk page archived.\n\
              4. Keep `USER.md` <= 2,000 chars and `MEMORY.md` <= 2,500 chars; both L1 edits will be presented for user review.\n\
              5. Never silently delete genuine unique user facts or `## History` lines.\n",

@@ -930,6 +930,10 @@ pub struct MemoryDreamPendingApproval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
+    /// All staged L1 approvals (`MEMORY.md` and/or `USER.md`) for this dreaming run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approvals: Option<Vec<MemoryPendingL1Approval>>,
 }
 
 /// Kind of memory interaction recorded for a turn receipt.

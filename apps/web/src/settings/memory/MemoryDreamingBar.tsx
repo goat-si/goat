@@ -42,18 +42,34 @@ function toDreamModelSelection(value: {
   };
 }
 
-function formatFallbackReason(reason: string): string {
+function formatFallbackReason(reason: string, webT: ReturnType<typeof useWebT>): string {
   switch (reason) {
-    case "deterministic_only_selected":
-      return "Deterministic only";
-    case "no_ready_provider_available":
-    case "no_eligible_agentic_model_available":
-      return "No ready provider";
-    case "pinned_provider_not_ready":
-      return "Selected provider offline";
-    case "pinned_model_missing_from_provider":
-      return "Selected model unavailable";
+    case "policy_deterministic_only":
+      return webT("settings.memory.dreamBar.fallbackDeterministicOnly");
+    case "no_authenticated_ready_provider":
+      return webT("settings.memory.dreamBar.fallbackNoReadyProvider");
+    case "no_agentic_sandbox_provider":
+      return webT("settings.memory.dreamBar.fallbackNoSandboxProvider");
+    case "no_eligible_model_in_provider_pool":
+      return webT("settings.memory.dreamBar.fallbackNoEligibleModel");
+    case "pinned_provider_unavailable":
+    case "pinned_provider_not_ready_or_unauthenticated":
+      return webT("settings.memory.dreamBar.fallbackPinnedProviderOffline");
+    case "pinned_provider_lacks_agentic_sandbox":
+      return webT("settings.memory.dreamBar.fallbackPinnedProviderUnsupported");
+    case "pinned_model_unavailable":
+      return webT("settings.memory.dreamBar.fallbackPinnedModelUnavailable");
+    case "agentic_timeout":
+      return webT("settings.memory.dreamBar.fallbackAgenticTimeout");
+    case "no_clean_episodic_signal":
+      return webT("settings.memory.dreamBar.fallbackNoCleanSignal");
     default:
+      if (reason.startsWith("model_failure:")) {
+        return webT("settings.memory.dreamBar.fallbackModelFailure");
+      }
+      if (reason.startsWith("policy_violation:")) {
+        return webT("settings.memory.dreamBar.fallbackPolicyViolation");
+      }
       return reason.replaceAll("_", " ");
   }
 }
@@ -105,7 +121,10 @@ export function MemoryDreamingBar({
       : resolvedDisplay
         ? webT("settings.memory.dreamBar.autoResolvedSummary", { model: resolvedDisplay })
         : webT("settings.memory.dreamBar.autoFallbackSummary", {
-            reason: formatFallbackReason(detail.dreamFallbackReason ?? "no_ready_provider_available"),
+            reason: formatFallbackReason(
+              detail.dreamFallbackReason ?? "no_authenticated_ready_provider",
+              webT,
+            ),
           });
 
   const lastRunLabel =
@@ -219,7 +238,7 @@ export function MemoryDreamingBar({
                 <>
                   <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                   <span style={text(12, "var(--goat2-status-warn, #C27A0E)")}>
-                    {formatFallbackReason(detail.dreamFallbackReason)}
+                    {formatFallbackReason(detail.dreamFallbackReason, webT)}
                   </span>
                 </>
               ) : null}

@@ -290,17 +290,20 @@ impl Inner {
                 subagents = SubagentPolicy::Off;
             }
         }
-        let (mut launch, folds, effective_mode) = build_launch(
-            &self.launch,
-            &LaunchRequest {
-                cwd: &self.cwd,
-                model,
-                permission_mode,
-                identity,
-                mcp_url: Some(&self.mcp_url),
-                subagents,
-            },
-        )?;
+        let req = LaunchRequest {
+            cwd: &self.cwd,
+            model,
+            permission_mode,
+            identity,
+            mcp_url: Some(&self.mcp_url),
+            subagents,
+        };
+        let (mut launch, folds, effective_mode) =
+            if let Some(allowed_tools) = &self.strict_mcp_only_tools {
+                crate::launch::build_strict_mcp_launch(&self.launch, &req, allowed_tools)?
+            } else {
+                build_launch(&self.launch, &req)?
+            };
         // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
         // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops.
         launch.detached_marker = Some(util::uuid());

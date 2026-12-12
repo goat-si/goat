@@ -182,6 +182,22 @@ mod tests {
             })
         }
 
+        fn supports_strict_mcp_session(&self) -> bool {
+            true
+        }
+
+        async fn start_strict_mcp_session(
+            &self,
+            spec: SessionSpec,
+            allowed_goat_mcp_tools: Vec<String>,
+        ) -> Result<EngineHandle, EngineError> {
+            assert_eq!(
+                allowed_goat_mcp_tools,
+                vec!["memory_list", "memory_read", "memory_search", "memory_edit"]
+            );
+            self.start(spec).await
+        }
+
         fn capabilities(&self) -> ProviderCapabilities {
             crate::engine::codex::codex_capabilities()
         }
