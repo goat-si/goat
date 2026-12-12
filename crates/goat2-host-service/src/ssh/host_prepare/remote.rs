@@ -708,7 +708,15 @@ pub(super) fn format_exec_failure(
     out: &SshExecOutput,
     join_code: Option<&str>,
 ) -> String {
-    let stderr = out.stderr.trim();
+    // The local ssh client's own warnings (an IdentityFile that does not exist, a host key it just learned) are not
+    // the command's output and would push its reason down (live Nightly report 2026-12-12).
+    let stderr = out
+        .stderr
+        .lines()
+        .filter(|line| !is_ssh_client_noise(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let stderr = stderr.trim();
     let output = if stderr.is_empty() {
         out.stdout.trim()
     } else {
@@ -720,4 +728,13 @@ pub(super) fn format_exec_failure(
     } else {
         format!("{label} failed (exit {}): {detail}", out.exit_code)
     }
+}
+
+/// A line the local ssh client prints about its own setup, never about the remote command.
+fn is_ssh_client_noise(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("no such identity: ")
+        || line.starts_with("Warning: Permanently added ")
+        || (line.starts_with("Warning: Identity file ")
+            && line.ends_with(" not accessible: No such file or directory."))
 }

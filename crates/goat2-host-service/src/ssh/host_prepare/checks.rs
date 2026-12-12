@@ -211,10 +211,19 @@ pub(super) async fn validate_request(
         None => None,
     };
 
+    let mut version_feed = None;
     let base_url = match request.base_url.as_deref() {
         Some(raw) => {
             let normalized = crate::update::resolve_installer_base_url(raw)
                 .map_err(|e| (SshHostPrepareStage::Validate, e))?;
+            let source = crate::update::validate_release_base_url(raw)
+                .map_err(|e| (SshHostPrepareStage::Validate, e))?;
+            if crate::update::release_source::is_host_feed(&source)
+                && !normalized.ends_with(".json")
+                && matches!(version.as_deref(), None | Some("latest"))
+            {
+                version_feed = Some(source);
+            }
             Some(normalized)
         }
         None => None,
@@ -293,6 +302,7 @@ pub(super) async fn validate_request(
         sha256,
         base_url,
         version,
+        version_feed,
         data_dir,
         join_code,
         port,

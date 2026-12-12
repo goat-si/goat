@@ -418,6 +418,21 @@ GOAT2_GITHUB_API_BASE="file://$scratch/api"; export GOAT2_GITHUB_API_BASE
 install --version "$nightly_tag" --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'explicit --version API lookup did not install expected tag' >&2; exit 1;; esac
 
+# 3b. Live Nightly report 2026-12-12: SSH host prepare turns the Nightly host feed into the repository's
+# releases/download base and pins the tag the feed names (host_prepare/run.rs). That base installs a pinned tag, the
+# newest or an older one. Without a version it asks for <base>/latest, which GitHub does not serve: the 404 the report saw.
+feed_new=goat2-v0.1.0-nightly.20261212.2; feed_old=goat2-v0.1.0-nightly.20261211.1
+for t in "$feed_new" "$feed_old"; do
+ mkdir -p "$scratch/ghfeed/releases/download/$t"
+ cp "$scratch/gh/releases/download/$rel_tag/goat2-host-darwin-arm64.tar.gz" "$scratch/gh/releases/download/$rel_tag/SHA256SUMS" "$scratch/ghfeed/releases/download/$t/"
+done
+for t in "$feed_new" "$feed_old"; do
+ install --base-url "file://$scratch/ghfeed/releases/download" --version "$t" --no-service
+ case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$t"/goat2-host) ;; *) echo "releases/download base did not install $t" >&2; exit 1;; esac
+done
+if install --base-url "file://$scratch/ghfeed/releases/download" --no-service; then echo 'releases/download base without a version installed' >&2; exit 1; fi
+grep -q 'could not resolve latest version' "$scratch/out"
+
 # 4. Refuse missing platform in feed.
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 if install --channel nightly --no-service; then echo 'missing platform accepted' >&2; exit 1; fi

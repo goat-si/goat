@@ -154,6 +154,7 @@ fn fast_test_config() -> SshHostPrepareConfig {
         health_wait_timeout: Duration::from_millis(200),
         health_poll_interval: Duration::from_millis(10),
         install_script_source: Some("#!/bin/sh\necho mock-installer\n".into()),
+        ..SshHostPrepareConfig::default()
     }
 }
 
@@ -915,5 +916,184 @@ fn exit_255_transport_error_never_keeps_the_join_code() {
     assert!(
         !err.to_string().contains(JOIN),
         "transport error kept the join code"
+    );
+}
+
+/// The Nightly host feed (this build's release source, as fleet join over SSH sends it).
+const NIGHTLY_HOST_FEED: &str =
+    "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json";
+
+/// Live Nightly report 2026-12-12 (Tailscale SSH): a fresh install from the Nightly feed without a version ran the
+/// installer with --base-url https://github.com/<owner>/<repo>/releases/download and no version, so it fetched
+/// <base>/latest (HTTP 404, "could not resolve latest version"). The host now reads the tag the feed names and pins it;
+/// the installer still gets the releases/download base and builds every URL itself.
+const NIGHTLY_TAG: &str = "goat2-v0.1.0-nightly.20261212.2";
+const NIGHTLY_RELEASES: &str = "https://github.com/goat-si/goat2-releases/releases/download";
+
+fn nightly_feed_tag(
+    feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async move {
+        assert_eq!(feed.as_str(), NIGHTLY_HOST_FEED);
+        Ok(NIGHTLY_TAG.to_owned())
+    })
+}
+
+fn unreadable_feed(
+    _feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async { Err("HTTP 503".to_owned()) })
+}
+
+fn feed_never_read(
+    _feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async { panic!("the release feed must not be read here") })
+}
+
+/// A fresh Linux host: probe, staging folder, install, cleanup, health, diagnosis.
+fn fresh_install_transport() -> MockTransport {
+    let transport = MockTransport::new();
+    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.feed\n");
+    transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
+    transport.push_exec_ok(""); // cleanup
+    transport.push_exec_ok("HTTP_STATUS=200\n");
+    transport.push_exec_ok(sample_provider_diag_stdout());
+    transport
+}
+
+fn installer_command(transport: &MockTransport) -> String {
+    let cmds = transport.exec_commands();
+    cmds.iter()
+        .find(|cmd| cmd.contains("--base-url"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no installer run: {cmds:#?}"))
+}
+
+#[tokio::test]
+async fn nightly_host_feed_without_a_version_installs_the_tag_the_feed_names() {
+    for (version, reader, expect) in [
+        (None, nightly_feed_tag as ReleaseFeedTagReader, NIGHTLY_TAG),
+        (
+            Some("latest"),
+            nightly_feed_tag as ReleaseFeedTagReader,
+            NIGHTLY_TAG,
+        ),
+        (
+            Some("goat2-v0.1.0-nightly.20261211.1"),
+            feed_never_read as ReleaseFeedTagReader,
+            "goat2-v0.1.0-nightly.20261211.1",
+        ),
+    ] {
+        let transport = fresh_install_transport();
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            base_url: Some(NIGHTLY_HOST_FEED.into()),
+            version: version.map(str::to_owned),
+            ..Default::default()
+        };
+        let cfg = SshHostPrepareConfig {
+            release_feed_tag: reader,
+            ..fast_test_config()
+        };
+        let res = prepare_host_with_config(&transport, &req, &cfg).await;
+        assert_eq!(
+            res.status,
+            SshHostPrepareStatus::Ready,
+            "{version:?}: {res:?}"
+        );
+        let install = installer_command(&transport);
+        // The installer gets the repository's releases (never the unsigned feed's own URLs) and the tag to install.
+        assert!(
+            install.contains(&format!("--base-url '{NIGHTLY_RELEASES}'")),
+            "{install}"
+        );
+        assert!(!install.contains(".json"), "{install}");
+        assert!(
+            install.contains(&format!("--version '{expect}'")),
+            "{install}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_release_feed_fails_before_anything_is_staged() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some(NIGHTLY_HOST_FEED.into()),
+        ..Default::default()
+    };
+    let cfg = SshHostPrepareConfig {
+        release_feed_tag: unreadable_feed,
+        ..fast_test_config()
+    };
+    let res = prepare_host_with_config(&transport, &req, &cfg).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, SshHostPrepareStage::Install);
+    let error = res.error.unwrap_or_default();
+    assert!(
+        error.contains("could not read the release to install from the release feed"),
+        "{error}"
+    );
+    assert!(error.contains("HTTP 503"), "{error}");
+    // Only the probe ran: nothing was staged or uploaded on the remote.
+    assert_eq!(transport.exec_commands().len(), 1);
+    assert!(transport.uploaded().is_empty());
+}
+
+/// A feed without a version still means "install when missing": a ready host keeps the version it runs, and the feed
+/// is not read.
+#[tokio::test]
+async fn a_ready_host_given_the_feed_without_a_version_is_left_as_it_is() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok(
+        "OS=Linux\nARCH=x86_64\nBIN=/home/dev/.local/bin/goat2-host\nVERSION={\"version\":\"0.1.0-nightly.20261201.1\"}\nHEALTHY=yes\nWRITABLE=yes\n",
+    );
+    transport.push_exec_ok(sample_provider_diag_stdout());
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some(NIGHTLY_HOST_FEED.into()),
+        ..Default::default()
+    };
+    let cfg = SshHostPrepareConfig {
+        release_feed_tag: feed_never_read,
+        ..fast_test_config()
+    };
+    let res = prepare_host_with_config(&transport, &req, &cfg).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert!(
+        transport
+            .exec_commands()
+            .iter()
+            .all(|cmd| !cmd.contains("--base-url"))
+    );
+}
+
+/// The same report's error opened with the local ssh client's own warnings (an IdentityFile that does not exist),
+/// which say nothing about the install and pushed the installer's reason down.
+#[test]
+fn exec_failure_leaves_out_the_ssh_clients_own_warnings() {
+    let out = SshExecOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "no such identity: /Users/jun/.ssh/id_rsa: No such file or directory\r\nWarning: Identity file /Users/jun/.ssh/goat not accessible: No such file or directory.\nWarning: Permanently added 'devbox' (ED25519) to the list of known hosts.\r\ncurl: (56) The requested URL returned error: 404\ngoat2 install: could not resolve latest version\n".into(),
+    };
+    let message = format_exec_failure("remote installer", &out, None);
+    assert_eq!(
+        message,
+        "remote installer failed (exit 1): curl: (56) The requested URL returned error: 404\ngoat2 install: could not resolve latest version"
+    );
+    // Only the ssh client's warnings: the installer's own output (stdout) says what happened.
+    let only_noise = SshExecOutput {
+        exit_code: 1,
+        stdout: "goat2 install: archive download failed\n".into(),
+        stderr: "no such identity: /Users/jun/.ssh/id_ed25519: No such file or directory\n".into(),
+    };
+    assert_eq!(
+        format_exec_failure("remote installer", &only_noise, None),
+        "remote installer failed (exit 1): goat2 install: archive download failed"
     );
 }

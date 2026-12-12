@@ -87,6 +87,36 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             );
         }
 
+        // A host feed given without a version (fleet join over SSH sends this build's channel feed): the installer
+        // installs the release the feed names now, by its tag (live Nightly report 2026-12-12).
+        let pinned;
+        let install_request = match (&validated.artifact, &validated.version_feed) {
+            (None, Some(feed)) => match (config.release_feed_tag)(feed.clone()).await {
+                Ok(tag) => match validate_version(&tag) {
+                    Ok(tag) => {
+                        pinned = ValidatedRequest {
+                            version: Some(tag),
+                            ..validated.clone()
+                        };
+                        &pinned
+                    }
+                    Err(e) => {
+                        return state.fail(
+                            SshHostPrepareStage::Install,
+                            format!("the release feed {feed} names an unusable release: {e}"),
+                        );
+                    }
+                },
+                Err(e) => {
+                    return state.fail(
+                        SshHostPrepareStage::Install,
+                        format!("could not read the release to install from the release feed {feed}: {e}"),
+                    );
+                }
+            },
+            _ => &validated,
+        };
+
         // Stage 3: Transfer
         let remote_stage_dir = match platform
             .create_staging_dir(
@@ -216,7 +246,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         let install_res = match platform.install_command(
             &remote_script_path,
             staged_artifact.as_ref(),
-            &validated,
+            install_request,
             is_upgrade,
         ) {
             Ok(install_cmd) => {
