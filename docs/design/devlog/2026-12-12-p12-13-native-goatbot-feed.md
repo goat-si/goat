@@ -211,3 +211,13 @@ nothing the person typed opens from the bot's row. The Find / Load earlier relea
 - An old failed send or several open questions stay in the strip under the list (it scrolls, at most 45% of it).
 - No screen-level test drives `withRnList` with the native feed showing (the shared harness palette makes the native theme
   refuse); its pieces are covered by the component suite and the alert screen test.
+
+## Done (D)
+
+Code head `079f77acb6` (later commits on the branch are this devlog only). Fresh on that head: `pnpm --filter @goat/mobile typecheck`
+exit 0; `vp test` on `src/features/goat-bot`, `reactCompilerCoverage`, `colorClassCoverage`, `startupModuleGraph`: 154 files, 3256 tests
+passed; `pnpm check:ratchets` exit 0; `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: iOS Simulator / Android emulator (the coordinating thread captures the Hermes Simulator proof of this head;
+with the module unlinked it shows the unchanged RN feed); the native feed on a device (needs P12-12's link); the Expo
+module DSL compile (P12-12).
