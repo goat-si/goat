@@ -7,8 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# No runtime dependencies: the crate is plain data and pure functions, ready for a later UniFFI wrapper (P12-8).
+# Plain data and pure functions, ready for a UniFFI wrapper (P12-8). The one runtime dependency is the incremental Markdown
+# parser (itself dependency-free), which the row projector keeps per assistant row when asked to.
 [dependencies]
+goat2-client-markdown = { path = "../goat2-client-markdown" }
 
 [dev-dependencies]
 # Pins the local COMMAND_OUTPUT_TAIL_UTF16 mirror to the contract limit, and decodes the card-index golden cards as
@@ -20,4 +22,4 @@ serde_json.workspace = true
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-contracts"]
+same_layer_deps = ["goat2-contracts", "goat2-client-markdown"]

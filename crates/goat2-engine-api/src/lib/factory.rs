@@ -175,6 +175,27 @@ pub trait EngineFactory: Send + Sync + 'static {
         Err(EngineError::Unsupported("generate_text_isolated".into()))
     }
 
+    /// Whether this driver enforces a strictly isolated MCP-only sandbox session via
+    /// [Self::start_strict_mcp_session]: zero built-in shell/fs/read/web/subagent tools,
+    /// zero user/global MCP servers, zero `launchArgs` permission escalation, and pre-approval
+    /// restricted exclusively to `allowed_goat_mcp_tools` on `spec.mcp`. Defaults to `false`
+    /// (fail-closed).
+    fn supports_strict_mcp_session(&self) -> bool {
+        false
+    }
+
+    /// Starts a strictly isolated MCP-only session exposing ONLY `allowed_goat_mcp_tools` on
+    /// `spec.mcp` (used by background Agentic Dreaming). Drivers that do not enforce strict
+    /// MCP-only isolation fail closed with [EngineError::Unsupported].
+    async fn start_strict_mcp_session(
+        &self,
+        spec: SessionSpec,
+        allowed_goat_mcp_tools: Vec<String>,
+    ) -> Result<EngineHandle, EngineError> {
+        let _ = (spec, allowed_goat_mcp_tools);
+        Err(EngineError::Unsupported("strict_mcp_session".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the

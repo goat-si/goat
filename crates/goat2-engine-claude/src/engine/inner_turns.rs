@@ -163,6 +163,20 @@ impl Inner {
                     self.on_result(state, message)
                 }
             }
+            // Claude's predicted next prompt, sent after a turn's result; it names no turn, so
+            // SuggestionTurn decides which finished turn it belongs to, or drops it.
+            "prompt_suggestion" if self.prompt_suggestions => {
+                let running = state.turn.is_some();
+                if let (Some(turn_id), Some(text)) = (
+                    state.suggestion_turn.arrived(running),
+                    message.get("suggestion").and_then(Value::as_str),
+                ) {
+                    self.emit(EngineEvent::PromptSuggestion {
+                        turn_id,
+                        text: text.to_owned(),
+                    });
+                }
+            }
             "rate_limit_event" => {
                 if let Some(info) = message.get("rate_limit_info") {
                     let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");

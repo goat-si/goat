@@ -3372,6 +3372,47 @@
         }
       ]
     },
+    "MemoryDreamModelConfig": {
+      "description": "Persisted Dreaming model selection preference (`HostSettings.memoryDreamModel`).",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/MemoryDreamModelMode",
+          "default": "auto"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit provider/model selection used when `mode == Pinned` (exact `ModelSelection` shape)."
+        }
+      },
+      "type": "object"
+    },
+    "MemoryDreamModelMode": {
+      "description": "Execution mode for Dreaming consolidation model selection.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "type": "string"
+        },
+        {
+          "const": "pinned",
+          "description": "Explicitly pinned provider/model chosen by the person via the Memory tab model picker.",
+          "type": "string"
+        },
+        {
+          "const": "deterministic_only",
+          "description": "Deterministic Tier 0 compaction only (zero LLM / agent calls).",
+          "type": "string"
+        }
+      ]
+    },
     "MemoryEpisodicRetention": {
       "description": "Retention window for daily episodic memory shards.",
       "enum": [
@@ -9051,9 +9092,20 @@
           },
           "type": "array"
         },
+        "memoryDreamAuthorizedProviders": {
+          "description": "Sets [crate::HostSettings::memory_dream_authorized_providers]. Absent leaves it; null is invalid.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "memoryDreamEnabled": {
           "description": "Sets [crate::HostSettings::memory_dream_enabled]. Absent leaves it; null is invalid.",
           "type": "boolean"
+        },
+        "memoryDreamModel": {
+          "$ref": "#/$defs/MemoryDreamModelConfig",
+          "description": "Sets [crate::HostSettings::memory_dream_model]. Absent leaves it; null is invalid."
         },
         "memoryDreamRequireL1Approval": {
           "description": "Sets [crate::HostSettings::memory_dream_require_l1_approval]. Absent leaves it; null is invalid.",
@@ -9086,6 +9138,10 @@
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "description": "Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid."
+        },
+        "promptSuggestions": {
+          "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
+          "type": "boolean"
         },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",

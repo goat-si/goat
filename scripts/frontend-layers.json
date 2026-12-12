@@ -1,0 +1,172 @@
+{
+  "//": "Frontend lattice layers (Part 13 P13-0; scripts/check-frontend-layers.py). A layer may import only the layers in its may_import, each declared before it. Apps split by path: kit prefixes are L2-kit, features/<name>/ is one L3 unit each, the rest is the L4 shell.",
+  "layers": {
+    "L0": {
+      "description": "contracts and pure leaves",
+      "may_import": []
+    },
+    "L1": {
+      "description": "@goat2/client, the platform-neutral client core",
+      "may_import": [
+        "L0"
+      ]
+    },
+    "L1-lifted": {
+      "description": "lifted GOAT 1 runtime packages, shrinking into L1",
+      "may_import": [
+        "L0",
+        "L1"
+      ]
+    },
+    "L2-leaf": {
+      "description": "independent UI leaves (ui-tokens, i18n, motion, icons, faces): never L1",
+      "may_import": [
+        "L0"
+      ]
+    },
+    "L2-kit": {
+      "description": "app ui, lib and hooks",
+      "may_import": [
+        "L0",
+        "L1",
+        "L1-lifted",
+        "L2-leaf"
+      ]
+    },
+    "L3": {
+      "description": "app features: imported only through features/<name>/index.ts, never in a cycle",
+      "may_import": [
+        "L0",
+        "L1",
+        "L1-lifted",
+        "L2-leaf",
+        "L2-kit"
+      ]
+    },
+    "L4": {
+      "description": "app shells",
+      "may_import": [
+        "L0",
+        "L1",
+        "L1-lifted",
+        "L2-leaf",
+        "L2-kit",
+        "L3"
+      ]
+    }
+  },
+  "packages": {
+    "@goat2/contracts-rs": {
+      "layer": "L0"
+    },
+    "@goat2/contracts": {
+      "layer": "L0"
+    },
+    "@goat2/pen-protocol": {
+      "layer": "L0"
+    },
+    "@goat2/secret-redaction": {
+      "layer": "L0"
+    },
+    "@goat2/runtime-stamp": {
+      "layer": "L0",
+      "same_layer_deps": [
+        "@goat2/contracts"
+      ]
+    },
+    "@goat2/browser-core": {
+      "layer": "L0"
+    },
+    "@goat2/client": {
+      "layer": "L1"
+    },
+    "@goat2/shared": {
+      "layer": "L1-lifted"
+    },
+    "@goat2/usage-model": {
+      "layer": "L1-lifted",
+      "same_layer_deps": [
+        "@goat2/shared"
+      ]
+    },
+    "@goat2/client-runtime": {
+      "layer": "L1-lifted",
+      "same_layer_deps": [
+        "@goat2/shared",
+        "@goat2/usage-model"
+      ]
+    },
+    "@goat2/provider-icons": {
+      "layer": "L2-leaf"
+    },
+    "@goat2/bot-face": {
+      "layer": "L2-leaf"
+    },
+    "@goat2/agent-cursor": {
+      "layer": "L2-leaf"
+    },
+    "@goat2/ui-tokens": {
+      "layer": "L2-leaf"
+    },
+    "@goat2/i18n": {
+      "layer": "L2-leaf"
+    },
+    "@goat2/motion": {
+      "layer": "L2-leaf"
+    }
+  },
+  "ignore_packages": [
+    "@goat2/channels-bridge"
+  ],
+  "apps": {
+    "web": {
+      "dir": "apps/web",
+      "scan": [
+        "src/"
+      ],
+      "aliases": {
+        "~/": "src/"
+      },
+      "kit": [
+        "src/lib/",
+        "src/hooks/",
+        "src/components/ui/"
+      ]
+    },
+    "mobile": {
+      "dir": "apps/mobile",
+      "scan": [
+        "src/",
+        "modules/",
+        "index.ts"
+      ],
+      "kit": [
+        "src/lib/",
+        "src/components/",
+        "src/state/",
+        "src/i18n/",
+        "src/native/",
+        "src/connection/",
+        "src/persistence/",
+        "src/types/",
+        "src/perf/",
+        "modules/",
+        "assets/",
+        "generated-uniwind-"
+      ],
+      "features": "src/features/"
+    },
+    "desktop": {
+      "dir": "apps/desktop",
+      "scan": [
+        "src/"
+      ]
+    },
+    "chrome-extension": {
+      "dir": "apps/chrome-extension",
+      "scan": [
+        "src/"
+      ]
+    }
+  }
+}

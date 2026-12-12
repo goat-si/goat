@@ -4,8 +4,8 @@
 # only its own test targets, so the runners split the compile as well as the run.
 #
 # usage: scripts/ci-rust-tests.sh <shard> [--print]
-#   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store (all their
-#                     targets, doc tests included)
+#   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store, goat2-repo-map
+#                     (all their targets, doc tests included)
 #   host-crates       every goat2-host-* crate split out of goat2-host (all targets, doc tests included)
 #   host-lib          goat2-host library unit tests
 #   host-it-<i>-of-<n> goat2-host integration test targets, round robin over their sorted names (i = 1..n); shard 1
@@ -27,7 +27,7 @@ import json, sys
 meta = json.load(sys.stdin)
 names = {p["name"] for p in meta["packages"]}
 if sys.argv[1] == "core":
-    core = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store"]
+    core = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store", "goat2-repo-map"]
     missing = [c for c in core if c not in names]
     if missing:
         sys.exit("core crate(s) missing from the workspace: " + " ".join(missing))

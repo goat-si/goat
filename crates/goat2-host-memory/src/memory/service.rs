@@ -279,11 +279,14 @@ pub struct MemoryService {
     sync_enabled: AtomicBool,
     dream_enabled: AtomicBool,
     dream_require_l1_approval: AtomicBool,
+    dream_model: Mutex<goat2_contracts::MemoryDreamModelConfig>,
     semantic_enabled: AtomicBool,
     episodic_retention: Mutex<MemoryEpisodicRetention>,
     ceilings: Mutex<HashMap<ThreadId, MemoryAccessCeiling>>,
     status_tx: watch::Sender<MemoryStatusSnapshot>,
     status_dirty: Arc<Notify>,
+    vector_sync_dirty: Arc<Notify>,
+    vector_sync_debounce_ms: std::sync::atomic::AtomicU64,
     sync_triggers: broadcast::Sender<SyncTrigger>,
     background_started: AtomicBool,
     download_in_flight: Arc<AtomicBool>,
@@ -547,13 +550,17 @@ impl MemoryService {
         initial_status.dream_stage = dream.current_stage().map(|s| s.as_str().to_owned());
 
         let initial_cursor = dream.cursor_store().load().unwrap_or_default();
-        let initial_pending_l1 = dream.pending_l1_approval().ok().flatten();
+        let initial_pending_l1_list = dream.pending_l1_approvals().ok().unwrap_or_default();
+        let initial_pending_l1 = initial_pending_l1_list.first().cloned();
+        let initial_dream_model = goat2_contracts::MemoryDreamModelConfig::default();
         initial_status.memory_root_path = root.display().to_string();
         initial_status.dream_leader_device = Some(sanitized_device.clone());
         initial_status.dream_pending_sessions = initial_cursor.completed_sessions_since_dream;
         initial_status.dream_last_run_at = initial_cursor.last_dream_at;
         initial_status.has_git_dir = root.join(".git").exists();
         initial_status.pending_l1_approval = initial_pending_l1;
+        initial_status.pending_l1_approvals = initial_pending_l1_list;
+        initial_status.dream_model = Some(initial_dream_model.clone());
         initial_status.tombstone_purge_progress =
             compute_tombstone_purge_progress(&root, &sanitized_device);
         let (status_tx, _) = watch::channel(initial_status);
@@ -584,11 +591,14 @@ impl MemoryService {
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             dream_enabled: AtomicBool::new(dream_enabled),
             dream_require_l1_approval: AtomicBool::new(dream_require_l1_approval),
+            dream_model: Mutex::new(initial_dream_model),
             semantic_enabled: AtomicBool::new(semantic_enabled),
             episodic_retention: Mutex::new(episodic_retention),
             ceilings: Mutex::new(HashMap::new()),
             status_tx,
             status_dirty: Arc::new(Notify::new()),
+            vector_sync_dirty: Arc::new(Notify::new()),
+            vector_sync_debounce_ms: std::sync::atomic::AtomicU64::new(2_000),
             sync_triggers,
             background_started: AtomicBool::new(false),
             download_in_flight: Arc::new(AtomicBool::new(false)),
@@ -609,6 +619,28 @@ impl MemoryService {
     pub fn set_auto_download_on_startup(&self, enabled: bool) {
         self.auto_download_on_startup
             .store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns a strong `Arc<MemoryService>` handle from this service's weak self-pointer.
+    pub fn upgrade_arc(&self) -> Option<Arc<Self>> {
+        self.self_weak.upgrade()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_vector_sync_debounce_ms_for_test(&self, ms: u64) {
+        self.vector_sync_debounce_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// Signals the debounced background semantic vector sync loop after a local/synced write marks
+    /// files stale, so `semantic.staleFiles` clears automatically without manual rebuilds.
+    pub(super) fn schedule_vector_sync(&self) {
+        if self.is_enabled()
+            && self.is_semantic_enabled()
+            && self.model_manager.is_installed_on_disk()
+            && !self.rebuild_cancel.load(Ordering::Relaxed)
+        {
+            self.vector_sync_dirty.notify_one();
+        }
     }
 
     /// Installs the host's lookup of project names, thread titles and bot names, overlaid on
@@ -696,6 +728,18 @@ impl MemoryService {
             .episodic_retention
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Persists the person-configured list of provider instances authorized for Tier 1 / Tier 2
+    /// dreaming semantic consolidation into `<memory_root>/.dream/model_policy.json`.
+    pub fn sync_dream_authorized_providers(&self, providers: &[String]) {
+        if let Err(err) = self
+            .dream
+            .model_consent_store()
+            .set_authorized_providers(providers.iter().cloned())
+        {
+            tracing::warn!(%err, "failed to persist dream authorized providers");
+        }
     }
 }
 

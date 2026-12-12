@@ -517,6 +517,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             final_confirm: None,
+            prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
             show_agent_cursor: None,
@@ -539,6 +540,8 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             memory_episodic_retention: None,
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
+            memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })
@@ -1356,6 +1359,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             final_confirm: None,
+            prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
             show_agent_cursor: None,
@@ -1378,6 +1382,8 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             memory_episodic_retention: None,
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
+            memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })

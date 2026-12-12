@@ -676,6 +676,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             final_confirm: None,
+            prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
             show_agent_cursor: None,
@@ -686,6 +687,8 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             memory_episodic_retention: None,
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
+            memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })
@@ -965,6 +968,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             computer_use_enabled: None,
             cua_strict_input_guards: None,
             final_confirm: None,
+            prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
             show_agent_cursor: None,
@@ -975,6 +979,8 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             memory_episodic_retention: None,
             memory_dream_enabled: None,
             memory_dream_require_l1_approval: None,
+            memory_dream_model: None,
+            memory_dream_authorized_providers: None,
             memory_semantic_enabled: None,
             automatic_git_fetch_interval: None,
         })

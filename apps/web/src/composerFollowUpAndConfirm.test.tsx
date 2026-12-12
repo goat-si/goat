@@ -9,7 +9,7 @@ import { memoryStorage } from "./host/outbox.ts";
 import type { ConnectionState, Transport } from "./host/transport.ts";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { ProvidersProvider } from "./providers/context.tsx";
-import { BotChat } from "./App.tsx";
+import { BotChat } from "./app/BotChat.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import type { UiState } from "./ui-state/uiState.ts";
 import { dismissContextMenu } from "./contextMenuFallback.ts";

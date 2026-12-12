@@ -321,6 +321,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
+        if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
           const { directMode: _cleared, ...rest } = this.settings;
@@ -398,9 +399,11 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.settings = { ...this.settings, proactiveBot: frame.proactiveBot };
           this.emitProactiveChanged();
         }
+        if (frame.memoryDreamModel !== undefined) this.settings = { ...this.settings, memoryDreamModel: frame.memoryDreamModel };
         this.memory?.applySettingsPatch({
           ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
           ...(frame.memorySyncEnabled !== undefined ? { memorySyncEnabled: frame.memorySyncEnabled } : {}),
+          ...(frame.memoryDreamModel !== undefined ? { memoryDreamModel: frame.memoryDreamModel } : {}),
         });
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});

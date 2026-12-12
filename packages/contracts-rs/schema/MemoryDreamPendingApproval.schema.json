@@ -1,12 +1,65 @@
 {
+  "$defs": {
+    "MemoryPendingL1Approval": {
+      "description": "Staged L1 (`MEMORY.md` or `USER.md`) update awaiting explicit user approval before committing.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "baseSha256": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Target L1 file path (`\"MEMORY.md\"` or `\"USER.md\"`). Absent means `\"MEMORY.md\"` for legacy compatibility.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposedContent": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "unifiedDiff": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "at",
+        "baseSha256",
+        "proposedContent",
+        "unifiedDiff"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A staged MEMORY.md dreaming update awaiting a person's review.",
+  "description": "A staged L1 (`MEMORY.md` or `USER.md`) dreaming update awaiting a person's review.",
   "properties": {
+    "approvals": {
+      "description": "All staged L1 approvals (`MEMORY.md` and/or `USER.md`) for this dreaming run.",
+      "items": {
+        "$ref": "#/$defs/MemoryPendingL1Approval"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "at": {
       "type": "string"
     },
     "baseSha256": {
       "type": "string"
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "proposedContent": {
       "type": "string"

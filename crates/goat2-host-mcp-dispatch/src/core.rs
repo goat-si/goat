@@ -22,6 +22,8 @@ mod mcp_terminal_tests;
 #[cfg(test)]
 mod remote_mcp_tunnel_tests;
 #[cfg(test)]
+mod repo_map_tests;
+#[cfg(test)]
 mod thread_start_replay_tests;
 #[cfg(test)]
 mod tool_output_seal_mcp_tests;

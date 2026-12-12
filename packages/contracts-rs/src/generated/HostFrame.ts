@@ -62,6 +62,7 @@ import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { ProactiveStatusSnapshot } from "./ProactiveStatusSnapshot.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
+import type { PromptSuggestion } from "./PromptSuggestion.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
 import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
@@ -638,7 +639,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, lines: Array<LogLine>, 
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsageSnapshot, updatedAt: string, } | { "type": "thread_caught_up",
+machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsageSnapshot, updatedAt: string, } | { "type": "prompt_suggestion",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, threadId: ThreadId, suggestion: PromptSuggestion | null, } | { "type": "thread_caught_up",
 /**
  * Forwarded origin; absent for this host.
  */

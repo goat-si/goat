@@ -69,6 +69,14 @@ fn memory_digest_rejects_mixed_human_and_automated_inputs() {
     capture.capture_input(&child);
     assert_eq!(capture.digest_origin(false), TurnOriginKind::SubagentWorker);
     assert!(!capture.allow_assistant_answer(false));
+
+    // Any input carrying `sender_thread_id` (even without `created_by: Actor::Agent`) is peer-bot
+    // traffic and must never enter `user_messages` (`src:user`).
+    let peer_without_actor = queued(InputSource::User, None, Some("thr_peer_agent"));
+    let mut capture = RunDigestCapture::default();
+    capture.capture_input(&peer_without_actor);
+    assert_eq!(capture.source_kind, TurnOriginKind::PeerBot);
+    assert!(capture.user_messages.is_empty());
 }
 
 fn queued(

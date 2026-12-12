@@ -175,12 +175,17 @@ pub(super) fn cancelled_transactional_result(
         entries_consumed: 0,
         pruned_episodic_shards: 0,
         pending_l1_approval: None,
+        pending_l1_approvals: Vec::new(),
         file_changes: Vec::new(),
         cancelled: true,
         note: Some("cancelled".to_owned()),
         executed_tier: DreamExecutionTier::Tier0Deterministic,
+        executed_mode: "deterministic".to_owned(),
         resolved_model: None,
         fallback_reason: None,
+        agent_turns: None,
+        duration_ms: None,
+        usage_summary: None,
     }
 }
 
@@ -222,11 +227,14 @@ pub fn spawn_transactional_dream_scheduler(
             if !manual && !svc.is_dream_enabled() {
                 continue;
             }
+            let dream_model = svc.dream_model_config();
             let opts = TransactionalDreamOptions {
                 dry_run: false,
                 force: manual,
                 require_l1_approval: svc.dream_require_l1_approval(),
                 episodic_retention: svc.episodic_retention(),
+                model_policy: Some(DreamModelPolicy::from_contract(&dream_model)),
+                pinned_options: dream_model.selection.and_then(|s| s.options),
                 ..TransactionalDreamOptions::default()
             };
             match svc.run_transactional_dream_now(opts).await {

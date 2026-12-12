@@ -2,6 +2,11 @@ export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./comp
 import { lazy } from "react";
 import { mountAppearanceGuard as mountAppearanceGuardFn } from "./appearance/AppearanceGuard.tsx";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
+import { deferredDialog } from "./deferredDialog.ts";
+import type { KeyboardShortcutsDialogProps } from "./KeyboardShortcutsDialog.tsx";
+import { closeShortcutsHelp as closeShortcutsHelpFn } from "./shortcutsHelpStore.ts";
+import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./components/chat/deferredExpandedImageDialog.ts";
+import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
@@ -169,8 +174,16 @@ const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").th
 const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection));
 const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection));
 const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection));
+// P14-4a: the keyboard shortcuts dialog is mounted closed in every workspace, so its own chunk (deferredDialog.ts); closing
+// goes through its owner or its store, as the dialog's own close does.
+const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
+  () => import("./KeyboardShortcutsDialog.tsx").then((m) => m.KeyboardShortcutsDialog),
+  (props) => props.open,
+  (props) => (props.onOpenChange ? props.onOpenChange(false) : closeShortcutsHelpFn()),
+);
 // Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
-const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog];
+// P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
+const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };
@@ -452,7 +465,7 @@ export const cardActiveRun: typeof Api.cardActiveRun = cardActiveRunFn;
 export { startWorkspaceFocus, moveWorkspaceFocus, workspaceAreaProps } from "./lib/workspaceFocus";
 export { toggleThreadRightPanelMaximized } from "./rightPanel/rightPanelControls.ts";
 export { requestThreadRename } from "./RenameThreadDialog";
-export { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog.tsx";
+export const KeyboardShortcutsDialog: typeof Api.KeyboardShortcutsDialog = ShortcutsDialog;
 export {
   closeShortcutsHelp,
   openShortcutsHelp,

@@ -96,6 +96,14 @@ fn sample_status() -> MemoryStatusSnapshot {
         dream_stage: None,
         has_git_dir: false,
         pending_l1_approval: None,
+        pending_l1_approvals: Vec::new(),
+        dream_model: None,
+        dream_resolved_model: None,
+        dream_resolved_mode: None,
+        dream_fallback_reason: None,
+        dream_last_run_tier: None,
+        dream_last_run_model: None,
+        dream_last_run_summary: None,
         tombstone_purge_progress: Vec::new(),
     }
 }
@@ -965,6 +973,7 @@ fn memory_status_snapshot_serializes_false_booleans_and_default_v2_fields_explic
         base_sha256: "abc123".into(),
         proposed_content: "# Global Operating Rules\n\n- Always run cargo check.\n".into(),
         unified_diff: "--- a/MEMORY.md\n+++ b/MEMORY.md\n+- Always run cargo check.\n".into(),
+        path: Some("MEMORY.md".into()),
     });
     snap.tombstone_purge_progress = vec![MemoryTombstonePurgeProgress {
         tombstone_id: "tomb-1".into(),

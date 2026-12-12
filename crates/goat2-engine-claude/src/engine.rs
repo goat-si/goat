@@ -305,6 +305,8 @@ struct State {
     /// The last turn Claude settled with its own result (a start whose write is acknowledged after
     /// that still answers Accepted).
     last_finished: Option<String>,
+    /// The finished turn Claude's next `prompt_suggestion` line belongs to.
+    suggestion_turn: prompt_suggestion::SuggestionTurn,
     /// The interrupt control in flight: request id and the turn it stops.
     interrupt_request: Option<(String, String)>,
     /// Why the process is going away when it is not the CLI's own doing.
@@ -340,6 +342,9 @@ struct Inner {
     extra_secret_needles: Vec<String>,
     tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
+    /// Ask Claude for a next-prompt suggestion after each turn (`initialize.promptSuggestions`,
+    /// [goat2_engine_api::SessionSpec::prompt_suggestions]).
+    prompt_suggestions: bool,
     /// P0-01.8: the gate of a session whose instructions carry frozen memory
     /// ([EngineFactory::start_gated]); every write of those instructions (each `initialize`)
     /// goes through it.
@@ -350,6 +355,8 @@ struct Inner {
     usage_cache: ClaudeUsageCache,
     /// Shared per-instance canonical->wire model routes (Bedrock / Vertex).
     model_routes: ClaudeModelRoutes,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
     state: Mutex<State>,
     events: mpsc::UnboundedSender<EngineEvent>,
     controls: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
@@ -547,8 +554,26 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_session_parts(options, spec, usage_cache, model_routes, session_gate).await?;
+    start_session_with_strict(options, spec, usage_cache, model_routes, session_gate, None).await
+}
+
+async fn start_session_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
+) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) = start_session_parts_with_strict(
+        options,
+        spec,
+        usage_cache,
+        model_routes,
+        session_gate,
+        strict_mcp_only_tools,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -562,6 +587,25 @@ async fn start_session_parts(
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
     session_gate: Option<Arc<dyn SendGate>>,
+) -> Result<
+    (
+        ClaudeSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
+    start_session_parts_with_strict(options, spec, usage_cache, model_routes, session_gate, None)
+        .await
+}
+
+async fn start_session_parts_with_strict(
+    options: ClaudeEngineOptions,
+    spec: SessionSpec,
+    usage_cache: ClaudeUsageCache,
+    model_routes: ClaudeModelRoutes,
+    session_gate: Option<Arc<dyn SendGate>>,
+    strict_mcp_only_tools: Option<Vec<String>>,
 ) -> Result<
     (
         ClaudeSession,
@@ -698,6 +742,8 @@ async fn start_session_parts(
         home_from_instance,
         usage_cache,
         model_routes,
+        prompt_suggestions: spec.prompt_suggestions && strict_mcp_only_tools.is_none(),
+        strict_mcp_only_tools,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),
@@ -732,6 +778,7 @@ async fn start_session_parts(
             stopping: false,
             interrupt_request: None,
             last_finished: None,
+            suggestion_turn: Default::default(),
             exit_hint: None,
             wake: None,
             replaying: false,
@@ -778,6 +825,7 @@ mod inner_messages;
 mod inner_process;
 mod inner_system;
 mod inner_turns;
+mod prompt_suggestion;
 
 mod session;
 

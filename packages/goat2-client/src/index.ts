@@ -33,3 +33,15 @@ export * from "./protectedSecret.ts";
 export * from "./sandboxHardening.ts";
 export * from "./usageLimitRecovery.ts";
 export * from "./proactive.ts";
+export type {
+  AppLifecycleState,
+  ClipboardPort,
+  HostTransportPort,
+  LifecyclePort,
+  MediaPort,
+  NetPort,
+  NetReachability,
+  PlatformHost,
+  StoragePort,
+  TimerPort,
+} from "./ports.ts";

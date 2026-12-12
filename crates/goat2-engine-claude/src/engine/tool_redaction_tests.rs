@@ -43,10 +43,12 @@ pub(super) fn test_inner_with_events(
         extra_secret_needles,
         tool_redaction,
         append_system_prompt: None,
+        prompt_suggestions: false,
         session_gate: None,
         home_from_instance: false,
         usage_cache: ClaudeUsageCache::default(),
         model_routes: ClaudeModelRoutes::default(),
+        strict_mcp_only_tools: None,
         state: Mutex::new(State {
             session_id: "sess-redaction-test".into(),
             model: CompiledModel::compile(&goat2_contracts::ModelSelection {
@@ -72,6 +74,7 @@ pub(super) fn test_inner_with_events(
             shutting_down: false,
             stopping: false,
             last_finished: None,
+            suggestion_turn: Default::default(),
             interrupt_request: None,
             exit_hint: None,
             wake: None,

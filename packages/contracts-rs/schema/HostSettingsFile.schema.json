@@ -252,10 +252,24 @@
           "description": "Configured external MCP servers (W4-3). Carries metadata and redacted secret slots only;\nraw secret values live exclusively in `<dataDir>/secrets` via `FileSecretStore`.",
           "type": "object"
         },
+        "memoryDreamAuthorizedProviders": {
+          "description": "Provider instance IDs explicitly authorized by a person to receive sanitized memory pages\nfor Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "memoryDreamEnabled": {
           "default": true,
           "description": "Whether scheduled background memory dreaming consolidation is enabled (default true).",
           "type": "boolean"
+        },
+        "memoryDreamModel": {
+          "$ref": "#/$defs/MemoryDreamModelConfig",
+          "default": {
+            "mode": "auto"
+          },
+          "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
         },
         "memoryDreamRequireL1Approval": {
           "default": true,
@@ -329,6 +343,11 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "promptSuggestions": {
+          "default": true,
+          "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",
+          "type": "boolean"
         },
         "providerOrder": {
           "default": [],
@@ -596,6 +615,47 @@
             "url"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "MemoryDreamModelConfig": {
+      "description": "Persisted Dreaming model selection preference (`HostSettings.memoryDreamModel`).",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/MemoryDreamModelMode",
+          "default": "auto"
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit provider/model selection used when `mode == Pinned` (exact `ModelSelection` shape)."
+        }
+      },
+      "type": "object"
+    },
+    "MemoryDreamModelMode": {
+      "description": "Execution mode for Dreaming consolidation model selection.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Automatic priority chain (`gpt-6-luna` -> `claude-haiku-5-5` -> `gemini-4-hydrogen`\n-> T3-style lowest-tier lightweight sub-model -> Tier 0 deterministic fallback).",
+          "type": "string"
+        },
+        {
+          "const": "pinned",
+          "description": "Explicitly pinned provider/model chosen by the person via the Memory tab model picker.",
+          "type": "string"
+        },
+        {
+          "const": "deterministic_only",
+          "description": "Deterministic Tier 0 compaction only (zero LLM / agent calls).",
+          "type": "string"
         }
       ]
     },
