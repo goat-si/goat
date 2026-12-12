@@ -27,10 +27,11 @@ pub const DISCORD_UNLINKED_THREAD_PREFIX: &str = "thr_discord_unlinked_";
 /// Thread ID prefix for unlinked Telegram senders (must stay isolated).
 pub const TELEGRAM_UNLINKED_THREAD_PREFIX: &str = "thr_telegram_unlinked_";
 
-/// Whether a thread answers a Discord or Telegram conversation, linked or not. One such thread
-/// serves every sender of its conversation, so the prefix proves no sender's identity.
-pub fn is_shared_channel_thread_id(id: &str) -> bool {
-    id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
+/// Whether a thread answers an unlinked conversation, or any Discord or Telegram conversation:
+/// one such thread serves every sender of its conversation, so its prefix proves no identity.
+pub fn is_untrusted_channel_thread_id(id: &str) -> bool {
+    is_unlinked_external_channel_thread_id(id)
+        || id.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
         || id.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
 }
 

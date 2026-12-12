@@ -300,10 +300,3 @@ pub fn mcp_catalog_with_options(
     }
     (!cell_tools.is_empty()).then(|| format!("- Direct cells: {}.", cell_tools.join(", ")))
 }
-
-/// The Slack/Discord workspace tools rule for a new session; None while neither is connected.
-pub fn channel_tools_rule(host: &crate::core::Host) -> Option<String> {
-    let slack = crate::channels::slack_runtime::runtime(host);
-    let tools = slack.as_ref().map(|rt| rt.tools());
-    goat2_host_channels::agent_rule::session_rule(tools, host.bot_channels().as_deref())
-}

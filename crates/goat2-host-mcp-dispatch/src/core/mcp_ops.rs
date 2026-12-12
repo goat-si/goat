@@ -284,7 +284,7 @@ impl McpHost for McpSurface {
             let (reason, message) = off.map_or(("", ""), |r| (r.code, r.message));
             return SurfaceResult::err(ErrorCode::Unavailable, reason, message, false);
         };
-        let owner = crate::bot::capabilities::workspace_tool_caller(self, &caller.thread_id).owner;
+        let owner = workspace_caller(self, &caller.thread_id).owner;
         match channels.discord_tools().run(owner, path, args).await {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => {
@@ -2194,12 +2194,18 @@ mod start_admission_tests;
 #[cfg(test)]
 mod thread_set_model_tests;
 
-/// Who a Slack workspace tool call works for: the lineage walk, plus the caller's bot name.
+/// Who a Slack or Discord workspace tool call works for, from the caller's lineage on every call:
+/// the owner only when it crosses no external boundary and every Slack sender in it is linked to
+/// the owner's account (an outside MCP client's `client:<id>` has no card and never is), plus
+/// the caller's bot name for posts.
 fn workspace_caller(
     host: &Host,
     thread_id: &ThreadId,
 ) -> goat2_host_channels::slack::tools::SlackCaller {
-    let mut who = crate::bot::capabilities::workspace_tool_caller(host, thread_id);
+    let mut notes = goat2_host_channels::slack::tools::SlackLineage::default();
+    let walk =
+        crate::bot::capabilities::walk_capabilities(host, thread_id, false, Some(&mut notes));
+    let mut who = notes.caller(!walk.1);
     who.bot_name = (host.store().card(thread_id))
         .and_then(|card| card.bot_id)
         .filter(|id| id.as_str() != "goat")

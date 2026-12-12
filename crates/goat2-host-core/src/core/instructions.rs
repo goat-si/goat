@@ -17,7 +17,7 @@ use crate::skills::builtin::{
 mod catalog_index;
 #[path = "instructions_framing.rs"]
 mod framing;
-pub use catalog_index::{channel_tools_rule, mcp_catalog, mcp_catalog_with_options};
+pub use catalog_index::{mcp_catalog, mcp_catalog_with_options};
 use framing::to_single_line;
 pub use framing::{
     MessageSender, REMOTE_DATA_NOTICE, RemoteReport, frame_literal, frame_remote_report,
