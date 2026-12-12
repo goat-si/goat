@@ -451,17 +451,24 @@ mod tests {
     /// dead holder's lock; a sibling spawn forked while the probe was open kept a copy of it, so the
     /// lock outlived the probe and the dead server read as alive again. A dup of the probe stands in
     /// for the forked copy: once the probe returns, the holder must still read as dead.
+    ///
+    /// The dead holder is a holder file whose lock nobody holds, made without ever locking it. Made by
+    /// join + crash, its lock outlived crash() whenever another test forked (a ForkedHolder, any spawn
+    /// before exec) while it was open, and the first probe read it as alive (ci:full 48920363618,
+    /// lease_registry.rs:462). A forked sibling runs throughout to show no fork can hold it.
     #[test]
     fn a_probe_copied_into_a_forked_sibling_does_not_revive_a_dead_holder() {
         let (_dir, reg, _wt, _inside) = folders();
-        let dead = Registry::join(&reg).unwrap();
-        let holder = dead.holder.clone();
-        dead.crash();
-        let probe = File::open(holder_file(&reg, &holder)).unwrap();
+        std::fs::create_dir_all(&reg).unwrap();
+        let holder = "dead-server";
+        drop(File::create(holder_file(&reg, holder)).unwrap());
+        #[cfg(unix)]
+        let _sibling = ForkedHolder::start();
+        let probe = File::open(holder_file(&reg, holder)).unwrap();
         let forked_copy = probe.try_clone().unwrap();
-        assert_eq!(probe_holder(probe, &holder_file(&reg, &holder)), Ok(false));
+        assert_eq!(probe_holder(probe, &holder_file(&reg, holder)), Ok(false));
         assert_eq!(
-            holder_alive(&reg, &holder),
+            holder_alive(&reg, holder),
             Ok(false),
             "the probe's lock outlived the probe in its copy"
         );
