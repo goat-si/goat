@@ -386,7 +386,7 @@ function PastedTextRow(props: {
   readonly onCommit: () => void;
   readonly onCancel: () => void;
 }) {
-  const { row, text, editing, onBeginEdit } = props;
+  const { row, text, editing, onBeginEdit, onMatchMark } = props;
   const content = text ?? "";
   const segments = [];
   let at = 0;
@@ -395,7 +395,7 @@ function PastedTextRow(props: {
     segments.push(
       <mark
         key={range.start}
-        ref={props.onMatchMark}
+        ref={onMatchMark}
         data-pasted-text-match=""
         data-pasted-text-match-start={range.start}
         data-pasted-text-match-active={range.active ? "" : undefined}
