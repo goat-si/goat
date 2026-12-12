@@ -102,8 +102,18 @@ pub fn secure_claude_home(home: &Path) -> io::Result<()> {
         refuse_foreign_entries(home, me)?;
     }
     match private_fs::create_private_file(&marker) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        // Put back meanwhile: it counts only when it is this user's alone, as above.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file())
+                && private_fs::is_private(&marker)?
+            {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -455,6 +465,46 @@ mod tests {
             !err.to_string().contains(&*dir.path().to_string_lossy()),
             "{err}"
         );
+    }
+
+    /// #5548: a second Claude account's home, which the host owns (`<dataDir>/provider-homes/<id>`),
+    /// is made this user's alone before any launch of that account, like the default home; on
+    /// Windows what an older one holds too, and a link inside it refuses the launch.
+    #[test]
+    fn a_second_claude_accounts_home_is_private_too() {
+        let dir = tempfile::tempdir().unwrap();
+        widen(dir.path());
+        let providers = crate::providers::Providers::open(dir.path(), Default::default());
+        let instance = crate::providers::ProviderInstance {
+            instance_id: "claudeAgent-2".into(),
+            driver: goat2_engine_claude::engine::DRIVER.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let home = dir.path().join("provider-homes").join("claudeAgent-2");
+        let target = providers.target_of(&instance).unwrap();
+        assert_eq!(target.home.as_deref(), Some(home.as_path()));
+        assert!(
+            is_private(&home).unwrap(),
+            "the account's home is not private"
+        );
+        assert!(is_private(&home.join(super::PRIVATE_MARKER)).unwrap());
+        #[cfg(windows)]
+        {
+            let credentials = home.join(".credentials.json");
+            std::fs::write(&credentials, b"{}").unwrap();
+            widen(&home);
+            widen(&credentials);
+            providers.target_of(&instance).unwrap();
+            assert!(is_private(&credentials).unwrap());
+            let outside = dir.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            link_dir(&outside, &home.join("projects"));
+            widen(&home);
+            let err = providers.target_of(&instance).unwrap_err();
+            assert!(err.contains("private home folder"), "{err}");
+            assert!(!err.contains(&*dir.path().to_string_lossy()), "{err}");
+        }
     }
 
     #[test]

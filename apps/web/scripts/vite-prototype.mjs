@@ -1,7 +1,7 @@
 // Runs Vite's own CLI with VITE_GOAT2_MODE=prototype (the in-page demo host, src/host/HostProvider.tsx) and this script's
 // arguments, on every OS (#5549): pnpm runs package scripts through cmd.exe on Windows, where the POSIX
-// `VITE_GOAT2_MODE=prototype vite` is not a command. A value already set in the environment wins. Vite runs in this
-// process (its bin reads process.argv from index 2 on), so its output, signals and exit code are its own.
+// `VITE_GOAT2_MODE=prototype vite` is not a command. A non-empty value already set in the environment wins. Vite runs
+// in this process (its bin reads process.argv from index 2 on), so its output, signals and exit code are its own.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";

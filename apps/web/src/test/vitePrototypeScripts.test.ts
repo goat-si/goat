@@ -17,11 +17,12 @@ function startsWithInlineAssignment(command: string): boolean {
   return command.split(/&&|\|\||[;|]/).some((segment) => INLINE_ASSIGNMENT.test(segment));
 }
 
-// The child never inherits the identity of a GOAT host this test runs under (AGENTS.md, self-hosting isolation).
+// The child never inherits the identity of a GOAT host this test runs under (AGENTS.md, self-hosting isolation), nor
+// DEBUG, which would make Vite log to stdout before the probe's JSON.
 function childEnv(mode: string | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (/^(GOAT2?_|T3CODE_|T3_ACP_MCP_)/i.test(name) || /^(ELECTRON_RUN_AS_NODE|VITE_GOAT2_MODE)$/i.test(name)) continue;
+    if (/^(GOAT2?_|T3CODE_|T3_ACP_MCP_)/i.test(name) || /^(ELECTRON_RUN_AS_NODE|VITE_GOAT2_MODE|DEBUG)$/i.test(name)) continue;
     env[name] = value;
   }
   if (mode !== undefined) env.VITE_GOAT2_MODE = mode;

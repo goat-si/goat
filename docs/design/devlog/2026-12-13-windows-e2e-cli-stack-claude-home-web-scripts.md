@@ -60,6 +60,12 @@ this machine). Every host ran on a scratch data dir with the GOAT host variables
   marker someone else wrote all mean the next start walks again (A-gate r1/r2 P1s). The host's one-per-data-dir lock
   (`crates/goat2-host/src/server.rs:322`) is taken before engines are registered (`server.rs:374`).
 - #5548 Unix change: an existing home with a wider mode now becomes 0700 (before only a home the host created did).
+- #5548 second Claude accounts: an instance with its own host-owned home (`<dataDir>/provider-homes/<id>`,
+  `crates/goat2-host-engines/src/providers/launch.rs` `target_of`) gets the same `secure_claude_home` after
+  `prepare_home`; a failure refuses that account's launches, sign-in and probes (`target_of` already fails closed, with
+  a message naming no path). Only Claude instances: other providers' instance homes keep `prepare_home` as it was
+  (Windows sandbox groups and linked user files there need their own review). A person-chosen `shadowHomePath` is not
+  GOAT's to rewrite and is left alone.
 - #5548 cost: the walk runs synchronously in host start, once per home (until its marker is written); a large old
   Windows home (many Claude transcripts) makes that one start slower.
 - #5549: `apps/web/scripts/vite-prototype.mjs` sets `VITE_GOAT2_MODE=prototype` unless the environment already sets
@@ -81,6 +87,11 @@ this machine). Every host ran on a scratch data dir with the GOAT host variables
   was wider (P3: a small window before the chmod, and Claude's own links refused in a merely wider home); a clearer
   refusal message (P3); the walk's cost recorded (P3). Left: `RefusedEngine` answers `fork` and `terminal_resume`
   with the trait's `Unsupported` (safe, but without the Claude home message), shared with the retired-switch engines.
+- C-gate r1 on `7b62de366a`: Grok 4.7 xhigh PASS (no P0/P1). Fixed forward: a second Claude account's host-owned home
+  was still not owner-only on Windows (P2, above); a marker put back between removal and rewrite now counts only when
+  private (P3); the web test drops `DEBUG` from the child (P3). Left, as above: `RefusedEngine`'s trait defaults
+  (`terminal_resume`, `probe_workspace`, `generate_text_isolated`, `start_strict_mcp_session`, `auth_logout`) answer
+  `Unsupported` without the inner factory, so Claude is not started, but the message is generic.
 
 ## Active Branches/SHAs
 
@@ -102,7 +113,8 @@ RED, baseline sources (`bd5406ab42`):
   facade line ratchet allows no growth there); the same assertions live in the `claude_engine` tests of
   `crates/goat2-host-engines/src/engine/claude.rs`, and with the registration before the fix shimmed into
   `claude_engine` (not committed) all 5 new tests FAILED (new home, existing home, marker, link at the home, link
-  inside the home), the 3 older ones passed.
+  inside the home), the 3 older ones passed. The second-account test (`a_second_claude_accounts_home_is_private_too`)
+  with `providers/launch.rs` reverted -> FAILED `the account's home is not private`.
 - #5549: `pnpm --filter @goat2/web exec vitest run --project unit src/test/vitePrototypeScripts.test.ts` -> 2 failed
   (inline assignments in `dev`, `build:prototype` and `playwright.many-threads.config.ts`; no wrapper).
 
@@ -111,7 +123,7 @@ GREEN, this branch:
 - `cargo test -p goat2-host --test control_cli` -> 3 passed (the existing credentials test also runs `mcp list`, which
   overflowed before).
 - `cargo test -p goat2-host-cli --lib` -> 69 passed. `cargo test -p goat2-host-engines --lib -- engine::claude
-  engine::sdk` -> 11 passed (Windows; the two `cfg(unix)` Claude home tests run in the PR's Linux CI only).
+  engine::sdk` -> 12 passed (Windows; the two `cfg(unix)` Claude home tests run in the PR's Linux CI only).
 - `cargo clippy -p goat2-host -p goat2-host-engines -p goat2-host-cli --all-targets --locked -- -D warnings` (Windows)
   -> exit 0; `cargo fmt -p goat2-host-cli -p goat2-host -p goat2-host-engines --check` -> exit 0; `pnpm -r typecheck`
   -> exit 0; `node scripts/check-ratchets.ts` -> exit 0 (`goat2-host-src-lines` 14337 / 14355, 16 below the base);
