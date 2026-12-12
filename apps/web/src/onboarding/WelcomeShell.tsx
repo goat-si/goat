@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { V1BotFaceAt } from "../surfaces.ts";
+import { XIcon } from "../solarEntry.ts";
 import { useWebT } from "../i18n/index.ts";
 import "./onboarding.css";
 
@@ -30,7 +31,7 @@ export function WelcomeShell({ children, stage, machineName, onClose }: { readon
         if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) { event.preventDefault(); last.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }}>
-      {onClose ? <button type="button" className="welcome-close" aria-label={t("settings.projects.close")} onClick={onClose}>×</button> : null}
+      {onClose ? <button type="button" className="welcome-close" aria-label={t("settings.projects.close")} onClick={onClose}><XIcon size={16} aria-hidden="true" /></button> : null}
       <div className="welcome-constellation">
         <div className="welcome-orbit" />
         <div className="welcome-goat"><V1BotFaceAt shape="round" color="slate" main size={100} place="header" state={stage === 0 && waking ? "sleeping" : stage === 4 ? "finished" : "idle"} /><span>{t("welcome.flow.goat")}</span></div>

@@ -30,15 +30,8 @@ impl Actor {
                 changed = true;
             }
         });
-        if changed && let Some(card) = self.host.inner.store.card(&self.id) {
-            self.host.note_read_refreshed(&self.id);
-            let _ = self
-                .host
-                .inner
-                .cards_tx
-                .send(crate::api::CardUpdate::Refreshed(Arc::new(
-                    self.host.with_fence(card),
-                )));
+        if changed {
+            self.host.refresh_overlay_card(&self.id);
         }
     }
 

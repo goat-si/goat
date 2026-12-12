@@ -17,7 +17,7 @@ import { installTerminalHost } from "./state/terminal";
 import { isConfirmDialogActive } from "./confirmDialog";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay, useResolvedKeybindings } from "./keybindingsStore";
-import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScriptShortcuts, useThreadTerminalCwd } from "./terminal/projectScripts";
+import { useProjectScriptRunError, useProjectScriptShortcuts, useThreadTerminalCwd } from "./terminal/projectScripts";
 import { useTerminalContextInserter } from "./terminal/terminalContextInsert";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
@@ -241,20 +241,5 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
         </AppAtomRegistryProvider>
       </V1Boundary>
     </div>
-  );
-}
-
-/** v1's ProjectScriptsControl for the thread's project (P3-T, seam terminal/projectScripts.tsx). */
-export function V1ThreadProjectScripts({ threadId, cwd, displayMode = "toolbar" }: {
-  threadId: string | null;
-  cwd: string | null;
-  displayMode?: "toolbar" | "panel";
-}) {
-  return (
-    <V1Boundary data-project-scripts="" style={{ display: "contents" }}>
-      <AppAtomRegistryProvider>
-        <ThreadProjectScriptsControl threadId={threadId} cwd={cwd} displayMode={displayMode} />
-      </AppAtomRegistryProvider>
-    </V1Boundary>
   );
 }

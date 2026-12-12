@@ -86,7 +86,9 @@ fi
 swiftc -swift-version 6 -parse-as-library \
   -Xcc -fmodule-map-file="$out/GoatClientCoreFFI.modulemap" -I "$out" \
   -L target/debug -lgoat2_client_ffi \
-  "$out/GoatClientCore.swift" "$module_dir/ios/GoatClientCoreBridge.swift" "$module_dir/ios/tests/SmokeMain.swift" \
+  "$out/GoatClientCore.swift" "$module_dir/ios/GoatClientCoreBridge.swift" \
+  "$module_dir/../goat-pen/ios/NativeFrameIngress.swift" "$module_dir/ios/GoatClientCoreSockets.swift" \
+  "$module_dir/ios/tests/SmokeMain.swift" \
   -o "$scratch/smoke"
 DYLD_LIBRARY_PATH="$repo_root/target/debug" "$scratch/smoke"
 echo "check: Swift 6 smoke test passed"

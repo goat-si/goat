@@ -6,6 +6,7 @@ import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { localizeHostError } from "../../i18n/hostErrors.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { OS_LABEL, SOURCE_KEY, type SshPhase } from "./types.ts";
 
 export interface AddMachineSshTabProps {
@@ -127,7 +128,7 @@ export function AddMachineSshTab(props: AddMachineSshTabProps) {
           placeholder={webT("fleet.add.hostPlaceholder")}
           onChange={(e) => props.onTargetChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !props.busy) props.onSubmit();
+            if (e.key === "Enter" && !isImeComposingEvent(e) && !props.busy) props.onSubmit();
           }}
         />
         <datalist id={listId}>

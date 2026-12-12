@@ -757,6 +757,7 @@ function summaryActionPriority(action: ToolGroupAction | GoatMcpToolSummaryActio
     case "project-delete":
     case "project-clone":
     case "environment-update":
+    case "code-run":
     case "connection-add":
     case "connection-remove":
     case "attachment-prepare":

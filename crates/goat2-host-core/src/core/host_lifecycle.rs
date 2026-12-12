@@ -280,6 +280,7 @@ impl Host {
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
         crate::channels::slack_runtime::fence_bridge_starts(self);
+        self.inner.mcp.bg_processes().shutdown_all().await;
         self.shutdown_background_waits().await;
         // A round may be mid-update; each step is bounded by its own deadline.
         if let Some(task) = self

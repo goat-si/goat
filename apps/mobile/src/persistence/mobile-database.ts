@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { SQLiteDatabase } from "expo-sqlite";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 const DATABASE_SCHEMA_VERSION = 2;
 const LEGACY_CACHE_DIRECTORIES = [
@@ -213,7 +214,7 @@ export function decodeLegacyCacheRecord(
 
 async function migrateLegacyFileCaches(database: SQLiteDatabase): Promise<boolean> {
   try {
-    const { Directory, File, Paths } = await import("expo-file-system");
+    const { Directory, File, Paths } = await loadFileSystem();
     let complete = true;
     const listFiles = (
       directory: InstanceType<typeof Directory>,

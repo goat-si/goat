@@ -16,22 +16,38 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
 async fn open() -> (Host, FakeEngine, tempfile::TempDir) {
+    let (host, mut fakes, dir) = open_with(&[("codex", &["gpt-6-luna"])]).await;
+    (host, fakes.remove("codex").expect("the codex fake"), dir)
+}
+
+/// A started host whose providers are ready fakes, one per (instance id, catalog).
+async fn open_with(
+    providers: &[(&str, &[&str])],
+) -> (Host, BTreeMap<String, FakeEngine>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     let (store, _) = LaneAStore::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript::default());
-    codex.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true, "version": "1.0.0", "status": "ready",
-        "auth": { "status": "authenticated", "type": "chatgpt" },
-        "models": [{ "slug": "gpt-6-luna", "name": "luna", "isCustom": false, "isDefault": true, "capabilities": null }],
-        "checkedAt": "2026-12-12T00:00:00Z"
-    }))
-    .unwrap()));
-    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
-        "codex".to_owned(),
-        Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
-    )]);
+    let mut fakes = BTreeMap::new();
+    let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+    for (id, models) in providers {
+        let fake = FakeEngine::new(FakeScript::default());
+        let models: Vec<_> = models
+            .iter()
+            .map(|m| json!({ "slug": m, "name": m, "isCustom": false, "capabilities": null }))
+            .collect();
+        fake.set_probe(Ok(serde_json::from_value(json!({
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": models, "checkedAt": "2026-12-12T00:00:00Z"
+        }))
+        .unwrap()));
+        factories.insert(
+            (*id).to_owned(),
+            Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
+        );
+        fakes.insert((*id).to_owned(), fake);
+    }
     let host = Host::open_with_factories(
         opts,
         Arc::new(store),
@@ -40,7 +56,26 @@ async fn open() -> (Host, FakeEngine, tempfile::TempDir) {
     )
     .unwrap();
     host.start(&[]).await.unwrap();
-    (host, codex, dir)
+    host.providers_ready(Duration::from_secs(10))
+        .await
+        .expect("first provider list");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let list = host.inner.providers.current().unwrap_or_default();
+            let checked = |(id, models): &(&str, &[&str])| {
+                list.iter()
+                    .any(|e| e.instance_id.as_str() == *id && e.probe.models.len() == models.len())
+            };
+            if providers.iter().all(checked) {
+                return;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (10 s) for every provider check to land
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("every provider checked");
+    (host, fakes, dir)
 }
 
 fn create(host: &Host, id: &ThreadId) {
@@ -154,6 +189,66 @@ fn generate_calls(fake: &FakeEngine) -> usize {
         .iter()
         .filter(|c| matches!(c, FakeCall::GenerateText { .. }))
         .count()
+}
+
+fn generated_models(fake: &FakeEngine) -> Vec<String> {
+    fake.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::GenerateText { model, .. } => Some(model),
+            _ => None,
+        })
+        .collect()
+}
+
+/// With the background model left on Auto, the fallback call runs on the shared lightweight chain
+/// (goat2-host-kit lightweight_model): with no Codex or Claude provider, Antigravity's
+/// gemini-4-hydrogen, ahead of Cursor, which v1's order alone would pick. A pinned
+/// textGenerationModelSelection runs as pinned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one() {
+    let (host, fakes, _dir) = open_with(&[
+        ("cursor", &["auto", "composer-2"]),
+        ("antigravity", &["gemini-4-neon", "gemini-4-hydrogen"]),
+    ])
+    .await;
+    let (cursor, antigravity) = (&fakes["cursor"], &fakes["antigravity"]);
+    antigravity.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the full test suite"}))),
+        Duration::ZERO,
+    );
+    cursor.set_text_answer(
+        Some(Ok(json!({"suggestion": "Open a pull request"}))),
+        Duration::ZERO,
+    );
+    let thread = ThreadId::new("thr-s8");
+    create(&host, &thread);
+    run(&host, &thread, 1, "user", "completed");
+    assert_eq!(
+        shown(&host, &thread).await.as_deref(),
+        Some("Run the full test suite")
+    );
+    assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
+    assert_eq!(generated_models(cursor), Vec::<String>::new());
+
+    WsHost::command(
+        &host,
+        serde_json::from_value(json!({
+            "type": "update_settings", "reqId": "r1", "clientRequestId": "c1",
+            "textGenerationModelSelection": {"instanceId": "cursor", "model": "composer-2"}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    run(&host, &thread, 2, "user", "completed");
+    assert_eq!(
+        shown(&host, &thread).await.as_deref(),
+        Some("Open a pull request")
+    );
+    assert_eq!(generated_models(cursor), ["composer-2"]);
+    assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
+    host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

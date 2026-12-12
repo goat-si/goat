@@ -18,7 +18,16 @@ vi.mock("./ProvidersSettingsPage.tsx", () => ({ ProvidersSettingsMain: () => <di
 vi.mock("./BotsChannelsSettingsPage.tsx", () => ({ BotsChannelsSettingsMain: () => <div>Bots & Channels pane</div> }));
 vi.mock("./ProjectsGitSettingsPage.tsx", () => ({ ProjectsGitSettingsMain: () => <div>Projects & Git pane</div> }));
 vi.mock("./MemoryStorageSettingsPage.tsx", () => ({ MemoryStorageSettingsMain: () => <div>Memory & Storage pane</div> }));
-vi.mock("./BrowserSettingsPage.tsx", () => ({ BrowserSettingsMain: () => <div>Browser pane</div> }));
+// The Browser page's chunk arrives only when a test releases it (P14-4b: each page is its own chunk).
+const browserPageChunk = vi.hoisted(() => {
+  let release!: () => void;
+  const arrived = new Promise<void>((done) => { release = done; });
+  return { arrived, release };
+});
+vi.mock("./BrowserSettingsPage.tsx", async () => {
+  await browserPageChunk.arrived;
+  return { BrowserSettingsMain: () => <div>Browser pane</div> };
+});
 vi.mock("./SecuritySystemSettingsPage.tsx", () => ({
   SecuritySystemSettingsMain: () => <div>Security & System pane</div>,
   VaultSecretsPage: () => <div>Vault & Secrets pane</div>,
@@ -54,7 +63,12 @@ vi.mock("./AccountSettingsPage.tsx", () => ({
 }));
 vi.mock("./AppearanceSettingsPage.tsx", () => ({ SETTINGS_APPEARANCE_PATH: "/settings/appearance", AppearanceSettingsMain: () => { if (pending) throw pending; if (shouldFail) throw new Error("pane failed"); return <div>Appearance pane</div>; } }));
 vi.mock("./PermissionsPage.tsx", () => ({ SETTINGS_PERMISSIONS_PATH: "/settings/permissions", permissionsAvailable: () => true, PermissionsSettingsMain: () => null }));
-vi.mock("./ComputerUseSettingsPage.tsx", () => ({ SETTINGS_COMPUTER_USE_PATH: "/settings/computer-use", ComputerUseSettingsMain: () => null }));
+// The Computer use page's chunk never loads (each fetch counted).
+const computerUseChunk = vi.hoisted(() => ({ fetches: 0 }));
+vi.mock("./ComputerUseSettingsPage.tsx", async () => {
+  computerUseChunk.fetches += 1;
+  throw new TypeError("Failed to fetch dynamically imported module: /assets/ComputerUseSettingsPage-x.js");
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let shouldFail = false;
@@ -205,5 +219,46 @@ it("keeps the Settings navigation node, focus, and scroll through page changes, 
   act(() => container.querySelector<HTMLButtonElement>("[data-error-boundary-retry]")!.click());
   unchanged(); expect(container.textContent).toContain("Appearance pane");
   expect(sessionStorage.getItem("goat2:chunk-reload:/settings/appearance")).toBeNull();
+  act(() => root.unmount()); container.remove();
+});
+
+it("keeps a page's chunk reload guard until that page's own chunk has loaded and the page committed", async () => {
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  const route = "/settings/browser";
+  sessionStorage.setItem("goat2:chunk-reload:" + route, "1");
+  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />));
+  // The route placeholder shows and the guard stays set: a chunk that failed now would reload once, not forever.
+  expect(container.textContent).not.toContain("Browser pane");
+  expect(container.querySelector('[data-settings-nav] ~ * [role="status"], [role="status"]')).not.toBeNull();
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
+  browserPageChunk.release();
+  // Polls until the page's chunk resolved and React committed it (each attempt flushes React's work).
+  await vi.waitFor(async () => {
+    await act(async () => { await browserPageChunk.arrived; });
+    expect(container.textContent).toContain("Browser pane");
+  });
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBeNull();
+  act(() => root.unmount()); container.remove();
+});
+
+it("a page whose chunk fails shows the route's error once its one reload is spent, and does not fetch again in a loop", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  const route = "/settings/computer-use";
+  // The page already reloaded once for this route, so the failure shows the route's error in place of another reload.
+  sessionStorage.setItem("goat2:chunk-reload:" + route, "1");
+  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />));
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector("[data-error-boundary-details]")).not.toBeNull();
+  });
+  const fetches = computerUseChunk.fetches;
+  // At most the idle preload and this mount fetched, and nothing fetches while the error shows.
+  expect(fetches).toBeLessThanOrEqual(2);
+  for (let i = 0; i < 3; i++) await act(async () => { await Promise.resolve(); });
+  expect(computerUseChunk.fetches).toBe(fetches);
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
   act(() => root.unmount()); container.remove();
 });

@@ -38,9 +38,12 @@ import {
 } from "../files/hostFiles.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { addRemoteNewThreadProject, readLocalHostProjects, readNewThreadDraft, setGoat2HostProjects } from "../newThreadDraft";
-import { projectTitles, setMachineProjects } from "../newThreadMachines";
+import { projectTitles, readMachineProjects, setMachineProjects } from "../newThreadMachines";
 import { addProjectMachineFor } from "../palette/addProjectTarget";
 import { currentPalettePort, recordCreatedProjectAlias } from "../palette/palettePort";
+import { markMachineDispatchHighlight } from "../fleet/dispatchToMachine.ts";
+import { toastManager } from "../components/ui/toast";
+import { webT } from "../i18n/index.ts";
 import { timelineHostAtom } from "../timeline/hostItems.ts";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I & WorkspaceFileScope };
@@ -183,12 +186,28 @@ export const projectEnvironment = {
         if ("error" in opened) {
           return AsyncResult.failure(Cause.fail(new Error(opened.error)));
         }
-        recordCreatedProjectAlias(target.input.projectId, opened);
+        recordCreatedProjectAlias(target.input.projectId, machine !== null ? { ...opened, machine } : opened);
         if (machine !== null) {
           // The draft on that machine lists the new project at once, as does the Run on picker's project line.
           addRemoteNewThreadProject(machine, opened.project);
-          const projects = readNewThreadDraft().hostProjects.filter((p) => !p.archivedAt && !p.deletedAt);
-          setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(projects), projects });
+          const cached = readMachineProjects().get(machine.nodeId);
+          const base =
+            readNewThreadDraft().machine?.nodeId === machine.nodeId
+              ? readNewThreadDraft().hostProjects
+              : cached?.status === "ready" && cached.projects
+                ? cached.projects
+                : [];
+          const merged = [...base.filter((p) => p.id !== opened.project.id), opened.project].filter((p) => !p.archivedAt && !p.deletedAt);
+          setMachineProjects(machine.nodeId, { status: "ready", at: Date.now(), titles: projectTitles(merged), projects: merged, addProject: true });
+          markMachineDispatchHighlight(machine);
+          toastManager.add({
+            type: "info",
+            title: webT("newThread.addProject.remoteAddedToast", {
+              project: opened.project.title,
+              machine: machine.name.trim() || machine.nodeId,
+            }),
+            timeout: 3500,
+          });
           return AsyncResult.success(undefined);
         }
         const local = readLocalHostProjects();

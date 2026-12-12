@@ -145,6 +145,8 @@ export function AccountJoinDock() {
         flexDirection: "column",
         gap: 12,
         maxWidth: 380,
+        maxHeight: "calc(100vh - 40px)",
+        overflowY: "auto",
       }}
     >
       {visibleRequests.map((request) => (

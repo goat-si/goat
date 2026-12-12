@@ -137,6 +137,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { codeWordBreak: false }, setCodeWordBreak: vi.fn(), themeAppearance: "light" }),
 }));
 vi.mock("../threads/ThreadRouteScreen", () => ({ ThreadRouteScreen: () => null }));
+vi.mock("./useWorkspaceNewFolder", () => ({ useWorkspaceNewFolder: () => ({ open: null, sheet: null }) }));
 vi.mock("../threads/thread-inspector-content-stack", () => ({ ThreadInspectorContentStack: () => null }));
 vi.mock("./FilePreviewFeedback", () => ({
   FilePreviewLoading: (props: { message: string }) => <div>{props.message}</div>,

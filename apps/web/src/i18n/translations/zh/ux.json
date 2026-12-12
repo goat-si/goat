@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "汇报 GOAT 账本任务：{count}",
   "ux.runtime.goat.cloud-machine-change": "更改云机器：{count}",
   "ux.runtime.goat.cloud-machine-list": "查看云机器列表：{count}",
+  "ux.runtime.goat.code-run": "运行 Code Mode：{count}",
   "ux.runtime.goat.connection-add": "保存 SSH 连接：{count}",
   "ux.runtime.goat.connection-list": "查看已保存连接列表：{count}",
   "ux.runtime.goat.connection-remove": "移除已保存连接：{count}",

@@ -29,6 +29,9 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 goat2-client-core.workspace = true
+# Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 uniffi.workspace = true
 

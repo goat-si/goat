@@ -1,18 +1,19 @@
 // The demo host's settled-turn folding (subscribe_thread foldSettledTurns), after the real host's
 // crates/goat2-host-ws/src/ws/replay_fold.rs: every settled turn but the latest leaves out its own intermediate items
 // (reasoning, commands, tools, searches, screen cells, workspace preparation) and the assistant messages before its
-// answer, and thread_caught_up.foldedTurns names each omitted range. One difference: demo logs carry no checkpoint
-// lines, so a turn counts as settled once its own run.finished arrives (the real host also waits for the checkpoint
-// it writes right after).
+// answer, except every reply marked final and every substantive reply without a phase; thread_caught_up.foldedTurns
+// names each omitted range. One difference: demo logs carry no checkpoint lines, so a turn counts as settled once its
+// own run.finished arrives (the real host also waits for the checkpoint it writes right after).
 import type { FoldedTurnDigest, LogLine } from "@goat2/contracts-rs";
+import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
 import { encodedBytes } from "./helpers.ts";
 
 const INTERMEDIATE = new Set(["reasoning", "command_execution", "dynamic_tool", "web_search", "file_search", "screen_cell", "workspace_preparation"]);
-const THIN_ANSWER_CHARS = 260;
 
-function isThin(text: string): boolean {
-  const trimmed = text.trim();
-  return [...trimmed].length < THIN_ANSWER_CHARS && !trimmed.split("\n").some((line) => /^\s*(?:#|```|\||[-*+] |\d+\. )/.test(line));
+type AnswerItem = { readonly text?: string; readonly phase?: string | null };
+
+function isThin(item: AnswerItem): boolean {
+  return !isSubstantiveAssistantReplyText(item.text ?? "");
 }
 
 /** The replay with settled turns folded, and one digest per turn that omitted lines. */
@@ -30,12 +31,20 @@ export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly line
     const items = lines.slice(start, end).flatMap((line, offset) =>
       line.type === "item.completed" && line.runId === runId ? [{ index: start + offset, line }] : []);
     const answers = items.filter(({ line }) => line.item.type === "assistant_message" && (line.item as { delivery?: unknown }).delivery == null);
-    const keep = new Set<number>();
+    // Every reply marked final, and every substantive one without a phase, wherever it sits.
+    const keep = new Set(
+      answers.flatMap(({ index, line }) => {
+        const answer = line.item as AnswerItem;
+        return answer.phase === "final_answer" || (answer.phase == null && !isThin(answer)) ? [index] : [];
+      }),
+    );
     const last = answers.at(-1);
-    if (last) {
+    // The last message stays unless it is explicit commentary after an answer already kept, so a commentary-only
+    // turn is never left without its message.
+    if (last && ((last.line.item as AnswerItem).phase !== "commentary" || keep.size === 0)) {
       keep.add(last.index);
-      if (isThin((last.line.item as { text?: string }).text ?? "")) {
-        const before = answers.slice(0, -1).findLast(({ line }) => !isThin((line.item as { text?: string }).text ?? ""));
+      if (isThin(last.line.item as AnswerItem)) {
+        const before = answers.slice(0, -1).findLast(({ line }) => (line.item as AnswerItem).phase !== "commentary" && !isThin(line.item as AnswerItem));
         if (before) keep.add(before.index);
       }
     }

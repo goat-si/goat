@@ -1,13 +1,14 @@
 // Pen 2 desktop-to-desktop pairing tab: invite another computer (single-use invite code + OS commands +
 // honest listening status) and join another computer (invite token or anonymous solo 6-digit SAS code join).
 import { useState } from "react";
-import type { LanConnectionsStatus, MachineInvite } from "@goat2/contracts-rs";
+import type { LanConnectionsStatus, MachineInvite, MachineRef } from "@goat2/contracts-rs";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { derivePenMachineSlug, isValidPenMachineName } from "../../onboarding/machineSlug.ts";
 import { formatSasCode } from "../../onboarding/onboardingStyles.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
 import { CopyIcon, SignalIcon } from "./icons.tsx";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   classifyJoinInput,
   type AddMachineIdentityInfo,
@@ -39,6 +40,9 @@ export interface AddMachinePenTabProps {
   readonly onResetCodeJoin: () => void;
   readonly onSwitchToSsh: (target?: string) => void;
   readonly onClose: () => void;
+  readonly joinedPeerName?: string | null;
+  readonly dispatchTarget?: { readonly nodeId: string; readonly name: string; readonly online: boolean } | null;
+  readonly onDispatchMachine?: ((machine: MachineRef) => void) | undefined;
 }
 
 async function copyText(value: string): Promise<boolean> {
@@ -102,18 +106,34 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
   // Joined confirmation view (either invite join or SAS code join).
   if (props.joinSuccessMachines !== null || props.codeJoin.kind === "joined") {
     const total = props.joinSuccessMachines ?? (props.codeJoin.kind === "joined" ? props.codeJoin.machines ?? null : null);
+    const dispatchTarget = props.dispatchTarget ?? null;
     return (
       <div className="add-machine-section" data-add-machine-pen-joined="">
         <div role="status" aria-live="polite" style={text(14, INK, 600)}>
-          {webT("fleet.add.pen.joinedTitle")}
+          {props.joinedPeerName
+            ? webT("fleet.add.joined", { name: props.joinedPeerName })
+            : webT("fleet.add.pen.joinedTitle")}
         </div>
         <div style={text(13, MUTED)}>
           {total !== null ? webT("fleet.add.pen.joinedCount", { count: String(total) }) : webT("fleet.add.pen.joinedSubtitle")}
         </div>
-        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-          <Button primary onClick={props.onClose}>
-            {webT("fleet.add.done")}
-          </Button>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          {dispatchTarget && props.onDispatchMachine ? (
+            <>
+              <Button onClick={props.onClose}>{webT("fleet.add.done")}</Button>
+              <Button
+                primary
+                actionId={`dispatch:${dispatchTarget.nodeId}`}
+                onClick={() => props.onDispatchMachine?.({ nodeId: dispatchTarget.nodeId, name: dispatchTarget.name })}
+              >
+                {webT("fleet.add.startThreadOn", { name: dispatchTarget.name })}
+              </Button>
+            </>
+          ) : (
+            <Button primary onClick={props.onClose}>
+              {webT("fleet.add.done")}
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -126,6 +146,12 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
 
   return (
     <>
+      {isAccountBound ? (
+        <div role="note" data-add-machine-account-shortcut="" className="add-machine-notice">
+          <span>{webT("fleet.add.pen.sameAccountHint")}</span>
+        </div>
+      ) : null}
+
       {props.leased ? (
         <div role="note" data-add-machine-lan-lease="" className="add-machine-notice">
           <SignalIcon className="add-machine-notice-icon" />
@@ -265,7 +291,7 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                   }
                   onChange={(e) => props.onJoinInputChange(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !props.joinBusy && props.codeJoin.kind !== "starting") {
+                    if (e.key === "Enter" && !isImeComposingEvent(e) && !props.joinBusy && props.codeJoin.kind !== "starting") {
                       props.onSubmitJoin();
                     }
                   }}

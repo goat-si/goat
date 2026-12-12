@@ -6,6 +6,7 @@ import { useOpenLink } from "~/browser/useOpenLink";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "~/components/solar";
 import { Input } from "~/components/ui/input";
 import { observeResize } from "~/lib/observeResize";
+import { isImeComposingEvent } from "~/ui-state/ime";
 import { FileSurfaceFailure, FileSurfaceLoading } from "../fileSurfaceChrome";
 import type { PDFDocumentProxy } from "./pdfEngine";
 import {
@@ -387,7 +388,7 @@ function PdfFindBar({
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (event.key === "Enter" && !isImeComposingEvent(event)) {
               event.preventDefault();
               onNavigate(event.shiftKey ? -1 : 1);
             }

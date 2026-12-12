@@ -360,6 +360,63 @@ impl std::fmt::Debug for SshHostPrepareArgs {
     }
 }
 
+// ------------------------------------------------------------------ Background Processes
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessRunArgs {
+    /// Shell command to execute asynchronously in the host.
+    pub command: String,
+    /// Optional working directory (defaults to the calling thread's workspace cwd; relative paths
+    /// resolve against it).
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Short human-readable description shown in thread status and wake notices.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Optional short synchronous wait window before detaching (0..=30000 ms; default 0).
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    /// Maximum runtime before the host terminates the process (completion: default 30m / max 2h;
+    /// monitor: default 5m / max 30m).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// `"completion"` (default): single wake on exit/timeout; `"monitor"`: coalesced wakes on
+    /// matching stdout lines plus terminal exit wake.
+    #[serde(default)]
+    pub mode: crate::process_bg::ProcessMode,
+    /// Optional substring filter for `monitor` mode; omitted matches every non-empty stdout line.
+    #[serde(default)]
+    pub match_pattern: Option<String>,
+    /// `"followup"` (default) or `"steer"` (inject mid-turn if the thread is active).
+    #[serde(default)]
+    pub wake_mode: crate::process_bg::ProcessWakeMode,
+    /// Idempotency key: retrying with the same key returns the existing process handle.
+    pub client_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessReadArgs {
+    pub process_id: String,
+    #[serde(default)]
+    pub tail_bytes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessListArgs {
+    #[serde(default)]
+    pub include_ended: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProcessStopArgs {
+    pub process_id: String,
+    pub client_request_id: String,
+}
+
 // ------------------------------------------------------------------ Router Entrypoints
 
 pub fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
@@ -389,5 +446,7 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
             | "review_findings.record"
             | "task.cancel"
             | "ssh.host_prepare"
+            | "process.run"
+            | "process.stop"
     )
 }

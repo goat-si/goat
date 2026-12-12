@@ -7,6 +7,7 @@ const native = vi.hoisted(() => ({
   closeSocket: vi.fn(async () => {}),
   onSocketMessage: vi.fn(),
   onSocketClose: vi.fn(),
+  onTransportActivity: vi.fn(() => ({ remove() {} })),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   evictPenTunnelSessions: vi.fn(async () => 0),
   updateActiveAccountRoomsNetworkState: vi.fn(async () => {}),

@@ -5,6 +5,7 @@ import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection"
 import { PEN_HTTP_HOST, penAwareFetch } from "../../connection/penHttpTunnel";
 import { mobileCloudSession } from "../cloud/mobileCloudSession";
 import { encodeBase64Url } from "./biometricGate";
+import { loadCrypto, loadPenNative } from "../../native/lazyNativeModules";
 
 async function fetchAccountIdOverPen(target: Goat2PenConnectionTarget): Promise<string> {
   try {
@@ -40,7 +41,7 @@ export interface ResolvedPhoneApprovalContext {
 }
 
 export async function generateGrantIdBase64Url(): Promise<string> {
-  const Crypto = await import("expo-crypto");
+  const Crypto = await loadCrypto();
   return encodeBase64Url(Crypto.getRandomBytes(16));
 }
 
@@ -69,13 +70,13 @@ export async function resolvePhoneApprovalContext(
     accountId = await fetchAccountIdOverPen(target);
   }
 
-  const SecureStore = await import("expo-secure-store");
-  const noiseKey = await SecureStore.getItemAsync(target.phoneKeyRef);
+  const { nativeSecretStore } = await import("../../persistence/namespaced-secure-store");
+  const noiseKey = await nativeSecretStore.getItemAsync(target.phoneKeyRef);
   if (!noiseKey) {
     throw new Error("This phone's pairing key for the selected machine is missing.");
   }
 
-  const penNative = await import("@goat/mobile-pen-native");
+  const penNative = await loadPenNative();
   const noisePub = await penNative.noisePubFromKey(noiseKey);
 
   if (!accountId || !meshId) {

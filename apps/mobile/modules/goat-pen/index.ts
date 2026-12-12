@@ -1,4 +1,4 @@
-import { requireNativeModule } from "expo";
+import { requireNativeModule, requireOptionalNativeModule } from "expo";
 
 export type SocketPurpose = "machine" | "pairing";
 
@@ -130,6 +130,11 @@ export interface MediaProxyRouteOptions extends NodeOptions {
 export interface SocketMessage { socketId: string; text: string }
 export interface SocketMessages { socketId: string; texts: ReadonlyArray<string> }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
+/**
+ * One socket's coalesced heartbeat from the Rust client core (modules/goat-pen-rs, PRD Part 12 P12-9): frames native
+ * code kept from JavaScript since the previous one. At most one per second per socket while it streams.
+ */
+export interface TransportActivity { socketId: string; sequence: number; frames: number; bytes: number }
 
 export interface NodePresence {
   nodeId: string;
@@ -998,6 +1003,47 @@ export function onSocketClose(id: string, listener: (event: SocketClose) => void
   listeners.add(listener);
   flushClose(id);
   return { remove() { listeners.delete(listener); if (!listeners.size) closeListeners.delete(id); } };
+}
+
+// The Rust client core's heartbeat (GoatPenRs, absent unless that module is in the build). Frames it keeps never arrive
+// as messages, so each socket's own heartbeat keeps that socket counted as alive; it never touches another socket.
+interface NativePenRs {
+  addListener(event: "onTransportActivity", listener: (value: unknown) => void): Subscription;
+}
+const transportActivityListeners = new Map<string, Set<(event: TransportActivity) => void>>();
+let penRs: NativePenRs | null | undefined;
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function deliverTransportActivity(raw: unknown): void {
+  if (typeof raw !== "object" || raw === null) return;
+  const event = raw as { readonly socketId?: unknown; readonly sequence?: unknown; readonly frames?: unknown; readonly bytes?: unknown };
+  // An event that names no socket touches none (an engine shared by sockets would keep a dead host alive).
+  if (typeof event.socketId !== "string" || event.socketId.length === 0) return;
+  const listeners = transportActivityListeners.get(event.socketId);
+  if (!listeners?.size) return;
+  const activity: TransportActivity = {
+    socketId: event.socketId,
+    sequence: count(event.sequence),
+    frames: count(event.frames),
+    bytes: count(event.bytes),
+  };
+  for (const listener of [...listeners]) listener(activity);
+}
+
+/** Calls listener with socket `id`'s heartbeats only. Without the Rust client core in the build nothing ever arrives. */
+export function onTransportActivity(id: string, listener: (event: TransportActivity) => void): Subscription {
+  if (penRs === undefined) {
+    penRs = requireOptionalNativeModule<NativePenRs>("GoatPenRs");
+    penRs?.addListener("onTransportActivity", deliverTransportActivity);
+  }
+  if (penRs === null) return { remove() {} };
+  let listeners = transportActivityListeners.get(id);
+  if (!listeners) transportActivityListeners.set(id, listeners = new Set());
+  listeners.add(listener);
+  return { remove() { listeners.delete(listener); if (!listeners.size) transportActivityListeners.delete(id); } };
 }
 
 // Account Room event routing with bounded early-event buffering per roomId.
