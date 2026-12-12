@@ -2,6 +2,7 @@
 // The host keeps every token; this client only ever sees connection metadata and the authorization URL
 // it opens in the browser. It polls the status only while a sign-in is waiting for its browser step.
 import { useSyncExternalStore } from "react";
+import { closeReservedTab, hasDesktopOpener, openInDesktopBrowser, pointReservedTab, reserveBrowserTab } from "../../auth/browserTab.ts";
 import { registerSignInReconciler, requestSignInReconcile } from "../../auth/signInReconcile.ts";
 import type {
   McpOAuthConnection,
@@ -21,12 +22,20 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 
 export type McpOAuthFailure = McpOAuthErrorCode | "network";
 
+/** The authorization page of the sign-in this store started, while it waits; opened: the browser took it (#5572). */
+export interface McpOAuthAuthorization {
+  readonly server: string;
+  readonly url: string;
+  readonly opened: boolean;
+}
+
 export interface McpOAuthSnapshot {
   readonly phase: "idle" | "loading" | "ready" | "unavailable";
   readonly connections: Readonly<Record<string, McpOAuthConnection>>;
   /** The server whose sign-in or sign-out request is in flight. */
   readonly busy: string | null;
   readonly failure: { readonly server: string; readonly code: McpOAuthFailure } | null;
+  readonly authorization: McpOAuthAuthorization | null;
 }
 
 export interface McpOAuthStore {
@@ -37,10 +46,21 @@ export interface McpOAuthStore {
   signOut(server: string): Promise<boolean>;
 }
 
+/**
+ * The browser for one sign-in, prepared in the click itself (before any await), since a plain browser opens a tab only
+ * while the click is handled. open points it at the authorization page and says whether that page opened; cancel drops
+ * it when the sign-in does not start.
+ */
+export interface McpOAuthBrowser {
+  open(url: string): boolean | Promise<boolean>;
+  cancel(): void;
+}
+
 export interface McpOAuthStoreDeps {
   readonly config: () => McpOAuthHostConfig | null;
   readonly fetch: FetchLike;
-  readonly openUrl: (url: string) => void;
+  /** Called synchronously at the start of a sign-in. */
+  readonly browser: () => McpOAuthBrowser;
   readonly pollMs?: number;
   readonly now?: () => number;
   /** Another machine's servers (its node id): this host relays the sign-in, and that machine keeps the tokens. */
@@ -118,7 +138,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       ? `${baseUrl}/api/mcp/oauth/remote/${op}?machine=${encodeURIComponent(deps.machine)}`
       : `${baseUrl}/api/mcp/oauth/${op}`;
   const listeners = new Set<() => void>();
-  let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null };
+  let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null, authorization: null };
   let unregisterReconciler: (() => void) | undefined;
   let refreshFlight: Promise<void> | undefined;
   let refreshAgain = false;
@@ -126,6 +146,10 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   // A sign-in this store started whose pending state no successful status read has shown yet: it keeps the poll alive
   // when the first read after the login request fails.
   let startedSignIn: string | null = null;
+  // Status reads are numbered; the authorization page stays until a read that started after its login answered shows
+  // that sign-in is no longer pending (an earlier read may predate the login).
+  let reads = 0;
+  let authorizationAfter = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
   const set = (next: Partial<McpOAuthSnapshot>) => {
@@ -166,6 +190,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       return;
     }
     if (snapshot.phase === "idle") set({ phase: "loading" });
+    const read = ++reads;
     try {
       const resp = await deps.fetch(route(config.baseUrl, "status"), {
         method: "GET",
@@ -179,7 +204,9 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
         return;
       }
       startedSignIn = null;
-      set({ phase: "ready", connections });
+      const page = snapshot.authorization;
+      const ended = page !== null && read > authorizationAfter && connections[page.server]?.state !== "pending";
+      set({ phase: "ready", connections, ...(ended ? { authorization: null } : {}) });
       schedulePoll();
     } catch {
       set({ phase: "unavailable" });
@@ -190,6 +217,9 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   async function signIn(server: string, clientId?: string): Promise<boolean> {
     const config = deps.config();
     if (!config || snapshot.busy) return false;
+    // Before any await: a plain browser opens its tab only during the click.
+    const browser = deps.browser();
+    let handedOver = false;
     set({ busy: server, failure: null });
     try {
       const body: { server: string; clientId?: string } = { server };
@@ -201,23 +231,29 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
         body: JSON.stringify(body),
       });
       if (!resp.ok) {
+        browser.cancel();
         set({ busy: null, failure: { server, code: await failureOf(resp) } });
         return false;
       }
       const started = (await resp.json()) as McpOAuthLoginResponse;
       const url = safeAuthorizationUrl(started.authorizationUrl);
       if (!url) {
+        browser.cancel();
         set({ busy: null, failure: { server, code: "unsafe_endpoint" } });
         return false;
       }
-      deps.openUrl(url);
+      handedOver = true;
+      const opened = await openAuthorizationPage(browser, url);
       pollUntil = Math.min(started.expiresAtMs, now() + 10 * 60_000);
       startedSignIn = server;
-      set({ busy: null });
+      authorizationAfter = reads;
+      // Kept while the sign-in waits, so the row can offer the page again or its link when the browser did not open.
+      set({ busy: null, authorization: { server, url, opened } });
       // An earlier status read may predate the login request.
       await refresh();
       return true;
     } catch {
+      if (!handedOver) browser.cancel();
       set({ busy: null, failure: { server, code: "network" } });
       return false;
     }
@@ -238,7 +274,8 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
         return false;
       }
       const connections = parseConnections(await resp.json());
-      set({ busy: null, ...(connections ? { connections } : {}) });
+      const authorization = snapshot.authorization?.server === server ? null : snapshot.authorization;
+      set({ busy: null, authorization, ...(connections ? { connections } : {}) });
       if (!connections) requestSignInReconcile("mcpOAuth");
       return true;
     } catch {
@@ -271,12 +308,28 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
 
 const shared = new Map<string, McpOAuthStore>();
 
-function openInBrowser(url: string): void {
-  if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
+async function openAuthorizationPage(browser: McpOAuthBrowser, url: string): Promise<boolean> {
+  try {
+    return (await browser.open(url)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The system browser: in the desktop app its bridge (the OS browser, at any time; a refusal is reported and never
+ * retried through window.open, which lands on the same opener); in a plain browser a tab reserved during the click,
+ * pointed at the page without an opener. (window.open with noopener answers null even when it opened, so it cannot
+ * say whether the page opened.)
+ */
+export function systemBrowser(): McpOAuthBrowser {
+  if (hasDesktopOpener()) return { open: (url) => openInDesktopBrowser(url), cancel: () => {} };
+  const tab = reserveBrowserTab();
+  return { open: (url) => pointReservedTab(tab, url), cancel: () => closeReservedTab(tab) };
 }
 
 /** The page-wide store of this window's host's servers, or of another machine's (`machine`, its node id). */
-export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrowser, machine?: string): McpOAuthStore {
+export function sharedMcpOAuthStore(browser: () => McpOAuthBrowser = systemBrowser, machine?: string): McpOAuthStore {
   const key = machine ?? "";
   const existing = shared.get(key);
   if (existing) return existing;
@@ -286,7 +339,7 @@ export function sharedMcpOAuthStore(openUrl: (url: string) => void = openInBrows
       return baseUrl === null ? null : { baseUrl, token: hostAuthToken() ?? "" };
     },
     fetch: (input, init) => globalThis.fetch(input, init),
-    openUrl: (url) => openUrl(url),
+    browser: () => browser(),
     ...(machine ? { machine } : {}),
   });
   shared.set(key, store);
