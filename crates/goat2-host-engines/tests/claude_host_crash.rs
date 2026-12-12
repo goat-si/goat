@@ -6,7 +6,7 @@ mod claude_crash;
 
 use std::time::Duration;
 
-use claude_crash::{Crash, HOST_CHILD_ENV, alive, gone_within, sigkill};
+use claude_crash::{Crash, HOST_CHILD_ENV, Unrelated, alive, gone_within, sigkill};
 
 /// The host child (a run of this test binary with [HOST_CHILD_ENV] set); a no-op in an ordinary test run.
 #[tokio::test(flavor = "multi_thread")]
@@ -35,10 +35,7 @@ fn the_next_host_ends_the_claude_command_a_sigkilled_host_left_running() {
     let crash = Crash::new("restart");
     let host = crash.start_host("host_child", &[]);
     let pids = crash.running();
-    let mut unrelated = {
-        use std::os::unix::process::CommandExt;
-        std::process::Command::new("sleep").arg("600").process_group(0).spawn().unwrap()
-    };
+    let unrelated = Unrelated::start();
     sigkill(host);
     assert!(alive(pids.command), "the command did not outlive its host (nothing to recover)");
 
@@ -50,12 +47,10 @@ fn the_next_host_ends_the_claude_command_a_sigkilled_host_left_running() {
     );
     assert!(gone_within(pids.shell, Duration::from_secs(5)), "the command's shell survived");
     assert!(gone_within(pids.cli, Duration::from_secs(5)), "the CLI survived");
-    assert!(alive(unrelated.id() as i32), "an unrelated process was signalled");
+    assert!(alive(unrelated.pid()), "an unrelated process was signalled");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while crash.records_left() > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(25)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
     }
     assert_eq!(crash.records_left(), 0, "the swept launch's record stayed");
-    let _ = unrelated.kill();
-    let _ = unrelated.wait();
 }

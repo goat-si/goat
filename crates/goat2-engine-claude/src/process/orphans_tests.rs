@@ -26,6 +26,33 @@ impl Drop for Scratch {
 /// Kills a test's own process group when the test ends, whatever happened.
 struct GroupGuard(i32);
 
+/// A test's own process, killed and reaped when the test ends, whatever happened; its output goes nowhere.
+struct Quiet(std::process::Child);
+
+impl Quiet {
+    fn start(mut command: Command) -> Self {
+        Self(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn pid(&self) -> i32 {
+        self.0.id() as i32
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         // SAFETY: the group of a child this test started.
@@ -195,28 +222,26 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
     let pid_file = scratch.dir.join("command.pid");
     // Started the way Claude starts a Bash command: its own group, a system binary inside it.
     let script = format!("{} & echo $! > {}; wait", long_command(), quote(&pid_file.to_string_lossy()));
-    let mut launched = claude_runs(&prefix, &script, &[]).spawn().unwrap();
-    let _launched_group = GroupGuard(launched.id() as i32);
+    let launched = Quiet::start(claude_runs(&prefix, &script, &[]));
+    let _launched_group = GroupGuard(launched.pid());
     let command = wait_for_file(&pid_file).parse::<i32>().unwrap();
     // An unrelated process in a group of its own, and one in this test's group: neither is the launch's.
-    let mut unrelated = {
+    let unrelated = {
         use std::os::unix::process::CommandExt;
-        Command::new("sleep").arg("600").process_group(0).spawn().unwrap()
+        let mut command = Command::new("sleep");
+        command.arg("600").process_group(0);
+        Quiet::start(command)
     };
-    let _unrelated_group = GroupGuard(unrelated.id() as i32);
-    let mut sibling = Command::new("sleep").arg("600").spawn().unwrap();
+    let mut sleep = Command::new("sleep");
+    sleep.arg("600");
+    let sibling = Quiet::start(sleep);
 
     let signalled = registry.sweep_owned(owner_id(), 0);
     assert!(signalled > 0);
     assert!(gone_within(command, Duration::from_secs(5)), "the launch's command survived the sweep");
-    let _ = launched.wait();
-    assert!(alive(unrelated.id() as i32), "an unrelated group was signalled");
-    assert!(alive(sibling.id() as i32), "a process outside the launch was signalled");
+    assert!(alive(unrelated.pid()), "an unrelated group was signalled");
+    assert!(alive(sibling.pid()), "a process outside the launch was signalled");
     assert!(!registry.record_dir(&marker).exists(), "the record of a swept launch stays");
-    let _ = sibling.kill();
-    let _ = sibling.wait();
-    let _ = unrelated.kill();
-    let _ = unrelated.wait();
 }
 
 #[test]

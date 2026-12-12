@@ -145,6 +145,37 @@ pub fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// A process outside every Claude launch, in a group of its own, killed when the test ends however it ends. Its
+/// output goes nowhere, so a failed test cannot hold the test runner's pipes open.
+pub struct Unrelated(Child);
+
+impl Unrelated {
+    pub fn start() -> Self {
+        use std::os::unix::process::CommandExt;
+        Self(
+            Command::new("sleep")
+                .arg("600")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.0.id() as i32
+    }
+}
+
+impl Drop for Unrelated {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub fn gone_within(pid: i32, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
