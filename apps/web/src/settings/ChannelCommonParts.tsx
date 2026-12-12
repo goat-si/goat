@@ -342,7 +342,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       {bindings.length > 0 ? (
         <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
           {bindings.map((binding, idx) => (
-            <div key={binding.scopeId} role="listitem" data-channel-binding-row={binding.scopeId}
+            <div key={`${binding.scopeId}\0${binding.botId}`} role="listitem" data-channel-binding-row={binding.scopeId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < bindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
               <div style={rowCenter}>
                 {binding.label ? <span style={text(12, INK, 500)}>{binding.label}</span> : null}
@@ -350,7 +350,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
                 <span style={text(12, FAINT)}>→</span>
                 <span style={text(12, INK, 500)}>{botLabel(binding.botId)}</span>
               </div>
-              <button type="button" disabled={disabled} onClick={() => onChange(bindings.filter((b) => b.scopeId !== binding.scopeId))} style={SECONDARY_BUTTON}>
+              <button type="button" disabled={disabled} onClick={() => onChange(bindings.filter((b) => b.scopeId !== binding.scopeId || b.botId !== binding.botId))} style={SECONDARY_BUTTON}>
                 {t("settings.channels.bindings.remove")}
               </button>
             </div>
