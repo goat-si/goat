@@ -315,7 +315,9 @@ pub fn validate_dream_target_path(path: &str) -> Result<(), String> {
             ALLOWED_TAXONOMY_DIRS.join(", ")
         ));
     }
-    let file_name = *parts.last().expect("2 or 3 parts");
+    let Some(&file_name) = parts.last() else {
+        return Err(format!("invalid memory page path: {path}"));
+    };
     let Some(stem) = file_name.strip_suffix(".md") else {
         return Err(format!("memory page must end in .md: {path}"));
     };
