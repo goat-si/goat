@@ -878,9 +878,10 @@ const trustedDesktopApi = Object.freeze({
   onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
-      const { kind, threadId, url } = payload as Record<string, unknown>;
+      const { kind, threadId, url, machineId } = payload as Record<string, unknown>;
       if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string") return;
-      listener({ kind, threadId, url });
+      if (machineId !== undefined && typeof machineId !== "string") return;
+      listener({ kind, threadId, url, ...(machineId !== undefined ? { machineId } : {}) });
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);
     ipcRenderer.send("goat2:deep-link-ready");

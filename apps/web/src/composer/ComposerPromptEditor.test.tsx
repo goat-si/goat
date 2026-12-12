@@ -148,6 +148,24 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     await act(async () => editor.dispatchEvent(plain));
     expect(host.querySelectorAll('[data-composer-chip="thread"]')).toHaveLength(1);
   });
+  // #5665: "Copy > Thread link" now writes a link a person can open outside GOAT (the desktop channel scheme, or this
+  // page's origin in a browser); pasted back into a composer it is the same thread chip.
+  it("turns a copied desktop or same-origin thread link into a thread chip", async () => {
+    let handle: ComposerEditorHandle | null = null;
+    function Harness() {
+      const [value, setValue] = useState("");
+      return createElement(ComposerPromptEditor, { ref: (instance) => { handle = instance; }, value, placeholder: "Message", onChange: setValue, onSubmit: () => {} });
+    }
+    act(() => root.render(createElement(Harness)));
+    const editor = host.querySelector('[contenteditable="true"]')!;
+    const paste = createClipboardEvent({
+      plain: `[Fix login](goat2-nightly://threads/thr_a)\n[Wave F](goat2-nightly://threads/thr_b?machine=node-cc05)\n[Web](${window.location.origin}/threads/thr_c)\n`,
+    });
+    await act(async () => editor.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    expect(handle!.getValue()).toBe("[Thread: Fix login](thread:thr_a) [Thread: Wave F](thread:node-cc05:thr_b) [Thread: Web](thread:thr_c) ");
+    expect(host.textContent).not.toContain("://threads/");
+  });
 
   it("inserts voice text at the current selection without replacing surrounding edits", () => {
     let handle: ComposerEditorHandle | null = null;

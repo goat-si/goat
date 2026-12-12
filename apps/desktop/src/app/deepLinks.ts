@@ -34,6 +34,8 @@ function isUnsafeThreadIdSegment(value: string): boolean {
 export interface DesktopThreadDeepLink {
   readonly kind: "thread";
   readonly threadId: string;
+  /** The machine (mesh node id) the thread lives on; absent for a thread on this machine. The renderer builds its cards key. */
+  readonly machineId?: string;
   readonly url: string;
 }
 
@@ -179,6 +181,62 @@ export function buildOAuthCallbackAppUrl(
   }
 }
 
+export interface AppThreadLink {
+  readonly threadId: string;
+  readonly machineId: string | null;
+}
+
+function decodedSegment(segment: string | undefined): string | null {
+  if (segment === undefined) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  return isUnsafeThreadIdSegment(decoded) ? null : decoded;
+}
+
+/**
+ * #5665: a thread link in this channel's own scheme, the one the OS hands this app (GOAT 2 never claims goat-thread):
+ * `<scheme>://threads/<id>`, the mobile shape `<scheme>://threads/<environment>/<id>` (environment not used), or the
+ * app-route form `<scheme>://app/threads/<id>`, each with an optional `?machine=<node id>`. Ids are percent-decoded and
+ * held to the goat-thread segment rules; anything else (credentials, port, fragment, other parameters) is refused.
+ */
+export function parseAppThreadLink(rawUrl: string, applicationUrl: string): AppThreadLink | null {
+  if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_OR_WHITESPACE.test(rawUrl)) return null;
+  let app: URL;
+  let url: URL;
+  try {
+    app = new URL(applicationUrl);
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (app.protocol === "http:" || app.protocol === "https:" || app.protocol === "file:" || url.protocol !== app.protocol) return null;
+  if (url.username !== "" || url.password !== "" || url.port !== "" || url.hash !== "") return null;
+  const segments = url.pathname.split("/").slice(1);
+  if (segments.length > 1 && segments[segments.length - 1] === "") segments.pop();
+  let idSegments: string[];
+  if (url.hostname === "threads") {
+    if (segments.length !== 1 && segments.length !== 2) return null;
+    idSegments = segments;
+  } else if (url.hostname === app.hostname && segments[0] === "threads" && segments.length === 2) {
+    idSegments = segments.slice(1);
+  } else {
+    return null;
+  }
+  if (idSegments.length === 2 && decodedSegment(idSegments[0]) === null) return null;
+  const threadId = decodedSegment(idSegments[idSegments.length - 1]);
+  if (threadId === null) return null;
+  for (const key of url.searchParams.keys()) if (key !== "machine") return null;
+  const machines = url.searchParams.getAll("machine");
+  if (machines.length > 1) return null;
+  const machine = machines[0];
+  if (machine === undefined) return { threadId, machineId: null };
+  return isUnsafeThreadIdSegment(machine) ? null : { threadId, machineId: machine };
+}
+
 export function classifyIncomingDeepLink(
   rawUrl: string | undefined,
   applicationUrl: string,
@@ -188,6 +246,10 @@ export function classifyIncomingDeepLink(
   if (threadId !== null) {
     return { kind: "thread", threadId, url: rawUrl };
   }
+  const appThread = parseAppThreadLink(rawUrl, applicationUrl);
+  if (appThread !== null) {
+    return { kind: "thread", threadId: appThread.threadId, ...(appThread.machineId !== null ? { machineId: appThread.machineId } : {}), url: rawUrl };
+  }
   const oauthCallback = parseOAuthCallbackDeepLink(rawUrl);
   if (oauthCallback !== null) {
     return oauthCallback;
@@ -196,6 +258,47 @@ export function classifyIncomingDeepLink(
     return { kind: "app", url: rawUrl };
   }
   return null;
+}
+
+const URL_SCHEME = /^([a-z][a-z0-9+.-]*):\/\//i;
+const LOGGED_HOST = /^[a-z0-9.-]{1,64}$/;
+
+/**
+ * #5665: one line for desktop.log about a URL the app received (open-url, argv, a second launch) and what it did with
+ * it. Only the scheme and, for this app's own schemes, the host are written: thread ids, OAuth state and handoff codes
+ * live in the path and query. Values that are not URLs (the executable path, flags) give null.
+ */
+export function describeIncomingDeepLink(
+  rawUrl: string | undefined,
+  classified: ClassifiedIncomingLink | null,
+  applicationUrl: string,
+): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const scheme = URL_SCHEME.exec(rawUrl)?.[1]?.toLowerCase();
+  if (scheme === undefined) return null;
+  let appScheme = "";
+  try {
+    appScheme = new URL(applicationUrl).protocol.slice(0, -1).toLowerCase();
+  } catch {
+    appScheme = "";
+  }
+  const ours = scheme === appScheme || scheme === GOAT_THREAD_LINK_PROTOCOL || (DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme);
+  if (!ours) return `deep link ${scheme}: ignored`;
+  let host = "";
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
+  const decision =
+    classified === null
+      ? "ignored"
+      : classified.kind === "thread"
+        ? classified.machineId !== undefined ? "thread on another machine" : "thread"
+        : classified.kind === "oauth_callback"
+          ? "oauth callback"
+          : "app page";
+  return `deep link ${scheme}://${LOGGED_HOST.test(host) ? host : "?"}: ${decision}`;
 }
 
 /**

@@ -7,6 +7,7 @@ import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuar
 import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
+  describeIncomingDeepLink,
   GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
@@ -491,10 +492,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   function openIncomingUrl(url: string | undefined): boolean {
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
+    // #5665: every received link is logged (scheme, host and decision only), so "nothing happened" can be diagnosed.
+    const line = describeIncomingDeepLink(url, classified, b.applicationUrl);
+    if (line !== null) b.log(line);
     if (classified === null) return false;
     if (classified.kind === "thread") {
       // P15: a link to a thread that is popped out brings its popout forward.
-      if (threadPopouts?.focusThread(classified.threadId) === true) return true;
+      const openKey =
+        classified.machineId === undefined ? classified.threadId : b.lazy().threadOpenKey({ threadId: classified.threadId, machineId: classified.machineId });
+      if (threadPopouts?.focusThread(openKey) === true) return true;
       deliverThreadDeepLink(classified);
       return true;
     }

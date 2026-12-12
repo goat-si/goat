@@ -20,6 +20,8 @@ export interface DesktopAvailableEditorsSnapshot {
 export interface DesktopThreadDeepLink {
   readonly kind: "thread";
   readonly threadId: string;
+  /** The machine (mesh node id) the linked thread lives on; absent for this machine's thread (#5665). */
+  readonly machineId?: string;
   readonly url: string;
 }
 

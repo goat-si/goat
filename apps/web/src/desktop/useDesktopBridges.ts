@@ -10,7 +10,8 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { useEffect, useRef, useState } from "react";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
-import { threadKeyNodeId } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyNodeId } from "../host/threadIdentity.ts";
+import { parseThreadStartPath, type ThreadStartPath } from "../lib/threadAppLinks.ts";
 import { markInferredThreadKey } from "../threads/inferredThreadKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
@@ -107,6 +108,15 @@ export function sanitizeDeepLinkThreadId(rawThreadId: unknown): string | null {
     }
   }
   return trimmed;
+}
+
+/** #5665: the cards key of a linked thread, its id and machine each checked as a deep-link id; null when either is off. */
+export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown): string | null {
+  const threadId = sanitizeDeepLinkThreadId(rawThreadId);
+  if (threadId === null) return null;
+  if (rawMachineId === undefined || rawMachineId === null) return threadId;
+  const nodeId = sanitizeDeepLinkThreadId(rawMachineId);
+  return nodeId === null ? null : threadKey(threadId, { nodeId });
 }
 
 /** True when at least one local (non-forwarded, non-fenced) thread is actively running. */
@@ -378,16 +388,18 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   // Set by the ready effect after it drained the queue, so an event never jumps ahead of older queued ones.
   const deliverRef = useRef(false);
   const handleRef = useRef<((event: PendingDesktopEvent) => void) | null>(null);
+  // #5665: the /threads/<id> address this page was opened at, read once (a remount must not lose it).
+  const startRef = useRef<ThreadStartPath | null | undefined>(undefined);
 
   const hasRunningLocal = "cards" in options ? hasActiveLocalRunningThread(options.cards) : options.hasRunningLocal;
   const holdsAwake = hasRunningLocal && options.keepAwakeWhileAgentsWork === true;
 
   useEffect(() => {
     const bridge = readGoat2DesktopBridge();
-    if (!bridge) return;
 
     const cleanups: Array<() => void> = [];
     const revealWindow = () => {
+      if (!bridge) return;
       try {
         void Promise.resolve(bridge.revealWindow?.()).catch(() => undefined);
       } catch {
@@ -430,10 +442,33 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
       if (pending.length > MAX_PENDING_DESKTOP_EVENTS) pending.splice(0, pending.length - MAX_PENDING_DESKTOP_EVENTS);
     };
 
+    // #5665: a page opened at /threads/<id>[?machine=<node>] (a thread link copied in a browser, the desktop's app-route
+    // form) opens that thread like a deep link, and the address goes back to the root with the page's other parameters.
+    if (startRef.current === undefined) {
+      startRef.current = typeof window === "undefined" ? null : parseThreadStartPath(window.location);
+      if (startRef.current !== null) {
+        try {
+          window.history.replaceState(window.history.state, "", startRef.current.rest);
+        } catch {
+          // A page that may not rewrite its address still opens the thread.
+        }
+      }
+    }
+    const start = startRef.current;
+    const startKey = start ? deepLinkThreadKey(start.threadId, start.machineId) : null;
+    if (startKey !== null) receive({ kind: "deep-link", threadId: startKey });
+
+    if (!bridge) {
+      return () => {
+        handleRef.current = null;
+        pendingRef.current = [];
+      };
+    }
+
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
         if (event.kind !== "thread") return;
-        const threadId = sanitizeDeepLinkThreadId(event.threadId);
+        const threadId = deepLinkThreadKey(event.threadId, event.machineId);
         if (threadId === null) return;
         receive({ kind: "deep-link", threadId });
       });

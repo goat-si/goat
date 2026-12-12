@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSnapShotEvent, DesktopSnapShotState } from "../env.d.ts";
 import { getSnapShotUiState, resetSnapShotStoreForTest } from "./snapShot.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import {
   ACTIVE_LOCAL_RUNS_POWER_KEY,
   acquirePowerSaveHold,
@@ -135,6 +136,37 @@ describe("useDesktopBridges", () => {
 
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  // #5665: a remote thread's link carries its machine as its own field; the renderer builds the cards key, so two ids at
+  // the 256-character bound still open (a key built in main would be over the bound).
+  it("opens another machine's thread from a link whose machine travels as its own field", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = { onDeepLink: (listener) => { deepLinkListener = listener; return () => {}; } };
+    const setUi = vi.fn();
+    mountHook({ cards: {}, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: null });
+    const threadId = "t".repeat(256);
+    const nodeId = "n".repeat(256);
+    act(() => deepLinkListener!({ kind: "thread", threadId, machineId: nodeId, url: "goat2-nightly://threads/x" }));
+    expect(setUi).toHaveBeenLastCalledWith({ mode: "threads", threadId: threadKey(threadId, { nodeId }) });
+    act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "a/b", url: "goat2-nightly://threads/x" }));
+    act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "", url: "goat2-nightly://threads/x" }));
+    expect(setUi).toHaveBeenCalledTimes(1);
+  });
+
+  // #5665: a page opened at /threads/<id> (a thread link copied in a browser, or the desktop's app-route form) opens that
+  // thread once the cards are in, and the address goes back to the app root.
+  it("opens the thread a /threads/<id> start address names, also without the desktop app", () => {
+    window.history.replaceState(null, "", "/threads/t-user-9?machine=node-b&fake=1#top");
+    const setUi = vi.fn();
+    const props: UseDesktopBridgesOptions = { cards: {}, rows: [], activeThreadId: null, setUi, ready: false, keepAwakeWhileAgentsWork: null };
+    const mounted = mountHook(props);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/?fake=1#top");
+    expect(setUi).not.toHaveBeenCalled();
+    mounted.rerender({ ...props, ready: true });
+    expect(setUi).toHaveBeenCalledTimes(1);
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: threadKey("t-user-9", { nodeId: "node-b" }) });
+    window.history.replaceState(null, "", "/");
   });
 
   it("subscribes to onOpenFile and opens matched workspace files in the right-panel Files viewer", () => {
