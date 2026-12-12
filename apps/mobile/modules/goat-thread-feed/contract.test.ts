@@ -198,24 +198,15 @@ describe("native sources", () => {
     for (const source of [swift, kotlin]) {
       expect(source).toContain('AsyncFunction("applyRowBatch")');
       expect(source).toContain('AsyncFunction("evaluateInWebView")');
-      for (const event of [
-        "onApprovalDecision",
-        "onSteer",
-        "onOpenThread",
-        "onOpenArtifact",
-        "onUseArtifactTemplate",
-        "onOpenFileLink",
-        "onOpenLink",
-        "onOpenMedia",
-        "onOpenTurnDiff",
-        "onCopyCode",
-        "onToggleRow",
-        "onWebViewMessage",
-        "onScrollPositionChange",
-      ]) {
+      expect(source).toContain('AsyncFunction("scrollToRow")');
+      expect(source).toContain('Prop("contentPaddingLeft")');
+      expect(source).toContain('Prop("contentPaddingRight")');
+      for (const event of FEED_EVENT_NAMES) {
         expect(source).toContain('"' + event + '"');
       }
     }
+    expect(FEED_EVENT_NAMES).toContain("onVisibleRangeChange");
+    expect(FEED_EVENT_NAMES).toContain("onBackgroundTap");
     expect(swift).toContain("DispatchQueue(label:");
     expect(kotlin).toContain("Executors.newSingleThreadExecutor");
   });

@@ -183,6 +183,41 @@ func runViewTests() {
     check(atBottom(feed), "keyboard inset keeps the tail visible: offset \(view.contentOffset.y) content \(view.contentSize.height) bounds \(view.bounds.height) inset \(view.contentInset.bottom) pinned \(feed.anchor.pinned)")
   }
 
+  // Side padding: the content column takes the caller's padding (the cell keeps its own 16 pt gutter).
+  do {
+    let feed = makeFeed(height: 400)
+    feed.setContentPadding(left: 40, right: 24)
+    var rows: [String] = []
+    for index in 0..<40 { rows.append(#"{"id":"m\#(index)","kind":"assistant","text":{"base":0,"value":"Message \#(index) with enough text to wrap onto a second line in the feed."}}"#) }
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let cell = visibleCell(feed, "m39")
+    check(abs((cell?.frame.minX ?? -1) - 24) < 0.5 && abs((cell?.frame.width ?? -1) - (390 - 24 - 8)) < 0.5,
+          "padding left 40 / right 24 insets the cells by 24 / 8: \(String(describing: cell?.frame))")
+
+    // Jump to a row: it becomes visible at the top, the pin releases, and the visible range is reported.
+    check(feed.scrollToRow("m5", position: "top", animated: false), "scrollToRow finds a known row")
+    check(!feed.scrollToRow("nope", position: "top", animated: false), "scrollToRow refuses an unknown row")
+    check(visibleCell(feed, "m5") != nil && !feed.anchor.pinned, "jumped row visible and the tail unpinned")
+    let range = feed.onVisibleRangeChange.sent.last
+    check(range?["firstRowId"] as? String == "m5", "visible range starts at the jumped row: \(String(describing: range))")
+    let offset = feed.model.row(id: "m39")!.text!.units
+    feed.apply(batch(1, 2, #"{"op":"appendText","id":"m39","lane":"text","offset":\#(offset),"text":" more","base":0}"#))
+    check(!atBottom(feed) && visibleCell(feed, "m5") != nil, "streaming after a jump leaves the reader in place")
+  }
+
+  // A tap on empty feed space (not on a row) is reported; a tap on a row is not.
+  do {
+    let feed = makeFeed(height: 640)
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let rowFrame = visibleCell(feed, "u")?.frame ?? .zero
+    feed.handleBackgroundTap(at: CGPoint(x: rowFrame.midX, y: rowFrame.midY))
+    check(feed.onBackgroundTap.sent.isEmpty, "a tap on a row is not a background tap")
+    feed.handleBackgroundTap(at: CGPoint(x: 10, y: rowFrame.maxY + 200))
+    check(feed.onBackgroundTap.sent.count == 1, "a tap below the rows is a background tap")
+  }
+
   // At most two live WebViews; the third row shows its restore control.
   do {
     let feed = makeFeed(height: 2400)
