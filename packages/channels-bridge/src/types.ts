@@ -4,8 +4,8 @@ export const MAX_WEBHOOK_BODY_BYTES = 512 * 1024;
 export const MAX_REVOCATION_BODY_BYTES = 8 * 1024;
 export const DEFAULT_REVOCATION_STALENESS_SECS = 300;
 export const DEFAULT_ENTITLEMENT_ISSUER = "https://auth.trygoat.ai";
-export const DEFAULT_ENTITLEMENT_JWKS_URL = "https://auth.trygoat.ai/v1/keys";
-export const DEFAULT_ENTITLEMENT_AUDIENCE = "pen-relay";
+export const DEFAULT_ENTITLEMENT_JWKS_URL = "https://auth.trygoat.ai/.well-known/jwks.json";
+export const DEFAULT_ENTITLEMENT_AUDIENCE = "goat2-pen-relay";
 export const DEFAULT_BRIDGE_PUBLIC_ORIGIN = "https://channels.trygoat.ai";
 
 export type Platform = "slack" | "discord" | "telegram";

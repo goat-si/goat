@@ -18,6 +18,9 @@ import {
 } from "./types.ts";
 
 const REVOCATION_AUTH_HEADER = "x-goat-revocation-authorization";
+// Pages drained per sync. While a sync has pages left, last_synced_at stays NULL, so the
+// freshness gate fails closed until the whole backlog is in.
+const MAX_FEED_PAGES_PER_SYNC = 20;
 
 export interface RevocationRuntime {
   readonly nowSec: () => number;
@@ -431,6 +434,7 @@ export async function syncRevocationFeed(
   const fetchBatch = async (afterId: number): Promise<{
     readonly epoch: string;
     readonly latestEventId: number;
+    readonly hasMore: boolean;
     readonly events: readonly RevocationEvent[];
   }> => {
     const url = new URL(cfg.feedUrl);
@@ -462,7 +466,7 @@ export async function syncRevocationFeed(
         events.push(item as unknown as RevocationEvent);
       }
     }
-    return { epoch, latestEventId, events };
+    return { epoch, latestEventId, hasMore: raw["hasMore"] === true, events };
   };
 
   let batch = await fetchBatch(cursor);
@@ -475,48 +479,91 @@ export async function syncRevocationFeed(
     batch = await fetchBatch(0);
   }
 
-  const orderedEvents = [...batch.events].sort(
-    (a, b) =>
-      (typeof a.eventId === "number" ? a.eventId : 0) -
-      (typeof b.eventId === "number" ? b.eventId : 0),
-  );
-
   let ingested = 0;
-  let maxProcessedEventId = 0;
-  for (const ev of orderedEvents) {
-    const evId =
-      typeof ev.eventId === "number" && Number.isInteger(ev.eventId) && ev.eventId > 0
-        ? ev.eventId
-        : 0;
-    const expiresAt = parseTimestampSec(ev.expiresAt);
-    if (expiresAt === null || expiresAt <= nowSec) {
-      if (evId > maxProcessedEventId) {
-        maxProcessedEventId = evId;
-      }
+  let nextEpoch = batch.epoch.length > 0 ? batch.epoch : storedEpoch;
+  const writeMeta = async (syncedAt: number | null): Promise<void> => {
+    await env.DB.prepare(
+      "INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) " +
+        "VALUES (1, ?, ?, ?, ?) " +
+        "ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, last_event_id = excluded.last_event_id, last_synced_at = excluded.last_synced_at, updated_at = excluded.updated_at",
+    )
+      .bind(nextEpoch, cursor, syncedAt, nowSec)
+      .run();
+  };
+
+  for (let page = 1; ; page += 1) {
+    if (page > MAX_FEED_PAGES_PER_SYNC) {
+      throw new BridgeError(
+        503,
+        "revocation_sync_incomplete",
+        "Revocation feed backlog was not fully drained",
+      );
+    }
+    // A later page from another generation (new epoch, or a log restarted below the cursor)
+    // restarts the drain from zero before any cursor of the new generation is stored.
+    if (
+      page > 1 &&
+      ((batch.epoch.length > 0 && batch.epoch !== nextEpoch) || batch.latestEventId < cursor)
+    ) {
+      cursor = 0;
+      nextEpoch = batch.epoch.length > 0 ? batch.epoch : nextEpoch;
+      await writeMeta(null);
+      batch = await fetchBatch(0);
       continue;
     }
-    const stored = await ingestRevocationEvent(env.DB, ev, nowSec);
-    ingested += 1;
-    if (stored.eventId > maxProcessedEventId) {
-      maxProcessedEventId = stored.eventId;
+    // A backlog is known as soon as a page says hasMore: clear freshness first, so the gate fails
+    // closed until the final page is in, whatever happens to the later pages.
+    if (batch.hasMore) {
+      await writeMeta(null);
     }
-    await fanOutRevocation(env, stored, nowSec);
+
+    const orderedEvents = [...batch.events].sort(
+      (a, b) =>
+        (typeof a.eventId === "number" ? a.eventId : 0) -
+        (typeof b.eventId === "number" ? b.eventId : 0),
+    );
+
+    let maxProcessedEventId = 0;
+    for (const ev of orderedEvents) {
+      const evId =
+        typeof ev.eventId === "number" && Number.isInteger(ev.eventId) && ev.eventId > 0
+          ? ev.eventId
+          : 0;
+      const expiresAt = parseTimestampSec(ev.expiresAt);
+      if (expiresAt === null || expiresAt <= nowSec) {
+        if (evId > maxProcessedEventId) {
+          maxProcessedEventId = evId;
+        }
+        continue;
+      }
+      const stored = await ingestRevocationEvent(env.DB, ev, nowSec);
+      ingested += 1;
+      if (stored.eventId > maxProcessedEventId) {
+        maxProcessedEventId = stored.eventId;
+      }
+      await fanOutRevocation(env, stored, nowSec);
+    }
+
+    cursor =
+      maxProcessedEventId > 0
+        ? Math.max(cursor, maxProcessedEventId)
+        : Math.max(cursor, batch.latestEventId);
+    nextEpoch = batch.epoch.length > 0 ? batch.epoch : nextEpoch;
+
+    if (!batch.hasMore) {
+      await writeMeta(nowSec);
+      return { ingested, cursor, epoch: nextEpoch };
+    }
+    await writeMeta(null);
+    if (maxProcessedEventId === 0) {
+      throw new BridgeError(
+        503,
+        "revocation_sync_incomplete",
+        "Revocation feed reported more events but returned none",
+      );
+    }
+    batch = await fetchBatch(cursor);
   }
-
-  const nextCursor =
-    maxProcessedEventId > 0
-      ? Math.max(cursor, maxProcessedEventId)
-      : Math.max(cursor, batch.latestEventId);
-  const nextEpoch = batch.epoch.length > 0 ? batch.epoch : storedEpoch;
-  await env.DB.prepare(
-    "INSERT INTO revocation_sync_meta (id, epoch, last_event_id, last_synced_at, updated_at) " +
-      "VALUES (1, ?, ?, ?, ?) " +
-      "ON CONFLICT(id) DO UPDATE SET epoch = excluded.epoch, last_event_id = excluded.last_event_id, last_synced_at = excluded.last_synced_at, updated_at = excluded.updated_at",
-  )
-    .bind(nextEpoch, nextCursor, nowSec, nowSec)
-    .run();
-
-  return { ingested, cursor: nextCursor, epoch: nextEpoch };
 }
 
 export async function handleRevocationSyncRequest(
