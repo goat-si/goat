@@ -26,6 +26,7 @@ fn provider(id: &str, models: Vec<DreamModelDescriptor>) -> DreamProviderCandida
         authenticated: true,
         ready: true,
         supports_tool_disabled_isolation: true,
+        supports_agentic_sandbox: true,
         models,
     }
 }

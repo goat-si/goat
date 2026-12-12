@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BotChat } from "./App.tsx";
+import { BotChat } from "./app/BotChat.tsx";
 import { ThreadColumn, ThreadMode } from "./threads/ThreadMode.tsx";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { ProvidersProvider } from "./providers/context.tsx";

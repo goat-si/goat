@@ -24,6 +24,9 @@
 //! - [`receipts`]: Structured per-turn memory provenance receipt tracking.
 //! - [`bot_notes`]: Unified bot-notes storage with per-bot isolated BM25/FTS5 CJK search index.
 
+#[cfg(test)]
+pub mod agentic_dream;
+
 pub use goat2_host_memory::*;
 
 pub use goat2_host_mesh::memory::dream;

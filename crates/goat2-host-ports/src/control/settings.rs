@@ -44,7 +44,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 31] = [
+pub const PERSON_ONLY_KEYS: [&str; 32] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -69,6 +69,7 @@ pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamModel",
     "memoryDreamAuthorizedProviders",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
@@ -78,7 +79,7 @@ pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 51] = [
+pub const ALL_KNOWN_KEYS: [&str; 53] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -122,6 +123,7 @@ pub const ALL_KNOWN_KEYS: [&str; 51] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamModel",
     "memoryDreamAuthorizedProviders",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
@@ -143,7 +145,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 53] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -397,6 +399,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
         description: "Require user approval before memory dreaming modifies L1 memory.",
     },
     SettingDescriptor {
+        key: "memoryDreamModel",
+        value_type: "object",
+        agent_writable: false,
+        description: "Dreaming model policy (auto, pinned model selection, or deterministic_only).",
+    },
+    SettingDescriptor {
         key: "memoryDreamAuthorizedProviders",
         value_type: "array",
         agent_writable: false,
@@ -505,6 +513,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryEpisodicRetention" => "Episodic memory retention policy is person-only.",
         "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
+        "memoryDreamModel" => "Memory dreaming model selection is person-only.",
         "memoryDreamAuthorizedProviders" => {
             "Authorizing providers to receive memory for LLM dreaming is person-only."
         }
@@ -1139,6 +1148,7 @@ pub fn build_update_frame(
         memory_episodic_retention: None,
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
+        memory_dream_model: None,
         memory_dream_authorized_providers: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval,
@@ -1282,6 +1292,18 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_provider_order(key, value)?;
             Ok(())
         }
+        "memoryDreamModel" => {
+            let parsed: goat2_contracts::MemoryDreamModelConfig =
+                serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+            if parsed.mode == goat2_contracts::MemoryDreamModelMode::Pinned
+                && parsed.selection.as_ref().is_none_or(|s| {
+                    s.instance_id.as_str().trim().is_empty() || s.model.trim().is_empty()
+                })
+            {
+                return Err(invalid_value_error(key));
+            }
+            Ok(())
+        }
         "blockedBrowserHosts" => {
             parse_blocked_browser_hosts(key, value)?;
             Ok(())
@@ -1412,6 +1434,7 @@ pub fn build_human_update_frame(
     let mut memory_episodic_retention = None;
     let mut memory_dream_enabled = None;
     let mut memory_dream_require_l1_approval = None;
+    let mut memory_dream_model = None;
     let mut memory_dream_authorized_providers = None;
     let mut memory_semantic_enabled = None;
     let mut automatic_git_fetch_interval = None;
@@ -1514,6 +1537,18 @@ pub fn build_human_update_frame(
             }
             "memoryDreamRequireL1Approval" => {
                 memory_dream_require_l1_approval = Some(parse_bool_value(key, value)?);
+            }
+            "memoryDreamModel" => {
+                let parsed: goat2_contracts::MemoryDreamModelConfig =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+                if parsed.mode == goat2_contracts::MemoryDreamModelMode::Pinned
+                    && parsed.selection.as_ref().is_none_or(|s| {
+                        s.instance_id.as_str().trim().is_empty() || s.model.trim().is_empty()
+                    })
+                {
+                    return Err(invalid_value_error(key));
+                }
+                memory_dream_model = Some(Box::new(parsed));
             }
             "memoryDreamAuthorizedProviders" => {
                 memory_dream_authorized_providers =
@@ -1636,6 +1671,7 @@ pub fn build_human_update_frame(
         memory_episodic_retention,
         memory_dream_enabled,
         memory_dream_require_l1_approval,
+        memory_dream_model,
         memory_dream_authorized_providers,
         memory_semantic_enabled,
         automatic_git_fetch_interval,
@@ -1855,6 +1891,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "worktreeCleanup"
             | "snoozePresets"
             | "providerOrder"
+            | "memoryDreamModel"
             | "memoryDreamAuthorizedProviders"
             | "blockedBrowserHosts"
             | "mcpServers"
@@ -1963,5 +2000,25 @@ mod memory_v3_external_sources_tests {
             let back = serde_json::to_value(&frame).unwrap();
             assert!(back.get("memoryExternalSources").is_none(), "{back}");
         }
+    }
+
+    #[test]
+    fn parse_human_cli_value_handles_memory_dream_model() {
+        let auto = parse_human_cli_value("memoryDreamModel", r#"{"mode":"auto"}"#)
+            .expect("auto dream model JSON should parse");
+        assert_eq!(auto, json!({"mode": "auto"}));
+
+        let det = parse_human_cli_value("memoryDreamModel", r#"{"mode":"deterministic_only"}"#)
+            .expect("deterministic_only dream model JSON should parse");
+        assert_eq!(det, json!({"mode": "deterministic_only"}));
+
+        assert!(
+            parse_human_cli_value("memoryDreamModel", "not-json").is_err(),
+            "malformed JSON must return an error, never panic"
+        );
+        assert!(
+            parse_human_cli_value("memoryDreamModel", r#"{"mode":"pinned"}"#).is_err(),
+            "pinned mode without selection must be rejected by validator"
+        );
     }
 }

@@ -16,7 +16,7 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { ThreadMode } from "./ThreadMode.tsx";
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 const THREAD_CONTEXT_DRAG_MIME = "application/x-goat-thread-context";
 

@@ -48,6 +48,7 @@ impl DreamProviderPool for CountingPool {
             authenticated: true,
             ready: true,
             supports_tool_disabled_isolation: true,
+            supports_agentic_sandbox: true,
             models: vec![DreamModelDescriptor {
                 id: "chat-mini".to_owned(),
                 ..DreamModelDescriptor::default()

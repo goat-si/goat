@@ -113,8 +113,20 @@ impl MemoryService {
                 .iter()
                 .map(|f| f.facts_moved_to_history)
                 .sum();
+            let prefix = if outcome.executed_mode == "agentic" {
+                let mut parts = vec!["Agentic".to_owned()];
+                if let Some(ref model) = outcome.resolved_model {
+                    parts.push(model.clone());
+                }
+                if let Some(ref usage) = outcome.usage_summary {
+                    parts.push(usage.clone());
+                }
+                format!("{} · ", parts.join(" · "))
+            } else {
+                String::new()
+            };
             let summary = format!(
-                "+{total_added} facts added, {total_moved} moved to History, 0 removed · {} files",
+                "{prefix}+{total_added} facts added, {total_moved} moved to History, 0 removed · {} files",
                 outcome.file_changes.len()
             );
             let files: Vec<MemoryHistoryRunFileDiff> = outcome

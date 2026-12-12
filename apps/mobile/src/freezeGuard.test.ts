@@ -28,6 +28,8 @@ const VIEW_MAIN = "view function: runs on main";
 const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
 const CLIENT_CORE_SOCKETS =
   "goat-pen-rs (not linked yet): one lock around the per-socket map and one short Rust engine call, no I/O and no wait on another thread";
+const GOAT_PEN_RS_STATS =
+  "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); not linked into the app yet (no expo-module.config.json)";
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
@@ -85,12 +87,12 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/android sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge worker`,
   "goat-pen-rs/android sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync unrouteSubscription": CLIENT_CORE_SOCKETS,
-  "goat-pen-rs/android sync stats": CLIENT_CORE_SOCKETS,
+  "goat-pen-rs/android sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
   "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: builds the socket's engine and subscribes its bridge`,
   "goat-pen-rs/ios sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge queue`,
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync unrouteSubscription": CLIENT_CORE_SOCKETS,
-  "goat-pen-rs/ios sync stats": CLIENT_CORE_SOCKETS,
+  "goat-pen-rs/ios sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",

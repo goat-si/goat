@@ -221,6 +221,9 @@ vi.mock("../../components/ComposerAttachmentStrip", () => ({
 vi.mock("./ComposerAttachmentButton", () => ({ ComposerAttachmentButton: () => null }));
 vi.mock("./ComposerQueuedEdit", () => ({ ComposerQueuedEditAttachments: () => null }));
 vi.mock("./ComposerCommandPopover", () => ({ ComposerCommandPopover: () => null }));
+// The chip renders AppSymbol, whose @tabler/icons-react-native -> react-native-svg chain loads the
+// real Flow-typed react-native outside vi.mock; ThreadPromptSuggestionChip.test.tsx covers the chip.
+vi.mock("./ThreadPromptSuggestionChip", () => ({ ThreadPromptSuggestionChip: () => null }));
 vi.mock("./ComposerPopoverAnchor", () => ({ ComposerPopoverAnchor: () => null }));
 vi.mock("./ComposerStatusSheet", () => ({
   ComposerStatusSheet: () => null,

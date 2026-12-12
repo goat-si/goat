@@ -11,8 +11,6 @@ import {
   type ThemeDefinition,
 } from "@goat2/client/theme-palettes";
 import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
-import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "./vscodeThemeImport.ts";
-import { THEME_FILE_VERSION } from "./themePalette.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
@@ -149,7 +147,7 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--goat2-palette-sidebar",
 ];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -459,103 +457,11 @@ function inferAppearance(rawType: unknown, canvasColor: string | undefined): The
   return "dark";
 }
 
-function stripJsonComments(raw: string): string {
-  let out = "";
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw.charAt(i);
-    const next = raw.charAt(i + 1);
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      while (i < raw.length && raw.charAt(i) !== "\n") i++;
-      out += "\n";
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < raw.length && !(raw.charAt(i) === "*" && raw.charAt(i + 1) === "/")) i++;
-      i++;
-      continue;
-    }
-    out += ch;
-  }
-  // Remove trailing commas before `}` or `]`.
-  return out.replace(/,\s*([}\]])/g, "$1");
-}
-
-export type ThemeSource =
-  | { readonly ok: true; readonly definition: ThemeDefinition; readonly unnamed: boolean }
-  | ThemeImportResult;
-
-/** Reads one theme file: VS Code and GOAT 1 files as a GOAT 1 definition, GOAT 2 role JSON as a palette. */
-export function readThemeSource(raw: string, fallbackName?: string): ThemeSource {
-  if (raw.length > THEME_IMPORT_MAX_BYTES) {
-    return {
-      ok: false,
-      errorCode: "too_large",
-      detail: `File exceeds ${THEME_IMPORT_MAX_BYTES} bytes.`,
-    };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripJsonComments(raw));
-  } catch (error) {
-    return {
-      ok: false,
-      errorCode: "invalid_json",
-      detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
-    };
-  }
-  if (!isRecord(parsed)) {
-    return {
-      ok: false,
-      errorCode: "invalid_json",
-      detail: "Theme JSON root must be an object.",
-    };
-  }
-
-  // VS Code color themes and GOAT 1 theme files go through GOAT 1's converter (vscodeThemeImport.ts @916b5ccc1b2).
-  if (isVsCodeThemeFile(parsed) || parsed["version"] === THEME_FILE_VERSION) {
-    // Many VS Code theme files carry no name; GOAT 1 then calls every one "VS Code theme" (vscodeThemeImport.ts:171-179),
-    // so a file is named after its file name instead (GOAT 1 does that only on a batch collision).
-    const named = [parsed["displayName"], parsed["name"]].some(
-      (candidate) => typeof candidate === "string" && candidate.trim().length > 0,
-    );
-    const stem = fallbackName?.replace(/\.[^.]+$/, "").trim() ?? "";
-    try {
-      if (isVsCodeThemeFile(parsed) && !named && stem) {
-        return { ok: true, definition: parseVsCodeThemeFile({ ...parsed, name: stem }), unnamed: false };
-      }
-      return {
-        ok: true,
-        definition: parseThemeImport(raw),
-        unnamed: isVsCodeThemeFile(parsed) && !named,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: "unreadable_theme",
-        detail: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }
-
+/**
+ * A parsed GOAT 2 role JSON theme (a file that is neither a VS Code nor a GOAT 1 theme) as a palette. Reading the file and
+ * GOAT 1's converter for VS Code and GOAT 1 files live in themeFileImport.ts (readThemeSource), off the boot path.
+ */
+export function readNativeThemeJson(parsed: Readonly<Record<string, unknown>>, fallbackName?: string): ThemeImportResult {
   const rawColors = parsed["colors"];
   if (!isRecord(rawColors)) {
     return {

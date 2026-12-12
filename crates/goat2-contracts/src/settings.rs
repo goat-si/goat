@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::attention::GoatBotAlerts;
-use crate::memory::MemoryEpisodicRetention;
+use crate::memory::{MemoryDreamModelConfig, MemoryEpisodicRetention};
 use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
 use crate::skills_mcp::{AgentToolListing, McpServerConfig};
 
@@ -457,6 +457,10 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_dream_require_l1_approval: bool,
+    /// Model selection policy for Agentic Memory Dreaming (default `Auto`).
+    #[serde(default)]
+    #[ts(as = "Option<MemoryDreamModelConfig>", optional)]
+    pub memory_dream_model: MemoryDreamModelConfig,
     /// Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
     /// for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -670,6 +674,7 @@ impl Default for HostSettings {
             memory_episodic_retention: MemoryEpisodicRetention::Days90,
             memory_dream_enabled: true,
             memory_dream_require_l1_approval: true,
+            memory_dream_model: MemoryDreamModelConfig::default(),
             memory_dream_authorized_providers: Vec::new(),
             memory_semantic_enabled: true,
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
@@ -791,6 +796,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         memory_dream_require_l1_approval: bool,
         #[serde(default)]
+        memory_dream_model: MemoryDreamModelConfig,
+        #[serde(default)]
         memory_dream_authorized_providers: Vec<String>,
         #[serde(default = "default_true")]
         memory_semantic_enabled: bool,
@@ -863,6 +870,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_episodic_retention: f.memory_episodic_retention,
         memory_dream_enabled: f.memory_dream_enabled,
         memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
+        memory_dream_model: f.memory_dream_model,
         memory_dream_authorized_providers: f.memory_dream_authorized_providers,
         memory_semantic_enabled: f.memory_semantic_enabled,
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,

@@ -42,7 +42,7 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";

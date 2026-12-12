@@ -23,6 +23,7 @@ pub mod outbound;
 pub mod part5_ops;
 pub mod pr_action;
 pub mod remote_dispatch;
+pub mod repo_map;
 pub mod schedule;
 pub mod workspace_path;
 

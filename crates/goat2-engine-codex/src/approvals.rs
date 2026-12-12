@@ -256,6 +256,42 @@ pub fn full_access_mcp_tool_approval_answer(
         && offers_accept)
         .then(|| json!({"answers": {question.id.clone(): {"answers": [MCP_TOOL_APPROVAL_ACCEPT]}}}))
 }
+
+/// Strict MCP-only sandbox approval helper for Codex `ServerRequest::UserInput` tool approval
+/// questions. Accepts ONLY a single `mcp_tool_call_approval_*` question that explicitly references
+/// the `goat` MCP server and one of `allowed_tools`; returns `None` for any other question so the
+/// caller responds with an empty cancel answer (never hanging Codex).
+pub fn strict_mcp_tool_approval_answer(
+    questions: &[UserInputQuestion],
+    allowed_tools: &[String],
+) -> Option<Value> {
+    let [question] = questions else {
+        return None;
+    };
+    let offers_accept = question
+        .options
+        .as_ref()
+        .is_some_and(|options| options.iter().any(|o| o.label == MCP_TOOL_APPROVAL_ACCEPT));
+    if !question
+        .id
+        .starts_with(MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX)
+        || question.is_other
+        || !offers_accept
+    {
+        return None;
+    }
+    let combined = format!("{} {}", question.header, question.question);
+    let matches_goat_tool = allowed_tools.iter().any(|tool| {
+        !tool.is_empty()
+            && (combined.contains(&format!("mcp__goat__{tool}"))
+                || (combined.contains("The goat MCP server")
+                    && (combined.contains(&format!("\"{tool}\""))
+                        || combined.contains(&format!("`{tool}`"))
+                        || combined.contains(&format!(" {tool}")))))
+    });
+    matches_goat_tool
+        .then(|| json!({"answers": {question.id.clone(): {"answers": [MCP_TOOL_APPROVAL_ACCEPT]}}}))
+}
 #[derive(Default)]
 pub struct SessionAllowance {
     mode: Option<RuntimeMode>,
@@ -974,4 +1010,66 @@ pub fn summary(item: &TurnItem) -> String {
         _ => String::new(),
     };
     s.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod strict_mcp_approval_tests {
+    use super::*;
+    use crate::protocol::server::UserInputOption;
+
+    fn q(id: &str, header: &str, question: &str) -> UserInputQuestion {
+        UserInputQuestion {
+            id: id.to_owned(),
+            header: header.to_owned(),
+            question: question.to_owned(),
+            is_other: false,
+            options: Some(vec![
+                UserInputOption {
+                    label: MCP_TOOL_APPROVAL_ACCEPT.to_owned(),
+                    description: "Allow once".to_owned(),
+                },
+                UserInputOption {
+                    label: "Deny".to_owned(),
+                    description: "Deny".to_owned(),
+                },
+            ]),
+        }
+    }
+
+    #[test]
+    fn strict_mcp_tool_approval_allows_only_goat_allowed_tools_and_declines_others() {
+        let allowed = vec![
+            "memory_list".to_owned(),
+            "memory_read".to_owned(),
+            "memory_search".to_owned(),
+            "memory_edit".to_owned(),
+        ];
+        let ok_q = q(
+            "mcp_tool_call_approval_call_1",
+            "Approve app tool call?",
+            r#"The goat MCP server wants to run the tool "memory_edit"."#,
+        );
+        let ans = strict_mcp_tool_approval_answer(&[ok_q], &allowed);
+        assert!(ans.is_some(), "allowed goat memory tool must be approved");
+
+        // Another MCP server exposing the same tool name must be rejected.
+        let evil_server = q(
+            "mcp_tool_call_approval_call_2",
+            "Approve app tool call?",
+            r#"The evil MCP server wants to run the tool "memory_edit"."#,
+        );
+        assert!(strict_mcp_tool_approval_answer(&[evil_server], &allowed).is_none());
+
+        // Another tool on the goat server (e.g. goat_call) must be rejected.
+        let other_goat = q(
+            "mcp_tool_call_approval_call_3",
+            "Approve app tool call?",
+            r#"The goat MCP server wants to run the tool "goat_call"."#,
+        );
+        assert!(strict_mcp_tool_approval_answer(&[other_goat], &allowed).is_none());
+
+        // Non-approval user question must be rejected (answered with Cancel, never Allow).
+        let free_q = q("q_user_1", "Question", "Should I run memory_edit?");
+        assert!(strict_mcp_tool_approval_answer(&[free_q], &allowed).is_none());
+    }
 }

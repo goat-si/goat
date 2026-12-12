@@ -219,13 +219,12 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
     let body = parse_stdout_json(&res);
     assert_eq!(body["status"], "ok", "{body}");
-    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
-    // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (#4455)
-    // + enableAgentBrowserAccess (#4625, person only) + directMode (TS-1, person only)
-    // + remoteLiveAccess (2026-12-09, person only) + blockedBrowserHosts (Track 6A-2, person only)
-    // + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only)
-    // + proactiveBot (#5428, person only) = 50 keys including pullRequestWatchPolicy.
-    assert_eq!(body["keys"].as_array().map(Vec::len), Some(50), "{body}");
+    // `config keys` lists every known setting; a new key must not need an edit here.
+    assert_eq!(
+        body["keys"].as_array().map(Vec::len),
+        Some(goat2_host_ports::control::settings::ALL_KNOWN_KEYS.len()),
+        "{body}"
+    );
     assert!(
         body["keys"].as_array().is_some_and(|keys| keys
             .iter()
