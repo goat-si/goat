@@ -159,6 +159,20 @@ describe("supportsNativeThreadFeed", () => {
       activities: [{ ...activity("e", "Usage limit"), projectedItem: { item: { type: "error", status: "failed" } } }],
     });
     expect(nativeThreadFeedBlocker([failedError])).toBe("activity:error");
+    // Child threads, proposed plans, prominent items and answered questions have their own RN cards and actions.
+    const group = (id: string, activities: ReadonlyArray<Record<string, unknown>>) =>
+      entry({ type: "activity-group", id, activities });
+    const withItem = (type: string, extra: Record<string, unknown> = {}) => ({
+      ...activity("x-" + type, type),
+      projectedItem: { item: { type } },
+      workEntry: {},
+      ...extra,
+    });
+    expect(nativeThreadFeedBlocker([group("g-sub", [withItem("subagent"), withItem("subagent")])])).toBe("activity:subagent");
+    expect(nativeThreadFeedBlocker([group("g-plan", [withItem("proposed_plan")])])).toBe("activity:proposed_plan");
+    expect(nativeThreadFeedBlocker([group("g-fork", [withItem("mcp_tool_call"), withItem("fork", { prominent: true })])])).toBe("activity:prominent");
+    expect(nativeThreadFeedBlocker([group("g-q", [withItem("mcp_tool_call", { workEntry: { questionAnswer: {} } })])])).toBe("activity:question");
+    expect(nativeThreadFeedBlocker([group("g-plain", [withItem("mcp_tool_call"), withItem("command_execution")])])).toBeNull();
     expect(nativeThreadFeedBlocker([message("u1", "user", "/compact")])).toBe("compaction-command");
     expect(nativeThreadFeedBlocker([message("u1", "user", "wake", { createdBy: "system" })])).toBe("system-message");
     expect(nativeThreadFeedBlocker([message("u1", "user", "from a lane", { createdBy: "agent" })])).toBe("attributed-message");
