@@ -68,7 +68,10 @@ impl Host {
             .unwrap_or_else(|| project.workspace_root.as_str().to_owned());
         // P15-PR5: the scripts of the task folder member the thread works in, with what it inherits.
         use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
-        let config = effective_config(&project, member_for_path(&project, Path::new(&cwd)));
+        // #5662: a folder whose member cannot be told runs nothing (its scripts and secrets would be a guess).
+        let member = member_for_path(&project, Path::new(&cwd))
+            .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;
+        let config = effective_config(&project, member);
         let script =
             (config.scripts.iter().find(|s| s.id.as_str() == script_id)).ok_or_else(|| {
                 Refusal::new(
@@ -154,10 +157,14 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
     };
     // P15-PR5: the scripts of the task folder member the worktree belongs to (the primary's).
     use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
-    let config = effective_config(
-        &project,
-        member_for_path(&project, Path::new(&worktree_path)),
-    );
+    let member = match member_for_path(&project, Path::new(&worktree_path)) {
+        Ok(member) => member,
+        Err(unresolved) => {
+            tracing::warn!(thread = %thread_id, reason = %unresolved, "settle scripts skipped");
+            return;
+        }
+    };
+    let config = effective_config(&project, member);
     let stop_script_ids: HashSet<String> = stop_on_settle_scripts(&config.scripts)
         .into_iter()
         .map(|s| s.id.as_str().to_owned())
@@ -426,7 +433,15 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
             .as_deref()
             .unwrap_or(project.workspace_root.as_str()),
     );
-    let config = effective_config(&project, member_for_path(&project, &run_dir));
+    let member = match member_for_path(&project, &run_dir) {
+        Ok(member) => member,
+        Err(unresolved) => {
+            tracing::warn!(thread = %thread_id, reason = %unresolved, "observed check not run");
+            claim_not_run();
+            return;
+        }
+    };
+    let config = effective_config(&project, member);
     let Some(script) = check_project_script(&config.scripts).cloned() else {
         claim_not_run();
         return;

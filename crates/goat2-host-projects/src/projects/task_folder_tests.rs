@@ -352,11 +352,15 @@ fn members_inherit_scripts_and_secrets_unless_they_set_their_own() {
     assert_eq!(effective_config(&project, None).scripts, project.scripts);
 
     assert_eq!(
-        member_for_path(&project, &web.join("src")).unwrap().id,
+        member_for_path(&project, &web.join("src"))
+            .unwrap()
+            .unwrap()
+            .id,
         "web"
     );
     assert!(
         member_for_path(&project, Path::new("/elsewhere/worktree"))
+            .unwrap()
             .unwrap()
             .primary
     );
@@ -366,7 +370,7 @@ fn members_inherit_scripts_and_secrets_unless_they_set_their_own() {
     {
         let link = env.repos.join("web-link");
         std::os::unix::fs::symlink(&web, &link).unwrap();
-        assert_eq!(member_for_path(&project, &link).unwrap().id, "web");
+        assert_eq!(member_for_path(&project, &link).unwrap().unwrap().id, "web");
     }
 
     // Sending the members again without their overrides keeps them; an empty override ends one.
@@ -551,4 +555,187 @@ async fn a_script_in_a_member_gets_its_merged_secrets_and_the_check_reports_keys
             .is_empty()
     );
     assert_eq!(reader.1.lock().unwrap().len(), 5);
+}
+
+/// The id of the member `path` names in `project` (its folder's real path).
+fn member_id(project: &Project, path: &Path) -> String {
+    let real = real(path);
+    (project.member_roots.iter())
+        .find(|m| m.path == real)
+        .map(|m| m.id.clone())
+        .unwrap()
+}
+
+// #5662: the member a folder belongs to decides whose scripts and secrets its processes get, so it is found however
+// the folder is spelled: through a symlinked parent to a folder not created yet, in other letter case on a
+// case-insensitive volume, and in the deepest of nested members. A folder outside every member is still the
+// primary's, and a folder that only shares a member's name in other case on a case-sensitive volume is another
+// folder. A folder whose path cannot be resolved (below an unreadable folder, through a symlink loop or a dangling
+// symlink) has no member at all, the primary included.
+#[cfg(unix)]
+#[test]
+fn a_folder_finds_its_member_however_its_path_is_spelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = env();
+    let projects = env.open();
+    let api = env.repo("api", true);
+    let web = env.repo("web", true);
+    std::fs::create_dir_all(web.join("src")).unwrap();
+    let ui = web.join("packages").join("ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    env.project(&projects, "p1", &api);
+    let project = set_members(
+        &projects,
+        "p1",
+        vec![
+            member(&web.display().to_string()),
+            member(&ui.display().to_string()),
+        ],
+    )
+    .unwrap();
+    let (web_id, ui_id) = (member_id(&project, &web), member_id(&project, &ui));
+    let primary_id = (project.member_roots.iter())
+        .find(|m| m.primary)
+        .map(|m| m.id.clone())
+        .unwrap();
+    let found = |path: &Path| member_for_path(&project, path).unwrap().unwrap().id.clone();
+
+    // Folders not created yet, reached through a symlinked parent; the deepest member wins.
+    let link = env.repos.parent().unwrap().join("repos-link");
+    std::os::unix::fs::symlink(&env.repos, &link).unwrap();
+    assert_eq!(found(&link.join("web").join("pending-sub")), web_id);
+    assert_eq!(found(&link.join("web/packages/ui/new/deeper")), ui_id);
+
+    let variant = env.repos.join("WEB");
+    if std::fs::metadata(&variant).is_ok() {
+        // A case-insensitive volume (the macOS default): the same folder in other case.
+        assert_eq!(found(&variant.join("src")), web_id);
+        assert_eq!(found(&link.join("Web").join("pending")), web_id);
+    } else {
+        // A case-sensitive volume: WEB is another folder, never the member.
+        std::fs::create_dir(&variant).unwrap();
+        assert_eq!(found(&variant.join("src")), primary_id);
+    }
+    // Outside every member: the primary's.
+    assert_eq!(found(&link.join("elsewhere").join("worktree")), primary_id);
+
+    // Below a folder this user cannot read: `sub` could be a symlink into another member.
+    let locked = web.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads anything: there the folder below is simply not created yet.
+    let unreadable = std::fs::read_dir(&locked).is_err();
+    let below_locked =
+        member_for_path(&project, &link.join("web/locked/sub")).map(|m| m.map(|m| m.id.clone()));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if unreadable {
+        assert!(below_locked.is_err(), "{below_locked:?}");
+    } else {
+        assert_eq!(below_locked, Ok(Some(web_id.clone())));
+    }
+
+    // Through a symlink loop, or a symlink whose target is missing: where it leads is unknown.
+    std::os::unix::fs::symlink(web.join("loop-b"), web.join("loop-a")).unwrap();
+    std::os::unix::fs::symlink(web.join("loop-a"), web.join("loop-b")).unwrap();
+    assert!(member_for_path(&project, &web.join("loop-a").join("sub")).is_err());
+    std::os::unix::fs::symlink(env.repos.join("nowhere"), web.join("dangling")).unwrap();
+    assert!(member_for_path(&project, &web.join("dangling").join("sub")).is_err());
+
+    // A single-folder project never resolves anything: no member, whatever the folder.
+    let single = env.project(&projects, "p2", &env.repo("solo", false));
+    assert_eq!(
+        member_for_path(&single, &web.join("loop-a").join("sub")),
+        Ok(None)
+    );
+}
+
+// #5662 on Windows: canonicalize answers `\\?\C:\...`, which never started with a member stored in plain form, and a
+// member stored before R-FP-8a may itself be verbatim. Both still hold their folders.
+#[cfg(windows)]
+#[test]
+fn a_member_stored_in_verbatim_or_plain_form_holds_its_folders() {
+    let env = env();
+    let projects = env.open();
+    let api = env.repo("api", true);
+    let web = env.repo("web", true);
+    env.project(&projects, "p1", &api);
+    let mut project =
+        set_members(&projects, "p1", vec![member(&web.display().to_string())]).unwrap();
+    let web_id = member_id(&project, &web);
+    let found = |project: &Project| {
+        member_for_path(project, &web.join("src").join("new"))
+            .unwrap()
+            .unwrap()
+            .id
+            .clone()
+    };
+    assert_eq!(found(&project), web_id);
+    let legacy = std::fs::canonicalize(&web)
+        .unwrap()
+        .into_os_string()
+        .into_string()
+        .unwrap();
+    assert!(legacy.starts_with(r"\\?\"), "{legacy}");
+    for m in &mut project.member_roots {
+        if m.id == web_id {
+            m.path = legacy.clone();
+        }
+    }
+    assert_eq!(found(&project), web_id);
+}
+
+// #5662: a process started in a member folder that does not exist yet, reached through a symlinked parent, gets
+// that member's secret, never the primary's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_process_in_a_member_folder_not_created_yet_gets_that_member_s_secrets() {
+    let env = env();
+    let projects = env.open();
+    let api = env.repo("api", true);
+    let web = env.repo("web", true);
+    env.project(&projects, "p1", &api);
+    let mut patch = ProjectPatch::new(ProjectId::new("p1"));
+    patch.secrets = Some(Some(secrets(&[(
+        "DB_TOKEN",
+        "op://PrimaryVault/Item/primary_secret",
+    )])));
+    patch.member_roots = Some(vec![TaskFolderMemberInput {
+        secrets: Some(secrets(&[(
+            "DB_TOKEN",
+            "op://SecondaryVault/Item/secondary_secret",
+        )])),
+        ..member(&web.display().to_string())
+    }]);
+    let project = projects.update(patch).unwrap();
+    let reader = Answers(
+        HashMap::from([
+            (
+                "op://PrimaryVault/Item/primary_secret".to_owned(),
+                "primary-value",
+            ),
+            (
+                "op://SecondaryVault/Item/secondary_secret".to_owned(),
+                "secondary-value",
+            ),
+        ]),
+        Default::default(),
+    );
+    let link = env.repos.parent().unwrap().join("repos-link");
+    std::os::unix::fs::symlink(&env.repos, &link).unwrap();
+    let in_member = secret_env_for(&project, &link.join("web").join("pending-sub"), &reader)
+        .await
+        .unwrap();
+    assert_eq!(
+        in_member.vars().collect::<Vec<_>>(),
+        [("DB_TOKEN", "secondary-value")]
+    );
+    // A folder whose member cannot be told gets no secrets, the primary's included.
+    std::os::unix::fs::symlink(web.join("loop-b"), web.join("loop-a")).unwrap();
+    std::os::unix::fs::symlink(web.join("loop-a"), web.join("loop-b")).unwrap();
+    let refused = secret_env_for(&project, &web.join("loop-a").join("sub"), &reader).await;
+    assert!(
+        matches!(refused, Err(ProcessSecretsError::UnresolvedFolder(_))),
+        "{:?}",
+        refused.map(|env| env.keys().map(str::to_owned).collect::<Vec<_>>())
+    );
 }
