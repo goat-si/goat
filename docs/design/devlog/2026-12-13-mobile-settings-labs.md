@@ -154,7 +154,9 @@ Reviewers: Grok 4.7 xhigh (task `thr_2f92c0aa`) FAIL with one P1; Opus 5.5 xhigh
 3. P3 (Opus): "Active now." can overstate the native feeds, which keep the RN list for rows they cannot draw. Folded
    into both descriptions ("... keep the standard list."), all nine locales.
 4. P3 (Opus): "Not included in this build." would turn false for the Rust client core once goat-pen-rs is linked.
-   Folded: that row reads "Not available yet." (status `not-yet`).
+   Not folded: the first fold ("Not available yet.") is the phrase `check:ratchets` `unwired-stub-placeholders`
+   counts as an unwired placeholder (35 -> 36), so the row keeps "Not included in this build.", which describes the
+   feature: no build from this tree can run the client core path until its reader lands.
 5. P3 (Opus): the "turns back on" note outlived the choices. Folded: shown only while a feature is still chosen.
 6. P3 (Grok): a write that decodes to the shared empty record might not re-render. Folded: `useLabsRecord` keeps
    each read in a new holder.

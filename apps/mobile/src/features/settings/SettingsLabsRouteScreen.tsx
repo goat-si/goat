@@ -107,8 +107,6 @@ function statusLine(status: LabsRowStatus, gt: SafeGTFn): string | null {
       return gt("Turns off on next launch.");
     case "unavailable":
       return gt("Not included in this build.");
-    case "not-yet":
-      return gt("Not available yet.");
     case "off":
     case "checking":
       return null;

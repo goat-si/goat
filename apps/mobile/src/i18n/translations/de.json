@@ -3772,6 +3772,5 @@
   "5f680ffff1a0fb49": "Die Labs-Einstellungen konnten auf diesem Telefon nicht gelesen werden. Starten Sie GOAT neu und versuchen Sie es dann erneut.",
   "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus.",
   "b60ef0a6a84c7814": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen. Threads mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
-  "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
-  "6dfb823c5f8cb609": "Noch nicht verfügbar."
+  "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste."
 }

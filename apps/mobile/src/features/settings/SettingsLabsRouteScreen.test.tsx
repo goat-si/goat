@@ -200,13 +200,11 @@ describe("Settings -> Labs", () => {
     const { SettingsLabsRouteScreen } = await setup();
     await render(<SettingsLabsRouteScreen />);
 
-    for (const label of ["Native thread feed", "Native conversation cache"]) {
+    for (const label of ["Native thread feed", "Rust client core", "Native conversation cache"]) {
       expect(switchFor(label)).toBeNull();
       expect(rowFor(label)?.getAttribute("aria-disabled")).toBe("true");
       expect(rowFor(label)?.textContent).toContain("Not included in this build.");
     }
-    expect(switchFor("Rust client core")).toBeNull();
-    expect(rowFor("Rust client core")?.textContent).toContain("Not available yet.");
     expect(switchFor("Native GOAT Bot feed")).not.toBeNull();
     const included = section("Included for everyone")!;
     expect(included.querySelectorAll('[role="switch"]')).toHaveLength(0);

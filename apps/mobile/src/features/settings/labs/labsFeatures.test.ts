@@ -95,7 +95,7 @@ describe("Labs switch rows", () => {
     const core = LABS_RUST_CLIENT.find((feature) => feature.flag === "mobile.clientCore")!;
     const stored = record({ overrides: { "mobile.clientCore": "rust" } });
     expect(row({ "mobile.clientCore": "rust" }, stored, LINKED, core)).toMatchObject({
-      status: "not-yet",
+      status: "unavailable",
       chosen: true,
       switchable: false,
     });
