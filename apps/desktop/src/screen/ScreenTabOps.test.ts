@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { createPreviewManager } from "../preview/Manager.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { PreviewPort } from "../preview/previewPort.ts";
-import type { AgentTabRef } from "../preview/automation/AutomationPort.ts";
+import { deadlineClock, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
@@ -201,8 +201,8 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
   });
 
   const automationPort = manager.automation.portFor(THREAD);
-  const now = () => 1_000;
-  const deadline = 60_000;
+  const now = deadlineClock;
+  const deadline = now() + 60_000;
   const openRes = await serveRequest(
     automationPort,
     `${manager.automation.epoch}.host0123456789abcdef-1:1`,
@@ -388,8 +388,8 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
 
   const port = ports.portFor(THREAD);
   const otherPort = ports.portFor(OTHER_THREAD);
-  const now = () => 1_000;
-  const deadline = 60_000;
+  const now = deadlineClock;
+  const deadline = now() + 60_000;
 
   const openA = await serveRequest(port, reqId(1), { op: "open", url: "https://example.test/page?s=super-secret-cookie-value-999" }, deadline, now);
   assert.equal(openA.kind, "ok");
@@ -626,14 +626,14 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
     },
   });
   const port = ports.portFor(THREAD);
-  const open = await serveRequest(port, reqId(100), { op: "open", url: "https://example.test/" }, 60_000, () => 0);
+  const open = await serveRequest(port, reqId(100), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
   const timedOut = await serveRequest(
     port,
     reqId(101),
     { op: "evaluate", tabRef: open.tabRef!, expression: "while (true) {}" },
-    60_000,
-    () => 0,
+    deadlineClock() + 60_000,
+    deadlineClock,
   );
   assert.deepEqual(timedOut, { kind: "unknown", reason: "lost_channel" });
   ports.destroy();
@@ -675,8 +675,8 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
       id: reqId(200),
       tabRef: ref,
       request: { op: "set_value", tabRef: ref, target: { kind: "point", point: { x: 20, y: 20 } }, text: "new" },
-      deadline: 60_000,
-      now: () => 0,
+      deadline: deadlineClock() + 60_000,
+      now: deadlineClock,
       maxReplyBytes: 1_000_000,
     }),
     { kind: "unknown", reason: "lost_channel" },
@@ -690,8 +690,8 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
       id: reqId(201),
       tabRef: ref,
       request: { op: "press_key", tabRef: ref, key: "Enter" },
-      deadline: 60_000,
-      now: () => 0,
+      deadline: deadlineClock() + 60_000,
+      now: deadlineClock,
       maxReplyBytes: 1_000_000,
     }),
     { kind: "unknown", reason: "lost_channel" },
@@ -705,8 +705,8 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
       id: reqId(202),
       tabRef: ref,
       request: { op: "click", tabRef: ref, target: { kind: "point", point: { x: 20, y: 20 } }, count: 2 },
-      deadline: 60_000,
-      now: () => 0,
+      deadline: deadlineClock() + 60_000,
+      now: deadlineClock,
       maxReplyBytes: 1_000_000,
     }),
     { kind: "unknown", reason: "lost_channel" },
@@ -720,8 +720,8 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
       id: reqId(203),
       tabRef: ref,
       request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 80, y: 80 } } },
-      deadline: 60_000,
-      now: () => 0,
+      deadline: deadlineClock() + 60_000,
+      now: deadlineClock,
       maxReplyBytes: 1_000_000,
     }),
     { kind: "unknown", reason: "lost_channel" },
@@ -735,8 +735,8 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
       id: reqId(204),
       tabRef: ref,
       request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 11 } } },
-      deadline: 60_000,
-      now: () => 0,
+      deadline: deadlineClock() + 60_000,
+      now: deadlineClock,
       maxReplyBytes: 1_000_000,
     }),
     { kind: "unknown", reason: "lost_channel" },
@@ -786,7 +786,7 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
     },
   });
   const port = ports.portFor(THREAD);
-  const open = await serveRequest(port, reqId(300), { op: "open", url: "https://example.test/" }, 60_000, () => 0);
+  const open = await serveRequest(port, reqId(300), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
 
   // Never called observe() on this tab: evaluate must still refresh cookies & live password values and mask keys + values.
@@ -794,8 +794,8 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
     port,
     reqId(301),
     { op: "evaluate", tabRef: open.tabRef!, expression: "readPageState()" },
-    60_000,
-    () => 0,
+    deadlineClock() + 60_000,
+    deadlineClock,
   );
   assert.equal(evaluated.kind, "ok");
   const serialized = JSON.stringify(evaluated.value);
@@ -813,8 +813,8 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
     id: reqId(302),
     tabRef: open.tabRef!,
     request: { op: "evaluate", tabRef: open.tabRef!, expression: "'x'.repeat(500)" },
-    deadline: 60_000,
-    now: () => 0,
+    deadline: deadlineClock() + 60_000,
+    now: deadlineClock,
     maxReplyBytes: 64,
   });
   assert.deepEqual(oversized, { kind: "unknown", reason: "lost_channel" });
@@ -931,30 +931,30 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
     },
   });
   const port = ports.portFor(THREAD);
-  const open = await serveRequest(port, reqId(400), { op: "open", url: "https://retina.test/" }, 60_000, () => 0);
+  const open = await serveRequest(port, reqId(400), { op: "open", url: "https://retina.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
   const ref = open.tabRef!;
 
   // Case 1: unresized 2x Retina PNG (800x536 pixels for 400x268 CSS viewport) -> scale = 2.0 for screenshot-pixel points only
-  const shot1 = await serveRequest(port, reqId(401), { op: "screenshot", tabRef: ref }, 60_000, () => 0);
+  const shot1 = await serveRequest(port, reqId(401), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(shot1.kind, "ok");
   const shotPt = (x: number, y: number) => ({ x, y, coordinateSpace: "screenshot" as const });
-  assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   const clickPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([clickPress?.["x"], clickPress?.["y"]], [70, 50]);
 
   // Unmarked CSS point { x, y } after a screenshot MUST NOT be divided by screenshot DPR.
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(4021), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(4021), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   const cssPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([cssPress?.["x"], cssPress?.["y"]], [140, 100]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(403), { op: "scroll", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) }, deltaY: 120 }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(403), { op: "scroll", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) }, deltaY: 120 }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   assert.deepEqual([mouseEvents[0]?.["x"], mouseEvents[0]?.["y"]], [70, 50]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(404), { op: "drag", tabRef: ref, from: { kind: "point", point: shotPt(140, 100) }, to: { kind: "point", point: shotPt(280, 200) } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(404), { op: "drag", tabRef: ref, from: { kind: "point", point: shotPt(140, 100) }, to: { kind: "point", point: shotPt(280, 200) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   const dragPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   const dragRelease = mouseEvents.find((ev) => ev["type"] === "mouseReleased");
   assert.deepEqual([dragPress?.["x"], dragPress?.["y"], dragRelease?.["x"], dragRelease?.["y"]], [70, 50, 140, 100]);
@@ -964,17 +964,17 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
     port,
     reqId(405),
     { op: "wait_for", tabRef: ref, condition: { target: { kind: "point", point: shotPt(100, 50) }, state: "visible" }, timeoutMs: 0 },
-    60_000,
-    () => 0,
+    deadlineClock() + 60_000,
+    deadlineClock,
   );
   assert.equal(hitWait.kind, "ok");
   assert.equal((hitWait.value as { met: boolean }).met, true);
 
   // Case 2: wide >1280px viewport capped at 1280x720 for 1920x1080 CSS -> scale = 1280/1920 = 2/3
   captureAnswer = { png: pngWithSize(1280, 720), width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 };
-  assert.equal((await serveRequest(port, reqId(406), { op: "screenshot", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(406), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(407), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(640, 360) } }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(407), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(640, 360) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
   const widePress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([widePress?.["x"], widePress?.["y"]], [960, 540]);
 
@@ -985,16 +985,16 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
     id: reqId(408),
     tabRef: ref,
     request: { op: "screenshot", tabRef: ref },
-    deadline: 60_000,
-    now: () => 0,
+    deadline: deadlineClock() + 60_000,
+    now: deadlineClock,
     maxReplyBytes: 64,
   });
   assert.deepEqual(tooLarge, { kind: "refused", reason: "image_too_large" });
 
   // Case 4: diagnostic capture failure reasons propagate instead of collapsing to "unavailable".
   captureAnswer = "capture_timeout";
-  assert.deepEqual(await serveRequest(port, reqId(409), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "capture_timeout" });
+  assert.deepEqual(await serveRequest(port, reqId(409), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_timeout" });
   captureAnswer = "capture_surface_unavailable";
-  assert.deepEqual(await serveRequest(port, reqId(410), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "capture_surface_unavailable" });
+  assert.deepEqual(await serveRequest(port, reqId(410), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_surface_unavailable" });
   ports.destroy();
 });
