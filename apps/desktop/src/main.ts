@@ -38,6 +38,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import type { BenchWindowPort, DesktopBench } from "./bench/desktopBench.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 // Types only: the tray payload parser and the emergency stop load with the subsystems (lazy.*), see mainSubsystems.ts.
@@ -213,6 +214,35 @@ const compileCache = startMainCompileCache({ platform: process.platform, homeDir
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
 // Handled here until whenReady awaits it; a failed load is reported there.
 subsystemsLoading.catch(() => undefined);
+// Part 14 P14-0 bench mode (bench/desktopBench.ts): the ademark harness measures this app with no debugger through
+// marks it writes to the harness's FIFO or pipe. Its code loads only when GOAT2_BENCH or GOAT2_BENCH_MARKS is set; a
+// normal launch loads and runs none of it (benchLoading null). Nothing waits for it: each use chains on benchLoading
+// with the event's own time, so no mark is lost or late however the chunk load races the first window.
+/** Set once the bench module loaded and bench mode is on; null otherwise. */
+let bench: DesktopBench | null = null;
+const benchLoading: Promise<DesktopBench | null> | null =
+  process.env.GOAT2_BENCH !== undefined || process.env.GOAT2_BENCH_MARKS !== undefined
+    ? import("./bench/desktopBench.ts").then((module) => (bench = module.startDesktopBench(process.env, {
+        defaultDataDir: resolveDesktopDataDir(CHANNEL, {}, homedir()),
+        platform: process.platform,
+        log,
+        ports: {
+          now: () => process.hrtime.bigint(),
+          pid: process.pid,
+          uptimeMs: () => process.uptime() * 1000,
+          appMetrics: () => app.getAppMetrics().map((m) => ({ workingSetKb: m.memory.workingSetSize, cpuPct: m.cpu.percentCPUUsage })),
+          setTimer: (run, ms) => void setTimeout(run, ms),
+        },
+      })), (error: unknown) => {
+        log("bench: failed to load: " + String(error));
+        return null;
+      })
+    : null;
+/** Bench mode: a mark stamped now, written once the bench module has loaded. */
+function markBench(name: "ready-to-show"): void {
+  const at = process.hrtime.bigint();
+  void benchLoading?.then((loaded) => loaded?.mark(name, {}, at));
+}
 let versionLabel = versionLabelOf(build);
 const startedInBackground = backgroundRelaunch(process.argv);
 const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
@@ -313,6 +343,8 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_APP_OWNER_ID: appOwnerId(),
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
+// The host and everything it starts never see the bench variables.
+if (benchLoading !== null) for (const name of Object.keys(hostEnv)) if (name.startsWith("GOAT2_BENCH")) delete hostEnv[name];
 
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
@@ -579,6 +611,16 @@ function runMainContentsCommand(command: MainWindowContentsCommand): void {
   else contents.toggleDevTools();
 }
 
+/** The bench driver's view of an app window: its id, the preload command channel and real input events. */
+function benchWindowPort(win: BrowserWindow): BenchWindowPort {
+  return {
+    id: win.webContents.id,
+    isDestroyed: () => win.isDestroyed() || win.webContents.isDestroyed(),
+    send: (command) => win.webContents.send(IPC_CHANNELS.BENCH_COMMAND, command),
+    sendInput: (event) => win.webContents.sendInputEvent(event),
+  };
+}
+
 function createWindow(): BrowserWindow {
   const saved = DesktopAppSettings.readMainWindowState(windowStateFile);
   const initialBounds = resolveInitialMainWindowBounds(saved.mainWindowBounds, displayBounds(log));
@@ -598,6 +640,7 @@ function createWindow(): BrowserWindow {
     webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
   appWindows.add(win);
+  void benchLoading?.then((loaded) => loaded?.attachWindow(benchWindowPort(win)));
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
@@ -621,6 +664,7 @@ function createWindow(): BrowserWindow {
     previewManager,
   });
   win.once("ready-to-show", () => {
+    if (benchLoading !== null) markBench("ready-to-show");
     afterFirstPaint.painted("ready-to-show");
     // After an automatic update the swap helper relaunched this app in the background: show the first window
     // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
@@ -696,6 +740,9 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     status: endpoint.status,
     ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
+    // Bench mode asked for: this page's preload installs its probe (preload.cts installBenchProbe); main takes its
+    // reports only when bench mode is on.
+    ...(benchLoading !== null ? { bench: true } : {}),
   };
 });
 
@@ -710,6 +757,12 @@ const trustedInvoke = createTrustedInvoke({
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
   sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
 ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
+// Bench mode renderer reports (bench/desktopBench.ts). Registered at the top level like every handler here; without bench
+// mode it returns at once, and no preload sends on it (installBenchProbe runs only in bench mode). With it, reports count
+// only from a trusted top frame of the window the bench drives.
+ipcMain.on(IPC_CHANNELS.BENCH_RENDERER, (event, payload: unknown) => {
+  if (bench !== null && trustedInvoke(event)) bench.rendererReport(event.sender.id, payload);
+});
 ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
 const mainIpc = createMainIpcHandlers({
   trustedInvoke,

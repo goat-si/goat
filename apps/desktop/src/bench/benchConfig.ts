@@ -8,7 +8,7 @@
 //   - GOAT2_DATA_DIR set to a folder other than the channel's default data folder, so the input driver can only ever
 //     type into a scratch data dir, never the person's own threads.
 // Anything missing or malformed refuses bench mode with a reason main logs; no variable set at all is plain null.
-import { isAbsolute, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 
 export const BENCH_SCENARIOS = ["startup", "first-word", "typing", "soak"] as const;
 export type BenchScenario = (typeof BENCH_SCENARIOS)[number];
@@ -50,15 +50,19 @@ export function benchConfigFromEnv(
 ): BenchConfigResult | null {
   const asked = BENCH_ENV_NAMES.some((name) => env[name] !== undefined);
   if (!asked) return null;
+  const path = context.platform === "win32" ? win32 : posix;
   if (env.GOAT2_BENCH !== "1") return { refused: "GOAT2_BENCH=1 is required with the other GOAT2_BENCH_* variables" };
   const sinkPath = env.GOAT2_BENCH_MARKS ?? "";
   if (sinkPath === "") return { refused: "GOAT2_BENCH_MARKS is not set" };
-  if (context.platform === "win32" ? !WINDOWS_PIPE.test(sinkPath) : !isAbsolute(sinkPath)) {
+  if (context.platform === "win32" ? !WINDOWS_PIPE.test(sinkPath) : !path.isAbsolute(sinkPath)) {
     return { refused: "GOAT2_BENCH_MARKS must be " + (context.platform === "win32" ? "a \\\\.\\pipe\\ name" : "an absolute path to a FIFO") };
   }
   const dataDir = env.GOAT2_DATA_DIR ?? "";
-  if (dataDir === "" || !isAbsolute(dataDir)) return { refused: "bench mode needs GOAT2_DATA_DIR set to an absolute scratch folder" };
-  if (resolve(dataDir) === resolve(context.defaultDataDir)) return { refused: "bench mode never runs in the channel's own data folder" };
+  if (dataDir === "" || !path.isAbsolute(dataDir)) return { refused: "bench mode needs GOAT2_DATA_DIR set to an absolute scratch folder" };
+  const same = context.platform === "win32" || context.platform === "darwin"
+    ? path.resolve(dataDir).toLowerCase() === path.resolve(context.defaultDataDir).toLowerCase() // case-insensitive file systems
+    : path.resolve(dataDir) === path.resolve(context.defaultDataDir);
+  if (same) return { refused: "bench mode never runs in the channel's own data folder" };
   const scenario = env.GOAT2_BENCH_SCENARIO ?? "startup";
   if (!(BENCH_SCENARIOS as readonly string[]).includes(scenario)) return { refused: "GOAT2_BENCH_SCENARIO must be one of " + BENCH_SCENARIOS.join(", ") };
   const idleMs = intIn(env.GOAT2_BENCH_IDLE_MS, BENCH_DEFAULT_IDLE_MS, 10, 600_000, "GOAT2_BENCH_IDLE_MS");
