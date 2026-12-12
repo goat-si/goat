@@ -30,7 +30,7 @@ pub(super) fn classify_ssh_exec_failure(
     if exit_code != 255 {
         return None;
     }
-    let detail = command_output_detail(stderr, join_code);
+    let detail = command_output_detail(&without_ssh_client_notices(stderr), join_code);
     if is_ssh_auth_failure(stderr) {
         return Some(SshTransportError::AuthFailed(format!(
             "non-interactive SSH key authentication failed (configure SSH keys/agent or ~/.ssh/config): {detail}"
@@ -45,7 +45,7 @@ pub(super) fn classify_ssh_exec_failure(
 
 pub(super) fn classify_scp_failure(exit_code: i32, stderr: &str) -> SshTransportError {
     // scp copies local files and never carries the join code; its stderr is redacted and bounded.
-    let detail = command_output_detail(stderr, None);
+    let detail = command_output_detail(&without_ssh_client_notices(stderr), None);
     if is_ssh_auth_failure(stderr) {
         return SshTransportError::AuthFailed(format!(
             "non-interactive SCP key authentication failed (configure SSH keys/agent or ~/.ssh/config): {detail}"
@@ -599,10 +599,16 @@ GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
     )
 }
 
+/// Where provider CLIs are installed beyond a non-interactive SSH shell's PATH (sshd gives macOS
+/// /usr/bin:/bin:/usr/sbin:/sbin), as the fleet runtime probe looks for a remote machine
+/// (service/runtime_install_probe.rs).
+pub(super) const PROVIDER_PATH_PREFIX: &str =
+    "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
+
 pub(super) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
-        "PATH=\"$HOME/.local/bin:$PATH\"\n\
+        "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
 for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
@@ -701,21 +707,14 @@ pub(super) fn parse_provider_diagnosis_output(
         .collect()
 }
 
-/// The error for a remote command that exited non-zero: its stderr, else its stdout, through
-/// [command_output_detail] (redacted and bounded here, before the text goes anywhere).
+/// The error for a remote command that exited non-zero: its stderr without the local ssh client's notices, else
+/// its stdout, through [command_output_detail] (redacted and bounded here, before the text goes anywhere).
 pub(super) fn format_exec_failure(
     label: &str,
     out: &SshExecOutput,
     join_code: Option<&str>,
 ) -> String {
-    // The local ssh client's own warnings (an IdentityFile that does not exist, a host key it just learned) are not
-    // the command's output and would push its reason down (live Nightly report 2026-12-12).
-    let stderr = out
-        .stderr
-        .lines()
-        .filter(|line| !is_ssh_client_noise(line))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let stderr = without_ssh_client_notices(&out.stderr);
     let stderr = stderr.trim();
     let output = if stderr.is_empty() {
         out.stdout.trim()
@@ -728,13 +727,4 @@ pub(super) fn format_exec_failure(
     } else {
         format!("{label} failed (exit {}): {detail}", out.exit_code)
     }
-}
-
-/// A line the local ssh client prints about its own setup, never about the remote command.
-fn is_ssh_client_noise(line: &str) -> bool {
-    let line = line.trim();
-    line.starts_with("no such identity: ")
-        || line.starts_with("Warning: Permanently added ")
-        || (line.starts_with("Warning: Identity file ")
-            && line.ends_with(" not accessible: No such file or directory."))
 }

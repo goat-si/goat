@@ -449,6 +449,64 @@ fn host_key_algorithms(algorithm: &str) -> String {
     }
 }
 
+/// Whether an identity file from `ssh -G` can sign in: the key, its `.pub` (a key held by an agent) or its
+/// `-cert.pub` exists. `ssh -G` lists every OpenSSH default identity when the person configured none; written into
+/// the alias conf, each missing one makes OpenSSH log "no such identity" on every connection, and leaving it out
+/// changes nothing ([identity_lines] decides when none is left). A path ssh expands with `%` or `$` tokens,
+/// or a relative one, is kept as written.
+fn identity_may_exist(home: &Path, file: &str) -> bool {
+    let file = file.trim_matches('"');
+    if file.contains(['%', '$']) {
+        return true;
+    }
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if Path::new(file).is_absolute() => PathBuf::from(file),
+        None => return true,
+    };
+    let with_suffix = |suffix: &str| {
+        let mut name = path.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    path.exists() || with_suffix(".pub").exists() || with_suffix("-cert.pub").exists()
+}
+
+/// The key files OpenSSH tries when no IdentityFile is configured (every name any supported version uses).
+const OPENSSH_DEFAULT_IDENTITIES: [&str; 8] = [
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "id_xmss",
+    "id_mldsa44_ed25519",
+];
+
+/// The identity files the alias conf names: those [identity_may_exist] keeps. When none is left ssh tries its own
+/// defaults, so the lines go only if that offers no key the list left out (no unlisted default key on disk);
+/// otherwise every line stays, and a missing explicit key with IdentitiesOnly still fails closed.
+fn identity_lines<'a>(home: &Path, files: &'a [String]) -> Vec<&'a String> {
+    let kept: Vec<&String> = files
+        .iter()
+        .filter(|file| identity_may_exist(home, file))
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    let adds_a_key = OPENSSH_DEFAULT_IDENTITIES.iter().any(|name| {
+        let default = format!("~/.ssh/{name}");
+        !files.iter().any(|file| file.trim_matches('"') == default)
+            && identity_may_exist(home, &default)
+    });
+    if adds_a_key {
+        files.iter().collect()
+    } else {
+        kept
+    }
+}
+
 /// The `<alias>.conf` text: where to connect and how to sign in (from `ssh -G` of what the person picked, identity
 /// files included as resolved) and the pin.
 pub fn conf_text(home: &Path, alias: &str, resolved: &ResolvedSsh, key: &CollectedKey) -> String {
@@ -468,7 +526,7 @@ pub fn conf_text(home: &Path, alias: &str, resolved: &ResolvedSsh, key: &Collect
     if let Some(command) = &resolved.proxy_command {
         text.push_str(&format!("  ProxyCommand {command}\n"));
     }
-    for file in &resolved.identity_files {
+    for file in identity_lines(home, &resolved.identity_files) {
         text.push_str(&format!("  IdentityFile {}\n", quote(file)));
     }
     if resolved.identities_only {
