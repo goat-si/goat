@@ -64,6 +64,16 @@ Each finding was fixed with a regression that failed first (red commit `8a3a8c4d
 - P3: a scoped or truncated walk no longer shrinks the disk cache. Saved entries outside the walk
   are kept.
 
+### Review round 2 (Grok on `bedc563949`): PASS
+
+All four round-1 items are closed. One P2 was fixed forward: a read skipped for a relinked file was
+saved to the disk cache as unreadable, which hid the file after a restart. Skipped reads are no
+longer saved (`apply_outcomes`). The regression `a_skipped_read_never_reaches_the_disk_cache` failed
+before the fix.
+
+The Opus 5.5 review ran through `aside exec` on the coordinator Mac, because the Aside account on
+this lane machine is signed out.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

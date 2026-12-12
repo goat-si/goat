@@ -220,29 +220,20 @@ impl RepoMapper {
         let parsed = parse_all(&reader, &candidates, &misses, self.config.threads);
         {
             let mut cache = self.lock();
-            for (i, outcome) in misses.iter().zip(parsed) {
-                match outcome {
-                    Outcome::Tags(parsed) => {
-                        cache.insert(
-                            candidates[*i].abs.clone(),
-                            candidates[*i].stamp,
-                            parsed.clone(),
-                        );
-                        tags[*i] = Some(parsed);
-                    }
-                    // Moved or relinked since the walk: not mapped now, never cached.
-                    Outcome::Skip => tags[*i] = Some(None),
+            for (i, outcome) in misses.iter().zip(&parsed) {
+                if let Outcome::Tags(parsed) = outcome {
+                    cache.insert(
+                        candidates[*i].abs.clone(),
+                        candidates[*i].stamp,
+                        parsed.clone(),
+                    );
                 }
             }
         }
+        let entries = apply_outcomes(&candidates, &mut tags, &misses, parsed);
         if !misses.is_empty()
             && let Some(dir) = &self.config.disk_dir
         {
-            let entries = candidates
-                .iter()
-                .zip(&tags)
-                .map(|(c, t)| (c.rel.clone(), c.stamp, t.clone().flatten()))
-                .collect();
             // A walk of the whole root replaces the saved set (deleted files drop out); a scoped or
             // truncated one only updates what it saw.
             let keep: Box<dyn Fn(&str) -> bool> = if scan_truncated {
@@ -479,6 +470,33 @@ fn resolve_focus(
     (focus, unmatched)
 }
 
+/// Puts the read outcomes into \`tags\` and returns the entries the disk cache saves.
+fn apply_outcomes(
+    candidates: &[walk::Candidate],
+    tags: &mut [Option<cache::Tags>],
+    misses: &[usize],
+    parsed: Vec<Outcome>,
+) -> Vec<(String, walk::Stamp, cache::Tags)> {
+    let mut skipped = vec![false; candidates.len()];
+    for (i, outcome) in misses.iter().zip(parsed) {
+        tags[*i] = Some(match outcome {
+            Outcome::Tags(parsed) => parsed,
+            Outcome::Skip => {
+                skipped[*i] = true;
+                None
+            }
+        });
+    }
+    // A skipped read is not saved as unreadable: the next start reads that file again.
+    candidates
+        .iter()
+        .zip(tags.iter())
+        .zip(skipped)
+        .filter(|(_, skipped)| !skipped)
+        .map(|((c, t), _)| (c.rel.clone(), c.stamp, t.clone().flatten()))
+        .collect()
+}
+
 /// What reading one file gave.
 #[derive(Debug)]
 enum Outcome {
@@ -550,6 +568,48 @@ fn rel_string(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+
+    fn candidate(rel: &str) -> walk::Candidate {
+        walk::Candidate {
+            abs: PathBuf::from("/r").join(rel),
+            rel: rel.into(),
+            lang: Lang::Rust,
+            stamp: walk::Stamp {
+                mtime_ns: 1,
+                size: 1,
+            },
+            identity: None,
+        }
+    }
+
+    /// A read skipped for a moved or relinked file is not saved: after a restart the file is read
+    /// again instead of staying hidden as unreadable (review round 2 P2).
+    #[test]
+    fn a_skipped_read_never_reaches_the_disk_cache() {
+        let candidates = [candidate("a.rs"), candidate("b.rs"), candidate("c.rs")];
+        let cached = Some(Arc::new(FileTags::default()));
+        let mut tags = vec![Some(cached.clone()), None, None];
+        let entries = apply_outcomes(
+            &candidates,
+            &mut tags,
+            &[1, 2],
+            vec![Outcome::Skip, Outcome::Tags(None)],
+        );
+        let saved: Vec<(&str, bool)> = entries
+            .iter()
+            .map(|(rel, _, t)| (rel.as_str(), t.is_some()))
+            .collect();
+        assert_eq!(saved, vec![("a.rs", true), ("c.rs", false)]);
+        assert!(
+            tags.iter().all(Option::is_some),
+            "every file has an outcome this call"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
