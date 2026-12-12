@@ -85,12 +85,12 @@ import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
 import { openSettings } from "../settings/settings-navigation";
-import { dispatchRootStackReset, rootStackState } from "../../lib/root-stack-reset";
+import { rootStackState } from "../../lib/root-stack-reset";
 import {
   currentWorkspaceSelections,
   workspaceSelectionCheck,
 } from "../workspace/workspace-selection-store";
-import { workspaceTabNavigationState } from "../workspace/workspace-tab-navigation";
+import { openWorkspaceTabOnRootStack } from "../workspace/workspace-tab-switch";
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
@@ -469,25 +469,15 @@ function AdaptiveWorkspaceLayoutContent(
     tab: WorkspaceTab | "settings",
     options?: { readonly columns?: boolean },
   ) => {
-    const state = rootStackState(navigation);
-    if (!state) return;
-    const { workspace, overlays } = workspaceRoutesOf(state.routes.slice(0, state.index + 1));
-    const next = workspaceTabNavigationState(
-      { ...state, routes: workspace },
-      tab,
-      currentWorkspaceSelections(),
-      {
-        columns: Platform.OS === "ios" && (options?.columns ?? layout.usesSplitView),
-        check: workspaceSelectionCheck,
-        overlays,
-        seedPullRequest: withKnownPullRequestSummary,
-      },
-    );
+    const opened = openWorkspaceTabOnRootStack(navigation, tab, currentWorkspaceSelections(), {
+      columns: Platform.OS === "ios" && (options?.columns ?? layout.usesSplitView),
+      check: workspaceSelectionCheck,
+      seedPullRequest: withKnownPullRequestSummary,
+    });
+    if (!opened) return;
     if (layout.primarySidebarOverlaysContent) {
-      const opened = next.routes.at(-1 - overlays.length)?.key ?? null;
-      setOverlaySidebar((current) => ({ ...current, visible: true, keepOpenFor: opened }));
+      setOverlaySidebar((current) => ({ ...current, visible: true, keepOpenFor: opened.opened }));
     }
-    dispatchRootStackReset(navigation, state, next);
   };
   const handleOpenSettings = () => openWorkspaceTab("settings");
 
