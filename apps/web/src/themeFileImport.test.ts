@@ -39,6 +39,18 @@ describe("theme file import keeps and checks theme CSS", () => {
     expect(result.ok && "css" in result.theme).toBe(false);
   });
 
+  it("rejects malformed GOAT 2 role JSON instead of repairing it", async () => {
+    const trailingComma =
+      '{"name":"QA Trailing Comma","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff",},}';
+    const unterminatedComment =
+      '{"name":"QA Trailing Garbage","appearance":"dark","colors":{"canvas":"#000000","text":"#ffffff"}} /* unterminated';
+
+    for (const raw of [trailingComma, unterminatedComment]) {
+      const result = await importThemeJson(raw);
+      expect(!result.ok && result.errorCode, raw.slice(0, 40)).toBe("invalid_json");
+    }
+  });
+
   it("refuses a file whose CSS the strict sanitizer refuses", async () => {
     for (const raw of [goat1File(UNSUPPORTED_CSS), nativeFile(UNSUPPORTED_CSS), nativeFile("@media screen{}")]) {
       const result = await importThemeJson(raw);

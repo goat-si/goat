@@ -4,6 +4,7 @@
 // it, or the file is refused (ThemeImportDialog.tsx:44-47 validateThemeCss). The GOAT 2 role JSON format lives in
 // appearanceThemeImport.ts (readNativeThemeJson).
 import type { ThemeAppearance, ThemeDefinition } from "@goat2/client/theme-palettes";
+import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { isThemeCssResourceError } from "./themeCssErrors";
 import { isVsCodeThemeFile, pairVsCodeThemes, parseThemeImport, parseVsCodeThemeFile, resolveThemeLabelCollisions } from "./vscodeThemeImport.ts";
 import { THEME_FILE_VERSION, themeColorToHex, themeIdFromName } from "./themePalette.ts";
@@ -22,46 +23,8 @@ import {
 } from "./appearanceThemeImport.ts";
 
 // Reading theme files moved here from appearanceThemeImport.ts (P14-4a): GOAT 1's converter and jsonc-parser load with
-// the import flow, not with the boot path that applies the stored palette.
-function stripJsonComments(raw: string): string {
-  let out = "";
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw.charAt(i);
-    const next = raw.charAt(i + 1);
-    if (inString) {
-      out += ch;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      while (i < raw.length && raw.charAt(i) !== "\n") i++;
-      out += "\n";
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < raw.length && !(raw.charAt(i) === "*" && raw.charAt(i + 1) === "/")) i++;
-      i++;
-      continue;
-    }
-    out += ch;
-  }
-  // Remove trailing commas before `}` or `]`.
-  return out.replace(/,\s*([}\]])/g, "$1");
-}
+// the import flow, not with the boot path that applies the stored palette. The real parser reports malformed JSONC
+// instead of repairing it; GOAT 2 role JSON then still has to pass strict JSON.parse below.
 
 export type ThemeSource =
   | { readonly ok: true; readonly definition: ThemeDefinition; readonly unnamed: boolean }
@@ -76,14 +39,14 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       detail: `File exceeds ${THEME_IMPORT_MAX_BYTES} bytes.`,
     };
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripJsonComments(raw));
-  } catch (error) {
+  const errors: ParseError[] = [];
+  const parsed: unknown = parse(raw, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    const first = errors[0]!;
     return {
       ok: false,
       errorCode: "invalid_json",
-      detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
+      detail: `${printParseErrorCode(first.error)} at offset ${first.offset}.`,
     };
   }
   if (!isRecord(parsed)) {
@@ -119,7 +82,24 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       };
     }
   }
-  return readNativeThemeJson(parsed, fallbackName);
+  let nativeParsed: unknown;
+  try {
+    nativeParsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
+    };
+  }
+  if (!isRecord(nativeParsed)) {
+    return {
+      ok: false,
+      errorCode: "invalid_json",
+      detail: "Theme JSON root must be an object.",
+    };
+  }
+  return readNativeThemeJson(nativeParsed, fallbackName);
 }
 
 function toGoat2ThemeColors(colors: Readonly<Record<string, string>>): Record<string, string> {
