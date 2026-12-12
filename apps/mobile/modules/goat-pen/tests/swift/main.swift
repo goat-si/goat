@@ -36,7 +36,9 @@ final class Manual {
 
 func testDefaults() {
   let m = Manual()
-  check(m.batcher.windowNs == 16_000_000, "window is 16 ms, got \(m.batcher.windowNs)")
+  // The Android twin (InboundBatcher.kt) and GoatPenModule's comments say 2 ms; a 16 ms default held every burst frame
+  // after the first for up to 16 ms.
+  check(m.batcher.windowNs == 2_000_000, "window is 2 ms, got \(m.batcher.windowNs)")
   check(m.batcher.maxFrames == 64, "frame cap 64")
   check(m.batcher.maxBytes == 256 * 1024, "byte cap 256 KiB")
 }
@@ -46,7 +48,7 @@ func testIdleFrameGoesAtOnce() {
   m.batcher.enqueue("s", "a", bytes: 1)
   check(m.delivered.count == 1 && m.delivered[0].frames == ["a"], "first frame delivered at once")
   check(m.pendingTimers().isEmpty, "no timer for an idle frame")
-  m.now += 16_000_000
+  m.now += 2_000_000
   m.batcher.enqueue("s", "b", bytes: 1)
   check(m.delivered.count == 2 && m.delivered[1].frames == ["b"], "a frame after a full idle window goes at once")
 }
@@ -59,7 +61,7 @@ func testBurstWaitsTheWindowAndKeepsOrder() {
   m.now += 500_000
   m.batcher.enqueue("s", "c", bytes: 1)
   check(m.delivered.count == 1, "burst frames are held")
-  check(m.pendingTimers() == [16_000_000], "one 16 ms timer for the burst, got \(m.pendingTimers())")
+  check(m.pendingTimers() == [2_000_000], "one 2 ms timer for the burst, got \(m.pendingTimers())")
   m.fire()
   check(m.delivered.count == 2 && m.delivered[1].frames == ["b", "c"], "burst delivered together in order")
   // Within the window of that delivery, the next frame is held again.
