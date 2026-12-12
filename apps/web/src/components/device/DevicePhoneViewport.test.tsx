@@ -2,7 +2,7 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { presentCanvasRgbaSnapshot } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import { presentCanvasRgbaSnapshot } from "~/device/frame.ts";
 import { DevicePhoneViewport } from "./DevicePhoneViewport";
 
 const mocks = vi.hoisted(() => ({

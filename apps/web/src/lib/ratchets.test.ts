@@ -105,7 +105,7 @@ describe("ratchets scope & AST analyzer", () => {
   });
 
   it("skips only the seam modules and split folders listed as adapted GOAT 1 lifts", () => {
-    expect(isBudgetedFile("apps/web/src/runtime-overrides/client-runtime/device/stream.ts")).toBe(false);
+    expect(isBudgetedFile("apps/web/src/device/stream.ts")).toBe(false);
     expect(isBudgetedFile("apps/web/src/lib/atomCommands.ts")).toBe(true);
     expect(isBudgetedFile("apps/web/src/lib/themePalettes.ts")).toBe(true);
     for (const file of MIGRATED_LIFT_SEAM_FILES) expect(isBudgetedFile(file)).toBe(false);

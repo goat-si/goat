@@ -1,10 +1,9 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/frame.ts,
-// moved unchanged from the former web copy of packages/client-runtime (src/device/frame.ts) except its relative imports,
-// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
-// Web only: the WebGL frame renderer in seam/goat2/device; the phone's WebView draws with packages/client-runtime's 2D canvas sink.
-// Lifted files import this file by path (~/runtime-overrides/client-runtime/...); files inside packages/client-runtime keep
+// moved unchanged from the former web copy of packages/client-runtime (src/device/frame.ts) except its relative imports.
+// Web only: the WebGL frame renderer beside it; the phone's WebView draws with packages/client-runtime's 2D canvas sink.
+// Part 13 P13-3 moved it next to that renderer: web files import ~/device/frame.ts; files inside packages/client-runtime keep
 // the package's own module, which the phone's WebView draws with (Stage 3 PR-5 retired the package bridges).
-import { createWebGLFrameRenderer, type WebGLFrameRenderer } from "../../../device/webglFrameRenderer";
+import { createWebGLFrameRenderer, type WebGLFrameRenderer } from "./webglFrameRenderer";
 
 /** A synchronous, borrowed frame. The producer releases its source after present returns. */
 export interface DeviceFrameSink {

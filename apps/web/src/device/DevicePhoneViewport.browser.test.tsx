@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveDeviceShape } from "~/features/phone/viewer/shapeProfile.ts";
-import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { DevicePhoneViewport } from "../components/device/DevicePhoneViewport";
 import { deviceKeyboard, deviceModel } from "../components/device/deviceModels";
 

@@ -42,8 +42,10 @@ export function isWebCode(filePath: string): boolean {
  * file's bytes: docs/PROVENANCE.md "Lift lock graduated".)
  */
 export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
-  "apps/web/src/runtime-overrides/client-runtime/device/frame.ts",
-  "apps/web/src/runtime-overrides/client-runtime/device/stream.ts",
+  // Part 13 P13-3 moved these four out of the retired runtime-overrides folder unchanged (imports and headers aside): the
+  // device stream beside its WebGL frame renderer, the provider skills and the decision inbox atoms to the web kit.
+  "apps/web/src/device/frame.ts",
+  "apps/web/src/device/stream.ts",
   "apps/web/src/lib/providerSkills.ts",
   "apps/web/src/lib/decisionInboxAtoms.ts",
   // The three.js phone viewer; Part 13 P13-2 moved it unchanged (imports aside) to the web's phone feature.

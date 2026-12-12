@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@goat2/contracts";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCanvasFrameSink, type DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import { createCanvasFrameSink, type DeviceFrameSink } from "~/device/frame.ts";
 import {
   createHevcStreamClient,
   GHEV_FLAG_DISCONTINUITY,
@@ -11,7 +11,7 @@ import type {
   DeviceScreenSize,
   DeviceStreamClient,
   DeviceStreamEvents,
-} from "~/runtime-overrides/client-runtime/device/stream.ts";
+} from "~/device/stream.ts";
 
 const harness = vi.hoisted(() => ({
   sink: null as DeviceFrameSink | null,
@@ -25,8 +25,8 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("~/runtime-overrides/client-runtime/device/stream.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("~/runtime-overrides/client-runtime/device/stream.ts")>();
+vi.mock("~/device/stream.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/device/stream.ts")>();
   return {
     ...actual,
     createDeviceStreamClient: (
