@@ -17,6 +17,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   let onToggleRow = EventDispatcher()
   let onWebViewMessage = EventDispatcher()
   let onScrollPositionChange = EventDispatcher()
+  let onVisibleRangeChange = EventDispatcher()
+  let onBackgroundTap = EventDispatcher()
+  let onRowAction = EventDispatcher()
 
   private(set) var model = FeedModel()
   let collectionView: FeedCollectionView
@@ -31,10 +34,14 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var programmaticScroll = false
   private var insetTop: CGFloat = 0
   private var insetBottom: CGFloat = 0
+  /// Side padding of the content column; each cell keeps its own gutter inside it.
+  private let sideInsets = FeedSideInsets()
+  private var lastVisibleRange: (String?, String?)?
+  private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
   required init(appContext: AppContext? = nil) {
-    collectionView = FeedCollectionView(frame: .zero, collectionViewLayout: Self.makeLayout())
+    collectionView = FeedCollectionView(frame: .zero, collectionViewLayout: Self.makeLayout(sideInsets))
     super.init(appContext: appContext)
     // Cells measure themselves after they appear; a pinned feed follows every content size change.
     collectionView.onContentSizeChange = { [weak self] in self?.contentSizeChanged() }
@@ -61,16 +68,23 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     webViews.onEvicted = { [weak self] rowId in self?.webViewEvicted(rowId) }
     webViews.onMessage = { [weak self] rowId, data in self?.emit("onWebViewMessage", ["rowId": rowId, "data": data]) }
     webViews.onOpenLink = { [weak self] rowId, url in self?.emit("onOpenLink", ["rowId": rowId, "url": url]) }
+    let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped(_:)))
+    tap.cancelsTouchesInView = false
+    collectionView.addGestureRecognizer(tap)
     observePressure()
   }
 
   deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
-  private static func makeLayout() -> UICollectionViewLayout {
-    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
-    let item = NSCollectionLayoutItem(layoutSize: size)
-    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
-    return UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group))
+  private static func makeLayout(_ insets: FeedSideInsets) -> UICollectionViewLayout {
+    UICollectionViewCompositionalLayout { _, _ in
+      let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
+      let item = NSCollectionLayoutItem(layoutSize: size)
+      let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
+      let section = NSCollectionLayoutSection(group: group)
+      section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: insets.extraLeft, bottom: 0, trailing: insets.extraRight)
+      return section
+    }
   }
 
   override func layoutSubviews() {
@@ -84,7 +98,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   // MARK: Props
 
   func setThemeJson(_ json: String) {
-    guard let next = FeedTheme.decode(json) else { return }
+    // Parent re-renders pass the same theme again; only a real change reconfigures every cell.
+    guard json != lastThemeJson, let next = FeedTheme.decode(json) else { return }
+    lastThemeJson = json
     theme = next
     webViews.theme = next
     backgroundColor = next.color("canvas")
@@ -101,6 +117,15 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let result = anchor.insetChanged(contentHeight: collectionView.contentSize.height, viewport: viewportHeight)
     if let target = result.target { scrollTo(anchorOffset: target, animated: false) }
     if let event = result.emit { emitScroll(event) }
+  }
+
+  /// Total side padding of the content column in points (the default 16 is the cells' own gutter).
+  func setContentPadding(left: CGFloat? = nil, right: CGFloat? = nil) {
+    let changed = sideInsets.update(left: left, right: right)
+    guard changed else { return }
+    collectionView.collectionViewLayout.invalidateLayout()
+    collectionView.layoutIfNeeded()
+    followTailIfPinned()
   }
 
   func setKeyboardDismissMode(_ mode: String) {
@@ -189,6 +214,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     if structural { dataSource.apply(snapshot, animatingDifferences: false) }
     if !diff.text.isEmpty { updateTextInPlace(diff.text) }
     followTailIfPinned()
+    emitVisibleRange()
   }
 
   /// Streaming: the visible cell takes the new text itself; only that item's height is measured again.
@@ -196,8 +222,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let context = UICollectionViewLayoutInvalidationContext()
     var invalidated: [IndexPath] = []
     for key in keys {
-      let parts = key.split(separator: ":", maxSplits: 1)
-      guard parts.count == 2, let lane = FeedLaneName(rawValue: String(parts[1])), let row = model.row(id: String(parts[0])),
+      // "id:lane": the lane is after the last colon (row ids may hold colons themselves).
+      guard let colon = key.lastIndex(of: ":"), let lane = FeedLaneName(rawValue: String(key[key.index(after: colon)...])),
+            let row = model.row(id: String(key[..<colon])),
             let indexPath = dataSource.indexPath(for: row.id) else { continue }
       if let cell = collectionView.cellForItem(at: indexPath) as? FeedCell {
         cell.updateText(row, lane: lane)
@@ -247,9 +274,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   func scrollToBottom(animated: Bool) {
-    _ = anchor.insetChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
     collectionView.layoutIfNeeded()
-    scrollTo(anchorOffset: max(0, Double(collectionView.contentSize.height) - viewportHeight), animated: animated)
+    // Re-arms the pin even after the user scrolled away, so the next streamed rows are followed.
+    let result = anchor.repin(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
+    if let target = result.target { scrollTo(anchorOffset: target, animated: animated) }
+    if let event = result.emit { emitScroll(event) }
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -258,6 +287,59 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let event = anchor.scrolled(offset: Double(scrollView.contentOffset.y + insetTop),
                                 contentHeight: Double(scrollView.contentSize.height), viewport: viewportHeight, user: user)
     if let event { emitScroll(event) }
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { emitVisibleRange() }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate { emitVisibleRange() }
+  }
+
+  func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { emitVisibleRange() }
+
+  /// Jump to a row (a linked message, an unread divider): the pin releases so streaming leaves the reader there.
+  /// False for an unknown row.
+  @discardableResult
+  func scrollToRow(_ rowId: String, position: String, animated: Bool) -> Bool {
+    guard let indexPath = dataSource.indexPath(for: rowId) else { return false }
+    if let event = anchor.unpin() { emitScroll(event) }
+    collectionView.layoutIfNeeded()
+    let placement: UICollectionView.ScrollPosition =
+      position == "center" ? .centeredVertically : position == "bottom" ? .bottom : .top
+    programmaticScroll = true
+    collectionView.scrollToItem(at: indexPath, at: placement, animated: animated)
+    programmaticScroll = false
+    if !animated {
+      collectionView.layoutIfNeeded()
+      emitVisibleRange()
+    }
+    return true
+  }
+
+  /// First and last rows at least partly inside the viewport; sent only when they change.
+  private func emitVisibleRange() {
+    let top = collectionView.contentOffset.y + insetTop
+    let bottom = collectionView.contentOffset.y + collectionView.bounds.height - insetBottom
+    let ids = collectionView.indexPathsForVisibleItems
+      .filter { indexPath in
+        guard let frame = collectionView.layoutAttributesForItem(at: indexPath)?.frame else { return false }
+        return min(frame.maxY, bottom) - max(frame.minY, top) > 1
+      }
+      .sorted()
+      .compactMap { dataSource.itemIdentifier(for: $0) }
+    let range = (ids.first, ids.last)
+    if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
+    lastVisibleRange = range
+    onVisibleRangeChange(["firstRowId": ids.first ?? NSNull(), "lastRowId": ids.last ?? NSNull()])
+  }
+
+  @objc private func backgroundTapped(_ recognizer: UITapGestureRecognizer) {
+    handleBackgroundTap(at: recognizer.location(in: collectionView))
+  }
+
+  /// A tap that lands on no row (empty space above, between or below rows), e.g. to dismiss the keyboard.
+  func handleBackgroundTap(at point: CGPoint) {
+    if collectionView.indexPathForItem(at: point) == nil { onBackgroundTap([:]) }
   }
 
   private func emitScroll(_ event: ScrollPositionEvent) {
@@ -306,6 +388,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     case "onCopyCode": onCopyCode(payload)
     case "onToggleRow": onToggleRow(payload)
     case "onWebViewMessage": onWebViewMessage(payload)
+    case "onRowAction": onRowAction(payload)
     default: break
     }
   }
@@ -334,5 +417,20 @@ final class FeedCollectionView: UICollectionView {
 
   override var contentSize: CGSize {
     didSet { if oldValue.height != contentSize.height { onContentSizeChange?() } }
+  }
+}
+
+/// Extra section insets beyond the cells' own 16 pt gutter; a class so the layout's section provider reads updates.
+final class FeedSideInsets {
+  static let cellGutter: CGFloat = 16
+  private(set) var extraLeft: CGFloat = 0
+  private(set) var extraRight: CGFloat = 0
+
+  /// Total side padding in points; returns whether anything changed.
+  func update(left: CGFloat?, right: CGFloat?) -> Bool {
+    let nextLeft = left.map { max(0, $0 - Self.cellGutter) } ?? extraLeft
+    let nextRight = right.map { max(0, $0 - Self.cellGutter) } ?? extraRight
+    defer { extraLeft = nextLeft; extraRight = nextRight }
+    return nextLeft != extraLeft || nextRight != extraRight
   }
 }

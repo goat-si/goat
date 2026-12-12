@@ -505,6 +505,7 @@ pub(crate) fn probe_spec(
         }),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        prompt_suggestions: false,
         skills: Default::default(),
     }
 }

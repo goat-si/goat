@@ -839,6 +839,29 @@ impl Host {
         self.inner.pressure.pressure_now.borrow().clone()
     }
 
+    /// Tests: a sustained critical memory reading, as the resource sampler would publish it (it
+    /// stays critical through later disk readings).
+    #[cfg(test)]
+    pub(crate) fn force_critical_pressure_for_tests(&self) {
+        let sample = crate::pressure::Sample {
+            kernel_memory_pressure: Some(crate::pressure::KernelPressure::Critical),
+            ..Default::default()
+        };
+        // First sighting, then the same reading once it was sustained.
+        let now = std::time::SystemTime::now();
+        let interval = std::time::Duration::from_secs(300);
+        self.inner
+            .pressure
+            .monitor
+            .feed_resources(&sample, interval, now);
+        let snapshot = self.inner.pressure.monitor.feed_resources(
+            &sample,
+            interval,
+            now + self.inner.opts.pressure_settings.sustain,
+        );
+        self.publish_pressure(snapshot);
+    }
+
     /// Whether measured hard pressure or disk overflow holds new runs.
     pub fn new_run_pressure_held(&self) -> bool {
         self.inner.sched.hard_pressure_held()

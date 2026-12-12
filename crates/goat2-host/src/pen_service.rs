@@ -27,6 +27,7 @@ use crate::ws::phone::{
     PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
     serve_phones_and_temp_web,
 };
+use goat2_host_mesh::memory::sync as mem_sync;
 
 // The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
 pub use goat2_host_peer::pen::{SERVICE, pen_channel, pen_node, should_supervise};
@@ -532,6 +533,7 @@ async fn session(
         let obs_host = host.clone();
         links.add_active_client_check(Arc::new(move || obs_host.has_fleet_observers()));
         links.set_peer_access(access.clone());
+        mem_sync::configure_pen_links_memory(links, node, &first.mesh, host.memory());
         links.sync(&first.members);
     }
     let _clear_memory_access = host.memory().map(|memory| {
@@ -562,7 +564,10 @@ async fn session(
         AbortOnDrop(tokio::spawn(goat2_host_kit::scan_loop::run_on_changes(
             cadence,
             bindings,
-            move || host.reconcile_remote_card_holds(&links),
+            move || {
+                host.reconcile_remote_card_holds(&links);
+                mem_sync::notify_memory_mesh_ready(host.memory());
+            },
         )))
     });
     // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
@@ -613,6 +618,7 @@ async fn session(
         &mesh.bindings,
         pen_links.as_deref(),
     );
+    mem_sync::notify_memory_mesh_ready(host.memory());
     let mut cp_membership_rx = active_cp.as_ref().map(|cp| cp.watch_membership());
     let mut phones_membership_rx = mesh.phones.watch_membership();
 
@@ -767,6 +773,8 @@ async fn session(
                 if let Some(cp) = &active_cp {
                     cp.sync_pen_snapshot(&snapshot.members, &mesh.bindings);
                 }
+                let newly_reachable =
+                    mem_sync::snapshot_has_newly_reachable_member(&last_snapshot, &snapshot);
                 last_snapshot = snapshot;
                 sync_peer_access_and_paths(
                     &access,
@@ -776,6 +784,9 @@ async fn session(
                     &mesh.bindings,
                     pen_links.as_deref(),
                 );
+                if newly_reachable {
+                    mem_sync::notify_memory_mesh_ready(host.memory());
+                }
             }
             () = sleep_until_opt(stale_until), if stale_until.is_some() => {
                 return Ok(format!(

@@ -45,6 +45,14 @@ impl PenLinks {
             conn_gen
         };
         self.notify_change();
+        if let Some(hook) = self
+            .on_peer_connected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            hook(device_id.to_owned());
+        }
         // Trigger a fresh status fetch on every connect/reconnect so FleetSnapshot updates live.
         // Hold only Weak<PenLinks> so a pending fetch never extends PenLinks past stop().
         let weak = Arc::downgrade(self);

@@ -46,6 +46,7 @@ pub mod opencodex_child_sync;
 pub mod phones;
 pub mod pressure;
 pub mod projects;
+pub mod prompt_suggestions;
 pub mod providers;
 pub mod push;
 pub mod remote_links;

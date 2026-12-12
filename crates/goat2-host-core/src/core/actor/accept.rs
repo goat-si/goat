@@ -199,7 +199,14 @@ impl Actor {
         });
         let mut title_jobs = title_request
             .as_ref()
-            .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
+            .map(|_| {
+                self.host
+                    .inner
+                    .text_jobs
+                    .title_running
+                    .lock()
+                    .expect("title jobs")
+            })
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
         let refused_watch = std::cell::Cell::new(false);

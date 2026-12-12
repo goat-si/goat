@@ -153,6 +153,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         turn_runs: std::collections::VecDeque::new(),
         cut_items: std::collections::HashMap::new(),
         live_subagents: std::collections::HashMap::new(),
+        last_finished_turn: None,
         session_requests: Vec::new(),
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,

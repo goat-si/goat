@@ -395,6 +395,7 @@ impl Actor {
                 &card.kind,
                 self.host.inner.opts.max_children,
             )),
+            prompt_suggestions: self.host.inner.settings.get().prompt_suggestions,
             skills: crate::engine::SessionSkills::default(),
         };
         self.phase = Phase::Starting(permit);

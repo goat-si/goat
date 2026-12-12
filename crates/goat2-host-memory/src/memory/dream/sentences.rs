@@ -140,6 +140,79 @@ pub(super) fn is_ephemeral_chatter(sentence: &str) -> bool {
     CHATTER.contains(&norm.as_str())
 }
 
+/// Returns `true` when `sentence` is a low-signal structural Markdown fragment that carries no
+/// standalone durable fact:
+/// - Markdown headings (`####`, `### Summary`, `## Decision`)
+/// - Horizontal rules (`---`, `***`, `___`)
+/// - Markdown table rows or divider rows (`| Col | Val |`, `|---|---|`)
+/// - Trailing-colon intro headers (`These need your decision:`, `**Next steps:**`, `결정 필요:`)
+/// - Formatting/punctuation-only lines with fewer than 2 alphanumeric/CJK characters.
+///
+/// Substantive key-value facts (`Rule: Always run cargo fmt.`, `배포 도구: pnpm`) have content
+/// AFTER the colon and return `false`.
+pub(crate) fn is_low_signal_markdown_fragment(sentence: &str) -> bool {
+    let trimmed = sentence.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // 1. Markdown heading (`#`, `## `, `### `, `####`, ...).
+    if let Some(after_hashes) = trimmed.strip_prefix('#') {
+        let rest = after_hashes.trim_start_matches('#');
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            return true;
+        }
+    }
+
+    // 2. Horizontal rules / dividers (`---`, `***`, `___`, `===`).
+    if trimmed.len() >= 3
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '*' | '_' | '=' | '~') || c.is_whitespace())
+    {
+        return true;
+    }
+
+    // 3. Markdown table rows (`| a | b |`, `|---|---|`) or pipe-delimited table rows ending in `|`.
+    if trimmed.starts_with('|') || (trimmed.ends_with('|') && trimmed.matches('|').count() >= 2) {
+        return true;
+    }
+
+    // 4. Trailing-colon intro header (`These need your decision:`, `**Next steps:**`, `결정 필요:`).
+    let unstyled = strip_outer_markdown_emphasis(trimmed);
+    if unstyled.ends_with(':') || unstyled.ends_with('：') {
+        return true;
+    }
+
+    // 5. Formatting/punctuation-only fragments.
+    let substantive_chars = unstyled
+        .chars()
+        .filter(|c| c.is_alphanumeric() || is_cjk_char(*c))
+        .count();
+    substantive_chars < 2
+}
+
+fn strip_outer_markdown_emphasis(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim();
+        let next = trimmed
+            .strip_prefix("**")
+            .and_then(|x| x.strip_suffix("**"))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix("__")
+                    .and_then(|x| x.strip_suffix("__"))
+            })
+            .or_else(|| trimmed.strip_prefix('*').and_then(|x| x.strip_suffix('*')))
+            .or_else(|| trimmed.strip_prefix('_').and_then(|x| x.strip_suffix('_')))
+            .or_else(|| trimmed.strip_prefix('`').and_then(|x| x.strip_suffix('`')));
+        match next {
+            Some(inner) if inner.len() < trimmed.len() => s = inner,
+            _ => return trimmed,
+        }
+    }
+}
+
 /// Returns `true` when `sentence` is a colloquial, one-off session-local imperative command
 /// (e.g., "계속 루프 돌려", "한번 푸시해봐", "내 브랜치 지금 푸시해줘", "keep looping until green")
 /// that should NOT be extracted into episodic memory or promoted into L1 `USER.md` / `MEMORY.md`.

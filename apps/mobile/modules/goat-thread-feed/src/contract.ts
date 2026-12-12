@@ -80,16 +80,30 @@ interface RowCommon {
   readonly output?: TextLane;
 }
 
+/** A small button under a message (copy, edit, fork); taps arrive as `onRowAction`. */
+export interface MessageAction {
+  readonly id: string;
+  /** Localized title; also the accessibility label. */
+  readonly label: string;
+  /** SF Symbol name drawn instead of the title on iOS (Android shows the title). */
+  readonly symbol?: string;
+}
+
 export interface UserRow extends RowCommon {
   readonly kind: "user";
   /** Queued, sending or guest-pending messages draw dimmed until the host confirms them. */
   readonly pending?: boolean;
   readonly timestamp?: string;
+  /** Footer text beside the actions ("Pending", a time, a status). */
+  readonly meta?: string;
+  readonly actions?: ReadonlyArray<MessageAction>;
 }
 export interface AssistantRow extends RowCommon {
   readonly kind: "assistant";
   readonly streaming?: boolean;
   readonly model?: string;
+  readonly meta?: string;
+  readonly actions?: ReadonlyArray<MessageAction>;
 }
 export interface ReasoningRow extends RowCommon {
   readonly kind: "reasoning";
@@ -298,6 +312,12 @@ export interface FeedEvents {
   readonly onWebViewMessage: { readonly rowId: string; readonly data: string };
   /** Sent only when the pin state or the near-bottom state changes, never per frame. */
   readonly onScrollPositionChange: { readonly pinned: boolean; readonly nearBottom: boolean };
+  /** First and last rows at least partly visible; sent when scrolling settles or a batch lands, only on change. */
+  readonly onVisibleRangeChange: { readonly firstRowId?: string | null; readonly lastRowId?: string | null };
+  /** A tap on empty feed space (no row under it). */
+  readonly onBackgroundTap: Record<string, never>;
+  /** A footer action under a user or assistant message. */
+  readonly onRowAction: { readonly rowId: string; readonly actionId: string };
 }
 
 export const FEED_EVENT_NAMES = [
@@ -314,7 +334,13 @@ export const FEED_EVENT_NAMES = [
   "onToggleRow",
   "onWebViewMessage",
   "onScrollPositionChange",
+  "onVisibleRangeChange",
+  "onBackgroundTap",
+  "onRowAction",
 ] as const satisfies ReadonlyArray<keyof FeedEvents>;
+
+/** Where `scrollToRow` places the row in the viewport. */
+export type RowScrollPosition = "top" | "center" | "bottom";
 
 export type KeyboardDismissMode = "none" | "interactive" | "onDrag";
 /** `persistent` while sending; otherwise `whenAtEnd` (the current feed's keyboard lift). */
