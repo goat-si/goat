@@ -193,6 +193,7 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
         recommended: None,
         questions: Vec::new(),
         expires_at: None,
+        non_blocking: None,
         client_request_id: None,
     }
 }
@@ -1321,6 +1322,7 @@ fn question_args(summary: &str) -> goat2_host::api::RequestAskArgs {
             required: None,
         }],
         expires_at: None,
+        non_blocking: None,
         client_request_id: None,
     }
 }

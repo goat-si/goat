@@ -12,8 +12,10 @@ import {
   dismissBranchMismatchForSession,
   extractThreadGoal,
   extractThreadStartHold,
+  hasBlockingOpenRequest,
   isBranchMismatchDismissedForSession,
   shouldShowBranchMismatchBanner,
+  stopParentBackgroundWork,
 } from "./threadComposerBanners.ts";
 
 const T = "2026-12-03T08:00:00.000Z";
@@ -391,5 +393,70 @@ describe("banner rows hand ThreadMode store keys (opened as they are)", () => {
     const local = { parent: makeCard("parent"), "native-child": makeCard("native-child") };
     const shells = deriveChildInputShells({ parentThreadId: "parent", cards: local, agents: [{ childThreadId: "native-child", title: "Native", needsYou: true }] });
     expect(shells.map((s) => String(s.id))).toEqual(["native-child"]);
+  });
+});
+
+describe("host-managed background processes and non-blocking asks", () => {
+  it("projects activeBackgroundProcesses into awaited command and monitor tasks", () => {
+    const parent = makeCard("parent", {
+      activeBackgroundProcesses: [
+        { processId: "proc_1", label: "Run workspace tests", mode: "completion", startedAt: T },
+        { processId: "proc_2", label: "Watch deploy log", mode: "monitor", startedAt: T },
+      ],
+    });
+    const tasks = derivePendingBackgroundWorkTasks({
+      parentThreadId: "parent",
+      cards: { parent },
+      parentCard: parent,
+      isParentRunning: false,
+      fenced: false,
+    });
+    expect(tasks).toEqual([
+      { taskId: "proc_1", kind: "command", description: "Run workspace tests", startedAt: T, awaited: true },
+      { taskId: "proc_2", kind: "monitor", description: "Watch deploy log", startedAt: T, awaited: true },
+    ]);
+  });
+
+  it("ignores non-blocking async asks and usage_limit when computing blocking awaitingUser state", () => {
+    expect(hasBlockingOpenRequest([])).toBe(false);
+    expect(hasBlockingOpenRequest([{ kind: "usage_limit" }])).toBe(false);
+    expect(hasBlockingOpenRequest([{ kind: "question", responseMode: "async" }])).toBe(false);
+    expect(hasBlockingOpenRequest([{ kind: "decision", responseMode: "async" }])).toBe(false);
+    expect(hasBlockingOpenRequest([{ kind: "question" }])).toBe(true);
+    expect(hasBlockingOpenRequest([{ kind: "question", responseMode: "message" }])).toBe(true);
+    expect(hasBlockingOpenRequest([{ kind: "approval" }])).toBe(true);
+  });
+
+  it("stops both active children and parent background processes on mixed background work", async () => {
+    const parent = makeCard("parent", {
+      status: "idle",
+      activeBackgroundProcesses: [
+        { processId: "proc_mix", label: "Build watcher", mode: "monitor", startedAt: T },
+      ],
+    });
+    const child = makeCard("child", {
+      status: "running",
+      activeRunId: "run_child",
+      parent: { threadId: "parent", byItemId: "i-mix" },
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    await stopParentBackgroundWork({
+      parentCard: parent,
+      cards: { parent, child },
+      run: async (frame) => {
+        frames.push(frame as Record<string, unknown>);
+      },
+    });
+    expect(frames).toEqual([
+      {
+        type: "stop_agents",
+        threadId: "parent",
+        targets: [{ kind: "thread", threadId: "child", expectedRunId: "run_child" }],
+      },
+      {
+        type: "stop_thread",
+        threadId: "parent",
+      },
+    ]);
   });
 });

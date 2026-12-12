@@ -1424,6 +1424,10 @@ impl McpHost for Fake {
             "artifact.delete" => "artifact.delete",
             "artifact.rename" => "artifact.rename",
             "artifact.promote" => "artifact.promote",
+            "process.run" => "process.run",
+            "process.read" => "process.read",
+            "process.list" => "process.list",
+            "process.stop" => "process.stop",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -2517,6 +2521,18 @@ fn registry_examples_decode() {
                 "media.generate_video" => {
                     serde_json::from_value::<goat2_contracts::MediaGenerateVideoArgs>(a).map(|_| ())
                 }
+                "process.run" => {
+                    serde_json::from_value::<extra_dispatch::ProcessRunArgs>(a).map(|_| ())
+                }
+                "process.read" => {
+                    serde_json::from_value::<extra_dispatch::ProcessReadArgs>(a).map(|_| ())
+                }
+                "process.list" => {
+                    serde_json::from_value::<extra_dispatch::ProcessListArgs>(a).map(|_| ())
+                }
+                "process.stop" => {
+                    serde_json::from_value::<extra_dispatch::ProcessStopArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
                 // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
                 p if matches!(p, "surface.describe" | "surface.call")
@@ -3233,6 +3249,22 @@ fn registry_schema_fields_match_structs() {
             }
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
+            "process.run" => {
+                let mut args = e["examples"][1]["args"].clone();
+                args["cwd"] = json!("/example");
+                args["waitMs"] = json!(5000);
+                args["wakeMode"] = json!("steer");
+                fields_of::<extra_dispatch::ProcessRunArgs>(e, args);
+            }
+            "process.read" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["tailBytes"] = json!(4096);
+                fields_of::<extra_dispatch::ProcessReadArgs>(e, args);
+            }
+            "process.list" => {
+                fields_of::<extra_dispatch::ProcessListArgs>(e, json!({ "includeEnded": true }));
+            }
+            "process.stop" => fields::<extra_dispatch::ProcessStopArgs>(e),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
             // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),
@@ -3501,7 +3533,11 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "artifact.list"
                 | "artifact.delete"
                 | "artifact.rename"
-                | "artifact.promote" => {
+                | "artifact.promote"
+                | "process.run"
+                | "process.read"
+                | "process.list"
+                | "process.stop" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

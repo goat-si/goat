@@ -120,7 +120,13 @@ fn models_rule(path: &str, native: bool) -> String {
 
 const RULE_REMOTE_AGENTS: &str = "- Remote: `host` launch needs cwd/projectId; no remote DBs; `terminal.*` only if asked (no hidden shell); heavy: `host.status {placement:{}}`, avoid critical hosts.";
 
-const RULE_WAITING: &str = "- Waiting: GOAT wakes on child/task end, ask or host loss; never poll/sleep: work or end turn.";
+const RULE_WAITING_BASE: &str =
+    "- Waiting: GOAT wakes on child/task end, ask or host loss; never poll/sleep:";
+
+const RULE_WAITING_PROC: &str =
+    "- Waiting: `process.run` for long cmds; wakes on process/child/ask; no poll:";
+
+const RULE_WAITING_TAIL: &str = " work or end turn.";
 
 const RULE_WAITING_BOT: &str = "- Waiting: never poll/sleep; work or end turn.";
 
@@ -326,14 +332,17 @@ pub fn orchestration_for_session(
         push_rule(&mut out, RULE_REMOTE_AGENTS);
     }
 
-    push_rule(
-        &mut out,
-        if is_bot {
-            RULE_WAITING_BOT
+    if is_bot {
+        push_rule(&mut out, RULE_WAITING_BOT);
+    } else {
+        out.push('\n');
+        out.push_str(if listed("process.run") {
+            RULE_WAITING_PROC
         } else {
-            RULE_WAITING
-        },
-    );
+            RULE_WAITING_BASE
+        });
+        out.push_str(RULE_WAITING_TAIL);
+    }
     push_rule(&mut out, RULE_AUTHORITY);
 
     if listed("memory.search") {

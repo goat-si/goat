@@ -433,6 +433,14 @@ impl Actor {
                     expiring,
                 )
             };
+            let deliver_mode = if !late_card_answer
+                && request.response_mode == Some(goat2_contracts::RequestResponseMode::Async)
+                && active_run.is_some()
+            {
+                InputMode::Steer
+            } else {
+                InputMode::Followup
+            };
             Some(NewInput {
                 caller_run: None,
                 from: InputSource::System,
@@ -442,7 +450,7 @@ impl Actor {
                 text,
                 attachments: Vec::new(),
                 context_records: Vec::new(),
-                mode: Some(InputMode::Followup),
+                mode: Some(deliver_mode),
                 client_request_id: format!("answer:{}", r.request_id),
                 kind: None,
                 source: None,

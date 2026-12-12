@@ -625,6 +625,7 @@ async fn request_ask_explicitly_supersedes_a_recovered_question() {
                 recommended: None,
                 questions: vec![],
                 expires_at: None,
+                non_blocking: None,
                 client_request_id: Some("newer-agent-question".into()),
             },
         )

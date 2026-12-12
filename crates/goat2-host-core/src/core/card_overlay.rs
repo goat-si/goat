@@ -72,11 +72,11 @@ impl Inner {
         card.background_wake = background_wake;
         if card.machine.is_none() {
             card.can_promote_to_steer = can_promote_to_steer;
-        }
-        if card.machine.is_none() {
+            card.active_background_processes =
+                Some(self.mcp.bg_processes().active_summaries(&card.id)).filter(|v| !v.is_empty());
             let linked = self.forge.host().linked_thread_prs(&card.id);
-            if linked.is_empty() {
-                card.pull_requests = None;
+            card.pull_requests = if linked.is_empty() {
+                None
             } else {
                 let watches = self
                     .forge
@@ -85,32 +85,25 @@ impl Inner {
                     .get(&card.id)
                     .cloned()
                     .unwrap_or_default();
-                let projected = project_card_pull_requests(
+                Some(project_card_pull_requests(
                     &linked,
                     &watches,
                     Some(goat2_contracts::limits::CARD_PULL_REQUESTS_MAX),
-                );
-                card.pull_requests = Some(projected);
-            }
-        }
-        // The repository key of the card's folder ([repository_keys]), never stored. A card relayed from
-        // another machine keeps the key its owner served: its folder is on that machine.
-        if card.machine.is_none() {
+                ))
+            };
+            // Repository key and checkout (never stored; relayed cards keep their owner's).
             card.repository_key = self.forge.repository_keys().key_for(&card);
             card.checkout = self.forge.repository_keys().checkout_for(&card);
-        }
-        // A launch from another machine recorded before the device-id fix names its launcher by the Pen 2 node id;
-        // served, it names it by the device id this host bound to that node, the id every client holds the
-        // launcher's cards by (never stored; routing reads the stored card and the origin binding).
-        if card.machine.is_none()
-            && let Some(by) = card.launched_by.as_mut()
-            && let Some(env) = by.environment_id.as_ref()
-            && let Some(device) = crate::mcp::remote_dispatch::bound_origin_environment_id(
-                self.mesh.pen_links_slot(),
-                env.as_str(),
-            )
-        {
-            by.environment_id = Some(device);
+            // Map legacy Pen 2 node ids in `launched_by.environment_id` to bound device ids.
+            if let Some(by) = card.launched_by.as_mut()
+                && let Some(env) = by.environment_id.as_ref()
+                && let Some(device) = crate::mcp::remote_dispatch::bound_origin_environment_id(
+                    self.mesh.pen_links_slot(),
+                    env.as_str(),
+                )
+            {
+                by.environment_id = Some(device);
+            }
         }
         card
     }

@@ -57,7 +57,7 @@ impl Host {
 
     /// Re-publish a thread's card at the same cardSeq with current in-memory overlays and record
     /// the refresh so resumed card subscriptions receive it.
-    pub(crate) fn refresh_overlay_card(&self, id: &ThreadId) {
+    pub fn refresh_overlay_card(&self, id: &ThreadId) {
         self.note_read_refreshed(id);
         if let Some(card) = self.inner.store.card(id) {
             let _ = self

@@ -308,6 +308,15 @@ pub struct CollabAgentState {
     pub message: Option<String>,
 }
 
+/// One structured async question emitted on a Codex `AgentMessage` (`request_user_input_async`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAsyncQuestion {
+    pub title: String,
+    #[serde(default)]
+    pub options: Option<Vec<String>>,
+}
+
 /// A Codex thread item. Item types this build does not know decode as `Unknown`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -320,11 +329,16 @@ pub enum ThreadItem {
         #[serde(default)]
         client_id: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
     AgentMessage {
         id: String,
         text: String,
         #[serde(default)]
         phase: Option<String>,
+        #[serde(default)]
+        delivery: Option<String>,
+        #[serde(default)]
+        questions: Option<Vec<CodexAsyncQuestion>>,
     },
     Plan {
         id: String,

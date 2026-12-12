@@ -277,6 +277,9 @@ pub struct RequestOpened {
 crate::open_enum! {
     pub enum RequestResponseMode {
     Message => "message",
+    /// Non-blocking ask: the agent keeps working while open, and the answer is delivered
+    /// via steer when a run is active (or followup when idle).
+    Async => "async",
     }
 }
 

@@ -49,6 +49,11 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "queue.cancel" => Some(check_decode::<QueueCancelArgs>(args)),
         "queue.reorder" => Some(check_decode::<QueueReorderArgs>(args)),
         "queue.resume" => Some(check_decode::<QueueResumeArgs>(args)),
+        // Background processes
+        "process.run" => Some(check_decode::<ProcessRunArgs>(args)),
+        "process.read" => Some(check_decode::<ProcessReadArgs>(args)),
+        "process.list" => Some(check_decode::<ProcessListArgs>(args)),
+        "process.stop" => Some(check_decode::<ProcessStopArgs>(args)),
         // SSH compatibility
         "ssh.thread_launch" => Some(check_decode::<SshThreadLaunchArgs>(args)),
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
@@ -132,6 +137,10 @@ pub async fn dispatch(
         | "queue.cancel"
         | "queue.reorder"
         | "queue.resume"
+        | "process.run"
+        | "process.read"
+        | "process.list"
+        | "process.stop"
         | "ssh.thread_launch"
         | "ssh.host_list"
         | "ssh.host_status"

@@ -40,6 +40,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod process_bg;
 pub mod push;
 pub mod scan_loop;
 pub mod settings;

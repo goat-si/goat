@@ -2965,6 +2965,7 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
         recommended: None,
         questions: Vec::new(),
         expires_at: None,
+        non_blocking: None,
         client_request_id: None,
     }
 }
@@ -3013,6 +3014,7 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
                     ),
                 ],
                 expires_at: None,
+                non_blocking: None,
                 client_request_id: Some("plan-1".into()),
             },
         )
@@ -3128,6 +3130,7 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
                 recommended: Some("sqlite".into()),
                 questions: Vec::new(),
                 expires_at: None,
+                non_blocking: None,
                 client_request_id: None,
             },
         )
@@ -3224,6 +3227,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
         recommended: Some("sqlite".into()),
         questions: Vec::new(),
         expires_at: None,
+        non_blocking: None,
         client_request_id: Some(key.into()),
     };
     let open_id = |t: &T| -> String {
@@ -3508,6 +3512,7 @@ async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
                 recommended: None,
                 questions: vec![question("branch", &["main", "dev"])],
                 expires_at: None,
+                non_blocking: None,
                 client_request_id: None,
             },
         )
