@@ -49,74 +49,96 @@ boundary, ratchet baselines); no wire, contract or persisted-format change.
   (`src/Icons.tsx:6`, allowlist entry `layer packages/provider-icons/src/Icons.tsx -> @goat2/client`). Its other
   consumer is `apps/mobile/src/components/ProviderIcon.tsx:11`; nothing else in the repo reads `antigravityMark` or
   `ProviderMarkLayer`.
+- Observed (static-import trial, after plan audit round 1): with every site of an app-start package (`expo-file-system`,
+  `expo-crypto`, `expo-clipboard`, `expo-haptics`, `expo`, `expo-image`, `expo-device`) turned into a top-level
+  import, the full mobile suite failed 93 of 1043 files, almost all at import time (the real package pulls
+  `react-native/index.js` into Node, which cannot parse its Flow). A static walk of every test's relative import graph
+  (stopping at the modules the test mocks) put the cost on the shared modules: a static `expo-file-system` import in
+  `lib/atomic-file.ts` reaches 132 test files that never mock it, `persistence/mobile-database.ts` 120,
+  `lib/composerImages.ts` 113, `connection/penHttpTunnel.ts` 104; the narrowest feature files still reach 4-15.
+  The lazy imports were holding Node test isolation as well as app start.
 
-## Plan
+## Plan (revised after plan audit round 1 and the static-import trial)
 
 ### 1. Native import() burn-down
 
-Two shapes, chosen per package from the start-graph evidence above:
+Every lazy native load goes through `apps/mobile/src/native/lazyNativeModules.ts`: one `load<Name>()` per package
+(`loadPenNative`, `loadFileSystem`, `loadCrypto`, `loadClipboard`, `loadHaptics`, `loadExpo`, `loadImage`,
+`loadDevice`, `loadImagePicker`, `loadDocumentPicker`, `loadSharing`, `loadImageManipulator`, `loadSqlite`,
+`loadVideo`, `loadWebBrowser`, `loadWidgets`), each an `import()` of a bridge `apps/mobile/src/native/lazy/<name>.ts`
+that holds only `export * from "<package>"`. Each call site keeps its shape: the same await, the same catch, the same
+caching, so app start, failure handling (a missing GoatPen module in Expo Go or Node still rejects into the caller's
+catch) and every test's module graph stay as they were. What changes:
 
-- **Static named import** where the package already loads at app start on both platforms (`expo-file-system`,
-  `expo-crypto`, `expo-device`, `expo`, `expo-clipboard`, `expo-haptics`, `expo-image`; `expo-secure-store` goes
-  through the wrapper, item 3). The lazy load deferred nothing there, so a top-level `import { File, Paths } from
-  "expo-file-system"` adds no app-start module and removes an await and a microtask per call. Tests that load such a
-  file without mocking the package get the mock added (the same `vi.mock` factories the suite already uses).
-- **Typed lazy loader** for every other package: `apps/mobile/src/native/lazyNativeModules.ts` exports one
-  `load<Name>()` per package (`loadPenNative`, `loadImagePicker`, `loadDocumentPicker`, `loadSharing`,
-  `loadImageManipulator`, `loadSqlite`, `loadVideoPlayer`, `loadWebBrowser`), each an `import()` of a bridge in
-  `apps/mobile/src/native/lazy/<name>.ts` that statically re-exports the names the app uses (`export *` for the app's
-  own `@goat/mobile-pen-native`). The package stays off app start, `vi.mock` of the package still reaches the bridge's
-  static import, the `import()` lands on a small ES module, and no component or hook body holds an `import()`.
-  Loader failure semantics stay as today (callers that caught a missing GoatPen module still catch it).
+- one reviewed place lists every native module the app loads on first use, with its reason;
+- `import()` lands on a small ES module, never on a package's export object, and no component or hook body holds one;
+- `export *` keeps partial `vi.mock` factories working (a named re-export list would fail any mock that lacks a name);
+- the ratchet closes the indirection: `mobile-unsafe-dynamic-imports` also counts an `import()` that lands in
+  `native/lazy/` from any file but `lazyNativeModules.ts`, and any bridge statement other than
+  `export * from "<native package>"` (`scripts/lib/ratchet-perf-safety.ts`, fixture test in
+  `ratchet-perf-safety.test.ts`).
 
-Per file (finding count -> shape): `lib/composerImages.ts` 17 (fs/clipboard static; document and image picker
-loaders), `lib/attachmentDownload.ts` 9 (fs/expo/clipboard/haptics static; sharing loader), `connection/*` pen-native
-sites (`penDirectAddrs` 1, `penDirectNative` 3, `penHttpTunnel` 1, `penPairingPlatform` 2, `penRelays` 1,
-`platform` 1) -> `loadPenNative`; `features/cloud/mobileOAuth.ts` (crypto static; web-browser and pen loaders),
-`features/qr-approval/*`, `features/connection/MobileAccountSignInCard.tsx`, `features/agent-awareness/penPushRuntime.ts`,
-`features/cloud/mobileCloudSession.ts` -> `loadPenNative` + static/wrapper; `useMobileBotAvatarActions.ts` ->
-`loadImagePicker`; `PreviewStreamWebView.tsx` -> `loadDocumentPicker`; `composerImageFit.ts` ->
-`loadImageManipulator` + fs static; `videoThumbnails.ts` -> `loadVideoPlayer`; `mobile-database-migration.ts` ->
-`loadSqlite` + fs static; every remaining `expo-file-system`/`expo-crypto`/`expo-image` site -> static.
-`persistence/simulator-keychain-fallback.ts` (`expo-device`): static if the suite stays green without new mocks in
-every test that reaches the secure-store wrapper, else a `loadDevice` loader (its comment gives Node tests that never
-mock expo-device as the reason it is lazy).
+The six reviewed sites in `scripts/mobile-lazy-import-allowlist.json` (expo-widgets, expo-sharing, expo-haptics x3,
+expo-clipboard) move to the same loaders with identical behavior, and the allowlist empties.
 
 **Floor**: `connection/penSocket.ts:428` (`import("@goat/mobile-pen-native")`) belongs to P12-9 and stays. The
-ratchet goes 92 -> 1; `scripts/mobile-lazy-import-allowlist.json` cannot grow, so the site stays a counted finding
-until P12-9 routes it through `loadPenNative`.
+ratchet goes 92 -> 1; the allowlist cannot grow, so the site stays the one counted finding until P12-9 routes it
+through `loadPenNative`.
 
-Guard: `startupModuleGraph.test.ts` gains the loader packages (`@goat/mobile-pen-native`, `expo-image-picker`,
-`expo-document-picker`, `expo-image-manipulator`, `expo-sqlite`, `expo-web-browser`) in its off-start package list,
-so a later static import of one of them fails there.
+Guards in `startupModuleGraph.test.ts`, on the iOS and the Android graph: `expo-document-picker`,
+`expo-image-manipulator`, `expo-image-picker`, `expo-sqlite`, `expo-web-browser` stay off app start, and so do
+`apps/mobile/modules/goat-pen/index.ts` and the pen bridge (a workspace package is a file in that graph, not a
+package); on Android also `expo-sharing` and `expo-video` (iOS starts `expo-video` through its inline players).
 
 ### 2. provider-icons as a pure leaf
 
 `git mv packages/goat2-client/src/provider-meta/antigravityMark.ts packages/provider-icons/src/antigravityMark.ts`;
-`@goat2/client/provider-meta` stops re-exporting it; `@goat2/provider-icons` drops its `@goat2/client` dependency and
-adds a data-only subpath export `./antigravity-mark`; `Icons.tsx` imports it locally; mobile adds the workspace
-dependency `@goat2/provider-icons` and `ProviderIcon.tsx` imports `@goat2/provider-icons/antigravity-mark` (L2-kit ->
-L2-leaf is allowed; the subpath carries no DOM component). `NOTICE` and `docs/PROVENANCE.md` follow the path. The
-allowlist entry goes (`--prune`), `frontend-layer-allowlist` lowers by its one site; `frontend-layers.json` is
-unchanged (provider-icons stays L2-leaf with `may_import: [L0]`). No `packages/contracts` change.
+`@goat2/client/provider-meta` stops re-exporting it; `@goat2/provider-icons` drops its `@goat2/client` dependency, exports
+the mark from its index and adds a data-only subpath `./antigravity-mark` (`types` + `import`, the shape of
+`@goat2/client/provider-meta`); `Icons.tsx` imports it locally; mobile adds the workspace dependency
+`@goat2/provider-icons` and `ProviderIcon.tsx` imports the subpath (L2-kit -> L2-leaf is allowed; mobile already
+depends on the leaf `@goat2/bot-face`). `NOTICE` and `docs/PROVENANCE.md` follow the path; `pnpm-lock.yaml` changes by
+those two importer entries. The allowlist entry is pruned and `frontend-layer-allowlist` goes 1948 -> 1947;
+`frontend-layers.json` is unchanged.
 
 ### 3. One expo-secure-store importer
 
-`namespaced-secure-store.ts` keeps `secureStore` (migrating + simulator fallback, unchanged) and adds the
-`SecretStore` port `nativeSecretStore`: `getItemAsync`, `setItemAsync`, `deleteItemAsync` and the synchronous
-`setItem`, each forwarding its arguments unchanged to expo-secure-store at call time (no key adoption, no fallback,
-same arity, so existing mocks and `toHaveBeenCalledWith` assertions hold), plus `WHEN_UNLOCKED_THIS_DEVICE_ONLY`.
-The ten raw callers switch to it; stored keys, values and keychain options stay byte-identical. A mobile test pins
-the rule (no production file under `apps/mobile/src` other than the wrapper imports `expo-secure-store`).
+`namespaced-secure-store.ts` keeps `secureStore` (migrating + simulator fallback, unchanged) and adds the `SecretStore`
+port `nativeSecretStore`: `getItemAsync`, `setItemAsync`, `deleteItemAsync` and the synchronous `setItem`, each a
+plain arrow that forwards its arguments unchanged (`(...args) => SecureStore.x(...args)`: no key adoption, no
+fallback, no padded `undefined`, and a synchronous throw stays synchronous), plus a live re-export of
+`WHEN_UNLOCKED_THIS_DEVICE_ONLY`. The ten raw callers switch to it; callers that loaded expo-secure-store lazily
+(`penHttpTunnel.ts`, `platform.ts`, `mobileCloudSession.ts`, `qrApprovalContext.ts`) load the wrapper lazily
+instead, for the same test-isolation reason. `penPushRuntime.ts` moves only its phone-key read; its registration
+record stays on `secureStore`. `persistence/secureStoreImporters.test.ts` fails if any production file under
+`apps/mobile/src` other than the wrapper imports `expo-secure-store` (static, side-effect, re-export, `import()`,
+`typeof import()` or `require`).
 
-### Gates (fresh, final HEAD)
+## Plan audit round 1 (Codex xai/grok-4.7 xhigh: FAIL; Opus via aside exec: PASS)
 
-`pnpm check:ratchets`, `pnpm check:frontend --changed origin/goat2`, `pnpm --filter @goat/mobile typecheck`,
-`pnpm --filter @goat2/provider-icons typecheck`, `pnpm -r typecheck`, the full mobile `vp test` (including
-`hermesRuntimeSafety`, `startupModuleGraph`, `reactCompilerCoverage`, `colorClassCoverage`, `freezeGuard`),
-`node scripts/check-discipline.ts origin/goat2 HEAD`. Reviews: plan audit (A) and code review (C), each by Codex
-`xai/grok-4.7` xhigh and Opus via `aside exec`; at most two rounds, only P0/P1 block. Simulator proof (Release
-Hermes, iOS) is captured by the origin Mac thread on the final head.
+- Named re-exports in the Expo bridges fail partial mocks (grok P1): all bridges are `export *`.
+- `expo-video` is not locked on Android, where it is off start (grok P1): Android-only guard.
+- The ceilings must move in the same change, since a count below its ceiling is only "lowerable" (grok P1): done.
+- The static half breaks tests that never mocked the package; wrapper mocks miss `nativeSecretStore` (Opus P2):
+  confirmed by the trial above (93 files); the plan moved to loaders for every lazy site, and the one wrapper mock the
+  change reaches (`penPushRuntime.test.ts`) gained `nativeSecretStore`.
+- The pen-native guard on `packages` would check nothing (Opus P2): file guard.
+- The bridge is an unchecked way around the scanner (Opus P2): the ratchet now counts it.
+- `simulator-keychain-fallback.ts` must keep `expo-device` inside its catch (grok P2): `loadDevice()` in the same try.
+- Haptics and device-name catches (grok P2): kept; the call sites are unchanged apart from the loader.
+- Lockfile (Opus P2, grok P2): `pnpm install --frozen-lockfile` is a gate.
+- `reactNativeRuntime.ts` (Opus P3 move, grok P3 keep): kept; it is react-native's named-value bridge and the scanner
+  does not count react-native's own import() through it.
+- GOAT 1 has nothing here this slice should copy (both reviewers).
+
+## Decisions
+
+- Loaders over static imports for every site that was lazy. A static import is the better shape only once Node tests
+  stop loading real Expo packages; doing that (a test-wide resolver stub for Expo packages, as jest-expo does) changes
+  every mobile test's environment and is its own slice.
+- `export *` bridges, one per package, so a bridge carries no list to keep in step with its callers.
+- The keychain port lives in the existing wrapper file (the brief's canonical module), so a raw keychain call and a
+  migrating one are one import apart and the importer test has one name to allow.
 
 ## Active Branches/SHAs
 

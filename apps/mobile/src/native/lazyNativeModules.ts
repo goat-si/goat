@@ -28,3 +28,5 @@ export const loadSqlite = () => import("./lazy/sqlite");
 /** Starts with the app on iOS (inline players) but not on Android, where video thumbnails load it. */
 export const loadVideo = () => import("./lazy/video");
 export const loadWebBrowser = () => import("./lazy/webBrowser");
+/** Android home-screen widgets: callers check requireOptionalNativeModule("ExpoWidgets") first. */
+export const loadWidgets = () => import("./lazy/widgets");

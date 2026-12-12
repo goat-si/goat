@@ -7,13 +7,14 @@ import { AppText as Text } from "./AppText";
 import { SecretRevealButton } from "./SecretRevealButton";
 import { useSecretReveal } from "./useSecretReveal";
 import { useSafeGT } from "../../i18n/safeGT";
+import { loadClipboard, loadHaptics } from "../../native/lazyNativeModules";
 
 const MASKED_DISPLAY = "••••••••••••";
 const COPY_FEEDBACK_MS = 1800;
 
 // Module-level so the React Compiler can lower the component (it cannot lower import() expressions).
 function loadCopyModules() {
-  return Promise.all([import("expo-clipboard"), import("expo-haptics")]);
+  return Promise.all([loadClipboard(), loadHaptics()]);
 }
 
 export interface ProtectedSecretValueProps {

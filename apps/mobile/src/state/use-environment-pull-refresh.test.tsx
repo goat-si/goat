@@ -135,8 +135,11 @@ describe("usePullRefresh", () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(latest()?.refreshing).toBe(false);
-    expect(haptics.impactAsync).toHaveBeenCalledTimes(1);
-    expect(haptics.impactAsync).toHaveBeenCalledWith("light");
+    // The haptic module loads on first use (lazyNativeModules.ts), so the tap lands after that load.
+    await vi.waitFor(() => {
+      expect(haptics.impactAsync).toHaveBeenCalledTimes(1);
+      expect(haptics.impactAsync).toHaveBeenCalledWith("light");
+    });
     act(() => root.unmount());
   });
 

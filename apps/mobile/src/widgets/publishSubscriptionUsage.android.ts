@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo";
 import { tryOpenInternalAppUrl } from "../lib/openExternalUrl";
+import { loadWidgets } from "../native/lazyNativeModules";
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 
 let tapUrl: string | undefined;
@@ -9,7 +10,7 @@ export async function publishSubscriptionUsage(snapshot: SubscriptionUsageSnapsh
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
   const [{ default: widget }, { addUserInteractionListener }] = await Promise.all([
     import("./SubscriptionUsage"),
-    import("expo-widgets"),
+    loadWidgets(),
   ]);
   tapUrl = snapshot.url;
   if (!listening) {
