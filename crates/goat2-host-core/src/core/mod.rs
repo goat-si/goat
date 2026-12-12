@@ -716,6 +716,8 @@ pub struct Inner {
     /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
     /// gone (its completion could not be saved) is settled by the next request.
     pub(crate) title_running: Mutex<std::collections::HashSet<ThreadId>>,
+    /// Next-prompt suggestions per thread and their fallback slot (prompt_suggestions.rs).
+    pub(crate) prompt_suggestions: crate::prompt_suggestions::SuggestionState,
     pub(crate) sched: Arc<Scheduler>,
     /// Disk and resource pressure (core/host_pressure.rs); its locks are private to that module.
     pressure: host_pressure::PressureState,

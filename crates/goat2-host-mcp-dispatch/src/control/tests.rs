@@ -2114,6 +2114,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_window_border,
             cua_strict_input_guards,
             final_confirm: _,
+            prompt_suggestions: _,
             enable_agent_browser_access,
             memory_enabled,
             memory_sync_enabled,

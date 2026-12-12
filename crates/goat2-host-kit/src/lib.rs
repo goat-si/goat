@@ -32,6 +32,7 @@ pub mod power;
 pub mod presence;
 pub mod presence_registry;
 pub mod pressure;
+// Next-prompt suggestions: the silence filter, the background prompt and its run context.
 #[cfg(target_os = "linux")]
 pub mod pressure_events;
 #[cfg(windows)]
@@ -40,6 +41,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod prompt_suggestion;
 pub mod push;
 pub mod scan_loop;
 pub mod settings;

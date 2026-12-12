@@ -43,7 +43,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 30] = [
+pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -58,6 +58,7 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
     "finalConfirm",
+    "promptSuggestions",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "showAgentCursor",
@@ -76,12 +77,13 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 50] = [
+pub const ALL_KNOWN_KEYS: [&str; 51] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
     "finalConfirm",
+    "promptSuggestions",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "newWorktreesStartFromOrigin",
@@ -139,7 +141,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -327,6 +329,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
         description: "Pause once before externally visible sends, posts, purchases, deletions, or final submits in normal threads (default false).",
     },
     SettingDescriptor {
+        key: "promptSuggestions",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Offer a predicted next prompt in the composer after a run completes (default true).",
+    },
+    SettingDescriptor {
         key: "enableAgentBrowserAccess",
         value_type: "boolean",
         agent_writable: false,
@@ -478,6 +486,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
         "finalConfirm" => {
             "A person chooses whether agents pause for final confirmation before external actions."
+        }
+        "promptSuggestions" => {
+            "A person chooses whether thread text goes to the background model for prompt suggestions."
         }
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
         "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
@@ -1089,6 +1100,7 @@ pub fn build_update_frame(
         computer_use_enabled,
         cua_strict_input_guards: None,
         final_confirm: None,
+        prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
         show_agent_cursor: None,
@@ -1232,6 +1244,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "enableAgentThemeWrites"
         | "cuaStrictInputGuards"
         | "finalConfirm"
+        | "promptSuggestions"
         | "enableAgentBrowserAccess"
         | "showAgentCursor"
         | "cursorWindowBorder"
@@ -1373,6 +1386,7 @@ pub fn build_human_update_frame(
     let mut computer_use_enabled = None;
     let mut cua_strict_input_guards = None;
     let mut final_confirm = None;
+    let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
@@ -1451,6 +1465,9 @@ pub fn build_human_update_frame(
             }
             "finalConfirm" => {
                 final_confirm = Some(parse_bool_value(key, value)?);
+            }
+            "promptSuggestions" => {
+                prompt_suggestions = Some(parse_bool_value(key, value)?);
             }
             "enableAgentBrowserAccess" => {
                 enable_agent_browser_access = Some(parse_bool_value(key, value)?);
@@ -1588,6 +1605,7 @@ pub fn build_human_update_frame(
         computer_use_enabled,
         cua_strict_input_guards,
         final_confirm,
+        prompt_suggestions,
         enable_agent_browser_access,
         blocked_browser_hosts,
         show_agent_cursor,
@@ -1773,6 +1791,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "enableAgentThemeWrites"
             | "cuaStrictInputGuards"
             | "finalConfirm"
+            | "promptSuggestions"
             | "enableAgentBrowserAccess"
             | "showAgentCursor"
             | "cursorWindowBorder"

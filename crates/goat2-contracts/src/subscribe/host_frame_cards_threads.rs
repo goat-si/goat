@@ -383,6 +383,24 @@ macro_rules! host_frame_cards_threads {
                 usage: crate::ThreadTokenUsageSnapshot,
                 updated_at: String,
             },
+            /// The thread's next-prompt suggestion, or `null` when it has none any more. Live and
+            /// non-stored, latest only: the host sends it to the person's own UI sockets (never to a
+            /// peer) when it changes, and after `thread_caught_up` when the thread has one. A client
+            /// that does not know this frame type ignores it.
+            PromptSuggestion {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                suggestion: Option<crate::PromptSuggestion>,
+            },
             /// Replay done; live events follow.
             ThreadCaughtUp {
                 /// Forwarded origin; absent for this host.

@@ -507,6 +507,9 @@ impl Host {
         crate::bot::attention::noted(self, id, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
         crate::bot::guards::observed(self, id, &appended.lines);
+        if ring {
+            self.prompt_suggestions_observed(id, appended);
+        }
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
@@ -710,6 +713,21 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// Tells the thread's live subscribers its next-prompt suggestion changed (None clears it).
+    /// Nobody watching the thread means nothing to tell: a joining subscriber reads the current one.
+    pub(crate) fn prompt_suggestion_update(
+        &self,
+        id: &ThreadId,
+        suggestion: Option<goat2_contracts::PromptSuggestion>,
+    ) {
+        let mut live = self.inner.live.lock().expect("live");
+        if let Some(entry) = live.get_mut(id) {
+            let _ = entry
+                .tx
+                .send(ThreadLive::PromptSuggestion(suggestion.map(Box::new)));
+        }
     }
 
     /// An item of the thread is streaming text now.

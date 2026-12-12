@@ -43,6 +43,7 @@ pub(super) fn test_inner_with_events(
         extra_secret_needles,
         tool_redaction,
         append_system_prompt: None,
+        prompt_suggestions: false,
         session_gate: None,
         home_from_instance: false,
         usage_cache: ClaudeUsageCache::default(),

@@ -453,6 +453,7 @@ impl Host {
                 ),
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
+                prompt_suggestions: Default::default(),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: host_pressure::PressureState::new(&opts),
                 mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links),

@@ -393,6 +393,8 @@ impl Actor {
                     // still waiting for it.
                     if let Some(run_id) = self.active_run_id() {
                         self.host.refuse_start_gate(&self.id, &run_id);
+                        // A native next-prompt suggestion names this turn after it finished.
+                        self.last_finished_turn = Some((turn_id.clone(), run_id));
                     }
                     let (outcome, reason) = match outcome {
                         TurnOutcome::Done => (RunOutcome::Completed, None),
@@ -400,6 +402,16 @@ impl Actor {
                         TurnOutcome::Interrupted => (RunOutcome::Interrupted, None),
                     };
                     self.finish_run(outcome, reason).await;
+                }
+            }
+            // Offered for the run its turn belonged to; the host keeps it only while that run is
+            // still the thread's last completed one (prompt_suggestions.rs).
+            EngineEvent::PromptSuggestion { turn_id, text } => {
+                if let Some((finished, run_id)) = &self.last_finished_turn
+                    && *finished == turn_id
+                {
+                    self.host
+                        .offer_prompt_suggestion(&self.id, run_id, &text, true);
                 }
             }
             // Bound by the event-forwarding task as soon as it arrives (it can precede the

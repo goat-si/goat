@@ -337,6 +337,9 @@ struct Inner {
     extra_secret_needles: Vec<String>,
     tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
+    /// Ask Claude for a next-prompt suggestion after each turn (`initialize.promptSuggestions`,
+    /// [goat2_engine_api::SessionSpec::prompt_suggestions]).
+    prompt_suggestions: bool,
     /// P0-01.8: the gate of a session whose instructions carry frozen memory
     /// ([EngineFactory::start_gated]); every write of those instructions (each `initialize`)
     /// goes through it.
@@ -662,6 +665,7 @@ async fn start_session_parts(
         home_from_instance,
         usage_cache,
         model_routes,
+        prompt_suggestions: spec.prompt_suggestions,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),

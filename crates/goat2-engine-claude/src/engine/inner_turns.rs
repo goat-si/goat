@@ -163,6 +163,19 @@ impl Inner {
                     self.on_result(state, message)
                 }
             }
+            // Claude's predicted next prompt, sent after the turn's result; it belongs to the turn
+            // that just finished. Ignored while another turn runs or before any turn finished.
+            "prompt_suggestion" if self.prompt_suggestions && state.turn.is_none() => {
+                if let (Some(turn_id), Some(text)) = (
+                    state.last_finished.clone(),
+                    message.get("suggestion").and_then(Value::as_str),
+                ) {
+                    self.emit(EngineEvent::PromptSuggestion {
+                        turn_id,
+                        text: text.to_owned(),
+                    });
+                }
+            }
             "rate_limit_event" => {
                 if let Some(info) = message.get("rate_limit_info") {
                     let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");

@@ -768,6 +768,9 @@ struct Actor {
     /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
+    /// The last turn that finished as a run end, with its run: a native next-prompt suggestion
+    /// names the turn after the run ended.
+    last_finished_turn: Option<(String, RunId)>,
     tx: mpsc::UnboundedSender<Msg>,
     /// A new engine session of a bot thread: its first turn carries the brief.
     brief_due: Option<goat2_contracts::EngineRef>,

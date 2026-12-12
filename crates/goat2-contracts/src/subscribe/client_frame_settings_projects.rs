@@ -565,6 +565,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 final_confirm: Option<bool>,
+                /// Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
+                /// A person's setting: whether the composer offers a predicted next prompt.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                prompt_suggestions: Option<bool>,
                 /// Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
                 /// invalid. A person's setting: when false, agents cannot use browser tabs.
                 #[serde(
