@@ -291,3 +291,42 @@ fn every_store_on_an_unclassified_value_and_timers_running_text_are_blocked() {
         .collect();
     assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
+
+/// P15-1 review round 2: a const object that takes a window as its prototype, spreads or holds one is
+/// not plain; a const bound once to a function literal is a timer callback.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R2_BLOCKED: &[&str] = &[
+    "const box = { __proto__: this }; box.cookie",
+    "const box = { __proto__: window }; box.localStorage.getItem('t')",
+    "const box = {}; box.__proto__ = window; box.localStorage",
+    "const box = {}; Object.setPrototypeOf(box, window); box.localStorage",
+    "const box = { ...window }; box.localStorage.getItem('t')",
+    "const box = { w: window }; box.localStorage",
+    "const cb = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(cb, 10)",
+    "const cb = () => 1; cb = 'document.cookie'; setTimeout(cb, 10)",
+];
+
+const P15_R2_ALLOWED: &[&str] = &[
+    "const cb = () => document.title; setTimeout(cb, 10)",
+    "const tick = function () { return 1 }; setInterval(tick, 50)",
+    "const run = async () => { await 1 }; setTimeout(run, 0)",
+    "const cfg = { localStorage: false, caches: [], n: 1, s: 'x', o: { a: null } }; cfg.localStorage",
+];
+
+#[test]
+fn prototype_tricks_are_not_plain_and_named_function_callbacks_stay_allowed() {
+    let missed: Vec<&str> = P15_R2_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R2_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}

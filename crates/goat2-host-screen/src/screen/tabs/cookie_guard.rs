@@ -194,9 +194,42 @@ fn ident_at(tokens: &Toks, pos: usize) -> Option<&str> {
     }
 }
 
-/// Identifiers bound once by `const NAME = {` and never re-bound, assigned, passed, destructured or
-/// taken as a parameter: plain local objects, whose `cfg.localStorage` field reads nothing (R1 P2-1).
+/// Whether the object literal opening at `open` holds data only: keys, strings, numbers, `true`,
+/// `false`, `null`, `undefined` and nested arrays or objects of those (no spread, no value
+/// that could be a window).
+fn is_data_literal(tokens: &Toks, open: usize) -> bool {
+    let Some(end) = find_matching_brace_end(tokens, open) else {
+        return false;
+    };
+    (open + 1..end.saturating_sub(1)).all(|p| match &tokens[p] {
+        EvalTok::Str(_)
+        | EvalTok::Num
+        | EvalTok::Colon
+        | EvalTok::Comma
+        | EvalTok::LBracket
+        | EvalTok::RBracket
+        | EvalTok::LBrace
+        | EvalTok::RBrace => true,
+        EvalTok::Ident(word) => {
+            tokens.get(p + 1) == Some(&EvalTok::Colon)
+                || matches!(word.as_str(), "true" | "false" | "null" | "undefined")
+        }
+        _ => false,
+    })
+}
+
+/// Identifiers bound once by `const NAME = {...}` to a data-only literal ([is_data_literal]) and
+/// never re-bound, assigned, passed, destructured or taken as a parameter: plain local objects, whose
+/// `cfg.localStorage` field reads nothing (R1 P2-1). An expression that touches a prototype
+/// (`__proto__`, `setPrototypeOf`) has none: a window as prototype makes any object one.
 fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
+    let touches_prototype = tokens.iter().any(|tok| {
+        matches!(tok, EvalTok::Ident(word) | EvalTok::Str(word)
+            if word == "__proto__" || word == "setPrototypeOf")
+    });
+    if touches_prototype {
+        return HashSet::new();
+    }
     let mut declared: HashMap<&str, usize> = HashMap::new();
     let mut tainted: HashSet<&str> = HashSet::new();
     for i in 0..tokens.len() {
@@ -211,6 +244,7 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
         if prev_word == Some("const")
             && tokens.get(i + 1) == Some(&EvalTok::Eq)
             && tokens.get(i + 2) == Some(&EvalTok::LBrace)
+            && is_data_literal(tokens, i + 2)
         {
             *declared.entry(name).or_default() += 1;
             continue;
@@ -236,11 +270,35 @@ fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
         .collect()
 }
 
-/// Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor and
-/// names declared by `function NAME(`, when nothing assigns or declares them otherwise.
+/// Whether a function literal starts at `s`: `function`, `async`, `x =>` or `(...) =>`.
+fn is_function_literal_at(tokens: &Toks, s: usize) -> bool {
+    match tokens.get(s) {
+        Some(EvalTok::Ident(word)) if word == "function" || word == "async" => true,
+        Some(EvalTok::Ident(_)) => tokens.get(s + 1) == Some(&EvalTok::Arrow),
+        Some(EvalTok::LParen) => find_matching_paren_end(tokens, s)
+            .is_some_and(|after| tokens.get(after) == Some(&EvalTok::Arrow)),
+        _ => false,
+    }
+}
+
+/// Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor,
+/// names declared by `function NAME(`, and a `const NAME = <function literal>` declared once, when
+/// nothing assigns or declares them otherwise.
 fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
     let mut names: HashSet<&str> = HashSet::new();
+    // Positions of `const NAME = <function literal>` names, and how often each name is declared so.
+    let mut const_fn_at: HashSet<usize> = HashSet::new();
+    let mut const_fn_count: HashMap<&str, usize> = HashMap::new();
     for i in 0..tokens.len() {
+        if ident_at(tokens, i) == Some("const")
+            && let Some(name) = ident_at(tokens, i + 1)
+            && tokens.get(i + 2) == Some(&EvalTok::Eq)
+            && is_function_literal_at(tokens, i + 3)
+        {
+            names.insert(name);
+            const_fn_at.insert(i + 1);
+            *const_fn_count.entry(name).or_default() += 1;
+        }
         if ident_at(tokens, i) == Some("function")
             && let Some(name) = ident_at(tokens, i + 1)
             && tokens.get(i + 2) == Some(&EvalTok::LParen)
@@ -279,6 +337,9 @@ fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
         }
     }
     for i in 0..tokens.len() {
+        if const_fn_at.contains(&i) {
+            continue;
+        }
         let Some(name) = ident_at(tokens, i) else {
             continue;
         };
@@ -286,6 +347,11 @@ fn timer_callbacks(tokens: &Toks) -> HashSet<&str> {
         if tokens.get(i + 1) == Some(&EvalTok::Eq)
             || matches!(prev_word, Some("let" | "var" | "const" | "class"))
         {
+            names.remove(name);
+        }
+    }
+    for (name, count) in const_fn_count {
+        if count > 1 {
             names.remove(name);
         }
     }
@@ -307,13 +373,7 @@ fn timer_runs_text(tokens: &Toks, at: usize, callbacks: &HashSet<&str>, in_strin
     let Some(&(s, e)) = args.first() else {
         return false;
     };
-    let function_literal = match tokens.get(s) {
-        Some(EvalTok::Ident(word)) if word == "function" || word == "async" => true,
-        Some(EvalTok::Ident(_)) => tokens.get(s + 1) == Some(&EvalTok::Arrow),
-        Some(EvalTok::LParen) => find_matching_paren_end(tokens, s)
-            .is_some_and(|after| tokens.get(after) == Some(&EvalTok::Arrow)),
-        _ => false,
-    };
+    let function_literal = is_function_literal_at(tokens, s);
     let known_callback = e == s + 1 && ident_at(tokens, s).is_some_and(|n| callbacks.contains(n));
     !(function_literal || known_callback)
 }

@@ -341,4 +341,27 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     expect(P15_R1_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
     expect(P15_R1_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
+
+  // P15-1 review round 2: mirrors cookie_guard/tests.rs P15_R2_BLOCKED / P15_R2_ALLOWED.
+  const P15_R2_BLOCKED = [
+    "const box = { __proto__: this }; box.cookie",
+    "const box = { __proto__: window }; box.localStorage.getItem('t')",
+    "const box = {}; box.__proto__ = window; box.localStorage",
+    "const box = {}; Object.setPrototypeOf(box, window); box.localStorage",
+    "const box = { ...window }; box.localStorage.getItem('t')",
+    "const box = { w: window }; box.localStorage",
+    "const cb = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(cb, 10)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const cb = () => 1; cb = 'document.cookie'; setTimeout(cb, 10)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+  ];
+  const P15_R2_ALLOWED = [
+    "const cb = () => document.title; setTimeout(cb, 10)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const tick = function () { return 1 }; setInterval(tick, 50)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const run = async () => { await 1 }; setTimeout(run, 0)", // discipline-allow: test-fixed-sleep guard input text, nothing sleeps
+    "const cfg = { localStorage: false, caches: [], n: 1, s: 'x', o: { a: null } }; cfg.localStorage",
+  ];
+
+  it("treats prototype tricks as not plain and keeps named function callbacks allowed", () => {
+    expect(P15_R2_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+    expect(P15_R2_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
 });

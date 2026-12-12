@@ -216,10 +216,33 @@ function identAt(tokens: ReadonlyArray<EvalTok>, pos: number): string | null {
 }
 
 /**
- * Identifiers bound once by `const NAME = {` and never re-bound, assigned, passed, destructured or taken as a
- * parameter: plain local objects, whose `cfg.localStorage` field reads nothing (R1 P2-1). Mirrors cookie_guard.rs.
+ * Whether the object literal opening at `open` holds data only: keys, strings, numbers, true, false, null, undefined
+ * and nested arrays or objects of those (no spread, no value that could be a window). Mirrors cookie_guard.rs.
+ */
+function isDataLiteral(tokens: ReadonlyArray<EvalTok>, open: number): boolean {
+  const end = findMatchingDelimEnd(tokens, open, "lBrace", "rBrace");
+  if (end === -1) return false;
+  for (let p = open + 1; p < end - 1; p += 1) {
+    const tok = tokens[p] as EvalTok;
+    if (tok.kind === "ident") {
+      if (tokens[p + 1]?.kind !== "colon" && !["true", "false", "null", "undefined"].includes(tok.value)) return false;
+    } else if (!["str", "num", "colon", "comma", "lBracket", "rBracket", "lBrace", "rBrace"].includes(tok.kind)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Identifiers bound once by `const NAME = {...}` to a data-only literal and never re-bound, assigned, passed,
+ * destructured or taken as a parameter: plain local objects, whose `cfg.localStorage` field reads nothing (R1 P2-1).
+ * An expression that touches a prototype (`__proto__`, `setPrototypeOf`) has none. Mirrors cookie_guard.rs.
  */
 function plainConstObjects(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
+  const touchesPrototype = tokens.some(
+    (tok) => (tok.kind === "ident" || tok.kind === "str") && (tok.value === "__proto__" || tok.value === "setPrototypeOf"),
+  );
+  if (touchesPrototype) return new Set();
   const declared = new Map<string, number>();
   const tainted = new Set<string>();
   for (let i = 0; i < tokens.length; i += 1) {
@@ -228,7 +251,7 @@ function plainConstObjects(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> 
     const prev = tokens[i - 1];
     if (isDot(prev)) continue;
     const prevWord = identAt(tokens, i - 1);
-    if (prevWord === "const" && tokens[i + 1]?.kind === "eq" && tokens[i + 2]?.kind === "lBrace") {
+    if (prevWord === "const" && tokens[i + 1]?.kind === "eq" && tokens[i + 2]?.kind === "lBrace" && isDataLiteral(tokens, i + 2)) {
       declared.set(name, (declared.get(name) ?? 0) + 1);
       continue;
     }
@@ -247,13 +270,35 @@ function plainConstObjects(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> 
   return new Set([...declared].filter(([name, count]) => count === 1 && !tainted.has(name)).map(([name]) => name));
 }
 
+/** Whether a function literal starts at `s`: `function`, `async`, `x =>` or `(...) =>`. */
+function isFunctionLiteralAt(tokens: ReadonlyArray<EvalTok>, s: number): boolean {
+  const head = tokens[s];
+  if (head?.kind === "ident") {
+    return head.value === "function" || head.value === "async" || tokens[s + 1]?.kind === "arrow";
+  }
+  if (head?.kind === "lParen") {
+    const after = findMatchingParenEnd(tokens, s);
+    return after !== -1 && tokens[after]?.kind === "arrow";
+  }
+  return false;
+}
+
 /**
- * Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor and names declared
- * by `function NAME(`, when nothing assigns or declares them otherwise.
+ * Identifiers a timer may take as its callback: the parameters of a `new Promise(...)` executor, names declared by
+ * `function NAME(`, and a `const NAME = <function literal>` declared once, when nothing assigns or declares them
+ * otherwise.
  */
 function timerCallbacks(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
   const names = new Set<string>();
+  const constFnAt = new Set<number>();
+  const constFnCount = new Map<string, number>();
   for (let i = 0; i < tokens.length; i += 1) {
+    const constName = identAt(tokens, i + 1);
+    if (identAt(tokens, i) === "const" && constName !== null && tokens[i + 2]?.kind === "eq" && isFunctionLiteralAt(tokens, i + 3)) {
+      names.add(constName);
+      constFnAt.add(i + 1);
+      constFnCount.set(constName, (constFnCount.get(constName) ?? 0) + 1);
+    }
     const declaredName = identAt(tokens, i + 1);
     if (identAt(tokens, i) === "function" && declaredName !== null && tokens[i + 2]?.kind === "lParen") {
       names.add(declaredName);
@@ -278,12 +323,16 @@ function timerCallbacks(tokens: ReadonlyArray<EvalTok>): ReadonlySet<string> {
     }
   }
   for (let i = 0; i < tokens.length; i += 1) {
+    if (constFnAt.has(i)) continue;
     const name = identAt(tokens, i);
     if (name === null) continue;
     const prevWord = identAt(tokens, i - 1);
     if (tokens[i + 1]?.kind === "eq" || (prevWord !== null && ["let", "var", "const", "class"].includes(prevWord))) {
       names.delete(name);
     }
+  }
+  for (const [name, count] of constFnCount) {
+    if (count > 1) names.delete(name);
   }
   return names;
 }
@@ -300,14 +349,7 @@ function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: Re
   if (args === null) return true;
   const first = args[0];
   if (first === undefined) return false;
-  const head = tokens[first.start];
-  let functionLiteral = false;
-  if (head?.kind === "ident") {
-    functionLiteral = head.value === "function" || head.value === "async" || tokens[first.start + 1]?.kind === "arrow";
-  } else if (head?.kind === "lParen") {
-    const after = findMatchingParenEnd(tokens, first.start);
-    functionLiteral = after !== -1 && tokens[after]?.kind === "arrow";
-  }
+  const functionLiteral = isFunctionLiteralAt(tokens, first.start);
   const name = identAt(tokens, first.start);
   const knownCallback = first.end === first.start + 1 && name !== null && callbacks.has(name);
   return !(functionLiteral || knownCallback);
