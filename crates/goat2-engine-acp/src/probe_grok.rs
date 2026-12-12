@@ -696,6 +696,15 @@ pub async fn check_grok_provider_status(
         let slot_signed_in = active_slot_status.as_ref().is_some_and(|s| s.signed_in);
         auth.can_logout = Some(grok_auth.has_key(instance_id) || slot_signed_in);
     }
+    if !api_key
+        && auth.status == ServerProviderAuthStatus::Unauthenticated
+        && let Some(slot_auth) = xai_legacy_slot_auth(active_slot, active_slot_status.as_ref())
+    {
+        auth = ServerProviderAuth {
+            can_logout: auth.can_logout,
+            ..slot_auth
+        };
+    }
 
     // Deduplicate grok / cursor-agent / agent symlinks by canonical realpath + SHA-256 and detect
     // stale `~/.grok/bin/grok` version drift without touching `acp_initialize_only`.
@@ -846,6 +855,30 @@ async fn probe_grok_binary_drift(
     .ok()
     .and_then(Result::ok)
     .flatten()
+}
+
+/// The legacy subscription slot signed in with the xAI account itself (GOAT 2's own device
+/// sign-in wrote its `auth.json`): the CLI's account check may know only the unified account
+/// system, so its "logged out" does not cover this slot.
+fn xai_legacy_slot_auth(
+    active_slot: crate::agents::grok_slots::GrokAuthSlot,
+    status: Option<&crate::agents::grok_slots::SlotAuthStatus>,
+) -> Option<ServerProviderAuth> {
+    let status = status.filter(|s| {
+        active_slot == crate::agents::grok_slots::GrokAuthSlot::LegacySub
+            && s.slot == active_slot
+            && s.xai_signed_in
+    })?;
+    Some(ServerProviderAuth {
+        auth_type: Some("cached_token".into()),
+        label: status
+            .account_label
+            .clone()
+            .or_else(|| Some(active_slot.label().into())),
+        email: status.account_email.clone(),
+        profile_id: Some(active_slot.id().into()),
+        ..auth_status(ServerProviderAuthStatus::Authenticated)
+    })
 }
 
 #[cfg(test)]

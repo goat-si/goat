@@ -25,6 +25,7 @@ pub mod grok_sign_in;
 pub mod grok_skills;
 pub mod grok_slots;
 pub mod grok_tools;
+pub mod grok_xai_oauth;
 pub mod xai_requests;
 
 #[cfg(test)]
