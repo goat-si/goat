@@ -337,3 +337,303 @@ fn timeouts_under_a_second_read_in_milliseconds() {
     assert_eq!(timeout_label(Duration::from_secs(60)), "60s");
     assert_eq!(timeout_label(Duration::from_millis(1500)), "1s");
 }
+
+// #5677: the desktop's fleet join leaves the port unset and the Linux service host then listens on a port the OS
+// picks (no --port: config.rs binds 0), so a check of /health on 3773 never passed. With the port unset the probe and
+// the health wait ask the installed launcher for the host behind the data folder (`goat2-host status --data-dir`).
+
+const PROBE_FRESH_LINUX: &str = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+const PROVIDERS: &str = "PROVIDER\tcodex\t0\t\t0\tnot installed\n";
+
+/// The desktop's fleet join: no port.
+fn unset_port_request() -> SshHostPrepareRequest {
+    SshHostPrepareRequest {
+        host: "linux-vm".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.6.0".into()),
+        ..Default::default()
+    }
+}
+
+/// A host's /health on a port the OS picked, answered until dropped. Bound before the run starts, so a check never
+/// races its start.
+struct OsPortHost {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OsPortHost {
+    fn start() -> Self {
+        Self::answering(r#"{"ok":true,"version":"0.6.0"}"#.to_owned())
+    }
+
+    /// A /health that answers `body`.
+    fn answering(body: String) -> Self {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = [0u8; 2048];
+                        let _ = stream.read(&mut buf);
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            port,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for OsPortHost {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A launcher whose `status --data-dir D` answers as goat2-host does (host_process.rs `status`, exit 0 only
+/// when running): running when the host recorded for D (here: the port in D/port) answers /health.
+const OS_PORT_LAUNCHER: &str = r#"#!/bin/sh
+case $1 in
+ version) printf '{"version":"0.6.0"}\n';;
+ status)
+  [ "$2" = --data-dir ] || exit 2
+  port=$(cat "$3/port" 2>/dev/null) || port=0
+  url="http://127.0.0.1:$port/health"
+  if curl -sf --max-time 3 "$url" >/dev/null 2>&1 || python3 -c 'import sys,urllib.request; urllib.request.urlopen(sys.argv[1], timeout=3)' "$url" >/dev/null 2>&1; then
+   printf '{"dataDir":"%s","pid":4242,"port":%s,"reason":"answering","running":true,"version":"0.6.0"}\n' "$3" "$port"
+  else
+   printf '{"dataDir":"%s","pid":4242,"port":%s,"reason":"not answering","running":false,"version":"0.6.0"}\n' "$3" "$port"
+   exit 1
+  fi;;
+esac
+"#;
+
+/// Puts `launcher` at ~/.local/bin/goat2-host and the host's port in the default data folder.
+fn install_launcher(home: &Path, launcher: &str, port: u16) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join(".local/bin/goat2-host");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, launcher).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(home.join(".goat2")).unwrap();
+    std::fs::write(home.join(".goat2/port"), port.to_string()).unwrap();
+}
+
+/// The reported run: a fresh install whose service host listens on an OS-assigned port is admitted.
+#[tokio::test]
+async fn an_unset_port_admits_a_host_on_an_os_assigned_port() {
+    let host = OsPortHost::start();
+    let remote = ScratchRemote::new();
+    std::fs::create_dir_all(remote.home.join(".goat2")).unwrap();
+    std::fs::write(remote.home.join(".goat2/port"), host.port.to_string()).unwrap();
+    remote.answer(PROBE_FRESH_LINUX);
+    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.run_next(); // the install, for real: it links the launcher
+    remote.run_next(); // staging cleanup
+    remote.run_next(); // the health wait, for real
+    remote.answer(PROVIDERS);
+    let installer = format!(
+        "#!/bin/sh\nset -e\nmkdir -p \"$HOME/.local/bin\"\ncat > \"$HOME/.local/bin/goat2-host\" <<'HOST'\n{OS_PORT_LAUNCHER}HOST\nchmod 755 \"$HOME/.local/bin/goat2-host\"\nprintf '%s\\n' '{SERVICE_RUNNING_CONFIRMATION}'\n"
+    );
+
+    let res = prepare_host_with_config(
+        &remote,
+        &unset_port_request(),
+        &config(&installer, Duration::from_secs(3)),
+    )
+    .await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert!(res.server_healthy);
+    assert_eq!(res.version.as_deref(), Some("0.6.0"));
+    let health = &remote.calls()[4];
+    assert!(health.contains("status --data-dir"), "{health}");
+    assert!(!health.contains("/health"), "{health}");
+}
+
+/// A host already running behind the data folder is found by the probe, so nothing is installed again.
+#[tokio::test]
+async fn an_unset_port_probe_finds_the_host_running_behind_the_data_folder() {
+    let host = OsPortHost::start();
+    let remote = ScratchRemote::new();
+    install_launcher(&remote.home, OS_PORT_LAUNCHER, host.port);
+    remote.run_next(); // the probe, for real
+    remote.answer(PROVIDERS);
+
+    let res = prepare_host_with_config(
+        &remote,
+        &unset_port_request(),
+        &config("#!/bin/sh\nexit 1\n", Duration::from_secs(3)),
+    )
+    .await;
+
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(
+        remote.calls().len(),
+        2,
+        "probe and providers only: {:#?}",
+        remote.calls()
+    );
+    assert!(
+        !remote.calls()[0].contains("/health"),
+        "{}",
+        remote.calls()[0]
+    );
+}
+
+/// Readiness is keyed on the host recorded for the data folder: another server answering on its port is not that
+/// host, and the error names why without the record's pid, port or folder.
+#[tokio::test]
+async fn another_server_on_the_port_does_not_pass_for_the_host() {
+    let remote = ScratchRemote::new();
+    let launcher = "#!/bin/sh\ncase $1 in\n version) printf '{\"version\":\"0.6.0\"}\\n';;\n status) printf '{\"dataDir\":\"/home/u/.goat2\",\"pid\":4242,\"port\":39259,\"reason\":\"another server answers on the port\",\"running\":false,\"version\":\"0.6.0\"}\\n'; exit 1;;\nesac\n";
+    install_launcher(&remote.home, launcher, 39259);
+    remote.answer(PROBE_FRESH_LINUX);
+    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!("{SERVICE_RUNNING_CONFIRMATION}\n")); // install, scripted
+    remote.answer(""); // cleanup
+    for _ in 0..400 {
+        remote.run_next(); // health checks, for real
+    }
+
+    let res = prepare_host_with_config(
+        &remote,
+        &unset_port_request(),
+        &config("#!/bin/sh\nexit 0\n", Duration::from_secs(1)),
+    )
+    .await;
+
+    assert_eq!(res.stage, SshHostPrepareStage::HealthWait, "{res:?}");
+    let error = res.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("another server answers on the port"),
+        "{error}"
+    );
+    for private in ["39259", "4242", ".goat2"] {
+        assert!(!error.contains(private), "{error}");
+    }
+}
+
+/// The keyed check reads what goat2-host status itself prints (host_process.rs `status`), not a fake of it: the
+/// server host.json names, answering /health as itself, is running with host.json's version; another server on that
+/// port is not, and only the reason reaches the error.
+#[test]
+fn the_health_reading_follows_what_goat2_host_status_prints() {
+    let data = tempfile::tempdir().unwrap();
+    let pid = std::process::id();
+    let own = OsPortHost::answering(format!(r#"{{"ok":true,"pid":{pid},"instance":"inst-1"}}"#));
+    let record = |port: u16, version: &str| {
+        let host = crate::host_process::HostJson {
+            pid,
+            port,
+            instance: "inst-1".into(),
+            version: version.into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            data.path().join("host.json"),
+            serde_json::to_vec(&host).unwrap(),
+        )
+        .unwrap();
+        crate::host_process::status(data.path())
+    };
+    let read = |exit: u8, status: &serde_json::Value| {
+        parse_health_output(
+            &format!(
+                "HOST_STATUS_EXIT={exit}\nHOST_STATUS_JSON={status}\nVERSION={{\"version\":\"0.6.0\"}}\n"
+            ),
+            None,
+        )
+    };
+
+    let status = record(own.port, "0.6.0");
+    assert_eq!(status["running"], true, "{status}");
+    let reading = read(0, &status);
+    assert!(reading.healthy, "{reading:?}");
+    assert_eq!(reading.running.as_deref(), Some("0.6.0"));
+    assert_eq!(reading.installed.as_deref(), Some("0.6.0"));
+    assert_eq!(reading.not_ready, None);
+
+    // A host.json without a version (an older host): running, naming no running version, so an upgrade waits.
+    let reading = read(0, &record(own.port, ""));
+    assert!(reading.healthy);
+    assert_eq!(reading.running, None);
+
+    let other = OsPortHost::start();
+    let status = record(other.port, "0.6.0");
+    assert_eq!(status["running"], false, "{status}");
+    let reading = read(1, &status);
+    assert!(!reading.healthy);
+    assert_eq!(
+        reading.not_ready.as_deref(),
+        Some("another server answers on the port")
+    );
+
+    // Only the top-level version counts: an escaped one inside another field does not.
+    let forged: serde_json::Value = serde_json::from_str(
+        r#"{"dataDir":"/x\",\"version\":\"9.9.9","running":true,"version":"0.6.0"}"#,
+    )
+    .unwrap();
+    assert_eq!(read(0, &forged).running.as_deref(), Some("0.6.0"));
+    // Exit 0 without running true, or no JSON at all, is not a running host.
+    assert!(!read(0, &serde_json::json!({"running": false})).healthy);
+    let reading = parse_health_output("HOST_STATUS_EXIT=2\nHOST_STATUS_JSON=\n", None);
+    assert!(!reading.healthy);
+    assert_eq!(
+        reading.not_ready.as_deref(),
+        Some("goat2-host status exited 2")
+    );
+}
+
+/// An upgrade with no port is done only once the data folder's host runs the installed version.
+#[tokio::test]
+async fn an_unset_port_upgrade_waits_until_the_installed_version_runs() {
+    let remote = ScratchRemote::new();
+    for (exit, json) in [
+        (0, r#"{"running":true,"version":"0.4.0"}"#),
+        (1, r#"{"running":false,"reason":"not answering"}"#),
+        (0, r#"{"running":true,"version":"0.5.0"}"#),
+    ] {
+        remote.answer(&format!(
+            "HOST_STATUS_EXIT={exit}\nHOST_STATUS_JSON={json}\nVERSION={{\"version\":\"0.5.0\"}}\n"
+        ));
+    }
+    let cmd = build_host_status_health_command(DEFAULT_DATA_DIR);
+
+    let got = wait_for_remote_health(
+        &remote,
+        "linux-vm",
+        &cmd,
+        &config("", Duration::from_secs(5)),
+        None,
+        true,
+    )
+    .await;
+
+    assert_eq!(got, Ok(Some("0.5.0".to_owned())));
+    assert_eq!(remote.calls().len(), 3);
+}
