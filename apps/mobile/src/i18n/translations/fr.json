@@ -3715,5 +3715,10 @@
   "681b1a48342276cc": "Suggestions de prompt",
   "8dd4b3cfd2e1d458": "Après une réponse, affiche au-dessus du champ vide un prochain prompt probable. Touchez-le pour remplir le champ ; il n'est jamais envoyé à votre place.",
   "ea6f09390f64aa98": "Utiliser la suggestion : {text}",
-  "20b3c85c150193ac": "Ignorer la suggestion"
+  "20b3c85c150193ac": "Ignorer la suggestion",
+  "8c20db9d51d5cbd5": "Cache des conversations",
+  "74f9d1fa59078a07": "Cache natif des conversations",
+  "7ba73124d9b892b1": "Expérimental. Ouvre les conversations depuis un cache sur ce téléphone, fermé dès que GOAT quitte l’écran. S’applique au prochain démarrage de GOAT.",
+  "e2a3d27e2555b3a0": "Activé pour ce lancement.",
+  "97ef3183d7345973": "Désactivé pour ce lancement."
 }

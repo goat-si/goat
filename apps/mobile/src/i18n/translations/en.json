@@ -3715,5 +3715,10 @@
   "681b1a48342276cc": "Prompt suggestions",
   "8dd4b3cfd2e1d458": "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
   "ea6f09390f64aa98": "Use suggestion: {text}",
-  "20b3c85c150193ac": "Dismiss suggestion"
+  "20b3c85c150193ac": "Dismiss suggestion",
+  "8c20db9d51d5cbd5": "Conversation cache",
+  "74f9d1fa59078a07": "Native conversation cache",
+  "7ba73124d9b892b1": "Experimental. Opens conversations from a cache on this phone that closes whenever GOAT leaves the screen. Applies the next time GOAT starts.",
+  "e2a3d27e2555b3a0": "On for this launch.",
+  "97ef3183d7345973": "Off for this launch."
 }

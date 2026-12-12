@@ -3715,5 +3715,10 @@
   "681b1a48342276cc": "Sugerencias de prompt",
   "8dd4b3cfd2e1d458": "Tras una respuesta, muestra sobre el compositor vacío un posible siguiente prompt. Tócalo para rellenar el compositor; nunca se envía solo.",
   "ea6f09390f64aa98": "Usar sugerencia: {text}",
-  "20b3c85c150193ac": "Descartar sugerencia"
+  "20b3c85c150193ac": "Descartar sugerencia",
+  "8c20db9d51d5cbd5": "Caché de conversaciones",
+  "74f9d1fa59078a07": "Caché nativa de conversaciones",
+  "7ba73124d9b892b1": "Experimental. Abre las conversaciones desde una caché en este teléfono que se cierra cada vez que GOAT sale de la pantalla. Se aplica la próxima vez que se inicie GOAT.",
+  "e2a3d27e2555b3a0": "Activada en este inicio.",
+  "97ef3183d7345973": "Desactivada en este inicio."
 }

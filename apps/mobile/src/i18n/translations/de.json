@@ -3715,5 +3715,10 @@
   "681b1a48342276cc": "Prompt-Vorschläge",
   "8dd4b3cfd2e1d458": "Zeigt nach einer Antwort über dem leeren Eingabefeld einen wahrscheinlichen nächsten Prompt. Tippen füllt das Eingabefeld; er wird nie automatisch gesendet.",
   "ea6f09390f64aa98": "Vorschlag übernehmen: {text}",
-  "20b3c85c150193ac": "Vorschlag ausblenden"
+  "20b3c85c150193ac": "Vorschlag ausblenden",
+  "8c20db9d51d5cbd5": "Konversations-Cache",
+  "74f9d1fa59078a07": "Nativer Konversations-Cache",
+  "7ba73124d9b892b1": "Experimentell. Öffnet Konversationen aus einem Cache auf diesem Telefon, der geschlossen wird, sobald GOAT den Bildschirm verlässt. Gilt ab dem nächsten Start von GOAT.",
+  "e2a3d27e2555b3a0": "Für diesen Start aktiv.",
+  "97ef3183d7345973": "Für diesen Start aus."
 }
