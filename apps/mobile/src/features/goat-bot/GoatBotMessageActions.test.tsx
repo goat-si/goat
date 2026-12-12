@@ -131,6 +131,8 @@ vi.mock("./GoatBotProposalCard", () => ({ GoatBotProposalCard: () => null }));
 vi.mock("./GoatBotReplyFiles", () => ({ GoatBotReplyFiles: () => null }));
 vi.mock("./GoatBotTaskRow", () => ({ GoatBotTaskRow: () => null }));
 vi.mock("./GoatBotUserAttachments", () => ({ GoatBotUserAttachments: () => null }));
+// A streaming reply's live text comes from the thread store; these rows are finished.
+vi.mock("./useGoatBotReplyText", () => ({ useGoatBotReplyText: () => null }));
 // The native Markdown view draws its own selection and link menus; its source stands in for it.
 vi.mock("./GoatBotMarkdown", () => ({
   GoatBotMarkdown: (props: { text: string; selectable?: boolean }) => (

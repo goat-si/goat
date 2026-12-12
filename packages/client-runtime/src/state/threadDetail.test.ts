@@ -496,6 +496,50 @@ describe("timelineVisibleTurnItemsAtom", () => {
   });
 });
 
+describe("goatBotTimelineVisibleTurnItemsAtom", () => {
+  const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
+
+  it("holds through a reply's plain tokens, which the reply's row reads live, and moves on its first words and completion", () => {
+    const stateAtom = Atom.make(
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some<OrchestrationV2ThreadProjection>(withItem({ ...assistant, text: "" })),
+      }),
+    );
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const botAtom = details.goatBotTimelineVisibleTurnItemsAtom(ref);
+    const textAtom = details.assistantMessageTextAtom(ref, v2ThreadId, assistant.id);
+    const registry = AtomRegistry.make();
+    registry.mount(botAtom);
+    registry.mount(textAtom);
+    const push = (item: OrchestrationV2TurnItem) =>
+      registry.set(
+        stateAtom,
+        AsyncResult.success({
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          data: Option.some(withItem(item, later)),
+        }),
+      );
+    const blank = registry.get(botAtom);
+
+    push({ ...assistant, text: "  ", updatedAt: later });
+    expect(registry.get(botAtom)).toBe(blank);
+
+    push({ ...assistant, text: "He", updatedAt: later });
+    const firstWords = registry.get(botAtom);
+    expect(firstWords).not.toBe(blank);
+    expect(firstWords[0]?.item).toMatchObject({ text: "He" });
+
+    push({ ...assistant, text: "Hello", updatedAt: later });
+    expect(registry.get(botAtom)).toBe(firstWords);
+    expect(registry.get(textAtom)).toBe("Hello");
+
+    push({ ...assistant, text: "Hello!", streaming: false, status: "completed" });
+    expect(registry.get(botAtom)[0]?.item).toMatchObject({ text: "Hello!", streaming: false });
+    registry.dispose();
+  });
+});
+
 describe("assistantMessageTextAtom", () => {
   const ref = { environmentId: EnvironmentId.make("environment-1"), threadId: v2ThreadId };
 

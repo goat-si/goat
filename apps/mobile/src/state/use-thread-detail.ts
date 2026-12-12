@@ -118,6 +118,24 @@ export function useSelectedThreadVisibleTurnItems(): OrchestrationV2ThreadProjec
   );
 }
 
+/**
+ * Visible turn items held through reply text GOAT Bot's timeline does not read, so a plainly
+ * streaming reply does not rebuild it; the reply's row reads its text with useGoatBotReplyText
+ * (features/goat-bot/useGoatBotReplyText.ts).
+ */
+export function useGoatBotTimelineVisibleTurnItems(
+  target: ThreadDetailTarget,
+): OrchestrationV2ThreadProjection["visibleTurnItems"] {
+  return useFrameAtomValue(
+    target.environmentId === null || target.threadId === null
+      ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
+      : environmentThreadDetails.goatBotTimelineVisibleTurnItemsAtom({
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+        }),
+  );
+}
+
 const EMPTY_WORKTREE_PATH_ATOM = Atom.make<string | null>(null);
 const EMPTY_PENDING_REQUESTS_ATOM = Atom.make<PendingThreadRequests | null>(null);
 
