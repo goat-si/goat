@@ -339,16 +339,28 @@ fn resolve_folder(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Whether the stored member folder `member` holds the real path `folder`: the ancestor of `folder` at the member's
-/// depth names the same folder (on a case-insensitive volume, also in other letter case).
-fn member_holds(member: &str, folder: &Path) -> bool {
-    let depth = goat2_engine_api::verbatim::plain_path(Path::new(member))
+/// Whether the stored member folder `member` holds the real path `folder`: `Some(true)` when the ancestor of `folder`
+/// at the member's depth names the same folder (on a case-insensitive volume, also in other letter case),
+/// `Some(false)` when it is another folder, and `None` when that cannot be told: the two differ only in letter case
+/// and one of them is not on disk to compare, where a case-insensitive volume would make them one folder.
+fn member_holds(member: &str, folder: &Path) -> Option<bool> {
+    let plain = goat2_engine_api::verbatim::plain_path(Path::new(member));
+    let depth = plain.components().count();
+    let Some(ancestor) = (folder.ancestors()).find(|a| a.components().count() == depth) else {
+        return Some(false);
+    };
+    let spelled = ancestor.to_string_lossy();
+    if paths::same_folder(&spelled, member) {
+        return Some(true);
+    }
+    let case_only = spelled.to_lowercase() == plain.to_string_lossy().to_lowercase();
+    (!case_only || (ancestor.exists() && plain.exists())).then_some(false)
+}
+
+fn member_depth(member: &TaskFolderMember) -> usize {
+    goat2_engine_api::verbatim::plain_path(Path::new(&member.path))
         .components()
-        .count();
-    folder
-        .ancestors()
-        .find(|ancestor| ancestor.components().count() == depth)
-        .is_some_and(|ancestor| paths::same_folder(&ancestor.to_string_lossy(), member))
+        .count()
 }
 
 /// The member a folder belongs to: the deepest member whose folder holds `path`, else the primary
@@ -362,18 +374,33 @@ pub fn member_for_path<'a>(
         return Ok(None);
     }
     // Member paths are real paths; so is the folder compared with them (a symlinked cwd, a folder not created yet).
-    let folder = resolve_folder(path).map_err(|err| UnresolvedMemberFolder {
+    let unresolved = |reason: String| UnresolvedMemberFolder {
         path: path.display().to_string(),
-        reason: err.to_string(),
-    })?;
-    Ok((project.member_roots.iter())
-        .filter(|m| member_holds(&m.path, &folder))
-        .max_by_key(|m| {
-            goat2_engine_api::verbatim::plain_path(Path::new(&m.path))
-                .components()
-                .count()
-        })
-        .or_else(|| project.member_roots.iter().find(|m| m.primary)))
+        reason,
+    };
+    let folder = resolve_folder(path).map_err(|err| unresolved(err.to_string()))?;
+    let mut holding: Option<&TaskFolderMember> = None;
+    let mut unknown: Option<&TaskFolderMember> = None;
+    for member in &project.member_roots {
+        let slot = match member_holds(&member.path, &folder) {
+            Some(true) => &mut holding,
+            Some(false) => continue,
+            None => &mut unknown,
+        };
+        if slot.is_none_or(|kept| member_depth(member) > member_depth(kept)) {
+            *slot = Some(member);
+        }
+    }
+    // The deepest member decides: one that might hold the folder but cannot be checked decides nothing (#5662).
+    if let Some(member) = unknown
+        && holding.is_none_or(|kept| member_depth(member) > member_depth(kept))
+    {
+        return Err(unresolved(format!(
+            "it may be in member {} in other letter case, and one of the two is not on disk to compare",
+            member.id
+        )));
+    }
+    Ok(holding.or_else(|| project.member_roots.iter().find(|m| m.primary)))
 }
 
 /// The scripts and secrets of the member `path` belongs to, with what it inherits; an error when that member cannot be

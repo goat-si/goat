@@ -649,6 +649,42 @@ fn a_folder_finds_its_member_however_its_path_is_spelled() {
     );
 }
 
+// #5662: a member whose folder is gone can still be named by the same letters in other case. Only the file system
+// could say whether that is the same folder (it is, on a case-insensitive volume), and neither folder is there to ask:
+// such a folder has no member, never the primary's. The member's own spelling still finds it.
+#[cfg(unix)]
+#[test]
+fn a_case_variant_of_a_member_folder_that_is_gone_has_no_member() {
+    let env = env();
+    let projects = env.open();
+    let api = env.repo("api", true);
+    let web = env.repo("MemberRepo", true);
+    env.project(&projects, "p1", &api);
+    let project = set_members(&projects, "p1", vec![member(&web.display().to_string())]).unwrap();
+    let web_id = member_id(&project, &web);
+    std::fs::remove_dir_all(&web).unwrap();
+    let variant = member_for_path(&project, &env.repos.join("memberrepo").join("new"));
+    assert!(
+        variant.is_err(),
+        "{:?}",
+        variant.map(|m| m.map(|m| m.id.clone()))
+    );
+    assert_eq!(
+        member_for_path(&project, &env.repos.join("MemberRepo").join("new"))
+            .unwrap()
+            .unwrap()
+            .id,
+        web_id
+    );
+    // Another folder whose name differs in more than case stays outside every member: the primary's.
+    assert!(
+        member_for_path(&project, &env.repos.join("OtherRepo").join("new"))
+            .unwrap()
+            .unwrap()
+            .primary
+    );
+}
+
 // #5662 on Windows: canonicalize answers `\\?\C:\...`, which never started with a member stored in plain form, and a
 // member stored before R-FP-8a may itself be verbatim. Both still hold their folders.
 #[cfg(windows)]
