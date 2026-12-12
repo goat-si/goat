@@ -170,40 +170,40 @@
       "name": "turn-streaming-chunks",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 14576,
-      "ceilingDecoded": 14576,
+      "ceilingWire": 15776,
+      "ceilingDecoded": 15776,
       "floorRatio": 0.5,
-      "targetWire": 14576
+      "targetWire": 15776
     },
     {
       "id": 18,
       "name": "live-text-delta-600x5B",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 30368,
-      "ceilingDecoded": 30368,
-      "floorRatio": 0.451,
-      "targetWire": 27424
+      "ceilingWire": 30784,
+      "ceilingDecoded": 30784,
+      "floorRatio": 0.452,
+      "targetWire": 27840
     },
     {
       "id": 19,
       "name": "reasoning-stream-28k-chars",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 129920,
-      "ceilingDecoded": 129920,
+      "ceilingWire": 130304,
+      "ceilingDecoded": 130304,
       "floorRatio": 0.389,
-      "targetWire": 101216
+      "targetWire": 101600
     },
     {
       "id": 20,
       "name": "28k-line-command-transcript",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 1751008,
-      "ceilingDecoded": 1751008,
+      "ceilingWire": 1751408,
+      "ceilingDecoded": 1751408,
       "floorRatio": 0.032,
-      "targetWire": 112736
+      "targetWire": 113136
     },
     {
       "id": 21,

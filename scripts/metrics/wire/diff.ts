@@ -8,7 +8,7 @@
 //   node scripts/metrics/wire/diff.ts --reports <before.json> <after.json>
 //       wire bytes per scenario between two reports (for example before and after P14-3).
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,13 +35,25 @@ if (base === undefined) {
 }
 const head = value("--head");
 
+/** budgets.json at `ref` (the working tree when undefined); null only when that commit has no such file.
+ *  An unknown ref or any other git failure ends the run: it must never read as "new", which waives every raise. */
 function budgetsAt(ref: string | undefined): BudgetsFile | null {
+  if (ref === undefined) {
+    const path = resolve(repoRoot, BUDGETS);
+    return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as BudgetsFile) : null;
+  }
   try {
-    const text = ref === undefined ? readFileSync(resolve(repoRoot, BUDGETS), "utf8") : git(["show", ref + ":" + BUDGETS]);
-    return JSON.parse(text) as BudgetsFile;
+    git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"]);
+  } catch {
+    console.error("wire-budget ratchet: " + ref + " is not a commit in this checkout (fetch it first)");
+    process.exit(1);
+  }
+  try {
+    git(["cat-file", "-e", ref + ":" + BUDGETS]);
   } catch {
     return null;
   }
+  return JSON.parse(git(["show", ref + ":" + BUDGETS])) as BudgetsFile;
 }
 
 const baseFile = budgetsAt(base);

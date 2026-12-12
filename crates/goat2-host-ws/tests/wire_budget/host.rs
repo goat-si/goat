@@ -29,6 +29,8 @@ pub struct BudgetHost {
     pub live: broadcast::Sender<ThreadLive>,
     /// Stream ids the host still has live ([WsHost::live_streams]).
     pub live_streams: Mutex<HashSet<u64>>,
+    /// Items still running ([WsHost::item_is_running]): the feed sends `item_started` only for those.
+    pub running: Mutex<HashSet<String>>,
     pub settings: watch::Sender<goat2_contracts::HostSettings>,
     pub providers: watch::Sender<ProviderList>,
     pub keybindings: watch::Sender<Vec<goat2_contracts::KeybindingEntry>>,
@@ -46,6 +48,7 @@ impl BudgetHost {
             cards: broadcast::channel(4096).0,
             live: broadcast::channel(4096).0,
             live_streams: Mutex::default(),
+            running: Mutex::default(),
             settings: watch::channel(goat2_contracts::HostSettings::default()).0,
             providers: watch::channel(None).0,
             keybindings: watch::channel(Vec::new()).0,
@@ -99,8 +102,8 @@ impl WsHost for BudgetHost {
     fn running_items(&self, _: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
         Vec::new()
     }
-    fn item_is_running(&self, _: &ThreadId, _: &Arc<goat2_contracts::TurnItem>) -> bool {
-        false
+    fn item_is_running(&self, _: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool {
+        self.running.lock().unwrap().contains(item.id.as_str())
     }
     async fn command(&self, _: Command) -> CommandReply {
         Err(command_error(
@@ -265,7 +268,7 @@ pub async fn until(ws: &mut Socket, mut done: impl FnMut(&Value) -> bool) -> Vec
 /// position so it compresses like real stamps), each random UUID (thread epochs) by the n-th of a
 /// fixed series, a terminal cursor's numeric epoch at its width, each sealed blob's random name suffix
 /// by a counter and each digest's `durationMs`
-/// and `omittedBytes` at six fixed digits, so a row is
+/// and `omittedBytes` at six fixed digits (or more when the value is longer), so a row is
 /// the same on every run and never under the length that was sent. Integrity checks read the frames
 /// as sent.
 pub fn measured(text: &str) -> String {
@@ -356,6 +359,8 @@ pub fn measured(text: &str) -> String {
             let start = i + key.len();
             let digits = b[start..].iter().take_while(|c| c.is_ascii_digit()).count();
             out.push_str(key);
+            // Six digits, or the value's own width when it is longer (never counted short).
+            out.extend(std::iter::repeat_n('1', digits.saturating_sub(6)));
             out.push_str("104729");
             i = start + digits;
             continue;

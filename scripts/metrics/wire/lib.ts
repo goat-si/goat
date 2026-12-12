@@ -92,13 +92,20 @@ export function tighten(budgets: Budget[], rows: ReportRow[]): { budgets: Budget
   return { budgets: next, changes };
 }
 
-/** --bless: ceilings and floors set from the measurement (up or down). Raising one needs a
- *  "Wire-Budget-Raise: <scenario>: <reason>" line, which diff.ts checks. */
+/** --bless: ceilings, floors and targets set from the measurement (up or down). Raising a ceiling needs a
+ *  "Wire-Budget-Raise: <scenario>: <reason>" line, which diff.ts checks. targetWire is the post-P14-3 goal: the
+ *  same payloads with per-message zstd (the shipped peer codec, http_wire for HTTP bodies), plus headroom. */
 export function bless(budgets: Budget[], rows: ReportRow[]): Budget[] {
   return budgets.map((b) => {
     const row = rows.find((r) => r.name === b.name);
     if (row === undefined) return b;
-    return { ...b, ceilingWire: headroom(row.wire), ceilingDecoded: headroom(row.decoded), floorRatio: floorFor(row) };
+    return {
+      ...b,
+      ceilingWire: headroom(row.wire),
+      ceilingDecoded: headroom(row.decoded),
+      floorRatio: floorFor(row),
+      targetWire: headroom(Math.min(row.projectedZstd, row.wire)),
+    };
   });
 }
 

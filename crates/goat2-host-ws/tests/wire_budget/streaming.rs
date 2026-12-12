@@ -171,6 +171,7 @@ fn run_script(
                     let stream = streams.len() as u64 + 1;
                     streams.insert(item, (stream, kind));
                     host.live_streams.lock().unwrap().insert(stream);
+                    host.running.lock().unwrap().insert(item.to_owned());
                     let running = data::running_item(THREAD, end, item, body);
                     let _ = host.live.send(ThreadLive::ItemStarted(Arc::new(running)));
                 }
@@ -189,6 +190,7 @@ fn run_script(
                 Ev::Done(item, completed) => {
                     let (stream, _) = streams[item];
                     host.live_streams.lock().unwrap().remove(&stream);
+                    host.running.lock().unwrap().remove(item);
                     let _ = host.live.send(ThreadLive::TextDone {
                         item_id: item.into(),
                     });
@@ -467,7 +469,7 @@ pub fn rows(rows: &mut Vec<Row>) {
     let last = s.events.iter().map(|(at, _)| *at).max().unwrap_or(0);
     let (frames, texts, elapsed) = run_script(s, "run_s");
     let integrity = within(stream_integrity(&frames, &texts), elapsed, last);
-    rows.push(row(20, "28k-line-command-transcript", "28 000 build-log lines as live command output (the host keeps a 64 Ki-unit tail), then the sealed completed line", &frames, integrity));
+    rows.push(row(20, "28k-line-command-transcript", "28 000 build-log lines as live command output to a client that keeps up (every append; the 64 Ki-unit tail replace is for a client COMMAND_OUTPUT_BEHIND_UTF16 behind), then the sealed completed line", &frames, integrity));
 
     rows.push(idle());
 }
@@ -475,12 +477,13 @@ pub fn rows(rows: &mut Vec<Row>) {
 /// #21: a thread open and idle for 30 s: the heartbeat at the shipped interval and its answers.
 fn idle() -> Row {
     paused_runtime().block_on(async {
-        let t0 = Instant::now();
         let options = goat2_host_ws::ws::WsOptions { ping_interval: Duration::from_secs(goat2_contracts::limits::PING_INTERVAL_SECS), ..host::options() };
         // Every heartbeat from connect to 30.5 s, whether it came during the replay or after it.
         let (_dir, _host, mut ws, server, mut frames, mut up) = subscribed(options).await;
         tokio::time::pause();
-        let deadline = t0 + Duration::from_millis(30_500);
+        // The heartbeat timer started at connect, just before this: one interval (plus slack) from
+        // the paused clock covers exactly its first ping, however long the setup took.
+        let deadline = Instant::now() + Duration::from_secs(goat2_contracts::limits::PING_INTERVAL_SECS) + Duration::from_millis(500);
         while let Ok(Some(frame)) = tokio::time::timeout_at(deadline, read(&mut ws)).await {
             up += answer_ping(&mut ws, &frame).await.unwrap_or(0);
             frames.push(frame);

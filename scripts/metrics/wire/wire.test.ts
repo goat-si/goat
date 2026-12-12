@@ -53,6 +53,7 @@ test("--tighten only lowers; --bless sets from the measurement", () => {
   assert.equal(budgets[1].ceilingWire, 10, "a ceiling under the measurement is never raised");
   assert.deepEqual(changes, ["config-cold-open: ceilingWire 5000 -> " + headroom(1000)]);
   assert.equal(bless([budget({ ceilingWire: 10 })], [row()])[0].ceilingWire, headroom(1000));
+  assert.equal(bless([budget()], [row({ projectedZstd: 400 })])[0].targetWire, headroom(400), "the P14-3 target is the zstd projection");
 });
 
 test("the ratchet fails a raise, a lowered floor and a removal unless a waiver names the scenario", () => {

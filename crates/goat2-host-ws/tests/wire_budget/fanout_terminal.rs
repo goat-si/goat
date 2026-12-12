@@ -8,7 +8,7 @@ use goat2_contracts::ThreadId;
 use goat2_host_store::ThreadStore;
 use serde_json::json;
 
-use crate::boot_shell::cards_of;
+use crate::boot_shell::{burst_integrity, cards_of};
 use crate::data;
 use crate::gate::{self, Row, lossless};
 use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until};
@@ -82,6 +82,7 @@ pub async fn fanout(rows: &mut Vec<Row>) {
         .map(|i| ThreadId::from(format!("thr_fanout_child_{i:02}")))
         .collect();
     let mut last = BTreeMap::new();
+    let mut published = std::collections::BTreeSet::new();
     for (i, child) in children.iter().enumerate() {
         let appended = host
             .store
@@ -99,12 +100,14 @@ pub async fn fanout(rows: &mut Vec<Row>) {
                 appended.card.clone(),
             )));
         last.insert(child.to_string(), appended.card.card_seq);
+        published.insert((child.to_string(), appended.card.card_seq));
     }
     let spawn = until_cards(&mut ws, &last).await;
-    let integrity = lossless(
+    let integrity = burst_integrity(
+        &spawn,
+        &published,
+        47,
         cards_match(&spawn, &host, &children),
-        "47 child cards == store",
-        || "a child card differs from the store".into(),
     );
     rows.push(row(
         22,
@@ -116,6 +119,7 @@ pub async fn fanout(rows: &mut Vec<Row>) {
     ));
 
     // #23: each child reports progress every 5 s for 60 s (12 card versions each).
+    let mut published = std::collections::BTreeSet::new();
     for step in 0..12 {
         for child in &children {
             let run = "run_0001";
@@ -134,13 +138,15 @@ pub async fn fanout(rows: &mut Vec<Row>) {
             };
             let appended = host.append_and_publish(child, events);
             last.insert(child.to_string(), appended.card.card_seq);
+            published.insert((child.to_string(), appended.card.card_seq));
         }
     }
     let progress = until_cards(&mut ws, &last).await;
-    let integrity = lossless(
+    let integrity = burst_integrity(
+        &progress,
+        &published,
+        564,
         cards_match(&progress, &host, &children),
-        "47 child cards end at the store's card",
-        || "a child card differs from the store".into(),
     );
     rows.push(row(
         23,

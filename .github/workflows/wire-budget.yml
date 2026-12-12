@@ -106,25 +106,33 @@ jobs:
         run: node --test scripts/metrics/wire/wire.test.ts
 
       # Ceilings only go down: a raise, a lowered floor or a removed scenario needs a
-      # 'Wire-Budget-Raise: <scenario>: <reason>' line in a PR commit message or the PR description.
+      # 'Wire-Budget-Raise: <scenario>: <reason>' line in a commit message or the PR description. A pull request
+      # compares its merge commit with the base (HEAD^1); a push compares with the branch tip before the push
+      # (github.event.before, as ci.yml does), so no commit of a multi-commit push escapes.
       - name: Budget ratchet (scripts/metrics/wire/diff.ts)
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
           WIRE_BUDGET_PR_BODY: ${{ github.event.pull_request.body }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
         run: |
           set -euo pipefail
-          if ! git rev-parse --verify -q 'HEAD^1' >/dev/null; then
-            echo "wire-budget ratchet: no parent commit to compare with"
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"
+            fi
+            base="$BEFORE_SHA"
+          fi
+          if ! git rev-parse --verify -q "${base}^{commit}" >/dev/null; then
+            echo "wire-budget ratchet: no base commit to compare with"
             exit 0
           fi
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            # Every PR commit message may carry a waiver: deepen the shallow checkout past the PR's own commits.
-            git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
-              || echo "wire-budget ratchet: could not deepen the checkout; only the PR description and newest commits are read for waivers"
-          fi
-          node scripts/metrics/wire/diff.ts --base 'HEAD^1' --head HEAD
+          # Commit messages may carry a waiver: deepen the shallow checkout past the new commits.
+          git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
+            || echo "wire-budget ratchet: could not deepen the checkout; only the PR description and newest commits are read for waivers"
+          node scripts/metrics/wire/diff.ts --base "$base" --head HEAD
 
       - name: Build the wire tests
         run: cargo test -p goat2-host-ws --locked --test wire_budget --test route_wire_classification --no-run
