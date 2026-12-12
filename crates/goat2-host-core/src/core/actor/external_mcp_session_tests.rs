@@ -478,7 +478,9 @@ async fn mcp_server_write_racing_start_never_admits_stale_session() {
     let starts = fake.start_external_mcp_servers();
     assert!(starts.len() >= 2, "the stale start must be replaced");
     assert!(
-        starts[0].iter().any(|server| server.name == "private-server"),
+        starts[0]
+            .iter()
+            .any(|server| server.name == "private-server"),
         "the first held start was built from the pre-removal snapshot"
     );
     assert!(
@@ -504,8 +506,7 @@ async fn mcp_server_write_racing_start_never_admits_stale_session() {
         )
     });
     assert!(
-        start_positions.len() >= 2
-            && first_turn.is_some_and(|turn| turn > start_positions[1]),
+        start_positions.len() >= 2 && first_turn.is_some_and(|turn| turn > start_positions[1]),
         "no turn may start on the stale pre-removal process"
     );
     host.shutdown().await;

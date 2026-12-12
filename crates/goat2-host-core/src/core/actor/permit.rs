@@ -246,11 +246,10 @@ impl Actor {
         // here would cancel it; let it finish on the existing process, then restart before the
         // next fresh prompt. A non-resumable session cannot be replaced without losing its
         // conversation, so it keeps the pre-existing behavior rather than breaking follow-ups.
-        let next_input_is_continuation = self.pending().first().is_some_and(|q| {
-            self.continuations
-                .iter()
-                .any(|(id, _)| *id == q.input_id)
-        });
+        let next_input_is_continuation = self
+            .pending()
+            .first()
+            .is_some_and(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id));
         let mcp_servers_changed = mcp_servers_snapshot_changed
             && self
                 .session
