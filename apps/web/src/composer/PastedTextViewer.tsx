@@ -98,7 +98,11 @@ function PastedTextViewerBody(props: {
   const t = useWebT();
   const { chip, editable, onClose, onReplace } = props;
   // One model per open viewer: it follows the chip through its revisions (the chip id changes, the viewer stays).
-  const [model] = useState(() => new PastedTextViewerModel(chip.text, chip.lineCount));
+  // Its scroll element's ref callback is taken here once (stable, and the compiler never sees the model as a ref).
+  const [{ model, attachList }] = useState(() => {
+    const created = new PastedTextViewerModel(chip.text, chip.lineCount);
+    return { model: created, attachList: created.attachScroller };
+  });
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   const [history, setHistory] = useState<RevisionHistory>({ past: [], future: [] });
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -288,7 +292,7 @@ function PastedTextViewerBody(props: {
         </div>
       ) : null}
       <div
-        ref={model.attachScroller}
+        ref={attachList}
         role="region"
         tabIndex={0}
         aria-label={chip.fileName}

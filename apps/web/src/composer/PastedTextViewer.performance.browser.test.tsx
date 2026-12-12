@@ -108,13 +108,13 @@ it("opens a 5 MB paste within 100 ms, finds a match within 150 ms, scrolls at 60
     }
   }
 
-  // Let the worker finish indexing, as a person would before typing.
-  await new Promise((resolve) => setTimeout(resolve, 500));
   const search = document.querySelector<HTMLInputElement>("[data-pasted-text-search]");
-  expect(search).not.toBeNull();
+  if (!search) throw new Error("no search field");
+  // A first search answered means the worker has indexed the body, as it has by the time a person types.
+  setInput(search, "ln 00001 ");
+  await frameWhen(() => document.querySelector("[data-pasted-text-match-count]")?.textContent === "1 of 1");
   const searchTimes: number[] = [];
   for (const line of NEEDLES) {
-    if (!search) break;
     setInput(search, "");
     await frameWhen(() => document.querySelector("[data-pasted-text-match-active]") === null);
     const start = performance.now();
