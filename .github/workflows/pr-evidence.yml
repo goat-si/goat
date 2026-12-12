@@ -16,8 +16,9 @@ concurrency:
 jobs:
   ui-screenshot:
     name: UI screenshot
-    # A Dependabot PR skips while DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it).
-    if: ${{ github.event.pull_request.base.ref == 'goat2' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}
+    # A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while DEPENDABOT_PAUSED is 'true'
+    # (dependabot-policy.yml closes it).
+    if: ${{ github.event.pull_request.base.ref == 'goat2' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     # Same switch as ci.yml's fast subset: lidge only while FAST_CI_LIDGE is on, never for a fork or a Dependabot PR.
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     steps:
