@@ -295,12 +295,11 @@ impl Inner {
             &self.launch,
             &self.cwd,
         );
-        let launch_cwd = prepared_cwd
-            .as_deref()
-            .and_then(|cwd| cwd.to_str())
-            .unwrap_or(&self.cwd);
+        // Project-relative launch files (`--settings ../settings.json`, MCP trust and tool-search
+        // config) keep the project cwd as their base. Only the child process working directory moves
+        // to the junction: resolving those files through the alias would make `..` the links folder.
         let req = LaunchRequest {
-            cwd: launch_cwd,
+            cwd: &self.cwd,
             model,
             permission_mode,
             identity,
@@ -313,6 +312,7 @@ impl Inner {
             } else {
                 build_launch(&self.launch, &req)?
             };
+        crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd.as_deref());
         // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
         // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops.
         launch.detached_marker = Some(util::uuid());

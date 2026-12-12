@@ -87,6 +87,15 @@ pub(crate) fn prepare(root: Option<&Path>, launch: &LaunchOptions, cwd: &str) ->
     }
 }
 
+/// Move only the child process working directory to the prepared junction. The launch request keeps
+/// the project path for project-relative files and `--add-dir`, because PowerShell resolves `..`
+/// through the junction's parent rather than the project parent.
+pub(crate) fn use_process_cwd(launch: &mut crate::process::Launch, prepared: Option<&Path>) {
+    if let Some(cwd) = prepared {
+        launch.cwd = Some(cwd.to_path_buf());
+    }
+}
+
 fn link_name(target: &Path) -> String {
     // FNV-1a over the normalized UTF-8 path: stable across Rust versions and process restarts,
     // without adding a hashing dependency for this Windows-only compatibility path.
@@ -222,6 +231,45 @@ mod tests {
             Some(OsStr::new(relative)),
             &has(&files)
         ));
+    }
+
+    #[test]
+    fn project_relative_launch_files_keep_the_project_base_when_process_cwd_is_aliased() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("parent");
+        let project = parent.join("project [x]");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(parent.join("settings.json"), br#"{"env":{"X_TEST":"1"}}"#).unwrap();
+        let mut options = LaunchOptions::default();
+        options.launch_args = vec!["--settings".to_owned(), "../settings.json".to_owned()];
+        let model = crate::launch::CompiledModel::compile(&goat2_contracts::ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-5".into(),
+            options: None,
+        });
+        let identity = crate::launch::SessionIdentity::New("sess-cwd".into());
+        let request = crate::launch::LaunchRequest {
+            cwd: project.to_str().unwrap(),
+            model: &model,
+            permission_mode: crate::launch::PermissionMode::Default,
+            identity: &identity,
+            mcp_url: None,
+            subagents: crate::launch::SubagentPolicy::Default,
+        };
+        let (mut launch, _, _) = crate::launch::build_launch(&options, &request)
+            .expect("parent-relative settings resolve from the project cwd");
+        assert_eq!(launch.cwd.as_deref(), Some(project.as_path()));
+        let alias = temp.path().join("links").join("cwd-test");
+        use_process_cwd(&mut launch, Some(&alias));
+        assert_eq!(launch.cwd.as_deref(), Some(alias.as_path()));
+        assert!(
+            launch
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "--add-dir" && pair[1] == project.as_os_str()),
+            "--add-dir must keep the project path: {:?}",
+            launch.args
+        );
     }
 
     #[cfg(windows)]
