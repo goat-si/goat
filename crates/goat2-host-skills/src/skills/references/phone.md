@@ -71,3 +71,50 @@ Runtime patterns, safety boundaries, and recovery playbooks for driving mobile d
 ### Android OEM `INJECT_EVENTS` & Samsung `semclipboard` restrictions
 - **OEM `INJECT_EVENTS` blocks** (MIUI / HyperOS "USB debugging (Security settings)", ColorOS / Realme "Disable permission monitoring", OneUI / Vivo input guards): if touch/key injection fails with `INJECT_EVENTS` or `permission_denied`, stop looping retries, tell the person which OEM Developer Options toggle is required, and stop.
 - **Samsung `semclipboard` / clipboard restrictions**: Samsung OneUI and Android 10+ background clipboard restrictions can reject clipboard-based paste (`semclipboard` / `SecurityException`). Fall back to IME-safe text input (`phone.type(target, text)`), verify composed Korean/CJK text via readback (`phone.observe({ screenshot: true })`), and report cleanly if the field rejects all permitted input paths.
+
+## 5. Fast mobile dev and visual iteration loop (avoid rebuild loops)
+
+A full native build takes minutes; most UI edits never need one. Name the layer an edit changed, reload through the cheapest path that covers it, and check the result on the device that is already open through `screen.phone()`.
+
+### Which reload an edit needs
+
+| Edit | Reload path | Native build |
+|---|---|---|
+| JS, TS, TSX, styles, Metro-bundled assets (React Native / Expo) | Fast Refresh: save the file, Metro pushes the change | none |
+| Dart (Flutter) | hot reload; hot restart when app state must reset | none |
+| Swift / Objective-C views (iOS) | incremental Debug `xcodebuild`, or the project's hot reload | incremental only |
+| Kotlin / Jetpack Compose (Android) | incremental Gradle, or a headless JVM screenshot test | incremental only |
+| Native modules, Pods / Gradle dependencies, Expo config plugins, app config, entitlements, `Info.plist` / `AndroidManifest.xml` | one native build and reinstall | yes, once per change |
+| Release-only behaviour (Hermes bytecode, minification, signing) | one Release build at the end | yes, once |
+
+### React Native / Expo
+1. Check whether a Debug dev client is already installed on the open device (`xcrun simctl get_app_container <udid> <bundleId>` exits non-zero when it is missing; `adb shell pm path <package>` prints nothing). Install plumbing like this is fine; UI steps still go through `screen.phone()`.
+2. Compare the native fingerprint (`npx expo-updates fingerprint:generate --platform ios` or `--platform android`; `--platform` is required, or `eas fingerprint:generate --platform ios`) with the one recorded when that client was built. Same hash: reuse the client. Different hash or no client: build once (`npx expo run:ios` / `npx expo run:android`, Debug), record the new hash, and skip `expo prebuild --clean` unless the native config itself is broken.
+3. Start Metro once in a background session (`npx expo start --dev-client`) and keep it running; for Android add `adb reverse tcp:8081 tcp:8081`.
+4. Edit and save: Fast Refresh applies the change in about a second. When the screen does not change, read the Metro output (syntax error, red box, a module that failed to resolve) and fix that; reload the JS bundle from Metro if needed. Use `--clear` once only after Babel config or environment variables change.
+5. Observe the result: `await phone.waitStable()`, then `await phone.observe({ screenshot: true })`.
+
+### Native iOS (SwiftUI / UIKit)
+- Build Debug for the simulator into one persistent folder and reuse it every time: `xcodebuild -workspace <App>.xcworkspace -scheme <App> -configuration Debug -destination 'platform=iOS Simulator,id=<udid>' -derivedDataPath <persistent dir> build`, then `xcrun simctl install <udid> <dir>/Build/Products/Debug-iphonesimulator/<App>.app` and launch it with `await phone.openApp(bundleId)`. Only changed files compile again.
+- Tests: `build-for-testing` (incremental, same `-derivedDataPath`) after each edit, then `test-without-building -only-testing:<Target>/<TestClass>`; `test-without-building` alone reruns the last built binary and shows stale UI.
+- Snapshot tests (swift-snapshot-testing) render views to PNG reference images in the simulator test host without driving the app UI; read the failure diff image instead of navigating to the screen.
+- Hot reload (InjectionIII, HotReloadKit) applies Swift edits to the running app when the project already wires it in; do not add it unasked.
+- Never `xcodebuild clean`, delete DerivedData or switch to Release for a UI tweak.
+
+### Native Android (Kotlin / Jetpack Compose)
+- `./gradlew :app:installDebug --build-cache` (add `--configuration-cache` when the project supports it) reuses the running Gradle daemon and compiles only what changed; stop the daemon you started (`./gradlew --stop`) when the task ends. A project whose build script cleans on every run (or builds on a dedicated machine) follows its own rule: build once per native change there and iterate on the JS or JVM layer.
+- JVM tests (Robolectric, `:<module>:testDebugUnitTest`) check views without an emulator. Headless JVM screenshot tests render Compose and View UI to PNGs in seconds: Roborazzi (`recordRoborazziDebug` to update references, `compareRoborazziDebug` for diff images, `verifyRoborazziDebug` to fail on a difference) or Paparazzi (`recordPaparazziDebug`, `verifyPaparazziDebug`). Record only for an intended change.
+- Compose Live Edit runs inside Android Studio; use it when a person drives the IDE.
+- Never `./gradlew clean` or `assembleRelease` for a UI tweak.
+
+### Flutter
+- Keep one `flutter run -d <deviceId>` session alive. In an interactive terminal (a PTY session) `r` hot reloads and `R` hot restarts. Without a terminal, start it with `--pid-file <file>` and send SIGUSR1 to hot reload or SIGUSR2 to hot restart (`pkill -USR1 -F <file>`), or start `flutter run --machine -d <deviceId>` and send `[{"id":1,"method":"app.restart","params":{"appId":"<appId from the app.start event>","fullRestart":false}}]` on one stdin line (`fullRestart: true` for a hot restart); plain `r` written to a pipe never reaches the key reader.
+- Hot reload does not rerun `main()`, `initState` or global initializers (hot restart does) and never covers native code. Stop and run again only after native, plugin or `pubspec.yaml` native changes. `flutter test` golden tests render widgets headless.
+
+### Rebuild circuit breaker
+1. Before a build, state which native layer changed since the last good build. Nothing changed: do not build; reload instead.
+2. One build per native-layer state. On failure read the first real error (`error:` lines from `xcodebuild`, "What went wrong" from Gradle, the Metro terminal or red box), fix that cause, then build again.
+3. The same failure twice in a row with nothing changed between: stop, report the log lines and your hypothesis, and ask. Never start a third identical run.
+4. Clean steps (`expo prebuild --clean`, `gradlew clean`, deleting DerivedData, `pod deintegrate`, `expo start --clear`) are for a named cache fault, once, never a reflex.
+5. "Cannot connect to Metro / development server" or a pairing failure is a connection problem: check Metro is running, `adb reverse`, the dev server address and the network. It is not a reason to rebuild.
+6. Run a full Release build once, at the end or when Release-only behaviour is in question.
