@@ -53,20 +53,11 @@ impl Actor {
             Ok(handle) => {
                 // External MCP servers are registered once when the provider process starts. If a
                 // server write raced that start, never admit a process built from the older epoch.
-                let current_mcp_servers_epoch = self
-                    .host
-                    .inner
-                    .mcp
-                    .mcp_servers()
-                    .as_ref()
-                    .ok()
-                    .map(|store| store.mutation_epoch());
-                let current_mcp_servers_fingerprint = Some(mcp_server_settings_fingerprint(
-                    &self.host.inner.settings.get(),
-                ));
-                if capabilities.mcp_servers_epoch != current_mcp_servers_epoch
-                    || capabilities.mcp_servers_fingerprint != current_mcp_servers_fingerprint
-                {
+                if !mcp_server_snapshot_is_current(
+                    &self.host,
+                    capabilities.mcp_servers_epoch,
+                    capabilities.mcp_servers_fingerprint,
+                ) {
                     handle.session.shutdown().await;
                     drop(permit);
                     self.maybe_start();

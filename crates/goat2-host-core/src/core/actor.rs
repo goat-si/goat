@@ -426,6 +426,22 @@ fn mcp_server_settings_fingerprint(settings: &goat2_contracts::HostSettings) -> 
     hasher.finish()
 }
 
+fn mcp_server_snapshot_is_current(
+    host: &Host,
+    epoch: Option<u64>,
+    fingerprint: Option<u64>,
+) -> bool {
+    let current_epoch = host
+        .inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .ok()
+        .map(|store| store.mutation_epoch());
+    let current_fingerprint = Some(mcp_server_settings_fingerprint(&host.inner.settings.get()));
+    epoch == current_epoch && fingerprint == current_fingerprint
+}
+
 /// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
 fn mcp_telemetry_config(
     telemetry: &crate::diagnostics::McpTelemetry,

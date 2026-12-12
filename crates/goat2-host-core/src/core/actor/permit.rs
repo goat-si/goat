@@ -227,20 +227,12 @@ impl Actor {
         // Claude registers external MCP servers once when its process starts. Any successful MCP
         // server write after that makes the live process's snapshot unsafe to reuse, even if the
         // server was only edited and never invoked again.
-        let current_mcp_servers_epoch = self
-            .host
-            .inner
-            .mcp
-            .mcp_servers()
-            .as_ref()
-            .ok()
-            .map(|store| store.mutation_epoch());
-        let current_mcp_servers_fingerprint = Some(mcp_server_settings_fingerprint(
-            &self.host.inner.settings.get(),
-        ));
         let mcp_servers_snapshot_changed = self.session.as_ref().is_some_and(|s| {
-            s.mcp_servers_epoch != current_mcp_servers_epoch
-                || s.mcp_servers_fingerprint != current_mcp_servers_fingerprint
+            !mcp_server_snapshot_is_current(
+                &self.host,
+                s.mcp_servers_epoch,
+                s.mcp_servers_fingerprint,
+            )
         });
         // A continuation is the remainder of the turn this process already holds. Restarting
         // here would cancel it; let it finish on the existing process, then restart before the
