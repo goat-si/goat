@@ -97,7 +97,7 @@ this machine). Every host ran on a scratch data dir with the GOAT host variables
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/windows-e2e-5542-5548-5549` | Windows E2E lane (this bundle) | goat2 CLI entry, Claude home, web prototype scripts | rebased on `39158532b9` (2026-12-13); PR opened from this branch |
+| `fix/windows-e2e-5542-5548-5549` | Windows E2E lane (this bundle) | goat2 CLI entry, Claude home, web prototype scripts | rebased on `b1fc8760eb` (2026-12-13); PR opened from this branch |
 
 ## Verification Proofs
 
@@ -148,6 +148,19 @@ GREEN, this branch:
 
 Pre-existing on Windows, same at the baseline:
 
+- Final local run on the branch rebased on `b1fc8760eb` (owner CI policy 2026-12-13: full verification locally, Fast
+  CI plus `ci:rust-test` only, for the two `cfg(unix)` tests this machine cannot build): `cargo fmt -p goat2-host-cli
+  -p goat2-host -p goat2-host-engines --check` 0; clippy of the three crates `-D warnings` 0; `control_cli` 3 passed;
+  `goat2-host-cli --lib` 69 passed; `goat2-host-engines --no-fail-fast` 150 passed and the 8 failures below; check-
+  discipline 0 findings; surface parity 0; check-frontend `--changed` ok; oxlint 0; `pnpm check:i18n` 0 problems
+  (9 languages); vitest `vitePrototypeScripts` 2 passed; `pnpm -r typecheck` 0.
+- `pnpm --filter @goat2/web test` (whole unit suite, `39158532b9` base): 7958 passed, 9 failed in 7 files this diff does
+  not touch; the same 7 files run alone fail identically at the base and on the branch (7 failed, 66 passed each; the
+  other 2 failures were load timeouts that pass alone).
+- `cargo test -p goat2-host --lib`: 60 passed, 3 `pen_supervisor` tests fail (`watch update before deadline`), the same
+  3 at the base `39158532b9` (10 passed, 3 failed with the `pen_supervisor` filter on both).
+- `node scripts/check-ratchets.ts`: `host-core-src-lines` 119811 / 119810 fails on `origin/goat2` `b1fc8760eb` itself
+  (this diff has no `goat2-host-core` line); `goat2-host-src-lines` is 14355 / 14355 there and 14339 on the branch.
 - `cargo test -p goat2-host-engines --no-fail-fast`: 8 failing tests at `bd5406ab42` and at this branch, the same set
   (POSIX path literals and Unix-only expectations in `engine::acp`, `providers::install_recipes`,
   `providers::settings`, `providers::usage_ledger`, `providers::routes`; Windows CI does not run this crate).
