@@ -1,2 +1,6 @@
 # scripts/generate-bindings.sh output: regenerated from crates/goat2-client-ffi, never committed.
 /generated/
+# scripts/build-goat-pen-rs.sh output: native libraries and their stamps, rebuilt per build machine.
+/ios/Vendor/
+/android/src/main/jniLibs/
+/android/goat2_client_ffi.stamp.json

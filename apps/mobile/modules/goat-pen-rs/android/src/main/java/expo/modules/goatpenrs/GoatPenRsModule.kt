@@ -6,60 +6,76 @@ import expo.modules.kotlin.modules.ModuleDefinition
 /**
  * Expo entrypoint of the Rust client core (PRD Part 12). One engine per attached Pen socket ([GoatClientCoreSockets]),
  * fed by the socket's reader thread through GoatPen's NativeFrameIngress; every onTransportActivity event names the
- * socket it counts, so JS touches only that socket's watchdog and lease. Not linked yet (no expo-module.config.json):
- * the slice that builds the Rust library into the app adds it, with this module's Gradle dependency on goat-pen.
+ * socket it counts, so JS touches only that socket's watchdog and lease. Linked only into builds whose Rust artifacts
+ * match the sources (plugins/withGoatPenRs.cjs).
  */
 class GoatPenRsModule : Module() {
+  /**
+   * Built on the first attachSocket: a launch that never attaches (mobile.clientCore = "rn") never loads the Rust
+   * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
+   */
   private var sockets: GoatClientCoreSockets? = null
+  private var destroyed = false
+
+  @Synchronized
+  private fun existingSockets(): GoatClientCoreSockets? = sockets
+
+  @Synchronized
+  private fun socketsForAttach(): GoatClientCoreSockets? {
+    if (destroyed) return null
+    sockets?.let { return it }
+    return GoatClientCoreSockets(
+      onActivity = { socketId, activity ->
+        sendEvent(
+          "onTransportActivity",
+          mapOf(
+            "socketId" to socketId,
+            "sequence" to activity.sequence.toDouble(),
+            "frames" to activity.frames.toDouble(),
+            "bytes" to activity.bytes.toDouble(),
+          ),
+        )
+      },
+      onError = { socketId, error ->
+        sendEvent("onCoreError", mapOf("socketId" to socketId, "message" to error.toString()))
+      },
+    ).also { sockets = it }
+  }
+
+  @Synchronized
+  private fun takeForDestroy(): GoatClientCoreSockets? {
+    destroyed = true
+    return sockets.also { sockets = null }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("GoatPenRs")
     Events("onTransportActivity", "onCoreError")
 
-    OnCreate {
-      sockets = GoatClientCoreSockets(
-        onActivity = { socketId, activity ->
-          sendEvent(
-            "onTransportActivity",
-            mapOf(
-              "socketId" to socketId,
-              "sequence" to activity.sequence.toDouble(),
-              "frames" to activity.frames.toDouble(),
-              "bytes" to activity.bytes.toDouble(),
-            ),
-          )
-        },
-        onError = { socketId, error ->
-          sendEvent("onCoreError", mapOf("socketId" to socketId, "message" to error.toString()))
-        },
-      )
-    }
-
     OnDestroy {
-      sockets?.detachAll()
-      sockets = null
+      takeForDestroy()?.detachAll()
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
     Function("attachSocket") { socketId: String ->
-      sockets?.attach(socketId) ?: false
+      socketsForAttach()?.attach(socketId) ?: false
     }
 
     Function("detachSocket") { socketId: String ->
-      sockets?.detach(socketId) ?: false
+      existingSockets()?.detach(socketId) ?: false
     }
 
     Function("routeSubscription") { socketId: String, subId: String, scope: Map<String, Any?> ->
       val parsed = GoatClientCoreSockets.scope(scope) ?: throw IllegalArgumentException("invalid scope")
-      sockets?.route(socketId, subId, parsed) ?: false
+      existingSockets()?.route(socketId, subId, parsed) ?: false
     }
 
     Function("unrouteSubscription") { socketId: String, subId: String ->
-      sockets?.unroute(socketId, subId) ?: false
+      existingSockets()?.unroute(socketId, subId) ?: false
     }
 
     Function("stats") { socketId: String ->
-      val stats = sockets?.engine(socketId)?.stats() ?: return@Function null
+      val stats = existingSockets()?.engine(socketId)?.stats() ?: return@Function null
       mapOf(
         "revision" to stats.revision.toDouble(),
         "pendingChanges" to stats.pendingChanges.toDouble(),

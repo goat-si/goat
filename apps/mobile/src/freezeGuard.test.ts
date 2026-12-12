@@ -27,11 +27,11 @@ const MAIN_UI = "UIKit or Android view work that must run on main, constant time
 const VIEW_MAIN = "view function: runs on main";
 const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
 const CLIENT_CORE_SOCKETS =
-  "goat-pen-rs (not linked yet): one lock around the per-socket map and one short Rust engine call, no I/O and no wait on another thread";
+  "goat-pen-rs (linked when its Rust artifacts are built): one lock around the per-socket map and one short Rust engine call, no I/O and no wait on another thread";
 const GOAT_PEN_RS_STATS =
-  "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); not linked into the app yet (no expo-module.config.json)";
+  "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); before the first attachSocket there is no engine and it returns null without touching Rust";
 const CONVERSATION_CACHE =
-  "goat-pen-rs conversation cache (P12-15; not linked yet): runs on the module's own serial queue, never the JS thread, main or Expo's shared queue";
+  "goat-pen-rs conversation cache (P12-15): runs on the module's own serial queue, never the JS thread, main or Expo's shared queue";
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
@@ -85,12 +85,12 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
-  "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: builds the socket's engine and starts its bridge worker`,
+  "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the Rust library loads here, never at launch); builds the socket's engine and starts its bridge worker`,
   "goat-pen-rs/android sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge worker`,
   "goat-pen-rs/android sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync unrouteSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
-  "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: builds the socket's engine and subscribes its bridge`,
+  "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the first Rust call happens here, never at launch); builds the socket's engine and subscribes its bridge`,
   "goat-pen-rs/ios sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge queue`,
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync unrouteSubscription": CLIENT_CORE_SOCKETS,

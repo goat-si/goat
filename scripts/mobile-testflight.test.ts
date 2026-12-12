@@ -18,6 +18,7 @@ import {
   formatDryRunDistributionSummary,
   formatNoCredentialsFallbackNotice,
   parseOptions,
+  planGoatPenRs,
   readMachOSection,
   resolveExternalDistributionPlan,
   resolvePenChannel,
@@ -875,5 +876,43 @@ describe("simulator Release signing (#4772)", () => {
       ),
       ["codesign --verify rejects the app or a bundle nested in it", "the app is not signed ad hoc"],
     );
+  });
+});
+
+describe("planGoatPenRs", () => {
+  const unavailable = () => ({ ok: false as const, reason: "Rust target(s) not installed: aarch64-apple-ios aarch64-apple-ios-sim." });
+  const available = () => ({ ok: true as const });
+  const unused = () => {
+    throw new Error("preflight should not run");
+  };
+
+  it("links artifacts that match the sources without asking whether this Mac could build them", () => {
+    assert.equal(planGoatPenRs({ mode: "auto", ready: true, preflight: unused }).action, "link");
+    assert.equal(planGoatPenRs({ mode: "required", ready: true, preflight: unused }).action, "link");
+  });
+
+  it("builds missing or stale artifacts when this Mac has the Rust iOS targets and Xcode", () => {
+    assert.equal(planGoatPenRs({ mode: "auto", ready: false, preflight: available }).action, "build");
+    assert.equal(planGoatPenRs({ mode: "required", ready: false, preflight: available }).action, "build");
+  });
+
+  it("leaves goat-pen-rs out in auto mode when this Mac cannot build it, and says why", () => {
+    const plan = planGoatPenRs({ mode: "auto", ready: false, preflight: unavailable });
+    assert.equal(plan.action, "skip");
+    assert.match(plan.message, /aarch64-apple-ios.*GOAT_MOBILE_REQUIRE_PEN_RS=1/);
+  });
+
+  it("fails in required mode when this Mac cannot build it", () => {
+    assert.throws(
+      () => planGoatPenRs({ mode: "required", ready: false, preflight: unavailable }),
+      /goat-pen-rs is required \(GOAT_MOBILE_REQUIRE_PEN_RS=1\) but this Mac cannot build it: Rust target\(s\) not installed/,
+    );
+  });
+
+  it("never links with GOAT_MOBILE_LINK_PEN_RS=0", () => {
+    assert.deepEqual(planGoatPenRs({ mode: "off", ready: true, preflight: unused }), {
+      action: "skip",
+      message: "goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0).",
+    });
   });
 });

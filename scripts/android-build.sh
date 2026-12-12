@@ -24,6 +24,7 @@ cleanup() {
   rm -rf "$root/apps/mobile/android/build" "$root/apps/mobile/android/app/build" \
          "$root/apps/mobile/android/.gradle" "$root/apps/mobile/android/.cxx" "$root/apps/mobile/android/app/.cxx"
   rm -f "$root/apps/mobile/modules/goat-pen/android/libs/goatpen.aar" "$root/apps/mobile/modules/goat-pen/android/libs/goatpen-sources.jar"
+  rm -rf "$root/apps/mobile/modules/goat-pen-rs/android/src/main/jniLibs" "$root/apps/mobile/modules/goat-pen-rs/android/goat2_client_ffi.stamp.json"
   find "$root/node_modules" "$root/apps/mobile/node_modules" -type d \( -path '*/android/build' -o -path '*/android/.cxx' -o -path '*/android/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
   find "$root/apps/mobile/modules" -type d \( -path '*/android/build' -o -path '*/android/.cxx' -o -path '*/android/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
   find "$root/node_modules" -type d \( -path '*/expo-gradle-plugin/*/build' -o -path '*/expo-gradle-plugin/.gradle' -o -path '*/@react-native/gradle-plugin/*/build' -o -path '*/@react-native/gradle-plugin/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
@@ -38,10 +39,49 @@ trap cleanup EXIT
 cd "$root"
 pnpm install --frozen-lockfile >/dev/null
 apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
+# goat-pen-rs (the Rust client core and conversation cache): built and linked when this machine can build it. Without
+# the Android Rust targets it is left out (the app runs as before it was linked) unless GOAT_MOBILE_REQUIRE_PEN_RS=1;
+# a build that starts and fails fails this script. Prebuild then gets the outcome as strict settings.
+pen_rs=apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh
+pen_rs_mode=$(node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs mode)
+if [ "$pen_rs_mode" = off ]; then
+  echo "android-build: goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0)"
+else
+  pen_rs_preflight=0
+  "$pen_rs" preflight android || pen_rs_preflight=$?
+  if [ "$pen_rs_preflight" -eq 0 ]; then
+    "$pen_rs" android
+    export GOAT_MOBILE_REQUIRE_PEN_RS=1
+    unset GOAT_MOBILE_LINK_PEN_RS
+  elif [ "$pen_rs_preflight" -eq 3 ] && [ "$pen_rs_mode" = auto ]; then
+    echo "android-build: goat-pen-rs left out of this build (see the reason above); set GOAT_MOBILE_REQUIRE_PEN_RS=1 to fail instead"
+    export GOAT_MOBILE_LINK_PEN_RS=0
+    unset GOAT_MOBILE_REQUIRE_PEN_RS
+  else
+    echo "android-build: goat-pen-rs is required but cannot be built here (preflight exit $pen_rs_preflight)" >&2
+    exit 1
+  fi
+fi
 ( cd apps/mobile && CI=1 EXPO_NO_GIT_STATUS=1 APP_VARIANT="${APP_VARIANT-development}" npx expo prebuild --clean --platform android --no-install )
 # AGP's SDK download switch also installs NDK/CMake; the owner provisions missing components.
 ( cd apps/mobile/android && nice -n 10 ./gradlew --no-daemon -Pandroid.builder.sdkDownload=false "$task" )
 mkdir -p "$out"
 find apps/mobile/android/app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} "$out"/ \;
+# Play's 16 KB page rule (Android 15+) for every native library in the APKs: libgoat2_client_ffi.so must pass, the
+# others are reported (#5590 tracks libgojni.so).
+so_check="$root/target/goat-pen-rs/apk-check"
+for apk in "$out"/*.apk; do
+  [ -f "$apk" ] || continue
+  rm -rf "$so_check"
+  mkdir -p "$so_check"
+  unzip -q -o "$apk" 'lib/*' -d "$so_check" 2>/dev/null || continue
+  echo "android-build: 16 KB check of $(basename "$apk")"
+  find "$so_check/lib" -name '*.so' -print0 | xargs -0 node apps/mobile/modules/goat-pen-rs/scripts/elf-page-align.cjs || true
+  while IFS= read -r -d '' rust_so; do
+    node apps/mobile/modules/goat-pen-rs/scripts/elf-page-align.cjs "$rust_so" >/dev/null ||
+      { echo "android-build: $(basename "$apk"): libgoat2_client_ffi.so is not 16 KB aligned" >&2; exit 1; }
+  done < <(find "$so_check/lib" -name 'libgoat2_client_ffi.so' -print0)
+done
+rm -rf "$so_check"
 touch "$out" # a rebuild of an existing commit counts as the newest output
 echo "android-build: outputs in $out"
