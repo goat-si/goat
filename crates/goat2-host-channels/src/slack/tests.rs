@@ -1045,6 +1045,64 @@ fn update_routing_canonicalizes_slack_channel_ids_and_persists_across_reopen() {
 }
 
 #[test]
+fn load_canonicalizes_legacy_slack_routing_rows_and_surfaces_conflicts() {
+    let dir = TempDir::new().unwrap();
+    let state_dir = dir.path().join("channels/slack");
+    let secrets_dir = dir.path().join("secrets");
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr1 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend.clone()).unwrap();
+    configure_ready_connection(&mgr1, "slack-legacy-routing", None);
+    drop(mgr1);
+
+    let conn = rusqlite::Connection::open(state_dir.join("state.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE slack_connections
+         SET allowed_channel_ids_json = ?2, bot_bindings_json = ?3
+         WHERE connection_id = ?1",
+        rusqlite::params![
+            "slack-legacy-routing",
+            serde_json::to_string(&vec![" c2222222222 ", "C2222222222", "c3333333333"]).unwrap(),
+            serde_json::to_string(&vec![
+                serde_json::json!({"channelId":" c2222222222 ","botId":"bot-a"}),
+                serde_json::json!({"channelId":"C2222222222","botId":"bot-a"}),
+                serde_json::json!({"channelId":"c2222222222","botId":"bot-b"}),
+            ])
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mgr2 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+    let reopened = mgr2
+        .get_connection("slack-legacy-routing", T0 + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reopened.allowed_channel_ids,
+        vec!["C2222222222", "C3333333333"]
+    );
+    assert_eq!(reopened.bot_bindings.len(), 2);
+    assert!(
+        reopened
+            .bot_bindings
+            .iter()
+            .all(|binding| binding.channel_id == "C2222222222")
+    );
+    assert_eq!(
+        reopened
+            .bot_bindings
+            .iter()
+            .map(|binding| binding.bot_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["bot-a", "bot-b"]
+    );
+    let last_error = reopened.last_error.unwrap_or_default();
+    assert!(last_error.contains("Conflicting Slack bot routing"));
+    assert!(last_error.contains("C2222222222"));
+}
+
+#[test]
 fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {
     let dir = TempDir::new().unwrap();
     let state_dir = dir.path().join("channels/slack");

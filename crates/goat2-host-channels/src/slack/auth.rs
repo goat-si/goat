@@ -12,7 +12,7 @@
 //! every mode: person-only steps (secrets, sign-in, payment), the capability fence on unlinked
 //! senders, and the once-only ledger for sends under the owner's name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -141,6 +141,44 @@ pub(crate) fn canonicalize_slack_bot_bindings(
             binding.channel_id = canonical_slack_channel_id(&binding.channel_id);
             binding
         })
+        .collect()
+}
+
+/// Canonicalizes persisted bindings and removes only exact duplicates (same canonical channel
+/// and same bot). Rows that conflict on the bot stay visible so the user can resolve them.
+pub(crate) fn canonicalize_persisted_slack_bot_bindings(
+    bindings: Vec<SlackBotBinding>,
+) -> Vec<SlackBotBinding> {
+    let mut seen_exact = BTreeSet::new();
+    let mut out = Vec::new();
+    for binding in canonicalize_slack_bot_bindings(bindings) {
+        let key = (
+            binding.channel_id.clone(),
+            binding.bot_id.as_str().to_owned(),
+        );
+        if seen_exact.insert(key) {
+            out.push(binding);
+        }
+    }
+    out
+}
+
+/// Canonical channel IDs whose persisted bindings assign more than one distinct bot.
+pub(crate) fn conflicting_slack_binding_channels(bindings: &[SlackBotBinding]) -> Vec<String> {
+    let mut bots_by_channel: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for binding in bindings {
+        let channel = canonical_slack_channel_id(&binding.channel_id);
+        if channel.is_empty() {
+            continue;
+        }
+        bots_by_channel
+            .entry(channel)
+            .or_default()
+            .insert(binding.bot_id.as_str().trim().to_owned());
+    }
+    bots_by_channel
+        .into_iter()
+        .filter_map(|(channel, bots)| (bots.len() > 1).then_some(channel))
         .collect()
 }
 
