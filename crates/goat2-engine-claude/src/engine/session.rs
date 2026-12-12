@@ -86,6 +86,10 @@ impl ClaudeSession {
                 inner.report_turn_started(&mut state);
                 inner.replay_wake(&mut state, wake, true);
             }
+            // Auto-memory writes from here on belong to this prompt; a wake's writes replayed above
+            // ran before Claude read it, so a rewind to this prompt leaves them (they stay with the
+            // prompt before, as Claude's own checkpoint at this message does).
+            state.auto_memory.begin_turn(&prompt_uuid);
         }
         let delivery = inner
             .deliver_gated(
@@ -120,6 +124,7 @@ impl ClaudeSession {
             Delivery::NotRunning => {
                 if ours {
                     state.turn = None;
+                    state.auto_memory.cancel_turn(&prompt_uuid);
                 }
                 TurnStartResult::Declined {
                     reason: "Claude is not running".into(),
@@ -129,6 +134,7 @@ impl ClaudeSession {
             Delivery::Refused => {
                 if ours {
                     state.turn = None;
+                    state.auto_memory.cancel_turn(&prompt_uuid);
                 }
                 TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),

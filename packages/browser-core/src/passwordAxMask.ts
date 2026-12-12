@@ -5,7 +5,13 @@
 
 export const FIXED_PASSWORD_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 
-const PASSWORD_BULLET_RUN_RE = /[\u2022\u25CF\u25E6\u25A0]{2,}/g;
+/**
+ * Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux, U+25CF on Windows,
+ * and the -webkit-text-security shapes (U+25E6, U+25A0); U+2219 as the desktop observation's MASK_GLYPH_RUN.
+ */
+const PASSWORD_BULLET_RUN_RE = /[\u2022\u2219\u25A0\u25CF\u25E6]{2,}/g;
+/** Any run, a single glyph too: on a protected (password) node every glyph stands for a hidden character. */
+const PROTECTED_BULLET_RUN_RE = /[\u2022\u2219\u25A0\u25CF\u25E6]+/g;
 
 export function maskPasswordBullets(text: string): string {
   if (!PASSWORD_BULLET_RUN_RE.test(text)) {
@@ -31,15 +37,18 @@ interface AxNode {
   properties?: AxProperty[];
 }
 
+/**
+ * Masks the AX payload of any `Accessibility.*` read in place: `{ nodes: [...] }` (getFullAXTree, getPartialAXTree,
+ * queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ node }` (getRootAXNode).
+ */
 export function redactAxTreePasswords<T>(axTree: T): T {
   if (!axTree || typeof axTree !== "object") {
     return axTree;
   }
-  const nodes = (axTree as { nodes?: unknown }).nodes;
-  if (!Array.isArray(nodes)) {
-    return axTree;
-  }
-  for (const rawNode of nodes) {
+  const holder = axTree as { nodes?: unknown; node?: unknown };
+  const nodes = Array.isArray(holder.nodes) ? holder.nodes : [];
+  const all = holder.node && typeof holder.node === "object" ? [...nodes, holder.node] : nodes;
+  for (const rawNode of all) {
     if (!rawNode || typeof rawNode !== "object") {
       continue;
     }
@@ -60,22 +69,24 @@ export function redactAxTreePasswords<T>(axTree: T): T {
         return false;
       });
 
+    // On a protected node a single glyph is a one-character password too; elsewhere a lone bullet is
+    // page punctuation ("Home • Docs").
+    const mask = (text: string): string =>
+      isProtected ? text.replace(PROTECTED_BULLET_RUN_RE, FIXED_PASSWORD_MASK) : maskPasswordBullets(text);
     if (node.value && typeof node.value.value === "string") {
       node.value.value =
-        isProtected && node.value.value.length > 0
-          ? FIXED_PASSWORD_MASK
-          : maskPasswordBullets(node.value.value);
+        isProtected && node.value.value.length > 0 ? FIXED_PASSWORD_MASK : mask(node.value.value);
     }
     if (node.name && typeof node.name.value === "string") {
-      node.name.value = maskPasswordBullets(node.name.value);
+      node.name.value = mask(node.name.value);
     }
     if (node.description && typeof node.description.value === "string") {
-      node.description.value = maskPasswordBullets(node.description.value);
+      node.description.value = mask(node.description.value);
     }
     if (Array.isArray(node.properties)) {
       for (const prop of node.properties) {
         if (prop.value && typeof prop.value.value === "string") {
-          prop.value.value = maskPasswordBullets(prop.value.value);
+          prop.value.value = mask(prop.value.value);
         }
       }
     }

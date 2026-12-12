@@ -11,8 +11,18 @@ use std::ops::Deref;
 
 use super::tokenizer::EvalTok;
 
-pub(super) const GLOBAL_HOSTS: &[&str] =
-    &["window", "self", "globalThis", "top", "parent", "frames"];
+/// Names that hold a window. `this` is the window in a page-level `evaluate` (and anything else it
+/// can be is treated as one, failing closed); `opener` is the window that opened this one.
+pub(super) const GLOBAL_HOSTS: &[&str] = &[
+    "window",
+    "self",
+    "globalThis",
+    "top",
+    "parent",
+    "frames",
+    "this",
+    "opener",
+];
 pub(super) const DOC_PROTOTYPE_TARGETS: &[&str] = &["document", "Document", "HTMLDocument"];
 pub(super) const SENSITIVE_PROTO_TARGETS: &[&str] = &[
     "document",

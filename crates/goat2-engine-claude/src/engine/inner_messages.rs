@@ -245,6 +245,7 @@ impl Inner {
         } else {
             None
         };
+        self.trace_auto_memory(state, &results, structured);
         for result in results {
             let tool_id = result
                 .get("tool_use_id")
@@ -252,6 +253,52 @@ impl Inner {
                 .unwrap_or_default();
             let is_error = result.get("is_error").and_then(Value::as_bool) == Some(true);
             self.complete_tool(state, tool_id, result.get("content"), structured, is_error);
+        }
+    }
+
+    /// Traces the root turn's Write/Edit results to Claude's auto-memory folder
+    /// ([crate::auto_memory]): Claude's own structured result when the frame carries one result for
+    /// that same file, otherwise the write is remembered as untraceable (a rollback keeps the file).
+    fn trace_auto_memory(&self, state: &mut State, results: &[&Value], structured: Option<&Value>) {
+        if state.auto_memory.dir().is_none() {
+            return;
+        }
+        let Some(turn) = state.turn.as_ref() else {
+            return;
+        };
+        let mut traced = Vec::new();
+        for result in results {
+            if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(call) = result
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .and_then(|id| turn.tools.get(id))
+            else {
+                continue;
+            };
+            if !matches!(
+                call.name.as_str(),
+                "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+            ) {
+                continue;
+            }
+            let Some(file) = call
+                .input
+                .get("file_path")
+                .or_else(|| call.input.get("notebook_path"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if state.auto_memory.names_memory_file(file) {
+                traced.push(file.to_owned());
+            }
+        }
+        let structured = structured.filter(|_| results.len() == 1);
+        for file in traced {
+            state.auto_memory.record_write(&file, structured);
         }
     }
 

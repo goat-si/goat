@@ -81,11 +81,13 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertTrue(data["rust"])
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-host-ws"])
-        # goat2-host-ws -> goat2-host -> goat2-parity (implicit wire dep)
+        # goat2-host-ws -> goat2-host -> goat2-parity (implicit wire dep) and goat2-host-core (implicit edge), whose
+        # dependents goat2-host-bot and goat2-host-mcp-dispatch follow. Minimal means a small slice of the workspace.
         self.assertIn("goat2-host-ws", data["crates"])
         self.assertIn("goat2-host", data["crates"])
         self.assertIn("goat2-parity", data["crates"])
-        self.assertLessEqual(len(data["crates"]), 5)
+        self.assertIn("goat2-host-core", data["crates"])
+        self.assertLessEqual(len(data["crates"]), len(self.workspace_crates) // 5)
         self.assertEqual(
             data["check_args"],
             [arg for c in data["crates"] for arg in ("-p", c)],
@@ -164,6 +166,24 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["crates"], [])
         self.assertEqual(data["check_args"], [])
         self.assertFalse(data["rust_deps_changed"])
+
+    def test_mobile_rust_bridge_is_a_rust_crate_not_mobile_ui(self) -> None:
+        # apps/mobile/modules/goat-pen-rs is a Cargo workspace member (goat2-pen-rs); the rest of apps/mobile is not.
+        proc = self.run_cached(
+            "--changed-stdin",
+            stdin_text="apps/mobile/modules/goat-pen-rs/src/lib.rs\napps/mobile/src/App.tsx\n",
+        )
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["rust"])
+        self.assertEqual(data["mode"], "scoped")
+        self.assertEqual(data["touched"], ["goat2-pen-rs"])
+        self.assertIn("goat2-pen-rs", data["crates"])
+        self.assertNotIn("unmapped", data["reason"])
+        manifest = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="apps/mobile/modules/goat-pen-rs/Cargo.toml\n").stdout
+        )
+        self.assertEqual(manifest["touched"], ["goat2-pen-rs"])
+        self.assertTrue(manifest["rust_deps_changed"])
 
     def test_nested_crate_readme_is_not_treated_as_docs_only(self) -> None:
         # crates/goat2-parity/tests/compare.rs uses include_str!("../README.md")

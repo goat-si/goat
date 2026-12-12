@@ -40,7 +40,7 @@ import {
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
 import { useOpenLink } from "~/browser/useOpenLink";
-import { ExpandedImageDialog } from "~/components/chat/deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog } from "~/deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useWindowFileDragActive } from "~/components/chat/LiveVisualFrame";
 import { toastManager } from "~/components/ui/toast";

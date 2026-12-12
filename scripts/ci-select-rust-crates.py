@@ -30,9 +30,10 @@ ZERO_SHA = "0" * 40
 # Paths independent of `cargo fmt` / `cargo check` (mirrors .github/workflows/ci.yml
 # and scripts/lane-merge.sh RUST_FREE + docs). Nested READMEs such as
 # `crates/goat2-parity/README.md` are intentionally NOT matched because Rust tests
-# embed them via `include_str!`.
+# embed them via `include_str!`. apps/mobile/modules/goat-pen-rs is a workspace member
+# (the mobile Rust bridge, goat2-pen-rs), so it is not Rust-free.
 RUST_FREE_RE = re.compile(
-    r"^(apps/web/|apps/mobile/|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
+    r"^(apps/web/|apps/mobile/(?!modules/goat-pen-rs/)|apps/desktop/src/|packages/(?:contracts|shared|client-runtime|pen-protocol)/|packages/goat2-client/|docs/|assets/|LICENSES/|"
     r"\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)"
 )
 
@@ -47,7 +48,7 @@ WORKSPACE_FALLBACK_RE = re.compile(
 # on `push` to `goat2` so contributor fork PRs restore warm dependencies.
 RUST_DEPS_CHANGED_RE = re.compile(
     r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
-    r"\.cargo/.*|crates/[^/]+/Cargo\.toml)$"
+    r"\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$"
 )
 
 # Non-crate paths embedded or consumed by specific workspace crates (`include_str!`

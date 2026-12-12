@@ -5,7 +5,7 @@ import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { deferredDialog } from "./deferredDialog.ts";
 import type { KeyboardShortcutsDialogProps } from "./KeyboardShortcutsDialog.tsx";
 import { closeShortcutsHelp as closeShortcutsHelpFn } from "./shortcutsHelpStore.ts";
-import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./components/chat/deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./deferredExpandedImageDialog.ts";
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";

@@ -115,6 +115,62 @@ fn fixed_8_char_ax_password_masking_hides_password_length() {
     assert_eq!(ax["nodes"][3]["name"]["value"], "Home • Docs");
 }
 
+/// Every glyph Chromium masks a hidden password with (U+2219 too, as the desktop observation does)
+/// collapses to the fixed mask, and `Accessibility.getRootAXNode`'s `{ "node" }` answer is masked
+/// like a `{ "nodes" }` tree.
+#[test]
+fn every_mask_glyph_and_the_root_node_shape_are_masked() {
+    for glyph in ['\u{2022}', '\u{2219}', '\u{25A0}', '\u{25CF}', '\u{25E6}'] {
+        for length in [2usize, 7, 9, 31] {
+            let run: String = std::iter::repeat_n(glyph, length).collect();
+            assert_eq!(
+                mask_password_bullets(&run),
+                FIXED_PASSWORD_MASK,
+                "{glyph:?} x{length}"
+            );
+        }
+    }
+    assert_eq!(mask_password_bullets("a \u{2219} b"), "a \u{2219} b");
+    let mut root = json!({
+        "node": {
+            "nodeId": "1",
+            "name": { "type": "computedString", "value": "\u{2219}".repeat(11) },
+            "value": { "type": "string", "value": "hunter2" },
+            "properties": [{ "name": "protected", "value": { "type": "boolean", "value": true } }]
+        }
+    });
+    redact_ax_tree_passwords(&mut root);
+    assert_eq!(root["node"]["value"]["value"], FIXED_PASSWORD_MASK);
+    assert_eq!(root["node"]["name"]["value"], FIXED_PASSWORD_MASK);
+    // A protected field holding a one-character password: every glyph run on it becomes the mask.
+    let mut one = json!({
+        "nodes": [
+            {
+                "nodeId": "7",
+                "name": { "type": "computedString", "value": "\u{2022}" },
+                "description": { "type": "computedString", "value": "Password \u{25CF}" },
+                "value": { "type": "string", "value": "\u{2022}" },
+                "properties": [
+                    { "name": "protected", "value": { "type": "boolean", "value": true } },
+                    { "name": "valuetext", "value": { "type": "string", "value": "\u{2022}" } }
+                ]
+            },
+            { "nodeId": "8", "name": { "type": "computedString", "value": "Home \u{2022} Docs" }, "properties": [] }
+        ]
+    });
+    redact_ax_tree_passwords(&mut one);
+    assert_eq!(one["nodes"][0]["name"]["value"], FIXED_PASSWORD_MASK);
+    assert_eq!(
+        one["nodes"][0]["description"]["value"],
+        format!("Password {FIXED_PASSWORD_MASK}")
+    );
+    assert_eq!(
+        one["nodes"][0]["properties"][1]["value"]["value"],
+        FIXED_PASSWORD_MASK
+    );
+    assert_eq!(one["nodes"][1]["name"]["value"], "Home \u{2022} Docs");
+}
+
 #[test]
 fn upload_not_allowed_cdp_error_maps_to_file_access_not_enabled() {
     assert!(is_file_access_not_enabled(&CdpError::Protocol {

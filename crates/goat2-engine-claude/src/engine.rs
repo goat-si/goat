@@ -323,6 +323,9 @@ struct State {
     prompt_effort: Option<String>,
     /// Context windows Claude reported per API model id (v1 `createClaudeReportedContext`).
     reported_windows: HashMap<String, u64>,
+    /// Claude's own auto-memory writes per turn, undone with the turn by `rewind_files`
+    /// ([crate::auto_memory]).
+    auto_memory: crate::auto_memory::Journal,
 }
 
 struct Inner {
@@ -427,6 +430,12 @@ impl ClaudeSession {
 
     /// Non-chat `control_request` (`rewind_files`, public Claude `2.1.337` / SDK `0.3.337`):
     /// rewinds workspace files to the checkpoint at `user_message_id` (optionally `dry_run`).
+    ///
+    /// Claude's rewind leaves its own auto-memory files alone (they live outside the workspace), so
+    /// the auto-memory writes of the rewound turns (the one `user_message_id` started and every
+    /// later one) are undone here once Claude accepted the rewind ([crate::auto_memory]); with
+    /// `dry_run` they are only counted. The answer carries the counts as `goatAutoMemory` when the
+    /// session traced that turn.
     pub async fn rewind_files(
         &self,
         user_message_id: &str,
@@ -446,7 +455,34 @@ impl ClaudeSession {
             )
             .await
             .map_err(EngineError::Transport)?;
-        Ok(self.inner.redact_control_response(response))
+        let mut response = self.inner.redact_control_response(response);
+        // Memory changes only once Claude said it rewound; anything else is a count.
+        let rewound = dry_run != Some(true)
+            && response.get("canRewind").and_then(Value::as_bool) == Some(true);
+        let plan = self
+            .inner
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.auto_memory.plan(user_message_id));
+        if let Some((dir, files)) = plan {
+            let settled = tokio::task::spawn_blocking(move || {
+                crate::auto_memory::apply(&dir, &files, !rewound)
+            })
+            .await;
+            let (summary, settled) = settled.unwrap_or_default();
+            // Settled files are forgotten; a kept one (changed since, or a write failed) stays, so
+            // a later rewind tries it again.
+            if rewound && let Ok(mut state) = self.inner.state.lock() {
+                state
+                    .auto_memory
+                    .forget_settled_from(user_message_id, &settled);
+            }
+            if let Some(object) = response.as_object_mut() {
+                object.insert("goatAutoMemory".into(), summary.to_json(!rewound));
+            }
+        }
+        Ok(response)
     }
 
     /// Non-chat `control_request` (`get_context_usage`, public Claude `2.1.337` / SDK `0.3.337`):
@@ -749,6 +785,7 @@ async fn start_session_parts_with_strict(
             launch_settings: Map::new(),
             prompt_effort: None,
             reported_windows: HashMap::new(),
+            auto_memory: crate::auto_memory::Journal::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),
@@ -794,6 +831,8 @@ mod session;
 
 #[cfg(test)]
 mod api_retry_tests;
+#[cfg(all(test, unix))]
+mod auto_memory_rewind_tests;
 #[cfg(test)]
 mod external_mcp_tests;
 #[cfg(test)]

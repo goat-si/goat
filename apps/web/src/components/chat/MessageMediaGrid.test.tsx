@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as DateTime from "effect/DateTime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ExpandedImageDialog } from "./deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog } from "../../deferredExpandedImageDialog.ts";
 import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@goat2/contracts";
 import type { HostClient } from "../../host/client.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";

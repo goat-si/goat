@@ -1,0 +1,154 @@
+name: wire budget
+
+# P14-1: the wire-budget gate. 30 deterministic scenarios (crates/goat2-host-ws/tests/wire_budget.rs) held to the
+# ceilings, floors and integrity checks in scripts/metrics/wire/budgets.json (pnpm report:wire), the downward-only
+# ratchet of that file (scripts/metrics/wire/diff.ts), and the wire class of every host GET route
+# (crates/goat2-host-ws/tests/route_wire_classification.rs). A workflow of its own, like client-packages.yml, so it is
+# not a release gate: goat2-release.ts asks for a green ci.yml run, not this one.
+
+on:
+  push:
+    branches:
+      - goat2
+      - main
+    paths:
+      - "crates/goat2-host*/**"
+      - "crates/goat2-contracts/**"
+      - "crates/goat2-thread-store/**"
+      - "scripts/metrics/wire/**"
+      - ".github/workflows/wire-budget.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "package.json"
+  pull_request:
+    branches:
+      - goat2
+      - main
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    paths:
+      - "crates/goat2-host*/**"
+      - "crates/goat2-contracts/**"
+      - "crates/goat2-thread-store/**"
+      - "scripts/metrics/wire/**"
+      - ".github/workflows/wire-budget.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "package.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # As ci.yml: dispatched runs get their own group so a dispatch never cancels requested evidence; PRs cancel
+  # superseded runs. PR merge pushes skip in 0s; force and direct pushes run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs on the lidge pool for pushes, manual runs and same-repository pull requests while LIDGE_RUNNERS is on; a fork
+  # or Dependabot pull request (or LIDGE_RUNNERS off) runs on ubuntu-latest (ci.yml's rule). Draft PRs skip unless a
+  # maintainer applies ci:run or ci:full (runs automatically on ready_for_review).
+  wire-budget:
+    name: Wire budget
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      # Self-hosted only: see "Prepare the lidge slot" in ci.yml.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          {
+            echo CARGO_BUILD_JOBS=8
+            echo RUST_TEST_THREADS=8
+            echo TMPDIR=/tmp/t
+          } >> "$GITHUB_ENV"
+
+      # Depth 2: a pull request's merge commit and its base (HEAD^1) for the budget ratchet.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      # Matches rust-toolchain.toml (channel = "1.95").
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+
+      # Hosted only: a lidge slot's HOME (and its rustup) persists across jobs (ci.yml).
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: wire-budget${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          cache-on-failure: true
+
+      # Matches engines.node ("26.12.1") in root package.json. The wire scripts are plain Node (no packages), so no
+      # pnpm: `pnpm report:wire` would first check (and install) the whole workspace's dependencies.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Runner and ratchet tests (scripts/metrics/wire)
+        run: node --test scripts/metrics/wire/wire.test.ts
+
+      # Ceilings only go down: a raise, a lowered floor or a removed scenario needs a
+      # 'Wire-Budget-Raise: <scenario>: <reason>' line in a commit message or the PR description. A pull request
+      # compares its merge commit with the base (HEAD^1); a push compares with the branch tip before the push
+      # (github.event.before, as ci.yml does), so no commit of a multi-commit push escapes.
+      - name: Budget ratchet (scripts/metrics/wire/diff.ts)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          WIRE_BUDGET_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null \
+              || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; then
+              base="$BEFORE_SHA"
+            else
+              # A force push can leave the old tip unreachable: ratchet against the parent instead.
+              echo "wire-budget ratchet: could not fetch the push base $BEFORE_SHA; comparing with HEAD^1"
+            fi
+          fi
+          if ! git rev-parse --verify -q "${base}^{commit}" >/dev/null; then
+            echo "wire-budget ratchet: no base commit to compare with"
+            exit 0
+          fi
+          # Commit messages may carry a waiver: deepen the shallow checkout past the new commits.
+          git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
+            || echo "wire-budget ratchet: could not deepen the checkout; only the PR description and newest commits are read for waivers"
+          node scripts/metrics/wire/diff.ts --base "$base" --head HEAD
+
+      - name: Build the wire tests
+        run: cargo test -p goat2-host-ws --locked --test wire_budget --test route_wire_classification --no-run
+
+      - name: Every host GET route has a wire class
+        run: cargo test -p goat2-host-ws --locked --test route_wire_classification
+
+      - name: Wire budget (the report:wire script)
+        run: node scripts/metrics/wire/run.ts
+
+      - name: Upload the wire report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wire-report
+          path: target/wire-report/report.json
+          if-no-files-found: ignore
+          retention-days: 14

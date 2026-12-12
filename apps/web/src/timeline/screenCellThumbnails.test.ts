@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ExpandedImageDialog } from "../components/chat/deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 // P3-S thumbnails + MCP-5 UX-STATE-01: each completed screen cell's images land on the goat_screen_run row
 // that ran it (v1 ComputerUseCallApps present + screenRow @916b5ccc1b2), never on another row, never for a
 // failed cell; and ScreenCellThumbnails renders geometry-matched skeletons, inline error/retry tiles, and

@@ -371,6 +371,15 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     caps.as_array_mut()
         .unwrap()
         .push(json!(goat2_contracts::LIVE_ACCESS_CAPABILITY));
+    // Per-frame zstd on JSON frames and its pinned dictionary follow GOAT2_CLIENT_WS_ZSTD (served unless 0/false/off, P14-3).
+    if goat2_host::ws::client_ws_zstd_from_env(
+        std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
+    ) {
+        caps.as_array_mut().unwrap().extend([
+            json!(goat2_contracts::CLIENT_WS_ZSTD_CAP),
+            json!(goat2_contracts::CLIENT_WS_ZSTD_DICT_CAP),
+        ]);
+    }
     assert_eq!(first["hello"]["capabilities"], caps);
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 

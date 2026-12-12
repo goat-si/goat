@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 52] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 53] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -794,6 +794,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 52] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Memory dreaming L1 approval policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamModel",
+        value_type: "object",
+        description: "Dreaming model policy: auto, a pinned model selection, or deterministic_only.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Memory dreaming model selection is person-only via the settings UI."),
     },
     SettingSchemaSpec {
         key: "memoryDreamAuthorizedProviders",

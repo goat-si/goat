@@ -216,13 +216,16 @@ fn field_valid(ty: &str, value: &Value) -> bool {
                     && matches!(item["kind"].as_str(), Some("image" | "video" | "file"))
             })
         }),
-        // Footer buttons under a message (#5493): a non-empty id, a label, an optional SF Symbol name.
+        // A missing `symbol` is fine; a present one (null included) must be a string, as `=== undefined` in the TS.
         "actions" => value.as_array().is_some_and(|a| {
             a.iter().all(|item| {
-                item.is_object()
-                    && item["id"].as_str().is_some_and(|id| !id.is_empty())
-                    && item["label"].is_string()
-                    && item.get("symbol").is_none_or(Value::is_string)
+                item.as_object().is_some_and(|o| {
+                    o.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                        && o.get("label").is_some_and(Value::is_string)
+                        && o.get("symbol").is_none_or(Value::is_string)
+                })
             })
         }),
         other => unreachable!("field type {other}"),

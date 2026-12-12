@@ -277,8 +277,14 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
 pub const FIXED_PASSWORD_MASK: &str =
     "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
+/// Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux,
+/// U+25CF on Windows and the `-webkit-text-security` shapes (U+25E6, U+25A0); U+2219 as the desktop
+/// observation's `MASK_GLYPH_RUN` (ObservationDraftBuilder.ts).
 fn is_password_bullet(ch: char) -> bool {
-    matches!(ch, '\u{2022}' | '\u{25CF}' | '\u{25E6}' | '\u{25A0}')
+    matches!(
+        ch,
+        '\u{2022}' | '\u{2219}' | '\u{25A0}' | '\u{25CF}' | '\u{25E6}'
+    )
 }
 
 /// Replaces any contiguous run of 2 or more password mask bullets (`•`, `●`, `◦`, `■`) with the
@@ -286,6 +292,12 @@ fn is_password_bullet(ch: char) -> bool {
 /// are left intact so ordinary webpage separators are never corrupted; 1-char protected AX password
 /// fields are masked separately by the `is_protected && !text.is_empty()` branch.
 pub(crate) fn mask_password_bullets(raw: &str) -> String {
+    mask_bullet_runs(raw, 2)
+}
+
+/// [mask_password_bullets] with the shortest run that is masked: 2 in page text, 1 on a protected
+/// (password) node, where a single glyph is a one-character password.
+fn mask_bullet_runs(raw: &str, min_run: usize) -> String {
     if !raw.chars().any(is_password_bullet) {
         return raw.to_owned();
     }
@@ -298,7 +310,7 @@ pub(crate) fn mask_password_bullets(raw: &str) -> String {
                 let _ = chars.next();
                 run_len += 1;
             }
-            if run_len >= 2 {
+            if run_len >= min_run {
                 out.push_str(FIXED_PASSWORD_MASK);
             } else {
                 out.push(ch);
@@ -310,14 +322,23 @@ pub(crate) fn mask_password_bullets(raw: &str) -> String {
     out
 }
 
-/// Masks password bullet runs and protected/password node values across `Accessibility.get*AXTree`
-/// CDP payloads using fixed 8-character masking.
+/// Masks password bullet runs and protected/password node values across `Accessibility.*` CDP
+/// payloads using fixed 8-character masking: `{ "nodes": [...] }` (getFullAXTree, getPartialAXTree,
+/// queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ "node" }` (getRootAXNode).
 #[allow(dead_code)] // reason: wired by ChromeExtensionEngine AX observation in PR E4
 pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
-    let Some(nodes) = ax_tree.get_mut("nodes").and_then(Value::as_array_mut) else {
+    let Some(holder) = ax_tree.as_object_mut() else {
         return;
     };
-    for node in nodes {
+    let mut all: Vec<&mut Value> = Vec::new();
+    for (key, value) in holder.iter_mut() {
+        match (key.as_str(), value) {
+            ("nodes", Value::Array(nodes)) => all.extend(nodes.iter_mut()),
+            ("node", node @ Value::Object(_)) => all.push(node),
+            _ => {}
+        }
+    }
+    for node in all {
         let is_protected = node
             .get("properties")
             .and_then(Value::as_array)
@@ -338,6 +359,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                 })
             });
 
+        let min_run = if is_protected { 1 } else { 2 };
         for field in ["value", "name", "description"] {
             if let Some(s) = node.pointer_mut(&format!("/{field}/value"))
                 && let Some(text) = s.as_str()
@@ -345,7 +367,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                 if is_protected && !text.is_empty() && field == "value" {
                     *s = Value::String(FIXED_PASSWORD_MASK.to_owned());
                 } else if text.chars().any(is_password_bullet) {
-                    *s = Value::String(mask_password_bullets(text));
+                    *s = Value::String(mask_bullet_runs(text, min_run));
                 }
             }
         }
@@ -355,7 +377,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                     && let Some(text) = s.as_str()
                     && text.chars().any(is_password_bullet)
                 {
-                    *s = Value::String(mask_password_bullets(text));
+                    *s = Value::String(mask_bullet_runs(text, min_run));
                 }
             }
         }

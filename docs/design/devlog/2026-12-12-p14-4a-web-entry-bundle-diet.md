@@ -46,12 +46,12 @@ chunks, and a build-output guard keeps them out of the entry and records the ent
   role JSON branch stays in `appearanceThemeImport.ts` as `readNativeThemeJson`. `vscodeThemeImport.ts` and jsonc-parser
   load with the import flow; `parseImportedThemeJson` stays synchronous.
 - Dialogs mounted closed (`apps/web/src/deferredDialog.ts`): Help, Report a problem, Keyboard shortcuts, the expanded image
-  viewer (all six mount sites import `components/chat/deferredExpandedImageDialog.ts`) and the forge publish dialog. Closed
+  viewer (all six mount sites import `deferredExpandedImageDialog.ts` (moved to the `apps/web/src` root to keep `web-components-dir-files` at its ceiling)) and the forge publish dialog. Closed
   and not loaded they draw and fetch nothing; once the chunk is there (the idle preload in `surfaces.ts` covers the first
   four, or a first open) every instance mounts closed as before, so opening plays the enter animation and closing the exit
   animation and focus return. A chunk that fails shows the Perf-R6 error toast whose dismissal closes the owner, and the
   next open fetches it again (code review round 1, Opus P2s).
-- The palette shell imports its appearance options from `components/commandPaletteAppearance.ts`, so the theme picker
+- The palette shell imports its appearance options from `commandPaletteAppearance.ts` (`apps/web/src` root), so the theme picker
   items (`CommandPaletteThemeItems.tsx`, `themePalette.ts`) ride the open palette's chunk.
 - Guard: `apps/web/scripts/check-entry-bundle.mjs` builds with `vite.config.ts` plus a reporter and fails on any
   `ENTRY_FORBIDDEN_MODULES` match in the entry closure (printing the static import chain), on the entry over

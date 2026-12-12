@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HOST_FRAME_MAX_BYTES } from "@goat2/contracts-rs";
 import {
   CLIENT_WS_ZSTD_CAP,
@@ -321,3 +321,27 @@ const CLIENT_WS_ZSTD_VECTORS = {
     "b64": "KLUv/QBYeQAAeyJ0eXBlIjoicGluZyJ9"
   }
 } as const;
+
+// Hermes has no fatal TextDecoder, so decodeUtf8Strict's own decoder is the one phones run.
+describe("client_ws.zstd UTF-8 fallback without TextDecoder", () => {
+  it("decodes 1-4 byte sequences across chunk boundaries and rejects malformed UTF-8", async () => {
+    vi.stubGlobal("TextDecoder", undefined);
+    vi.resetModules();
+    try {
+      const fresh = await import("./clientWsZstd.ts");
+      const identity = (payload: Uint8Array) =>
+        fresh.decodeClientWsBinaryFrame(wrapZ1(CLIENT_WS_ZSTD_TAG_IDENTITY, payload.length, payload), "raw");
+      // The JSON below as UTF-8 bytes, 1500 times (more than one 8192-unit chunk).
+      const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
+      const unit = [...ascii('{"t":"a'), 0xc3, 0xa9, 0xed, 0x95, 0x9c, 0xea, 0xb8, 0x80, 0xf0, 0x9f, 0x90, 0x90, ...ascii('"}')];
+      const text = `{"t":"a\u00e9\ud55c\uae00\ud83d\udc10"}`.repeat(1500);
+      expect(identity(Uint8Array.from(Array.from({ length: 1500 }, () => unit).flat()))).toEqual({ ok: true, text });
+      for (const bad of [[0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xe2, 0x82], [0xff]]) {
+        expect(identity(Uint8Array.from(bad))).toEqual({ ok: false, reason: "not_utf8" });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+});

@@ -2435,7 +2435,9 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + mcpEagerServers (Perf-R5, agent writable).
     // + finalConfirm (person only).
     // + proactiveBot (#5428, person only).
-    assert_eq!(keys.len(), 50);
+    // + promptSuggestions (#5496, agent writable).
+    // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
+    assert_eq!(keys.len(), 53);
 
     let agent_count = keys
         .iter()
@@ -2445,13 +2447,15 @@ async fn config_keys_lists_all_31_settings_offline() {
         .iter()
         .filter(|entry| entry["scope"] == "person_only" && entry["agentWritable"] == false)
         .count();
-    // mcpLazyStartServers (#4455) is the 19th agent-writable key, mcpEagerServers (Perf-R5) the 20th.
-    assert_eq!(agent_count, 20);
+    // mcpLazyStartServers (#4455) is the 19th agent-writable key, mcpEagerServers (Perf-R5) the 20th,
+    // promptSuggestions (#5496) the 21st.
+    assert_eq!(agent_count, 21);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
     // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one; remoteLiveAccess adds one;
-    // blockedBrowserHosts (Track 6A-2) adds one; notifications (#4885) adds one; finalConfirm adds one; proactiveBot (#5428) adds one.
-    assert_eq!(person_only_count, 30);
+    // blockedBrowserHosts (Track 6A-2) adds one; notifications (#4885) adds one; finalConfirm adds one; proactiveBot (#5428) adds one;
+    // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two.
+    assert_eq!(person_only_count, 32);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

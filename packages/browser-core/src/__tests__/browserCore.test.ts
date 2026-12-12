@@ -107,6 +107,49 @@ describe("@goat2/browser-core", () => {
     expect(ax.nodes[3]?.name?.value).toBe("Home • Docs");
   });
 
+  it("masks every glyph Chromium uses for hidden passwords, in every AX payload shape", () => {
+    // U+2219 matches the desktop observation (ObservationDraftBuilder MASK_GLYPH_RUN).
+    for (const glyph of ["\u2022", "\u2219", "\u25A0", "\u25CF", "\u25E6"]) {
+      for (const length of [2, 7, 9, 31]) {
+        expect(maskPasswordBullets(glyph.repeat(length)), `${glyph} x${length}`).toBe(FIXED_PASSWORD_MASK);
+      }
+    }
+    expect(maskPasswordBullets("a \u2219 b")).toBe("a \u2219 b");
+    // Accessibility.getRootAXNode answers { node }, not { nodes }.
+    const root = {
+      node: {
+        nodeId: "1",
+        name: { type: "computedString", value: "\u2219".repeat(11) },
+        value: { type: "string", value: "hunter2" },
+        properties: [{ name: "protected", value: { value: true } }],
+      },
+    };
+    redactAxTreePasswords(root);
+    expect(root.node.value.value).toBe(FIXED_PASSWORD_MASK);
+    expect(root.node.name.value).toBe(FIXED_PASSWORD_MASK);
+    // A protected field holding a one-character password: every glyph run on it becomes the mask.
+    const one = {
+      nodes: [
+        {
+          nodeId: "7",
+          name: { type: "computedString", value: "\u2022" },
+          description: { type: "computedString", value: "Password \u25CF" },
+          value: { type: "string", value: "\u2022" },
+          properties: [
+            { name: "protected", value: { value: true } },
+            { name: "valuetext", value: { value: "\u2022" } },
+          ],
+        },
+        { nodeId: "8", name: { type: "computedString", value: "Home \u2022 Docs" }, properties: [] },
+      ],
+    };
+    redactAxTreePasswords(one);
+    expect(one.nodes[0]?.name?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(one.nodes[0]?.description?.value).toBe(`Password ${FIXED_PASSWORD_MASK}`);
+    expect(one.nodes[0]?.properties?.[1]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(one.nodes[1]?.name?.value).toBe("Home \u2022 Docs");
+  });
+
   it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
     expect(isBlockedBrowserHost("internal.corp.test", ["corp.test"])).toBe(true);
     expect(isBlockedBrowserHost("example.com", ["corp.test"])).toBe(false);
