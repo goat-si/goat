@@ -10,6 +10,7 @@ import {
 import type { ThreadFeedRow } from "./pending-thread-feed";
 import {
   mapThreadFeedRows,
+  nativeThreadFeedBlocker,
   planRowBatch,
   shouldUseNativeThreadFeed,
   supportsNativeThreadFeed,
@@ -131,6 +132,24 @@ describe("supportsNativeThreadFeed", () => {
       expect(supportsNativeThreadFeed([message("u1", "user", "hi"), row])).toBe(false);
     }
   });
+
+  it("keeps the RN feed for cards and message presentations with their own actions", () => {
+    const special = (itemType: string) =>
+      entry({ type: "activity-group", id: "g-" + itemType, activities: [{ ...activity("a", "x"), projectedItem: { item: { type: itemType } } }] });
+    for (const itemType of ["compaction", "handoff", "secret_request", "human_handoff"]) {
+      expect(nativeThreadFeedBlocker([special(itemType)])).toBe("activity:" + itemType);
+    }
+    expect(nativeThreadFeedBlocker([special("command_execution")])).toBeNull();
+    expect(nativeThreadFeedBlocker([message("u1", "user", "/compact")])).toBe("compaction-command");
+    expect(nativeThreadFeedBlocker([message("u1", "user", "wake", { createdBy: "system" })])).toBe("system-message");
+    expect(nativeThreadFeedBlocker([message("u1", "user", "from a lane", { createdBy: "agent" })])).toBe("attributed-message");
+    expect(nativeThreadFeedBlocker([message("u1", "user", "go", { inputIntent: "steer" })])).toBe("intent-badge");
+    expect(nativeThreadFeedBlocker([message("u1", "user", "<review_comment>x</review_comment>")])).toBe("review-comment");
+    expect(nativeThreadFeedBlocker([message("u1", "user", "start")], { workflowOpeningMessageId: "u1" })).toBe("workflow-opening");
+    const queued = { ...message("u2", "user", "later"), pendingMessage: { messageId: "u2" } } as ThreadFeedRow;
+    expect(nativeThreadFeedBlocker([queued], { canEditPendingMessages: true })).toBe("editable-pending");
+    expect(nativeThreadFeedBlocker([queued], { canEditPendingMessages: false })).toBeNull();
+  });
 });
 
 describe("shouldUseNativeThreadFeed", () => {
@@ -168,6 +187,21 @@ describe("planRowBatch", () => {
   it("replaces a lane whose new text does not extend the held text", () => {
     const batch = planRowBatch([user, reply("Draft one")], [user, reply("Final")], 2);
     expect(batch?.ops).toEqual([{ op: "replaceText", id: "m1", lane: "text", base: 0, text: "Final" }]);
+  });
+
+  it("resets the window when a kept row changes kind, order or loses a lane", () => {
+    const separator: FeedRow = { id: "m1", kind: "separator", label: "Today" };
+    expect(planRowBatch([user, reply("a")], [user, separator], 3)?.ops[0]?.op).toBe("resetWindow");
+    expect(planRowBatch([user, reply("a")], [reply("a"), user], 3)?.ops[0]?.op).toBe("resetWindow");
+    const bare = { id: "m1", kind: "assistant" } as FeedRow;
+    expect(planRowBatch([user, reply("a")], [user, bare], 3)?.ops[0]?.op).toBe("resetWindow");
+  });
+
+  it("updates changed fields without resending held text", () => {
+    const done: FeedRow = { id: "m1", kind: "assistant", text: { base: 0, value: "a" } };
+    expect(planRowBatch([user, reply("a")], [user, done], 3)?.ops).toEqual([
+      { op: "updateItem", row: { id: "m1", kind: "assistant" } },
+    ]);
   });
 
   it("produces batches the reference reducer accepts and that land on the mapped rows", () => {
