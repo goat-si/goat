@@ -14,6 +14,7 @@
 pub mod antigravity_cli;
 pub mod codex_cli;
 pub mod grok_cli;
+pub mod grok_cli_video;
 pub mod probe;
 
 use std::collections::BTreeMap;
@@ -22,12 +23,14 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES;
+use goat2_contracts::{MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES};
 use goat2_engine_api::path_env::resolve_program;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, ProcessTree, spawn_locked};
 
 use crate::error::MediaGenError;
-use crate::inputs::{AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime};
+use crate::inputs::{
+    AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime, sniff_video_mime,
+};
 
 /// Specification for one bounded non-interactive CLI invocation.
 #[derive(Debug, Clone)]
@@ -162,6 +165,32 @@ pub(crate) fn is_safe_single_segment(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// Stage one already-admitted image into `<workdir>/inputs/<stem>.<ext>`.
+pub(crate) fn stage_named_image(
+    workdir: &Path,
+    stem: &str,
+    img: &AdmittedMediaInput,
+) -> Result<PathBuf, MediaGenError> {
+    if !is_safe_single_segment(stem) {
+        return Err(MediaGenError::PathDenied(
+            "Staged CLI input filename segment is invalid.".into(),
+        ));
+    }
+    let dir = workdir.join("inputs");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| MediaGenError::Storage(format!("Failed to prepare CLI input folder: {e}")))?;
+    let ext = match img.mime_type {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    };
+    let path = dir.join(format!("{stem}.{ext}"));
+    std::fs::write(&path, &img.bytes)
+        .map_err(|e| MediaGenError::Storage(format!("Failed to write staged input image: {e}")))?;
+    Ok(path)
+}
+
 /// Stage already-admitted reference images into `<workdir>/inputs/ref_<idx>.<ext>`.
 pub(crate) fn stage_reference_images(
     workdir: &Path,
@@ -253,6 +282,90 @@ pub(crate) fn find_and_read_generated_image(
         MediaGenError::Provider("CLI generated file is not a supported raster image.".into())
     })?;
     Ok(Some((bytes, mime)))
+}
+
+/// Locate the newest regular video file under `root` (and optional `sub_segments` subdirectory)
+/// created at or after `not_before`, then read it safely via anchored `openat` + `O_NOFOLLOW` +
+/// `fstat` and verify its container magic bytes (`video/mp4`, `video/webm`, or `video/quicktime`).
+pub(crate) fn find_and_read_generated_video(
+    root: &Path,
+    sub_segments: &[String],
+    not_before: Option<SystemTime>,
+) -> Result<Option<(Vec<u8>, &'static str)>, MediaGenError> {
+    let mut dir = root.to_path_buf();
+    for seg in sub_segments {
+        if !is_safe_single_segment(seg) {
+            return Err(MediaGenError::PathDenied(
+                "Generated video directory segment is invalid.".into(),
+            ));
+        }
+        dir.push(seg);
+    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(it) => it,
+        Err(_) => return Ok(None),
+    };
+    let mut best: Option<(SystemTime, String)> = None;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".mp4") || lower.ends_with(".webm") || lower.ends_with(".mov")) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if let Some(floor) = not_before
+            && mtime < floor
+        {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(prev, _)| mtime >= *prev) {
+            best = Some((mtime, name));
+        }
+    }
+    let Some((_, file_name)) = best else {
+        return Ok(None);
+    };
+    let mut segments = sub_segments.to_vec();
+    segments.push(file_name);
+    let bytes = read_confined_file_under_root(root, &segments, MEDIA_GENERATED_VIDEO_MAX_BYTES)?;
+    let mime = sniff_video_mime(&bytes).ok_or_else(|| {
+        MediaGenError::Provider("CLI generated file is not a valid MP4, WebM, or MOV video.".into())
+    })?;
+    Ok(Some((bytes, mime)))
+}
+
+/// Match a 3-digit HTTP status code (e.g. `"429"`, `"503"`) strictly as a standalone token
+/// so timestamps (`1797039742900`), decimals (`12.503`), durations (`429ms`), and UUIDs
+/// (`0429abcd-...`) never trigger false-positive error classifications.
+pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(code) {
+        let start = offset + rel;
+        let end = start + code.len();
+        let prev_ok = start == 0 || !is_token_char(bytes[start - 1]);
+        let next_ok = end == bytes.len() || !is_token_char(bytes[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        offset = start + code.len();
+    }
+    false
 }
 
 /// Resolve the user's home directory without relying on external crates.

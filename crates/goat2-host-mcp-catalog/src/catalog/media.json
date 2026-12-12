@@ -193,12 +193,12 @@
   {
     "path": "media.generate_video",
     "name": "goat_media_generate_video",
-    "summary": "Generate or edit a video with official BYOK video models",
-    "description": "Generate, edit, or extend a video clip via official live BYOK APIs (xAI grok-imagine-video-1.5 / 1.5-lite / grok-imagine-video, Google gemini-omni-1.2-flash, or Vertex AI veo-3.1-generate-001), persist the MP4 in thread blobs, and optionally copy it to outputPath.",
+    "summary": "Generate or edit a video with configured BYOK or BYOS CLI video models",
+    "description": "Generate, edit, or extend a video clip via configured BYOK APIs (xAI grok-imagine-video-1.5 / 1.5-lite / grok-imagine-video, Google gemini-omni-1.2-flash, Vertex AI veo-3.1-generate-001) or signed-in Grok CLI (grok-cli-video), persist the MP4 in thread blobs, and optionally copy it to outputPath.",
     "guide": "Supports text-to-video, first frame (imagePath), last frame (lastFramePath), interior timestamped keyframes, referenceImages, durationSeconds, aspectRatio, resolution, native audio, and sourceVideoPath editing. OpenAI video API is permanently sunset and refused offline. Never use for UI motion graphics. Pass a unique clientRequestId.",
     "effect": "write",
     "capability": "none",
-    "capabilityReason": "Calls an official BYOK video API using the owner's configured vault key and persists the MP4 in this thread's blobs (plus an optional validated outputPath).",
+    "capabilityReason": "Calls a configured video route (BYOK API or signed-in Grok CLI) and persists the MP4 in this thread's blobs (plus an optional validated outputPath).",
     "requires": "thread",
     "hostRoutable": false,
     "idempotency": "key",
@@ -220,13 +220,13 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["auto", "xai", "google", "openai", "local_cli"],
-          "description": "Provider route. Defaults to auto (xAI or Google)."
+          "enum": ["auto", "xai", "google", "grok_cli", "openai", "local_cli"],
+          "description": "Provider route. Defaults to auto (xAI, Google, or signed-in Grok CLI)."
         },
         "model": {
           "type": "string",
           "maxLength": 128,
-          "description": "Optional explicit model id (e.g. grok-imagine-video-1.5, gemini-omni-1.2-flash, veo-3.1-generate-001)."
+          "description": "Optional explicit model id (e.g. grok-imagine-video-1.5, grok-cli-video, gemini-omni-1.2-flash, veo-3.1-generate-001)."
         },
         "imagePath": {
           "type": "string",
