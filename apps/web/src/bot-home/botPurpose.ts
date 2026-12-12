@@ -9,7 +9,7 @@ import type { WebTranslationKey } from "../i18n/index.ts";
 export const HOST_DEFAULT_MAIN_BOT_PURPOSE = "Your main bot";
 
 export function displayBotPurpose(
-  bot: { readonly purpose: string; readonly role?: string | null },
+  bot: { readonly purpose: string; readonly role?: string | null | undefined },
   translate: (key: WebTranslationKey) => string,
 ): string {
   const purpose = bot.purpose.trim();
