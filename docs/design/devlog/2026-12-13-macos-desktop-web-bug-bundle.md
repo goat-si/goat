@@ -1,0 +1,144 @@
+# macOS Desktop/Web bug bundle: #5665 thread links, #5671 fast-completion notification, #5664 no-provider picker, #5660 IME Enter in onboarding forms, #5659/#5670 login-service follow-up
+
+## Goal
+
+Devin E2E-macOS findings on `goat2`, fixed in one PR:
+
+- #5665 (P1): a thread link lands on the thread whether the app is running, cold-started by the link or starting up, and
+  no link blanks the main window. Desktop `Copy > Thread link` writes a link this build's own registered scheme opens
+  (`goat2://`, `goat2-nightly://`, ...); in a browser it writes a same-origin URL. `goat-thread://v1/<id>` stays the
+  in-app format agents write and GOAT renders (owner rule: GOAT 2 never claims `goat-thread` from GOAT 1). Every
+  received deep link is logged, redacted, with its decision.
+- #5671: a thread created while the app watches, whose first run finishes before any running card reaches the
+  notification coordinator, still posts its one completion banner (and a first ask on such a thread its input banner).
+- #5664: Send with no provider opens a picker that says a provider is needed and offers Add a provider (9 locales); the
+  draft stays.
+- #5660: the Enter that ends a Korean (any CJK) IME composition never submits the first-run identity form or the other
+  onboarding/sign-in forms; a later plain Enter submits once with the full text.
+- #5659, #5670: the checks belong to the private goat-cloud login service (`/device` page, `POST /v1/oauth/<provider>/start`).
+  This repository records the service's obligations in the login-service contract and the follow-up here; the PR says
+  `Refs`, not `Closes`.
+
+Dropped by coordinator decision (origin thread, 2026-12-13): #5672, fixed by open PR #5685. This bundle does not touch
+`apps/web/src/state/review.ts` or the diff read path.
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` `6561eb7f60af` (2026-12-13). Issues read in full with `gh issue view <n> -R goat-si/goat`.
+
+- Observed (built now): `pnpm --filter @goat2/web build --base=./` (the packaged desktop build, `scripts/build-dev-app.sh:887`,
+  `.github/workflows/goat2-release.yml:1093`) emits `<script type="module" src="./assets/index-*.js">` in `dist/index.html`.
+  Loaded at `<scheme>://app/threads/<id>`, the page asks for `/threads/assets/index-*.js`;
+  `apps/desktop/src/electron/ElectronProtocol.ts:126-162` (`serveDesktopAsset`) answers a missing file with an extension and no
+  `text/html` accept with 404, so no script runs and the window stays white. One-segment paths (`/settings`, #5621) resolve
+  `./assets` to `/assets` and render, which is why only the two-segment thread form blanked. Thread popouts load
+  `/popout/thread/<id>` (`apps/desktop/src/window/threadPopoutWindow.ts:105-116`) and hit the same relative-asset rule.
+- Observed (vite dev server, base `/`, headless Chromium): `/threads/thr_abc` renders the full app; the renderer ignores
+  the path (`apps/web/src/main.tsx:41` checks only `/popout/thread/`), so the path opens nothing.
+- Observed: `apps/desktop/src/app/deepLinks.ts:182-198` classifies only `goat-thread://v1/<id>`, OAuth callbacks and
+  same-origin app URLs; `<scheme>://threads/...` returns null silently and `<scheme>://app/threads/<id>` becomes an `app`
+  link that `mainIpcHandlers.ts:480-490` (`openAppLink`) loads with `win.loadURL`. `mainReady.ts:55-60` registers only the
+  channel scheme (`allowThreadProtocol` only in Dev); `scripts/build-dev-app.sh:1016-1022` declares only `$APP_SCHEME` in
+  `CFBundleURLTypes`. Nothing logs a received link (`openIncomingUrl`, `mainIpcHandlers.ts:492-505`).
+- Observed: `apps/web/src/sidebar/threadLinkMarkdown.ts:19-24` writes `[title](goat-thread://v1/<id>)` (remote:
+  `[Thread: title](thread:<node>:<id>)`), parsed back into chips by
+  `packages/goat2-client/src/shared/threadLinkPaste.ts:24-35`.
+- Observed: `apps/web/src/components/ThreadNotificationCoordinator.logic.ts:84-98` skips completion and input on a first
+  sighting (`if (!prior || silenced) skip(...)`, `if (!prior || options.archived) return`);
+  `apps/web/src/notifications/coordinator.ts:739-818` passes `prior` undefined for every card new to the coordinator.
+  Card watcher wakes are coalesced (`packages/goat2-client/src/clientSharedTypes.ts:156-161`, 250 ms, hidden-window timers
+  throttled further), so a ~1.2 s first run can be first seen already idle. Cards carry `createdAt`
+  (`crates/goat2-contracts/src/card.rs:836`, from the `thread.created` line).
+- Observed: `apps/web/src/providers/ModelChip.tsx:713-723` falls back to the Favorites tab when no provider is enabled;
+  `:869-877` prints only `providers.modelChip.starHint`.
+- Observed: `apps/web/src/onboarding/OnboardingIdentity.tsx:143` submits through the native form; no Enter handler, so the
+  `ime-enter-guard-missing` ratchet (`scripts/lib/ratchet-perf-safety.ts:280-363`) cannot see it. Same shape:
+  `OnboardingJoinPeer.tsx:444`, `apps/web/src/auth/CloudAuthGate.tsx:649,770`. Reported Chrome/macOS Korean order
+  (Chainlit #2598, OpenSearch-Dashboards #12845): `keydown` (`isComposing` or 229), `compositionend`, then a second
+  `keydown` Enter with `isComposing === false` in the same key press; a `keydown` guard alone does not stop that one.
+- Observed: `pen/protocol/CONTRACT.md:660-672` ("Login service") lists the client calls only; the `/device` page and
+  `/v1/oauth/<provider>/start` live in goat-cloud. Pen already sends the machine `name` with `/v1/device/start`
+  (`pen/internal/login/client.go:305-319`; daemon `pen/internal/daemon/account.go:1739` passes the node name).
+
+## Plan (P, 2026-12-13)
+
+Class **C3** (desktop protocol + deep-link contract + web copy/paste + client package parser + notification policy).
+#5659/#5670 in this repo are C0 (contract text). One work phase (WP1), one PR, merge left to the coordinator.
+
+Loop-spec: archetype satisfy-spec. Trigger: coordinator dispatch of seven E2E-macOS issues, then the coordinator's
+decisions (drop #5672; channel scheme for the desktop copy, same-origin URLs on the web). Goal: the user-visible fixes
+above. Non-goals: goat-cloud code, `goat-thread` OS registration or Info.plist changes, #5621 settings links, the review
+diff path (#5672), mobile, merging. Verifier: Verification below. Stop: Ready PR with Fast CI and PR Evidence green on the
+exact head, then `origin.report` completed. Memory: this entry. Outcomes: DONE; BLOCKED (CI or infra red outside this
+diff, reported with the run); NEEDS_HUMAN (a P0/P1 that needs an owner decision). Escalation: P0/P1 left after two review
+rounds, disk preflight refusal.
+
+### Decisions
+
+- D1 thread link URL contract. Desktop: `<own-scheme>://threads/<encoded id>[?machine=<encoded node id>]`; also accepted
+  from the OS: `<own-scheme>://threads/<env>/<id>` (the mobile shape, env ignored) and the app-route form
+  `<own-scheme>://app/threads/<id>[?machine=]`. Web: `<origin>/threads/<encoded id>[?machine=]`. `goat-thread://v1/<id>`
+  keeps working when it arrives (Dev opt-in) and stays what agents write. A machine query becomes the cards key
+  (`threadOpenKey`, `apps/desktop/src/window/threadPopoutWindow.ts:100`), which the renderer already accepts from popout
+  dock-back.
+- D2 no blank windows: `serveDesktopAsset` serves a missing non-HTML file under a nested route from the shortest existing
+  suffix of its path inside the web root (`/threads/assets/x.js` -> `/assets/x.js`); HTML is never resolved this way, so
+  the sandboxed `/live-visual-shell.html` keeps its own CSP path rule. Thread-shaped app links go through
+  `deliverThreadDeepLink` (no reload); other same-origin links still load, now with their assets.
+- D3 logging: one line per received URL-shaped value, `deep link <scheme>://<host>: <decision>` for this app's schemes and
+  `deep link <scheme>: ignored` otherwise; never the path, query or fragment (OAuth `state`/`handoff` live there), never
+  non-URL argv values.
+- D4 renderer: the workspace reads a `/threads/<id>[?machine=]` start path once, replaces it with `/` (keeping other query
+  and hash), and opens the thread through the deep-link queue that waits for the cards (`useDesktopBridges`), on the web
+  and in the desktop.
+- D5 copy/paste: `threadLinkMarkdown` writes `[title](<link>)` with D1's link for this page's scheme or origin, the old
+  forms where neither applies (tests, file pages). The paste parser turns `goat2*://threads/...` links and, when the caller
+  passes its origin, same-origin `/threads/...` links into the same chips; mobile callers are unchanged.
+- D6 notifications: a card first seen in a live pass (not the first pass, not after an outage, not a recreated epoch)
+  whose `createdAt` is at or after the coordinator's first live pass minus 5 s, and whose completion (if any) is not before
+  its `createdAt`, is primed as seen running with nothing open before its real observation. The first completion or ask
+  then alerts once under the existing rules; outage summaries, old threads and copied/forked completions stay quiet.
+- D7 picker: with no enabled provider and no search, the list area shows a provider-required panel (title, body, Add a
+  provider; remote pickers say to set one up on that machine) instead of the Favorites star hint. Lives in a new
+  `ModelPickerNoProviders.tsx` (ModelChip.tsx is 985 lines).
+- D8 IME forms: `useImeSafeFormProps()` (onKeyDown, onKeyUp, onCompositionEnd for a `<form>`) swallows an Enter keydown
+  that is composing (`isImeComposingEvent`) and the one Enter keydown that follows a `compositionend` while the key that
+  ended the composition is still down; the key's keyup clears it, so a later Enter submits. Applied to the identity,
+  join-peer and sign-in forms. A new ratchet `form-ime-submit-guard-missing` counts `<form onSubmit>` elements without an
+  IME guard, frozen at its new count. The chat composer keeps its own rule (one Enter sends; ComposerPromptEditor tests).
+- D9 login service: a "Verification page" paragraph in the contract: show the requesting machine's `name` and the user code
+  with an out-of-context warning and a one-click deny before any provider redirect (#5670, RFC 8628 3.3/5.4), and throttle
+  wrong user codes per source with 429 and `Retry-After` after a small number while keeping the generic 404 before it
+  (#5659, RFC 8628 5.1).
+- Architect consultation: folded into the A-gate (the dispatch names one independent A-gate review before build).
+
+### File change map
+
+- `apps/desktop/src/electron/ElectronProtocol.ts` (+ test): nested-route asset suffix fallback (D2).
+- `apps/desktop/src/app/deepLinks.ts` (+ test): `parseAppThreadLink`, thread forms in `classifyIncomingDeepLink`,
+  `describeIncomingDeepLink` (D1, D3).
+- `apps/desktop/src/mainIpcHandlers.ts`, `apps/desktop/src/main.ts`: log the decision for running and pre-ready links (D3).
+- NEW `apps/web/src/lib/threadAppLinks.ts` (+ test): link base from the page, link builder, start-path parser (D1, D4, D5).
+- `apps/web/src/sidebar/threadLinkMarkdown.ts` (+ test): channel/origin link (D5).
+- `apps/web/src/desktop/useDesktopBridges.ts` (+ test): start-path thread open, also without a desktop bridge (D4).
+- `packages/goat2-client/src/shared/threadLinkPaste.ts` (+ test), `apps/web/src/composer/composerEditorPerf.ts`: parse the
+  new links (D5).
+- `apps/web/src/notifications/coordinator.ts`, `apps/web/src/notifications.test.ts`: born-live priming (D6).
+- NEW `apps/web/src/providers/ModelPickerNoProviders.tsx`, `ModelChip.tsx`, `ModelChip.test.tsx`, 9 x
+  `apps/web/src/i18n/translations/<locale>/providers.json` (D7).
+- NEW `apps/web/src/ui-state/imeForm.ts` (+ test); `OnboardingIdentity.tsx`, `OnboardingJoinPeer.tsx`,
+  `apps/web/src/auth/CloudAuthGate.tsx`, `FirstRunIdentity.test.tsx`; `scripts/lib/ratchet-perf-safety.ts` (+ test),
+  `scripts/ratchets.json` (D8).
+- `pen/protocol/CONTRACT.md` (D9).
+- NEW `apps/web/e2e/no-provider-picker.spec.ts`: Light/Dark evidence for D7.
+
+### Verification
+
+- `node --test apps/desktop/src/app/deepLinks.test.ts apps/desktop/src/electron/ElectronProtocol.test.ts` (red before D1/D2).
+- `pnpm --filter @goat2/web exec vitest run --project unit` on the touched web tests (red before D4-D8).
+- `pnpm --filter @goat2/client` test for `threadLinkPaste`; `node --test scripts/lib/ratchet-perf-safety.test.ts`.
+- `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `pnpm check:i18n`, `pnpm check:frontend --changed origin/goat2`,
+  `pnpm check:parity`, `node scripts/check-discipline.ts origin/goat2`.
+- Playwright `no-provider-picker.spec.ts` Light/Dark, uploaded with `scripts/pr-evidence-upload.sh`.
+- NOT RUN (planned): packaged Nightly `open goat2-nightly://...` on macOS (needs a signed Nightly build of this head); the
+  protocol, classifier and renderer paths are covered by the tests above.
