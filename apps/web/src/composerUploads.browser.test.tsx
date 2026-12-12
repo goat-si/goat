@@ -49,7 +49,7 @@ function openAttachmentDraftDatabase(): Promise<IDBDatabase> {
   });
 }
 
-async function persistedAttachmentNames(key: string): Promise<string[] | undefined> {
+async function persistedDraftEntries(key: string): Promise<ReadonlyArray<{ attachment?: { name?: unknown; uploadedAttachmentId?: unknown } }> | undefined> {
   const db = await openAttachmentDraftDatabase();
   try {
     const value = await new Promise<unknown>((resolve) => {
@@ -58,11 +58,15 @@ async function persistedAttachmentNames(key: string): Promise<string[] | undefin
       request.onerror = () => resolve(undefined);
     });
     if (typeof value !== "object" || value === null) return undefined;
-    const entries = (value as { entries?: Array<{ attachment?: { name?: unknown } }> }).entries;
-    return entries?.map((entry) => String(entry.attachment?.name ?? ""));
+    return (value as { entries?: ReadonlyArray<{ attachment?: { name?: unknown; uploadedAttachmentId?: unknown } }> }).entries;
   } finally {
     db.close();
   }
+}
+
+async function persistedAttachmentNames(key: string): Promise<string[] | undefined> {
+  const entries = await persistedDraftEntries(key);
+  return entries?.map((entry) => String(entry.attachment?.name ?? ""));
 }
 
 async function putPersistedAttachmentDraft(key: string, files: ReadonlyArray<{ readonly id: string; readonly file: File }>, updatedAt: number): Promise<void> {
@@ -225,6 +229,12 @@ it("adopts an attachment written in a popout before the docked window's next wri
 
   const mainEntry = readComposerAttachmentDraft(client, key)[0]!;
   const popoutFile = new File(["added in popout"], "popout.txt", { type: "text/plain" });
+  useAttachmentUploadStore.setState((state) => ({
+    uploadsByImageId: {
+      ...state.uploadsByImageId,
+      "popout-attachment": { status: "ready", environmentId: GOAT2_ENVIRONMENT_ID, attachmentId: "server-popout" },
+    },
+  }));
   const updatedAt = Date.now() + 1_000;
   await putPersistedAttachmentDraft(key, [
     { id: mainEntry.attachment.id, file: mainEntry.attachment.file! },
@@ -237,6 +247,10 @@ it("adopts an attachment written in a popout before the docked window's next wri
   await expect.poll(() => readComposerAttachmentDraft(client, key).map((entry) => entry.attachment.name)).toEqual(["main.txt", "popout.txt"]);
   writeComposerAttachmentDraft(client, key, readComposerAttachmentDraft(client, key));
   await expect.poll(() => persistedAttachmentNames(key)).toEqual(["main.txt", "popout.txt"]);
+  await expect.poll(async () => {
+    const entries = await persistedDraftEntries(key);
+    return entries?.find((entry) => entry.attachment?.name === "popout.txt")?.attachment?.uploadedAttachmentId;
+  }).toBe("server-popout");
 });
 
 it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {

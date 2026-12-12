@@ -419,10 +419,15 @@ export function writeDraftPersistence(
 ): void {
   observeReadyUploads(host);
   writeChannel(host);
-  noteComposerAttachmentDraftWrite(client, key, entries);
+  // The ready scan can synchronously stamp upload IDs through host.write. Persist the draft memory
+  // after that scan rather than the now-stale array this write was asked to queue.
+  const currentEntries = entries.length === 0
+    ? entries
+    : host.drafts.get(client)?.drafts.get(key) ?? entries;
+  noteComposerAttachmentDraftWrite(client, key, currentEntries);
   const updatedAt = nextWriteRevision();
   localWriteRevision.set(key, updatedAt);
-  pendingWrites.set(key, { entries, updatedAt });
+  pendingWrites.set(key, { entries: currentEntries, updatedAt });
   writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
 }
 
