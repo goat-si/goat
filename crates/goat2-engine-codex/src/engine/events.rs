@@ -114,6 +114,8 @@ pub(super) fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::UsageLimited { .. }
         | EngineEvent::SessionRequestOpened { .. }
+        // Sent after its turn finished; never proof a turn ran.
+        | EngineEvent::PromptSuggestion { .. }
         | EngineEvent::RequestClosed { .. }
         | EngineEvent::ContinuationWithdrawn { .. }
         | EngineEvent::ContinuationRequested { .. }
@@ -156,6 +158,7 @@ pub(super) fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) ->
         | EngineEvent::ProviderRetry { turn_id, .. }
         | EngineEvent::ToolWait { turn_id, .. }
         | EngineEvent::TurnFinished { turn_id, .. } => fix(turn_id),
+        EngineEvent::PromptSuggestion { turn_id, .. } => fix(turn_id),
         EngineEvent::AuthRequired { turn_id, .. }
         | EngineEvent::UsageLimited { turn_id, .. }
         | EngineEvent::TokenUsage { turn_id, .. }
@@ -304,6 +307,13 @@ pub(super) fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent
         EngineEvent::ProviderUsageRouted { usage } => EngineEvent::ProviderUsageRouted { usage },
         EngineEvent::GoalUpdated { goal } => EngineEvent::GoalUpdated {
             goal: redact_goal(redact, goal),
+        },
+        EngineEvent::PromptSuggestion {
+            turn_id,
+            text: suggestion,
+        } => EngineEvent::PromptSuggestion {
+            turn_id,
+            text: text(suggestion),
         },
         EngineEvent::SubagentUpdate {
             turn_id,

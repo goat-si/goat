@@ -1,0 +1,13 @@
+# Binding names for library-mode generation (uniffi-bindgen generate --library).
+[bindings.swift]
+module_name = "GoatClientCore"
+ffi_module_name = "GoatClientCoreFFI"
+ffi_module_filename = "GoatClientCoreFFI"
+
+[bindings.kotlin]
+package_name = "expo.modules.goatpenrs.core"
+cdylib_name = "goat2_client_ffi"
+# Android: pick SystemCleaner at run time where present (API 33+), else JNA's cleaner.
+android = true
+# The app's minSdkVersion is 24 (apps/mobile/app.config.ts); Reference.reachabilityFence needs 28.
+java_8_compatible = true

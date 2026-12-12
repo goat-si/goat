@@ -524,6 +524,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
+            prompt_suggestions,
             enable_agent_browser_access,
             blocked_browser_hosts,
             show_agent_cursor,
@@ -534,6 +535,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_authorized_providers,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             sidebar_auto_settle_on_merge,
@@ -557,8 +559,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             pull_request_watch_policy,
             machine,
         } => {
-            let has_notification_patch =
-                goat_bot_alerts.is_some() || notifications.is_some() || proactive_bot.is_some();
+            // A phone may change, on this machine only, what reaches it (notifications) and its
+            // own composer's prompt suggestions; every other host setting stays on a local UI.
+            let has_phone_patch = goat_bot_alerts.is_some()
+                || notifications.is_some()
+                || proactive_bot.is_some()
+                || prompt_suggestions.is_some();
             let only_notifications = machine.is_none()
                 && storage_cleanup.is_none()
                 && worktree_cleanup.is_none()
@@ -583,6 +589,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && memory_episodic_retention.is_none()
                 && memory_dream_enabled.is_none()
                 && memory_dream_require_l1_approval.is_none()
+                && memory_dream_authorized_providers.is_none()
                 && memory_semantic_enabled.is_none()
                 && automatic_git_fetch_interval.is_none()
                 && sidebar_auto_settle_on_merge.is_none()
@@ -604,7 +611,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && provider_order.is_none()
                 && remote_live_access.is_none()
                 && pull_request_watch_policy.is_none();
-            if has_notification_patch && only_notifications {
+            if has_phone_patch && only_notifications {
                 PhoneFramePolicy::Scope("settings:write")
             } else {
                 PhoneFramePolicy::LocalUiOnly

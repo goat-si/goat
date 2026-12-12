@@ -79,6 +79,28 @@ pub fn is_mostly_boilerplate(original: &str, stripped: &str) -> bool {
         || original.saturating_sub(remaining).saturating_mul(5) > original.saturating_mul(4)
 }
 
+/// Returns `true` when `text` begins with an agent/subagent relay envelope (e.g.
+/// `[GOAT: the agent in GOAT thread ... sent this message, not the user.]`), so the episodic
+/// extractor never attributes agent-relayed prose as `src:user`. Per-line quoted `Assistant:` /
+/// `Model:` / `Bot:` lines inside a real user message are filtered individually at line level.
+pub fn is_agent_authored_message(text: &str) -> bool {
+    let Some(first_line) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    let lower = first_line.to_ascii_lowercase();
+    const AGENT_ENVELOPE_PREFIXES: [&str; 5] = [
+        "[goat: the agent in goat thread",
+        "[goat: subagent",
+        "[goat: child",
+        "you are a delegated subagent",
+        "background subagent",
+    ];
+    AGENT_ENVELOPE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        || (lower.starts_with("[goat:") && lower.contains("sent this message, not the user"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

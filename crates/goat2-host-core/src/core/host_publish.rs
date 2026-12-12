@@ -1,6 +1,7 @@
 //! The write path: append, tool-output sealing, publish and live streams: [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
 
 use super::*;
+use goat2_contracts::PromptSuggestion;
 use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
 impl Host {
@@ -507,6 +508,9 @@ impl Host {
         crate::bot::attention::noted(self, id, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
         crate::bot::guards::observed(self, id, &appended.lines);
+        if ring {
+            self.prompt_suggestions_observed(id, appended);
+        }
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
@@ -710,6 +714,14 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// Tells the thread's live subscribers its next-prompt suggestion changed (None clears it).
+    /// A subscriber that joins later reads the current one.
+    pub(crate) fn prompt_suggestion_update(&self, id: &ThreadId, s: Option<PromptSuggestion>) {
+        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+            let _ = entry.tx.send(ThreadLive::PromptSuggestion(s.map(Box::new)));
+        }
     }
 
     /// An item of the thread is streaming text now.

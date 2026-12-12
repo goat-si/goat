@@ -31,6 +31,7 @@ export type HostGeneralSettingsField =
   | "newWorktreesStartFromOrigin"
   | "keepAwakeWhileAgentsWork"
   | "finalConfirm"
+  | "promptSuggestions"
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
   | "textGenerationModelSelection"

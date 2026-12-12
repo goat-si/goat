@@ -21,6 +21,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "directMode",
   "cliProxyEndpoint",
   "pullRequestWatchPolicySupported",
+  "memoryDreamAuthorizedProviders",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];
@@ -72,6 +73,7 @@ const defaults = {
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
   finalConfirm: false,
+  promptSuggestions: true,
   enableAgentBrowserAccess: true,
   blockedBrowserHosts: [],
   showAgentCursor: true,

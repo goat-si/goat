@@ -61,6 +61,7 @@ import {
 } from "./largePaste.ts";
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
+import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { splitTransferredFiles } from "../components/chat/workspaceFileDrop.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 
@@ -95,6 +96,11 @@ export interface ComposerEditorHandle {
 export interface ComposerPromptEditorProps {
   readonly value: string;
   readonly placeholder: string;
+  /**
+   * A predicted next prompt shown as ghost text in the empty editor, in place of the placeholder. Tab or ArrowRight
+   * (and the Tab keycap) put it in the editor without sending it; Esc or typing dismisses it (`onDismiss`).
+   */
+  readonly suggestion?: ComposerSuggestion | null | undefined;
   readonly ariaLabel?: string;
   readonly title?: string | undefined;
   readonly disabled?: boolean;
@@ -188,6 +194,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const {
       value,
       placeholder,
+      suggestion = null,
       ariaLabel = t("composer.editorMessage"),
       title,
       disabled = false,
@@ -248,6 +255,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
     const callbacksRef = useLatestRef({
       value,
+      suggestion,
       disabled,
       isRunning,
       richText,
@@ -326,6 +334,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 return true;
               }
               return false;
+            }
+
+            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends), Esc drops it.
+            const offered = cb.suggestion;
+            if (offered !== null && !cb.disabled && view.state.doc.textContent.length === 0) {
+              const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+              if (plain && (event.key === "Tab" || event.key === "ArrowRight")) {
+                event.preventDefault();
+                acceptSuggestion(view, offered);
+                return true;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                offered.onDismiss();
+                return true;
+              }
             }
 
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
@@ -549,6 +574,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return;
           }
           deferredImeUpdateRef.current = false;
+          // Typing over a shown suggestion dismisses it for this run.
+          if (wasEmpty && !isNowEmpty) cb.suggestion?.onDismiss();
           cb.onTriggerEvent?.({
             type: "edit",
             trigger: detectTriggerInEditorState(updated.state),
@@ -900,6 +927,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     );
 
     const showPlaceholder = value.length === 0;
+    const shownSuggestion = showPlaceholder && !disabled ? suggestion : null;
 
     return (
       <div
@@ -919,7 +947,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           />
         ) : null}
         <div className="relative w-full">
-          {showPlaceholder ? (
+          {shownSuggestion ? (
+            <ComposerSuggestionGhost
+              suggestion={shownSuggestion}
+              onAccept={() => {
+                if (editor && !editor.isDestroyed) acceptSuggestion(editor.view, shownSuggestion);
+              }}
+            />
+          ) : showPlaceholder ? (
             <span
               aria-hidden="true"
               data-composer-placeholder="true"

@@ -18,7 +18,9 @@ use super::{
     ExtractedEpisodicEntry, compute_salted_shingles, neutralize_episodic_text,
     scan_for_secrets_and_pii,
 };
-use crate::memory::boilerplate::{is_mostly_boilerplate, strip_orchestration_boilerplate};
+use crate::memory::boilerplate::{
+    is_agent_authored_message, is_mostly_boilerplate, strip_orchestration_boilerplate,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CandidateMode {
@@ -132,6 +134,9 @@ pub(super) fn collect_candidates(
     blocked_by_secret: &mut bool,
     blocked_by_tombstone: &mut bool,
 ) {
+    if mode == CandidateMode::UserMessage && is_agent_authored_message(raw_text) {
+        return;
+    }
     let stripped = strip_orchestration_boilerplate(raw_text);
     if is_mostly_boilerplate(raw_text, &stripped) {
         return;
@@ -146,8 +151,18 @@ pub(super) fn collect_candidates(
         if trimmed.chars().count() < 8 {
             continue;
         }
+        if mode == CandidateMode::UserMessage {
+            let lower_trim = trimmed.to_ascii_lowercase();
+            if lower_trim.starts_with("assistant:")
+                || lower_trim.starts_with("model:")
+                || lower_trim.starts_with("bot:")
+            {
+                continue;
+            }
+        }
         if is_raw_dump_line(trimmed)
             || is_low_signal_chatter(trimmed)
+            || crate::memory::dream::is_low_signal_markdown_fragment(trimmed)
             || crate::memory::dream::is_ephemeral_session_imperative(trimmed)
         {
             continue;

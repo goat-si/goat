@@ -38,7 +38,8 @@ type FieldType =
   | "strings"
   | "decisions"
   | "planItems"
-  | "mediaItems";
+  | "mediaItems"
+  | "actions";
 
 interface KindSchema {
   readonly required: Readonly<Record<string, FieldType>>;
@@ -47,8 +48,11 @@ interface KindSchema {
 
 /** Required and optional fields per kind; unknown extra fields are ignored (newer senders). */
 export const ROW_SCHEMA: Readonly<Record<FeedRowKind, KindSchema>> = {
-  user: { required: {}, optional: { pending: "boolean", timestamp: "string" } },
-  assistant: { required: {}, optional: { streaming: "boolean", model: "string" } },
+  user: { required: {}, optional: { pending: "boolean", timestamp: "string", meta: "string", actions: "actions" } },
+  assistant: {
+    required: {},
+    optional: { streaming: "boolean", model: "string", meta: "string", actions: "actions" },
+  },
   reasoning: { required: {}, optional: { collapsed: "boolean", label: "string" } },
   tool: {
     required: { title: "string", status: "status" },
@@ -159,6 +163,18 @@ function fieldIsValid(type: FieldType, value: unknown): boolean {
             typeof item.id === "string" &&
             typeof item.label === "string" &&
             (item.kind === "image" || item.kind === "video" || item.kind === "file"),
+        )
+      );
+    case "actions":
+      return (
+        Array.isArray(value) &&
+        value.every(
+          (item) =>
+            isObject(item) &&
+            typeof item.id === "string" &&
+            item.id.length > 0 &&
+            typeof item.label === "string" &&
+            (item.symbol === undefined || typeof item.symbol === "string"),
         )
       );
   }

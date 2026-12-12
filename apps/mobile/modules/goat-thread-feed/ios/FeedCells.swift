@@ -74,6 +74,9 @@ class FeedCell: UICollectionViewCell {
       case .web(let url): self?.emit("onOpenLink", ["url": url])
       case .file(let path): self?.emit("onOpenFileLink", ["path": path])
       case .media(let url): self?.emit("onOpenLink", ["url": url])
+      case .thread(let threadId): self?.emit("onOpenThread", ["threadId": threadId])
+      case .goat(let url): self?.emit("onOpenLink", ["url": url])
+      case .blocked: break
       }
     }
   }
@@ -189,12 +192,14 @@ class FeedManualCell: FeedCell {
 final class FeedUserCell: FeedManualCell {
   private let bubble = UIView()
   let body = FeedMarkdownView()
+  private let footer = FeedMessageFooter(alignment: .trailing)
   private let padding = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
 
   override func setup() {
     bubble.layer.cornerRadius = 18
     bubble.addSubview(body)
     contentView.addSubview(bubble)
+    contentView.addSubview(footer)
   }
 
   override func render(_ row: FeedRow) {
@@ -202,6 +207,7 @@ final class FeedUserCell: FeedManualCell {
     bubble.alpha = row.bool("pending") ? 0.6 : 1
     body.onLink = linkHandler()
     renderMarkdown(body, row, palette: .user(theme))
+    footer.configure(row, theme: theme) { [weak self] actionId in self?.emit("onRowAction", ["actionId": actionId]) }
     setNeedsLayout()
   }
 
@@ -210,7 +216,7 @@ final class FeedUserCell: FeedManualCell {
   }
 
   override func contentHeight(width: CGFloat) -> CGFloat {
-    body.height(for: bodyWidth(width)) + padding.top + padding.bottom
+    body.height(for: bodyWidth(width)) + padding.top + padding.bottom + footer.height
   }
 
   override func layoutContent(in rect: CGRect) {
@@ -219,23 +225,98 @@ final class FeedUserCell: FeedManualCell {
     let width = inner + padding.left + padding.right
     bubble.frame = CGRect(x: rect.maxX - width, y: rect.minY, width: width, height: height + padding.top + padding.bottom)
     body.frame = CGRect(x: padding.left, y: padding.top, width: inner, height: height)
+    footer.frame = CGRect(x: rect.minX, y: bubble.frame.maxY, width: rect.width, height: footer.height)
   }
 }
 
 final class FeedAssistantCell: FeedManualCell {
   let body = FeedMarkdownView()
+  private let footer = FeedMessageFooter(alignment: .leading)
 
-  override func setup() { contentView.addSubview(body) }
+  override func setup() {
+    contentView.addSubview(body)
+    contentView.addSubview(footer)
+  }
 
   override func render(_ row: FeedRow) {
     body.onLink = linkHandler()
     body.onCopyCode = { [weak self] code in self?.emit("onCopyCode", ["code": code]) }
     renderMarkdown(body, row, palette: .assistant(theme))
+    footer.configure(row, theme: theme) { [weak self] actionId in self?.emit("onRowAction", ["actionId": actionId]) }
     setNeedsLayout()
   }
 
-  override func contentHeight(width: CGFloat) -> CGFloat { body.height(for: width) }
-  override func layoutContent(in rect: CGRect) { body.frame = rect }
+  override func contentHeight(width: CGFloat) -> CGFloat { body.height(for: width) + footer.height }
+  override func layoutContent(in rect: CGRect) {
+    let height = body.height(for: rect.width)
+    body.frame = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height)
+    footer.frame = CGRect(x: rect.minX, y: rect.minY + height, width: rect.width, height: footer.height)
+  }
+}
+
+/// The meta text and small action buttons under a message (copy, edit, fork). Empty rows take no height.
+final class FeedMessageFooter: UIView {
+  enum Alignment { case leading, trailing }
+  private let alignment: Alignment
+  private let meta = UILabel()
+  private var buttons: [UIButton] = []
+  private(set) var height: CGFloat = 0
+  private static let rowHeight: CGFloat = 30
+
+  init(alignment: Alignment) {
+    self.alignment = alignment
+    super.init(frame: .zero)
+    addSubview(meta)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unused") }
+
+  func configure(_ row: FeedRow, theme: FeedTheme, onAction: @escaping (String) -> Void) {
+    buttons.forEach { $0.removeFromSuperview() }
+    buttons = (row.fields["actions"]?.array ?? []).compactMap { item in
+      guard let id = item["id"]?.string, let label = item["label"]?.string else { return nil }
+      var config = UIButton.Configuration.plain()
+      config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+      config.baseForegroundColor = theme.color("iconSubtle")
+      if let symbol = item["symbol"]?.string, let image = UIImage(systemName: symbol) {
+        config.image = image
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+      } else {
+        config.title = label
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+          var next = attributes
+          next.font = theme.font(theme.small.size - 2, .medium)
+          return next
+        }
+      }
+      let button = UIButton(configuration: config, primaryAction: UIAction { _ in onAction(id) })
+      button.accessibilityLabel = label
+      addSubview(button)
+      return button
+    }
+    meta.text = row.string("meta")
+    meta.font = theme.font(theme.small.size - 2, .medium)
+    meta.textColor = theme.color("foregroundSecondary")
+    meta.isHidden = meta.text?.isEmpty ?? true
+    height = buttons.isEmpty && meta.isHidden ? 0 : Self.rowHeight
+    isHidden = height == 0
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // Trailing: [actions][meta] against the right edge (user bubble); leading: [actions][meta] from the left.
+    var items: [UIView] = buttons
+    if !meta.isHidden { items.append(meta) }
+    let sizes = items.map { $0.sizeThatFits(CGSize(width: bounds.width, height: Self.rowHeight)) }
+    let total = sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, items.count - 1)) * 2
+    var x = alignment == .trailing ? bounds.width - total : 0
+    for (view, size) in zip(items, sizes) {
+      view.frame = CGRect(x: x, y: (Self.rowHeight - size.height) / 2, width: size.width, height: size.height)
+      x += size.width + 2
+    }
+  }
 }
 
 final class FeedReasoningCell: FeedManualCell {

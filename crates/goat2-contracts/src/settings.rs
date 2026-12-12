@@ -399,6 +399,14 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub final_confirm: bool,
+    /// Whether the composer offers a predicted next prompt after a run completes (default true;
+    /// persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
+    /// when on, the host asks a Claude session for its native suggestion and, for a run a person
+    /// started that got none, asks the background text model with the run's last message and
+    /// answer. Off stops both and clears every shown suggestion.
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub prompt_suggestions: bool,
     /// Whether agents may use browser tabs on this host (default true; persisted in settings.json;
     /// v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
     /// person's setting: when false, every agent tab call is refused `browser_disabled` before
@@ -449,6 +457,11 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_dream_require_l1_approval: bool,
+    /// Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
+    /// for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub memory_dream_authorized_providers: Vec<String>,
     /// Whether local semantic memory embeddings are enabled on this host (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -646,6 +659,7 @@ impl Default for HostSettings {
             computer_use_enabled: true,
             cua_strict_input_guards: true,
             final_confirm: false,
+            prompt_suggestions: true,
             enable_agent_browser_access: true,
             blocked_browser_hosts: Vec::new(),
             show_agent_cursor: true,
@@ -656,6 +670,7 @@ impl Default for HostSettings {
             memory_episodic_retention: MemoryEpisodicRetention::Days90,
             memory_dream_enabled: true,
             memory_dream_require_l1_approval: true,
+            memory_dream_authorized_providers: Vec::new(),
             memory_semantic_enabled: true,
             automatic_git_fetch_interval: DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS,
             sidebar_auto_settle_on_merge: true,
@@ -751,6 +766,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default)]
         final_confirm: bool,
         #[serde(default = "default_true")]
+        prompt_suggestions: bool,
+        #[serde(default = "default_true")]
         enable_agent_browser_access: bool,
         #[serde(
             default,
@@ -773,6 +790,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_enabled: bool,
         #[serde(default = "default_true")]
         memory_dream_require_l1_approval: bool,
+        #[serde(default)]
+        memory_dream_authorized_providers: Vec<String>,
         #[serde(default = "default_true")]
         memory_semantic_enabled: bool,
         #[serde(
@@ -833,6 +852,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         computer_use_enabled: f.computer_use_enabled,
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
+        prompt_suggestions: f.prompt_suggestions,
         enable_agent_browser_access: f.enable_agent_browser_access,
         blocked_browser_hosts: f.blocked_browser_hosts,
         show_agent_cursor: f.show_agent_cursor,
@@ -843,6 +863,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_episodic_retention: f.memory_episodic_retention,
         memory_dream_enabled: f.memory_dream_enabled,
         memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
+        memory_dream_authorized_providers: f.memory_dream_authorized_providers,
         memory_semantic_enabled: f.memory_semantic_enabled,
         automatic_git_fetch_interval: f.automatic_git_fetch_interval,
         sidebar_auto_settle_on_merge: f.sidebar_auto_settle_on_merge,
