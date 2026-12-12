@@ -336,6 +336,8 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
   );
   const registry = registryModule.appAtomRegistry;
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+  // Finalizers run last-added first: release held conversations while the registry still exists.
+  yield* Effect.addFinalizer(() => Effect.sync(() => threads.cancelPreparedConversations()));
   const stateAtom = threads.environmentThreadDetails.stateAtom({ environmentId, threadId });
   const observe = (predicate: (state: EnvironmentThreadState) => boolean) =>
     AtomRegistry.toStream(registry, stateAtom).pipe(
@@ -450,7 +452,7 @@ describe("startOpeningEnvironmentThread", () => {
         expect(hydrating(loaded)).toBe(false);
       }),
   );
-+  it.effect("loads a GOAT Bot conversation through the same lease and holds at most two", () =>
+  it.effect("loads a GOAT Bot conversation through the same lease and holds at most two", () =>
     Effect.gen(function* () {
       const h = yield* setup();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

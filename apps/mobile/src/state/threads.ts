@@ -543,6 +543,11 @@ export function preparedConversations(): ReadonlyArray<ConversationLease> {
   return conversationLeases.held();
 }
 
+/** Releases every conversation held for a screen being opened. */
+export function cancelPreparedConversations(): void {
+  conversationLeases.cancelAll();
+}
+
 /**
  * Starts loading a thread or GOAT Bot conversation being opened before its screen renders and
  * subscribes, which otherwise waits for navigation to commit. Repeated taps share one lease.

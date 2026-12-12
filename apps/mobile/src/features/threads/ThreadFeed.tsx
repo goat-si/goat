@@ -388,10 +388,14 @@ export const ThreadFeed = memo(function ThreadFeed({
   // on Android the declarative contentInset floor covers this same window.
   const listMountKey = `${feedThreadKey}:${presentedFeed.some((entry) => entry.type !== "thinking") ? "filled" : "empty"}`;
   // The list whose rows were already on the phone (cached or prepared) when this feed first
-  // rendered. A list that filled in while shown is an uncached load and keeps the timed fallbacks.
-  const [residentListKey] = useState(() =>
+  // rendered. A list that filled in while shown, or emptied and filled again, is an uncached load
+  // and keeps the timed fallbacks.
+  const [residentListKey, setResidentListKey] = useState(() =>
     listMountKey.endsWith(":filled") ? listMountKey : null,
   );
+  if (residentListKey !== null && residentListKey !== listMountKey) setResidentListKey(null);
+  // The last offset the native scroll view reported for the mounted list.
+  const nativeScrollRef = useRef<{ key: string; offset: number } | null>(null);
   const {
     loadedListKeyRef,
     listHeaderSizeRef,
@@ -872,7 +876,17 @@ export const ThreadFeed = memo(function ThreadFeed({
                   residentListKey === revealKey
                     ? watchFeedSettle({
                         onFrame: () => reportLanding(true),
-                        read: () => listRef.current?.getState() ?? null,
+                        read: () => {
+                          const state = listRef.current?.getState();
+                          if (!state) return null;
+                          const native = nativeScrollRef.current;
+                          return {
+                            contentLength: state.contentLength,
+                            scrollLength: state.scrollLength,
+                            scroll: state.scroll,
+                            nativeScroll: native?.key === revealKey ? native.offset : null,
+                          };
+                        },
                         onSettled: reveal,
                       })
                     : null,
@@ -884,7 +898,13 @@ export const ThreadFeed = memo(function ThreadFeed({
               listHeaderSizeRef.current = metrics.headerSize;
               reportLanding(loadedListKeyRef.current === listMountKey);
             }}
-            onScroll={historyAndEndPin.handleScroll}
+            onScroll={(event) => {
+              nativeScrollRef.current = {
+                key: listMountKey,
+                offset: event.nativeEvent.contentOffset.y,
+              };
+              historyAndEndPin.handleScroll(event);
+            }}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollBegin={handleMomentumScrollBegin}

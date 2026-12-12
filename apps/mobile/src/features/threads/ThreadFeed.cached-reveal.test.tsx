@@ -217,6 +217,8 @@ const list = vi.hoisted(() => ({
   geometry: { contentLength: 2_400, scrollLength: 600, scroll: 1_760 },
   /** Grows the content by this much on every animation frame, like rows still being measured. */
   driftPerFrame: 0,
+  /** The offset the native scroll view reports after load; null when it has not moved yet. */
+  nativeScroll: null as number | null,
   load: null as null | (() => void),
 }));
 
@@ -226,6 +228,7 @@ vi.mock("@legendapp/list/keyboard", async () => {
     data: Array<{ id: string }>;
     style?: { opacity?: number };
     onLoad?: () => void;
+    onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
     ref?: (list: unknown) => void;
   };
   function KeyboardAwareLegendList(props: Props) {
@@ -237,7 +240,12 @@ vi.mock("@legendapp/list/keyboard", async () => {
     };
     React.useLayoutEffect(() => {
       props.ref?.(handle);
-      list.load = () => props.onLoad?.();
+      list.load = () => {
+        props.onLoad?.();
+        if (list.nativeScroll !== null) {
+          props.onScroll?.({ nativeEvent: { contentOffset: { y: list.nativeScroll } } });
+        }
+      };
       return () => props.ref?.(null);
     });
     return <div data-feed-list data-hidden={props.style?.opacity === 0 ? "true" : "false"} />;
@@ -327,6 +335,7 @@ beforeEach(() => {
   });
   // 40 pt short of the end: the landing check alone would not reveal it.
   list.geometry = { contentLength: 2_400, scrollLength: 600, scroll: 1_760 };
+  list.nativeScroll = 1_760;
   list.driftPerFrame = 0;
   list.load = null;
 });
@@ -367,6 +376,38 @@ it("keeps an uncached load on the timed fallback even when its list holds still"
   const t = setup({ feed: [], contentPresentation: { kind: "loading" as const } });
   try {
     await t.view.render();
+    await t.show({ feed: thread(20), contentPresentation: { kind: "ready" as const } });
+    await t.load();
+    await t.advance(400);
+    expect(t.hidden()).toBe(true);
+    await t.advance(120);
+    expect(t.hidden()).toBe(false);
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("keeps cached rows hidden until the native list confirms LegendList's offset", async () => {
+  const t = setup({});
+  try {
+    await t.view.render();
+    // LegendList's offset is written before the native list moves; no scroll event arrives.
+    list.nativeScroll = null;
+    await t.load();
+    await t.advance(400);
+    expect(t.hidden()).toBe(true);
+    await t.advance(120);
+    expect(t.hidden()).toBe(false);
+  } finally {
+    await t.dispose();
+  }
+});
+
+it("keeps a cached list that emptied and filled again on the timed fallback", async () => {
+  const t = setup({});
+  try {
+    await t.view.render();
+    await t.show({ feed: [], contentPresentation: { kind: "loading" as const } });
     await t.show({ feed: thread(20), contentPresentation: { kind: "ready" as const } });
     await t.load();
     await t.advance(400);

@@ -18,7 +18,11 @@ export interface PrepareConversationInput {
   /** The conversation a bot destination shows: the main bot's or the member's own thread. */
   readonly chatThreadId?: ThreadId;
   readonly taskId?: string;
-  /** Newer taps win: an older generation is stale and prepares nothing. Omitted: the next one. */
+  /**
+   * Newer taps win: an older generation is stale and prepares nothing. Omitted: the next one.
+   * Selection resolves its target synchronously today, so only a target that resolves later
+   * (from `nextConversationGeneration`) passes one.
+   */
   readonly generation?: number;
 }
 

@@ -69,3 +69,11 @@ Class: C3 (mobile state + navigation warmup + feed reveal; no wire/contract chan
 - NOT RUN: Hermes simulator capture (production .tsx changed: ThreadFeed.tsx); handed to the origin Mac for PR evidence.
 - NOT RUN: on-device measurement of which reveal path a cached feed takes today (landed / 500 ms / 650 ms).
 
+
+## C: post-build review
+
+- Opus 5.5 advisor, round 1 on fb9ab70811: GO-WITH-FIXES (blockers=1). P1: a stray `+` at the start of a threads.test.ts line (left over from building the patch; parsed as unary plus). Fixed. Also taken: the idle preload has no 2 s deadline (it waits for real idle time); the "no idle callbacks" test injects `null` instead of relying on the default parameter; a frame-cap test for the watcher; the lease comment says no caller passes a generation yet.
+- Grok 4.7 (fresh reviewer, task thr_7fe3891593d7e8f3a47b7c5abec1dae2), round 1 on fb9ab70811: FAIL. P1: on a list where LegendList's inset-end hold does not run (Android; iOS without automatic insets), `getState().scroll` is optimistic: LegendList writes it before the native list moves (@legendapp/list react-native.js:2474), so "still geometry" alone can reveal a list that has not landed. P2: the resident flag survived a filled -> empty -> filled remount of the same list. P3: leases outliving a test's registry in threads.test.ts.
+- Fix: the steady rule now also needs a native scroll event for the mounted list whose offset is within 2 pt of LegendList's (LegendList's `lastNativeScroll` is the same raw contentOffset, react-native.js:6602) and that holds still with the rest; without one the 500 ms fallback stands. The resident flag clears once the list key leaves `:filled`. threads.test.ts cancels held leases before disposing the registry (`cancelPreparedConversations`). The new ThreadFeed.cached-reveal cases "keeps cached rows hidden until the native list confirms LegendList's offset" and "keeps a cached list that emptied and filled again on the timed fallback" fail on fb9ab70811 and pass after.
+- Lease key: computer + conversation thread (a bot chat and a direct tap on that thread share one lease), not the longer key in the plan; `held()` replaces the planned `active()`; selection does not call a tap-time module preload (idle preload only).
+

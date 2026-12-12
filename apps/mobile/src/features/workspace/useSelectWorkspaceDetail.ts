@@ -36,7 +36,7 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
   }
 }
 
-type IdleRequest = (run: () => void, options: { readonly timeout: number }) => unknown;
+type IdleRequest = (run: () => void) => unknown;
 
 const CONVERSATION_ROUTES: ReadonlyArray<ConversationRouteName> = ["Thread", "GoatBot"];
 const preloadedRoutes = new Set<ConversationRouteName>();
@@ -45,31 +45,29 @@ const scheduledRoutes = new Set<ConversationRouteName>();
 /**
  * Runs the conversation routes' modules in idle time, one idle job per route, so the first tap on
  * a thread or GOAT Bot row renders without evaluating them. A runtime without idle callbacks
- * loads them on the first render, as before.
+ * (null) loads them on the first render, as before. No deadline: a cold start busy past its
+ * first frames is not held up by them.
  */
 export function scheduleConversationRoutePreloads(
-  requestIdle: IdleRequest | undefined = typeof requestIdleCallback === "function"
-    ? requestIdleCallback
-    : undefined,
+  requestIdle: IdleRequest | null = typeof requestIdleCallback === "function"
+    ? (run) => requestIdleCallback(run)
+    : null,
 ) {
-  if (requestIdle === undefined) return;
+  if (requestIdle === null) return;
   for (const name of CONVERSATION_ROUTES) {
     if (preloadedRoutes.has(name) || scheduledRoutes.has(name)) continue;
     scheduledRoutes.add(name);
-    requestIdle(
-      () => {
-        scheduledRoutes.delete(name);
-        if (preloadedRoutes.has(name)) return;
-        preloadedRoutes.add(name);
-        try {
-          preloadConversationRouteScreen(name);
-        } catch {
-          // Metro keeps a module's load error and throws it again when the route renders,
-          // inside the route's error boundary; thrown here it would end the app.
-        }
-      },
-      { timeout: 2_000 },
-    );
+    requestIdle(() => {
+      scheduledRoutes.delete(name);
+      if (preloadedRoutes.has(name)) return;
+      preloadedRoutes.add(name);
+      try {
+        preloadConversationRouteScreen(name);
+      } catch {
+        // Metro keeps a module's load error and throws it again when the route renders,
+        // inside the route's error boundary; thrown here it would end the app.
+      }
+    });
   }
 }
 

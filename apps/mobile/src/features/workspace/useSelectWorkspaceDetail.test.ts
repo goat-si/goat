@@ -71,7 +71,7 @@ describe("scheduleConversationRoutePreloads", () => {
   });
 
   it("does nothing where the runtime has no idle callbacks", () => {
-    scheduleConversationRoutePreloads(undefined);
+    scheduleConversationRoutePreloads(null);
     expect(mocks.preloadConversationRouteScreen).not.toHaveBeenCalled();
   });
 });
