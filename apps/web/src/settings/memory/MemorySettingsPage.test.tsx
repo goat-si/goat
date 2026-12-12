@@ -239,6 +239,58 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.textContent).toContain("External update visible probe");
   });
 
+  it("keeps a search-opened file outside the browse filter across host refreshes", async () => {
+    let now = "2026-12-12T20:20:00Z";
+    const { container, memory } = await renderMemoryPage("memory", { now: () => now });
+    const scopeTrigger = container.querySelector<HTMLElement>('[aria-label="Files to browse"]');
+    expect(scopeTrigger).not.toBeNull();
+    await act(async () => {
+      scopeTrigger?.click();
+    });
+    await flush();
+    const sharedOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (option) => option.textContent?.trim() === "Shared",
+    );
+    expect(sharedOption).not.toBeNull();
+    await act(async () => {
+      sharedOption?.click();
+    });
+    await flush(45);
+    expect(container.querySelector('[data-memory-file-item="bots/main/MEMORY.md"]')).toBeNull();
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search memory"]');
+    expect(searchInput).not.toBeNull();
+    await act(async () => {
+      if (searchInput) setNativeInputValue(searchInput, "status summaries");
+    });
+    await act(async () => {
+      findButton(container, "Search")?.click();
+    });
+    await flush(45);
+    const hit = container.querySelector<HTMLElement>('[data-memory-search-hit="bots/main/MEMORY.md"]');
+    expect(hit).not.toBeNull();
+    await act(async () => {
+      hit?.click();
+    });
+    await flush(45);
+    expect(container.textContent).toContain("Main Bot Memory");
+
+    now = "2026-12-12T20:20:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-refresh-while-filtered",
+        clientRequestId: "external-refresh-while-filtered",
+        path: "projects/refresh-trigger.md",
+        content: "# Refresh Trigger\n\nExternal refresh trigger.\n",
+      });
+    });
+    await flush(45);
+
+    expect(container.textContent).toContain("bots/main/MEMORY.md");
+    expect(container.textContent).toContain("Main Bot Memory");
+  });
+
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     (window as { goat2Desktop?: { revealInFinder: (path: string) => Promise<void> } }).goat2Desktop = {

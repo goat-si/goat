@@ -190,10 +190,12 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       }
       setFiles(outcome.value);
       const visible = filterFilesByOverviewScope(outcome.value, overviewScope);
-      const nextSelected = chooseInitialFile(
-        visible.length > 0 ? visible : outcome.value,
-        selectedPathRef.current,
-      );
+      const selectable = visible.length > 0 ? visible : outcome.value;
+      const currentPath = selectedPathRef.current;
+      const nextSelected =
+        currentPath !== null && outcome.value.some((entry) => entry.path === currentPath)
+          ? currentPath
+          : chooseInitialFile(selectable, currentPath);
       if (nextSelected !== selectedPathRef.current) setSelectedPath(nextSelected);
     });
   }, [client, memoryTransport, statusReady, statusUpdatedAt, filesReloadNonce, overviewScope]);
