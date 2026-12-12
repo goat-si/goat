@@ -86,7 +86,7 @@ describe("WorkspaceTabPanes", () => {
     act(() => root.unmount());
   });
 
-  it("mounts prewarm tabs hidden once idle, without running their effects until selected", async () => {
+  it("mounts prewarm tabs hidden one per idle period, without running their effects until selected", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const idle: (() => void)[] = [];
     vi.stubGlobal("requestIdleCallback", (callback: () => void) => idle.push(callback));
@@ -125,8 +125,11 @@ describe("WorkspaceTabPanes", () => {
     expect(idle).toHaveLength(1);
     await act(async () => idle.shift()!());
     const threads = instance("threads");
-    const bots = instance("bots");
     expect(threads).not.toBeNull();
+    expect(instance("bots")).toBeNull();
+    expect(idle).toHaveLength(1);
+    await act(async () => idle.shift()!());
+    const bots = instance("bots");
     expect(bots).not.toBeNull();
     expect(instance("library")).toBeNull();
     // Hidden panes run no effects, so a prewarmed tab doesn't act as if it was opened.
@@ -136,7 +139,7 @@ describe("WorkspaceTabPanes", () => {
     await renderPanes("threads");
     expect(instance("threads")).toBe(threads);
     expect(effects).toEqual(["inbox", "threads"]);
-    // Re-rendering with an equal prewarm list schedules nothing new.
+    // Nothing is left to prewarm, so nothing more is scheduled.
     expect(idle).toHaveLength(0);
 
     // A theme reset evicts hidden prewarmed panes, then prewarms again when idle.

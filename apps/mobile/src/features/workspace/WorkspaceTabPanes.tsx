@@ -7,7 +7,7 @@ import { View } from "react-native";
  * fills in. Hidden tabs keep their state but run no effects, so they register no keyboard
  * commands, back handlers, or header options.
  *
- * `prewarm` tabs mount hidden once the app is idle after the first tab settles, so their first
+ * `prewarm` tabs mount hidden, one per idle period after the first tab settles, so their first
  * visit also shows a ready list. Prewarming is not a visit: the tab stays hidden and runs no
  * effects until it is selected.
  *
@@ -63,25 +63,24 @@ export function WorkspaceTabPanes<Tab extends string>(props: {
     });
   }
 
-  // A string, so a new array with the same tabs doesn't schedule another pass.
-  const prewarmTabs = (props.prewarm ?? []).filter((tab) => props.tabs.includes(tab)).join("\n");
+  // One tab per idle period, so mounting two lists never lands in one long commit.
+  const nextPrewarm = props.prewarm?.find(
+    (tab) => props.tabs.includes(tab) && !visited.includes(tab) && !prewarmed.includes(tab),
+  );
   // oxlint-disable-next-line goat/react-effect-budget -- mounts priority tabs hidden once the visible tab settles
   useEffect(() => {
-    if (!prewarmTabs) return;
+    if (nextPrewarm === undefined) return;
     const idle = requestIdleCallback(
       () =>
-        setState((current) => {
-          const missing = (prewarmTabs.split("\n") as Tab[]).filter(
-            (tab) => !current.visited.includes(tab) && !current.prewarmed.includes(tab),
-          );
-          return missing.length === 0
+        setState((current) =>
+          current.visited.includes(nextPrewarm) || current.prewarmed.includes(nextPrewarm)
             ? current
-            : { ...current, prewarmed: [...current.prewarmed, ...missing] };
-        }),
+            : { ...current, prewarmed: [...current.prewarmed, nextPrewarm] },
+        ),
       { timeout: 2_000 },
     );
     return () => cancelIdleCallback(idle);
-  }, [prewarmTabs, state.resetKey]);
+  }, [nextPrewarm]);
 
   return props.tabs.map((tab) =>
     visited.includes(tab) || prewarmed.includes(tab) ? (
