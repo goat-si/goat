@@ -59,22 +59,40 @@ else fail 'sha256sum or shasum is required'; fi
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
 fetch_release_metadata() {
  headers=$work/release-headers
+ payload=$work/release.json
+ downloaded=0
+ case $1 in
+  file://*) fetch "$1" "$payload" || fail "could not fetch release metadata for $version"; return 0;;
+ esac
  if command -v curl >/dev/null 2>&1; then
-  curl -fsSL -D "$headers" "$1" -o "$work/release.json" && return 0
+  # Preserve the GitHub error body and check the response status below.
+  curl -sSL -D "$headers" "$1" -o "$payload" && downloaded=1
  elif command -v wget >/dev/null 2>&1; then
-  wget -S "$1" -O "$work/release.json" 2>"$headers" && return 0
+  if wget --help 2>&1 | grep -q -- '--content-on-error'; then
+   wget --content-on-error -S "$1" -O "$payload" 2>"$headers" && downloaded=1
+  else
+   wget -S "$1" -O "$payload" 2>"$headers" && downloaded=1
+  fi
  else
   fail 'curl or wget is required'
  fi
  # Both downloaders may record more than one response (e.g. a proxy or redirect).
- if [ -f "$headers" ] && awk '
+ response=$(awk '
+  { sub(/\r$/, "") }
   $1 ~ /^HTTP\// { status=$2; limited=0 }
-  tolower($1) == "x-ratelimit-remaining:" && $2 ~ /^0\r?$/ { limited=1 }
+  tolower($1) == "x-ratelimit-remaining:" && $2 == "0" { limited=1 }
   tolower($1) == "retry-after:" { limited=1 }
-  END { exit !(status == 429 || (status == 403 && limited)) }
- ' "$headers"; then
-  fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
- fi
+  END { if (status == 403 && limited) print "limited"; else print status }
+ ' "$headers" 2>/dev/null || :)
+ case $response in
+  2[0-9][0-9]) [ "$downloaded" = 0 ] || return 0;;
+  429) response=limited;;
+  403)
+   if [ -f "$payload" ] && LC_ALL=C grep -iq 'secondary rate limit' "$payload"; then
+    response=limited
+   fi;;
+ esac
+ [ "$response" != limited ] || fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
  fail "could not fetch release metadata for $version"
 }
 # Private staging is on the same filesystem as the final versions for atomic rename.

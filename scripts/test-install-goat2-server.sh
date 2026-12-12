@@ -445,29 +445,42 @@ install --version "$nightly_tag" --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'explicit --version API lookup did not install expected tag' >&2; exit 1;; esac
 
 # GitHub can return 403 for either a rate limit or an unrelated access denial.
+GOAT2_GITHUB_API_BASE='http://127.0.0.1:1'
 cat > "$scratch/bin/curl" <<'CURL'
 #!/bin/sh
 while [ "$#" -gt 1 ]; do
  case $1 in
-  -D) printf 'HTTP/2 302\r\nx-ratelimit-remaining: 0\r\n\r\nHTTP/2 %s\r\nx-ratelimit-remaining: %s\r\n\r\n' "$FAKE_HTTP_STATUS" "$FAKE_RATE_REMAINING" > "$2"; break;;
+  -f*) fail_on_error=true;;
+  -D) printf 'HTTP/2 302\r\nx-ratelimit-remaining: 0\r\n\r\nHTTP/2 %s\r\nx-ratelimit-remaining: %s\r\n\r\n' "$FAKE_HTTP_STATUS" "$FAKE_RATE_REMAINING" > "$2"; shift;;
+  -o)
+   if [ "${fail_on_error:-false}" != true ]; then
+    printf '{"message":"%s"}\n' "$FAKE_HTTP_MESSAGE" > "$2"
+   fi
+   shift;;
  esac
  shift
 done
-exit 22
+[ "${fail_on_error:-false}" != true ] || exit 22
 CURL
 chmod +x "$scratch/bin/curl"
-for response in '403 0' '403 1' '429 1'; do
- FAKE_HTTP_STATUS=${response% *}; FAKE_RATE_REMAINING=${response#* }
- export FAKE_HTTP_STATUS FAKE_RATE_REMAINING
+for response in primary forbidden secondary too-many; do
+ case $response in
+  primary) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=0; FAKE_HTTP_MESSAGE='API rate limit exceeded';;
+  forbidden) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='Resource not accessible';;
+  secondary) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='You have exceeded a secondary rate limit.';;
+  too-many) FAKE_HTTP_STATUS=429; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='Too many requests';;
+ esac
+ export FAKE_HTTP_STATUS FAKE_RATE_REMAINING FAKE_HTTP_MESSAGE
  if install --version "$nightly_tag" --no-service; then echo 'failed API response installed' >&2; exit 1; fi
  case $response in
-  '403 1')
+  forbidden)
    grep -Fq 'could not fetch release metadata' "$scratch/out"
    if grep -Fq 'GitHub API rate limit' "$scratch/out"; then echo 'unrelated 403 called a rate limit' >&2; exit 1; fi;;
   *) grep -Fq 'GitHub API rate limit' "$scratch/out" && grep -Fq -- '--archive' "$scratch/out" || exit 1;;
  esac
 done
 rm "$scratch/bin/curl"
+GOAT2_GITHUB_API_BASE="file://$scratch/api"
 
 # 3b. Live Nightly report 2026-12-12: SSH host prepare turns the Nightly host feed into the repository's
 # releases/download base and pins the tag the feed names (host_prepare/run.rs). That base installs a pinned tag, the
