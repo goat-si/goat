@@ -311,6 +311,9 @@ fn parse_entity(b: &[u8], p: usize) -> Option<(String, usize)> {
     lookup_entity(name).map(|v| (v.to_string(), i + 1))
 }
 
+/// Destination range, optional title range and end of an inline link's `(...)` tail.
+type LinkTail = ((usize, usize), Option<(usize, usize)>, usize);
+
 /// (kind, style, link, image, display text, content start, content end) of a run being emitted.
 type PendingRun = (
     RunKind,
@@ -790,8 +793,7 @@ impl Parser<'_> {
     }
 
     /// `(dest "title")` at `p`: destination range, title range, end.
-    #[allow(clippy::type_complexity)]
-    fn link_tail(&mut self, p: usize) -> Option<((usize, usize), Option<(usize, usize)>, usize)> {
+    fn link_tail(&mut self, p: usize) -> Option<LinkTail> {
         let b = self.b;
         if b.get(p) != Some(&b'(') {
             return None;
