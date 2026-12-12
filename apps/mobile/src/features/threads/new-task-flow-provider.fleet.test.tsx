@@ -34,9 +34,6 @@ vi.mock("@goat2/client/fleet-interest", () => ({
     return mocks.release;
   },
 }));
-vi.mock("../../state/machine-new-thread-options", () => ({
-  readMachineNewThreadOptionsCommand: { fleetOptions: true },
-}));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { fleetOptions?: true }) =>
     command?.fleetOptions ? mocks.readFleetOptions : vi.fn(),
@@ -60,7 +57,11 @@ vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: () => Atom.make(AsyncResult.initial(true)), listRefs: mocks.refs },
 }));
 vi.mock("../../state/projects", () => ({
-  projectEnvironment: { readFile: () => Atom.make(AsyncResult.initial(true)), openScratch: {} },
+  projectEnvironment: {
+    readFile: () => Atom.make(AsyncResult.initial(true)),
+    openScratch: {},
+    readMachineNewThreadOptions: { fleetOptions: true },
+  },
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: () => Atom.make(AsyncResult.initial(true)) },
@@ -139,7 +140,7 @@ vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
 
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 import { clearNewTaskFleetMachineOptions } from "./new-task-fleet-machines";
-import { remoteMachineKey } from "../fleet/threadMachine";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
 
 const HOME = EnvironmentId.make("home");
 const MAC_STUDIO = remoteMachineKey(HOME, "mac-studio");

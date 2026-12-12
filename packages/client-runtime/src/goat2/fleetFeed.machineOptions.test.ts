@@ -12,7 +12,7 @@ import type { ClientFrame, MachineNewThreadOptions, Project } from "@goat2/contr
 import { Effect } from "effect";
 import { launchGoat2Thread } from "./commandMethod.ts";
 import { listGoat2VcsRefs } from "./gitMethods.ts";
-import { readGoat2MachineNewThreadOptions } from "./machineNewThreadOptions.ts";
+import { readGoat2MachineNewThreadOptions } from "./fleetFeed.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 

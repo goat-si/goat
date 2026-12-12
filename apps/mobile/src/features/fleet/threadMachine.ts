@@ -1,32 +1,7 @@
 import type { EnvironmentId } from "@goat2/contracts";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
 
-const PREFIX = "goat2-fleet-remote:";
-
-export function remoteMachineKey(environmentId: EnvironmentId, nodeId: string): EnvironmentId {
-  return `${PREFIX}${encodeURIComponent(environmentId)}:${encodeURIComponent(nodeId)}` as EnvironmentId;
-}
-
-export function machineTransportId(key: EnvironmentId): EnvironmentId {
-  if (!key.startsWith(PREFIX)) return key;
-  const separator = key.indexOf(":", PREFIX.length);
-  if (separator < 0) return key;
-  try {
-    return decodeURIComponent(key.slice(PREFIX.length, separator)) as EnvironmentId;
-  } catch {
-    return key;
-  }
-}
-
-export function parseRemoteMachineKey(key: EnvironmentId): { environmentId: string; nodeId: string } | null {
-  if (!key.startsWith(PREFIX)) return null;
-  const separator = key.indexOf(":", PREFIX.length);
-  if (separator < 0) return null;
-  try {
-    return { environmentId: decodeURIComponent(key.slice(PREFIX.length, separator)), nodeId: decodeURIComponent(key.slice(separator + 1)) };
-  } catch {
-    return null;
-  }
-}
+export { machineTransportId, parseRemoteMachineKey, remoteMachineKey } from "../../lib/fleetMachineKey";
 
 export function threadMachineKey(thread: {
   readonly environmentId: EnvironmentId;

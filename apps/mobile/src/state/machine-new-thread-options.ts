@@ -7,7 +7,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 
-/** The session method packages/client-runtime/src/goat2/machineNewThreadOptions.ts registers. */
+/** The session method packages/client-runtime/src/goat2/fleetFeed.ts serves (session.ts registers it). */
 const GOAT2_MACHINE_NEW_THREAD_OPTIONS_METHOD = "goat2.machineNewThreadOptions";
 
 export interface MachineNewThreadOptionsInput {

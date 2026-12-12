@@ -107,7 +107,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useSafeGT } from "../../i18n/safeGT";
-import { machineTransportId } from "../fleet/threadMachine";
+import { machineTransportId } from "../../lib/fleetMachineKey";
 import { newTaskFleetMachineSelectable } from "./new-task-fleet-machines";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 // A draft has no thread projection yet, so it never carries cloud follow-up limits.

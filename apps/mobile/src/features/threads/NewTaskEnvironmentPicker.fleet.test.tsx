@@ -95,7 +95,7 @@ vi.mock("../../state/queries", () => ({
 }));
 vi.mock("./checkout-new-task-branch", () => ({ checkoutNewTaskBranch: vi.fn() }));
 
-import { remoteMachineKey } from "../fleet/threadMachine";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
 import { NewTaskEnvironmentPickerRouteScreen } from "./NewTaskContextPickerScreens";
 import type { NewTaskFleetMachine } from "./new-task-fleet-machines";
 

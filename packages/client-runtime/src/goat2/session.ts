@@ -99,12 +99,12 @@ import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "@goat2/client/fleet-interest";
-import { followGoat2Fleet } from "./fleetFeed.ts";
 import {
+  followGoat2Fleet,
   GOAT2_MACHINE_NEW_THREAD_OPTIONS_METHOD,
   readGoat2MachineNewThreadOptions,
   type Goat2MachineNewThreadOptionsInput,
-} from "./machineNewThreadOptions.ts";
+} from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import { registerGoat2ServerUpdateMethods } from "./serverUpdateMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";

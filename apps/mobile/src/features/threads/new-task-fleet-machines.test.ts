@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { remoteMachineKey } from "../fleet/threadMachine";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
 import {
   listNewTaskFleetMachines,
   newTaskFleetMachineServerConfig,

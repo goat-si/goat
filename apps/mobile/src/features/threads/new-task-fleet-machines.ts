@@ -10,7 +10,7 @@ import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import type { EnvironmentId, ServerConfig, ServerProvider } from "@goat2/contracts";
 import { useSyncExternalStore } from "react";
 
-import { parseRemoteMachineKey, remoteMachineKey } from "../fleet/threadMachine";
+import { parseRemoteMachineKey, remoteMachineKey } from "../../lib/fleetMachineKey";
 
 type FleetMachine = MobileFleetSnapshot["machines"][number];
 
@@ -107,10 +107,12 @@ function publishOptions() {
   for (const listener of listeners) listener();
 }
 
+/** Keeps one fleet machine's options: the machine New Thread last opened replaces the one before. */
 export function setNewTaskFleetMachineOptions(
   environmentId: EnvironmentId,
   options: NewTaskFleetMachineOptions,
 ): void {
+  optionsByMachine.clear();
   optionsByMachine.set(String(environmentId), options);
   publishOptions();
 }
