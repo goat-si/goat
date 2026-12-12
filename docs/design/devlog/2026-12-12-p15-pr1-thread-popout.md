@@ -82,6 +82,18 @@ Observed in code at the baseline:
 - P2 fixed: a popout's navigation stays only for its own thread on its own machine (the machine query is compared too),
   and a navigation to another popout's page is refused instead of loading it in the main window.
 
+### Merge of origin/goat2 (2026-12-12, PR #5512 was conflicting)
+
+- origin/goat2 merged into the branch (no rebase): 12 commits, one conflict in apps/web/src/main.tsx (the popout route
+  constant next to P14-4a's FIRST_FRAME_WAIT_MS; both kept).
+- P13-0's frozen react-effect-hooks-justified ratchet (397) came in with it: the popout page's two justified effects
+  are gone. The window title is a React 19 <title> element, and the window-controls overlay class is synced once when
+  the popout chunk loads (a popout's page lives as long as its window).
+- apps/web/scripts/check-entry-bundle.mjs (P14-4a budget) on the merge: entry JS 9,519,286 B raw / 2,888,295 B gzip
+  (budget 9,600,000 / 2,915,000), largest first frame (threads) 9,929,376 / 3,031,030 (budget 10,015,000 / 3,058,000).
+  origin/goat2 at the merge: entry 9,514,211 / 2,886,743, threads 9,923,712 / 3,029,291, so this branch adds
+  +5,075 B raw / +1,552 B gzip to the entry.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

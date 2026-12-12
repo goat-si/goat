@@ -4,7 +4,7 @@
 // pane draws it) and "Dock back to main window". None of the workspace's app-wide effects run here (notifications, the
 // tray feed, deep links, the persisted UI state): the main window keeps them, so a popout never shows a notification
 // twice or moves the main window's place.
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
@@ -24,6 +24,12 @@ import { parseThreadPopoutLocation } from "./threadPopoutLocation.ts";
 
 /** The macOS traffic lights sit at x 16 in a 40px title bar (apps/desktop DesktopWindowAppearance.ts): content starts after them. */
 const MAC_TITLEBAR_INSET = 84;
+
+// Windows and Linux draw the window buttons over the title bar's right end (titleBarOverlay). A popout's page is its
+// window's only page, so it follows the overlay's geometry for its whole life from the moment this chunk loads.
+if (typeof window !== "undefined" && window.goat2Desktop?.threadPopouts !== undefined && window.goat2Desktop.platform !== "darwin") {
+  syncDocumentWindowControlsOverlayClass();
+}
 
 export function ThreadPopoutRoute() {
   const ref = parseThreadPopoutLocation(location.pathname, location.search);
@@ -66,11 +72,6 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const { projects } = useHostProjects();
   const bridge = threadPopoutsBridge();
   const title = card?.title || t("popout.windowTitle");
-  // The window's title (Window menu, task switcher) is the thread's.
-  // ratchet-allow react-effect-hooks -- mirrors the thread title into document.title, which the desktop window shows
-  useEffect(() => {
-    document.title = title;
-  }, [title]);
   useThreadFindShortcut(card && !unavailable ? key : null);
   const dock = bridge ? () => void bridge.dock(popout).catch(() => undefined) : null;
   // Another thread opened from this one (a fork it started, a link in its timeline, a child in a banner) opens in the
@@ -86,6 +87,8 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
     <PopoutFrame
       header={
         <>
+          {/* The window's title (Window menu, task switcher) is the thread's: React hoists it into the document head. */}
+          <title>{title}</title>
           <div style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
             {card ? <ThreadHeaderBreadcrumb project={threadProjectLabel(card, projects)} title={title} /> : null}
           </div>
@@ -121,9 +124,6 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
 
 function PopoutFrame({ header, children }: { readonly header: ReactNode; readonly children: ReactNode }) {
   const platform = threadPopoutsBridge() ? window.goat2Desktop?.platform : undefined;
-  // Windows and Linux draw the window buttons over the title bar's right end (titleBarOverlay): keep clear of them.
-  // ratchet-allow react-effect-hooks -- tracks the native window-controls overlay so the title bar keeps clear of it
-  useEffect(() => (platform !== undefined && platform !== "darwin" ? syncDocumentWindowControlsOverlayClass() : undefined), [platform]);
   return (
     <div data-desktop={platform !== undefined ? "" : undefined} data-thread-popout="" style={{ backgroundColor: "var(--surface-shell)", color: "var(--fg-primary)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div data-topbar="" data-chat-header="" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 40, paddingLeft: platform === "darwin" ? MAC_TITLEBAR_INSET : 16, paddingRight: "var(--workspace-native-controls-inset, 12px)" }}>
