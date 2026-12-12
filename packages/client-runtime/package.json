@@ -91,6 +91,10 @@
       "types": "./src/goatBot/home.ts",
       "default": "./src/goatBot/home.ts"
     },
+    "./goatBot/face": {
+      "types": "./src/goatBot/face.ts",
+      "default": "./src/goatBot/face.ts"
+    },
     "./goatBot": {
       "types": "./src/goatBot/index.ts",
       "default": "./src/goatBot/index.ts"
@@ -138,6 +142,10 @@
     "./device/hub-access": {
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"
+    },
+    "./device/home-button": {
+      "types": "./src/device/homeButton.ts",
+      "default": "./src/device/homeButton.ts"
     },
     "./preview/server-browser-stream": {
       "types": "./src/preview/serverBrowserStream.ts",
