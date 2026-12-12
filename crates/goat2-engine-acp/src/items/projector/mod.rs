@@ -89,6 +89,10 @@ pub struct TurnProjector {
     /// turn, used to tell whether the agent produced an actual reply after a refused/declined tool
     /// permission.
     assistant_text_seq: u64,
+    /// The agent's latest output in this turn is assistant text: set by visible assistant text,
+    /// cleared by a newly projected tool call. A model step that ends (ACP `usage_update`) with
+    /// this set ended on its reply.
+    reply_ends_in_text: bool,
     hooks: Option<Hooks>,
     launch_env: Vec<(String, String)>,
     /// v1 `toolCallIdsByBackgroundTaskId`.
@@ -140,6 +144,7 @@ impl TurnProjector {
             plan: None,
             answer: String::new(),
             assistant_text_seq: 0,
+            reply_ends_in_text: false,
             hooks: None,
             launch_env: Vec::new(),
             background_tasks: Vec::new(),
@@ -397,6 +402,49 @@ impl TurnProjector {
         self.close_assistant_with_phase(phase, out);
     }
 
+    /// The open assistant reply is finished: not held across a tool, not inside an unfinished
+    /// markdown construct, and no tool other than `ignored_tools` (turn-holding timers) runs.
+    fn open_reply_finished(&self, ignored_tools: &HashSet<String>) -> bool {
+        self.assistant.as_ref().is_some_and(|segment| {
+            segment.held.is_none()
+                && !segment.scan.unfinished()
+                && !self.has_running_tools_except(ignored_tools)
+        })
+    }
+
+    /// Close the open assistant segment because reasoning starts. A finished, substantive reply
+    /// ([goat2_contracts::is_substantive_assistant_reply_text]) is the answer the agent gave before
+    /// it went on thinking (a steer it read, a wakeup), so it is stamped `FinalAnswer` and folding
+    /// keeps it; thin narration ("Checking files.") and anything unfinished stay unphased.
+    pub fn close_assistant_for_thought(
+        &mut self,
+        ignored_tools: &HashSet<String>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let final_answer = self.open_reply_finished(ignored_tools)
+            && self.assistant.as_ref().is_some_and(|segment| {
+                goat2_contracts::is_substantive_assistant_reply_text(&segment.text)
+            });
+        let phase = final_answer.then_some(AssistantMessagePhase::FinalAnswer);
+        self.close_assistant_with_phase(phase, out);
+    }
+
+    /// At the end of a model step (ACP `usage_update`) in a steered turn: when the step ended on
+    /// its reply (assistant text after its last tool call) and that reply is finished, close it as
+    /// `FinalAnswer` so the next step (the answer to a steer, a wakeup tool) cannot merge into it
+    /// or close it unphased.
+    pub fn close_reply_at_step_end(
+        &mut self,
+        ignored_tools: &HashSet<String>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        if !self.reply_ends_in_text || !self.open_reply_finished(ignored_tools) {
+            return;
+        }
+        self.close_reasoning(out);
+        self.close_assistant_with_phase(Some(AssistantMessagePhase::FinalAnswer), out);
+    }
+
     pub(super) fn close_reasoning(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(segment) = self.reasoning.take() {
             if segment.text.trim().is_empty() {
@@ -573,6 +621,7 @@ impl TurnProjector {
         let item_id = segment.item_id.clone();
         if !reasoning && !effective_text.trim().is_empty() {
             self.assistant_text_seq += 1;
+            self.reply_ends_in_text = true;
         }
         (item_id, delta, release)
     }

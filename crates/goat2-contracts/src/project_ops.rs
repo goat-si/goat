@@ -444,6 +444,26 @@ pub struct ProjectUpdateInput {
     #[ts(optional)]
     #[schemars(with = "Vec<ClosedProjectScript>")]
     pub scripts: Option<Vec<ProjectScript>>,
+    /// The task folder's members (P15-PR5, [crate::TaskFolderMemberInput]); the list replaces the
+    /// current one, and an empty list makes the project a single folder again.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::TaskFolderMemberInput>")]
+    pub member_roots: Option<Vec<crate::TaskFolderMemberInput>>,
+    /// The project's secrets ([crate::ProjectSecrets]); null removes them. Set by a person in GOAT:
+    /// an agent's `project.update` that sets them (or a member's) is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ProjectSecrets>")]
+    pub secrets: Option<Option<crate::ProjectSecrets>>,
     /// Pinned projects lead project pickers.
     #[serde(
         default,
@@ -781,6 +801,18 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
             pub scripts: Option<Vec<ProjectScript>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            pub member_roots: Option<Vec<crate::TaskFolderMemberInput>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nullable"
+            )]
+            pub secrets: Option<Option<crate::ProjectSecrets>>,
             /// Pinned projects lead project pickers.
             #[serde(
                 default,
@@ -813,6 +845,8 @@ impl<'de> Deserialize<'de> for ProjectUpdateInput {
             favicon_path: raw.favicon_path,
             default_thread_env_mode: raw.default_thread_env_mode,
             scripts: raw.scripts,
+            member_roots: raw.member_roots,
+            secrets: raw.secrets,
             pinned: raw.pinned,
             archived: raw.archived,
         })

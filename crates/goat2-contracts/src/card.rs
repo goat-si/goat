@@ -14,6 +14,18 @@ use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
 pub use crate::goal::{ProviderGoal, ProviderGoalStatus};
 
+/// Compact in-memory summary of a host-managed background process currently running for a thread.
+/// Never persisted to disk; overlaid on `ThreadCard` by the owning host while active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundProcessSummary {
+    pub process_id: String,
+    pub label: String,
+    /// `"completion"` or `"monitor"`.
+    pub mode: String,
+    pub started_at: String,
+}
+
 crate::open_enum! {
     pub enum TitleRegenerationOutcome {
         Renamed => "renamed",
@@ -558,6 +570,16 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub can_promote_to_steer: Option<bool>,
+    /// Active host-managed background processes (`process.run`) owned by this thread.
+    /// In memory only (never persisted to card.json or the index); absent when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<BackgroundProcessSummary>")]
+    pub active_background_processes: Option<Vec<BackgroundProcessSummary>>,
     /// Whether a non-compaction user input is known to have reached the engine. `false` means
     /// the known history has none; absent means the card predates this projection (it is not
     /// backfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is

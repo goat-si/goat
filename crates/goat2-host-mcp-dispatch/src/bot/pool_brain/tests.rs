@@ -433,6 +433,19 @@ async fn open_host(dir: &std::path::Path) -> Host {
     open_host_with(dir, Default::default()).await
 }
 
+/// This machine's join journal says it enrolled in a Pool (written before its first claim).
+fn enroll(dir: &std::path::Path) {
+    write_journal(
+        dir,
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            enrolled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
 async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::FakeScript) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
@@ -447,6 +460,8 @@ async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::Fake
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    // Host start with the Pool switch off (GOAT2_POOL=0): these tests turn it on themselves.
+    host.bot_services().pool_switch.set(false).unwrap();
     host.start(&[]).await.unwrap();
     host
 }
@@ -850,8 +865,11 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         output_still_valid(&host, &thread),
         Err(BrainRefusal::Expired)
     );
-    // No check preceded it (or the check was refused): refused.
+    // No check preceded it (or the check was refused): a machine outside every Pool is not gated,
+    // as its gate decides; in a Pool the write is refused.
     set_permit(&host, &thread, None);
+    assert_eq!(output_still_valid(&host, &thread), Ok(()));
+    enroll(dir.path());
     assert!(matches!(
         output_still_valid(&host, &thread),
         Err(BrainRefusal::Unconfirmed(_))
@@ -1636,8 +1654,10 @@ async fn a_dispatch_carries_the_held_fence_only_while_its_permit_is_good() {
         dispatch_fence(&host, &thread),
         Err(BrainRefusal::Stale { holder: None })
     );
-    // No write fence preceded it.
+    // No write fence preceded it: not gated outside every Pool, refused in a Pool.
     set_permit(&host, &thread, None);
+    assert_eq!(dispatch_fence(&host, &thread), Ok(None));
+    enroll(dir.path());
     assert!(matches!(
         dispatch_fence(&host, &thread),
         Err(BrainRefusal::Unconfirmed(_))
@@ -1820,6 +1840,9 @@ async fn a_gated_write_gets_the_permit_its_gate_confirmed_as_its_deadline() {
     );
     assert_eq!(output_permit(&host, &thread), Err(BrainRefusal::Expired));
     set_permit(&host, &thread, None);
+    // No gate preceded it: not gated outside every Pool, refused in a Pool.
+    assert_eq!(output_permit(&host, &thread), Ok(None));
+    enroll(dir.path());
     assert!(matches!(
         output_permit(&host, &thread),
         Err(BrainRefusal::Unconfirmed(_))

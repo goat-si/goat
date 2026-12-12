@@ -282,6 +282,13 @@ impl ClientCore {
             .map(str::to_owned)
     }
 
+    /// True while the scope holds live text or an unfinished tool output for the thread's item (a stream it saw
+    /// start and that has not ended).
+    pub fn holds_live_item(&self, scope: &StreamScope, source_thread: &str, item_id: &str) -> bool {
+        self.held(scope, source_thread)
+            .is_some_and(|streams| streams.holds_live(item_id))
+    }
+
     /// The thread's live item texts, by item id.
     pub fn texts(&self, scope: &StreamScope, source_thread: &str) -> Vec<TextSnapshot> {
         self.held(scope, source_thread)

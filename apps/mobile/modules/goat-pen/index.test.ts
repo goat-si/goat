@@ -70,8 +70,12 @@ const mock = vi.hoisted(() => ({
   }),
   resetApprovalSigningKey: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: unknown) => void>(),
+  // GoatPenRs (the Rust client core): its heartbeat listeners.
+  rsListeners: new Map<string, (event: unknown) => void>(),
 }));
-vi.mock("expo", () => ({ requireNativeModule: () => {
+vi.mock("expo", () => ({ requireOptionalNativeModule: (name: string) => name === "GoatPenRs" ? {
+  addListener: (event: string, listener: (value: unknown) => void) => { mock.rsListeners.set(event, listener); return { remove() { mock.rsListeners.delete(event); } }; },
+} : null, requireNativeModule: () => {
   const proxy = {
     addListener: (name: string, listener: (event: unknown) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
   };
@@ -128,6 +132,7 @@ import {
   onAccountRoomState,
   onSocketClose,
   onSocketMessage,
+  onTransportActivity,
   openSleepIngressEnvelope,
   openSocket,
   pair,
@@ -164,6 +169,30 @@ const KEY32 = "A".repeat(43);
 const KEY65 = "A".repeat(87);
 const options = { noiseKey: KEY32, nodeId: "node", noisePub: KEY32, relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
+  it("hands each socket only its own Rust client core heartbeat and drops one that names no socket (P12-9)", () => {
+    const a: unknown[] = [];
+    const b: unknown[] = [];
+    const subA = onTransportActivity("sock-a", (event) => a.push(event));
+    const subB = onTransportActivity("sock-b", (event) => b.push(event));
+    const emit = mock.rsListeners.get("onTransportActivity");
+    expect(emit).toBeTypeOf("function");
+    emit!({ socketId: "sock-a", sequence: 1, frames: 40, bytes: 4000 });
+    emit!({ sequence: 2, frames: 1, bytes: 1 });
+    emit!({ socketId: "", sequence: 3, frames: 1, bytes: 1 });
+    emit!({ socketId: 7, sequence: 4, frames: 1, bytes: 1 });
+    emit!(null);
+    emit!({ socketId: "sock-c", sequence: 5, frames: 1, bytes: 1 });
+    emit!({ socketId: "sock-a", sequence: 6, frames: "x", bytes: -1 });
+    expect(a).toEqual([
+      { socketId: "sock-a", sequence: 1, frames: 40, bytes: 4000 },
+      { socketId: "sock-a", sequence: 6, frames: 0, bytes: 0 },
+    ]);
+    expect(b).toEqual([]);
+    subA.remove();
+    emit!({ socketId: "sock-a", sequence: 7, frames: 1, bytes: 1 });
+    expect(a).toHaveLength(2);
+    subB.remove();
+  });
   it("returns the compiled native relay allowlist", async () => {
     await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
     expect(mock.allowedRelays).toHaveBeenCalled();

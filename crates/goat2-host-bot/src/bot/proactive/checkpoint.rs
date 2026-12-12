@@ -7,21 +7,22 @@
 //!    instead of defaulting to empty).
 //! 3. Filters out any already-claimed `firing_id` or `cause_key` within the 30-day horizon.
 //! 4. Atomically commits (`fsync` + rename) the new claim BEFORE any user-visible side effect.
-//! 5. When `GOAT2_POOL=1`, replicates the updated claim ledger under the live brain fence via
-//!    `pool_sync` to a quorum of Pool desktops before emitting (fail-closed if quorum is not met).
+//! 5. When the gate of step 1 found this machine in a Pool (`pool_brain::gated`), replicates the
+//!    updated claim ledger under the live brain fence via `pool_sync` to a quorum of Pool desktops
+//!    before emitting (fail-closed if quorum is not met). A machine outside every Pool has no one
+//!    to replicate to and emits as with the switch off.
 //! 6. Re-verifies `pool_brain::output_still_valid` immediately after replication lands.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use goat2_contracts::ThreadId;
 use goat2_contracts::pool_replica::POOL_REPLICA_MAX_PROACTIVE_CLAIMS_BYTES;
 use goat2_host_core::core::Host;
 use serde::{Deserialize, Serialize};
 
-use crate::bot::{HostBots, pool_brain, pool_sync};
+use crate::bot::{pool_brain, pool_sync};
 
 /// 30-day claim retention horizon (milliseconds).
 pub const CLAIM_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -249,6 +250,17 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
     }
 
+    // Decided before the claim is written. On the main bot's thread the gate above decided whether
+    // this is a Pool write: replicate exactly then, so a join that enrolls this machine meanwhile
+    // cannot turn a claim made outside the Pool into a failed replication that leaves the firing
+    // claimed and unsent. Any other thread (none, or the archived former main bot of a desktop
+    // that lost the claim, which the gate does not gate) replicates whenever this machine is in a
+    // Pool, so a desktop without the Pool's main bot never emits unreplicated.
+    let replicate = match main_bot_thread {
+        Some(tid) if pool_brain::main_bot_of(host, tid).is_some() => pool_brain::gated(host, tid),
+        _ => pool_brain::in_pool_now(host).await,
+    };
+
     let data_dir = host.options().data_dir.clone();
     let path = claim_file_path(&data_dir, bot_id);
     let mut log = read_claim_log(&path)?;
@@ -294,9 +306,9 @@ pub async fn claim_before_emit(
     log.updated_at_ms = now_ms;
     write_claim_log_atomic(&path, &log)?;
 
-    // When Pool is active, replicate the claim under our live brain fence to a quorum of Pool
-    // desktops BEFORE emitting any user-visible output (fail-closed on partition/replication error).
-    if host.bot_services().pool_on.load(Ordering::Relaxed) {
+    // In a Pool, replicate the claim under our live brain fence to a quorum of Pool desktops
+    // BEFORE emitting any user-visible output (fail-closed on partition/replication error).
+    if replicate {
         if let Err(why) =
             pool_sync::replicate_proactive_claims_quorum(host, &pool_sync::MeshLink(host.clone()))
                 .await

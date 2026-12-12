@@ -95,7 +95,7 @@ class ConfigError(Exception):
 
 
 def git(root, *args):
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, encoding="utf-8").stdout
 
 
 def load_json(path):
@@ -435,7 +435,7 @@ def write_allowlist(root, entries):
               "only shrink: fix an import and lower or delete its line (--prune does it); nothing new is ever added.",
         "edges": {k: entries[k] for k in sorted(entries)},
     }
-    with open(os.path.join(root, ALLOWLIST), "w", encoding="utf-8") as f:
+    with open(os.path.join(root, ALLOWLIST), "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(doc, indent=2) + "\n")
 
 
@@ -716,4 +716,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # Windows text streams write "\r\n" for "\n" and encode with the ANSI code page: print LF and UTF-8 on every OS,
+    # so pnpm check:ratchets, pnpm check:frontend and scripts/lib/frontend-layers.test.ts read the same bytes everywhere.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors, newline="\n")
     sys.exit(main(sys.argv[1:]))

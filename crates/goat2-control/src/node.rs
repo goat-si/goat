@@ -36,14 +36,26 @@ pub use status::MetricsView;
 /// Milliseconds since the Unix epoch, stamped on proposals as the record's clock.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Env that turns the Pool on (`1` / `true` / `on`). Off by default: a machine with it off
-/// writes nothing of the Pool into its record (no founder, no Pool entry).
+/// Env that turns the Pool off (`0` / `false` / `off`). On by default: unset, empty or any
+/// other value leaves it on. A machine with it off writes nothing of the Pool into its record (no
+/// founder, no Pool entry). The host's bot services read the same switch at host start, so the
+/// control node and the Pool join, brain and replica of one process always agree.
 pub const POOL_SWITCH_ENV: &str = "GOAT2_POOL";
 
-/// Whether [`POOL_SWITCH_ENV`] turns the Pool on in this process.
+/// Whether [`POOL_SWITCH_ENV`] leaves the Pool on in this process.
 pub fn pool_switch_from_env() -> bool {
-    std::env::var(POOL_SWITCH_ENV)
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+    pool_switch_from(std::env::var(POOL_SWITCH_ENV).ok().as_deref())
+}
+
+/// [`pool_switch_from_env`] for a raw value (`None`: unset or not UTF-8): only `0`, `false` or
+/// `off` (any case, trimmed) turn the Pool off.
+pub fn pool_switch_from(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
 }
 
 pub fn system_clock() -> Clock {
@@ -479,6 +491,32 @@ impl Drop for ControlNode {
         self.stopper.abort();
         for task in [&self.witness, &self.pause_task].into_iter().flatten() {
             task.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::pool_switch_from;
+
+    #[test]
+    fn the_pool_is_on_unless_goat2_pool_turns_it_off() {
+        for on in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("1"),
+            Some("true"),
+            Some("ON"),
+            Some("yes"),
+        ] {
+            assert!(pool_switch_from(on), "GOAT2_POOL={on:?} leaves the Pool on");
+        }
+        for off in ["0", "false", "off", " Off ", "FALSE", "\t0\n"] {
+            assert!(
+                !pool_switch_from(Some(off)),
+                "GOAT2_POOL={off:?} turns the Pool off"
+            );
         }
     }
 }

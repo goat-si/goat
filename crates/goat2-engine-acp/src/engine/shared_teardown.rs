@@ -135,6 +135,8 @@ impl Shared {
                 state.subagents.release_held_tools(&mut turn.projector);
             }
             state.subagents.exited(&mut out);
+            // Commands that outlived their run die with the process (outliving.rs).
+            state.outliving_commands.clear();
             if let Some(mut turn) = open_turn {
                 turn.abort_prompts();
                 if let Some(timer) = turn.idle_timer.take() {
@@ -163,7 +165,13 @@ impl Shared {
                     }
                 };
                 let turn_id = turn.turn_id.clone();
-                shared_settle::emit_remaining_steers(&turn_id, &mut turn, &outcome, &mut out);
+                shared_settle::emit_remaining_steers(
+                    &turn_id,
+                    &mut turn,
+                    &outcome,
+                    !state.pending.is_empty(),
+                    &mut out,
+                );
                 let _ = turn.settled_tx.send(true);
                 out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }

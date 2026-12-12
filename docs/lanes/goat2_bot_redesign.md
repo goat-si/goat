@@ -236,7 +236,14 @@ by an earlier crash. On disk it looks the same as an accepted proposal whose bot
 the person deleted (deletion keeps the thread card), so it is left as it is.
 Only hosts that ran with `GOAT2_BOT_PROPOSALS=1` before Wave 6 can have one.
 
-### `GOAT2_POOL=1` (default off)
+### `GOAT2_POOL` (default on since 2026-12-12; `GOAT2_POOL=0` turns it off)
+
+The owner turned the Pool on by default on 2026-12-12: only `0`, `false` or
+`off` turn it off (`goat2_control::node::pool_switch_from`). It still acts
+only on a machine whose control record runs (`GOAT2_CONTROL_PLANE`, or a
+`control/cluster.json` it already has); a machine without one is unchanged.
+See `docs/design/devlog/2026-12-12-pool-default-on.md` for the upgrade audit
+and its open edges.
 
 S1c-1 and S1c-2 landed as `cc7cb84d1a1`. Of its two blockers, the first is
 done and the second remains:

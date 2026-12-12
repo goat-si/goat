@@ -120,7 +120,7 @@ fn models_rule(path: &str, native: bool) -> String {
 
 const RULE_REMOTE_AGENTS: &str = "- Remote: `host` launch needs cwd/projectId; no remote DBs; `terminal.*` only if asked (no hidden shell); heavy: `host.status {placement:{}}`, avoid critical hosts.";
 
-const RULE_WAITING: &str = "- Waiting: GOAT wakes on child/task end, ask or host loss; never poll/sleep: work or end turn.";
+const RULE_WAITING: &str = "- Waiting: GOAT wakes on process/child/task end, ask or host loss; no poll/sleep: work or end.";
 
 const RULE_WAITING_BOT: &str = "- Waiting: never poll/sleep; work or end turn.";
 

@@ -75,7 +75,7 @@
   "onboarding.j3.waiting": "Waiting for {peerName} to allow this {machineNoun}…",
   "onboarding.j4.accountSubtitle": "This machine signed in with your account. Verify the code matches before allowing access to your fleet.",
   "onboarding.j4.allowAction": "Allow",
-  "onboarding.j4.codeLabel": "Security code",
+  "onboarding.j4.codeLabel": "Verification code",
   "onboarding.j4.denyAction": "Deny",
   "onboarding.j4.eyebrow": "Join request",
   "onboarding.j4.metaAccount": "Account",

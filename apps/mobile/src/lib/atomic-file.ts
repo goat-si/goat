@@ -1,10 +1,11 @@
 import type { File } from "expo-file-system";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 let tempFileSequence = 0;
 
 /** Use distinct staging files for concurrent writes and remove them on failure. */
 export async function writeFileAtomically(file: File, contents: string): Promise<void> {
-  const { File: FileConstructor } = await import("expo-file-system");
+  const { File: FileConstructor } = await loadFileSystem();
   tempFileSequence += 1;
   const temp = new FileConstructor(file.parentDirectory, `${file.name}.${tempFileSequence}.tmp`);
   try {
