@@ -6,7 +6,9 @@
 // twice or moves the main window's place.
 import { useEffect, type ReactNode } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
+import { MinimizeIcon } from "../components/solar";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -86,9 +88,12 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
             </span>
           ) : null}
           {dock ? (
-            <button type="button" className="goat2-btn goat2-btn--ghost goat2-btn--sm" data-thread-popout-dock="" onClick={dock} style={{ flexShrink: 0 }}>
-              {t("popout.dock")}
-            </button>
+            // An icon like the main header's Pop out thread, so the thread's title keeps the room in a narrow window.
+            <HintTooltip label={t("popout.dock")}>
+              <button type="button" className="goat2-btn goat2-btn--icon" data-thread-popout-dock="" aria-label={t("popout.dock")} onClick={dock} style={{ flexShrink: 0 }}>
+                <MinimizeIcon aria-hidden="true" size={16} />
+              </button>
+            </HintTooltip>
           ) : null}
         </>
       }

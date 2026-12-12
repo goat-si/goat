@@ -1,0 +1,88 @@
+# P15-PR1: desktop thread popout windows
+
+## Goal
+
+A person can pop a thread out of the desktop app's main window into its own small window (from the thread menu, the
+command palette or the thread header), keep working in it, and dock it back. Closing a browser screencast never
+throttles the main window while popouts (or a live phone view) still need it, and a secret revealed in a popout
+protects that popout's window, not the main one.
+
+## Baseline & Audit Evidence
+
+Baseline: origin/goat2 at 2a29c661ec (2026-12-12).
+
+Observed in code at the baseline:
+
+- apps/desktop/src/window/backgroundThrottling.ts: the controller toggled every attached window with a bare
+  setBackgroundThrottling(allowed) per hold set, and apps/desktop/src/preview/Screencast.ts flipped guest webviews with
+  a bare boolean. Any second reason on the same web contents would be undone by the first release.
+- apps/desktop/src/main.ts trustedInvoke accepted only windows in appWindows, so a second app window could not reach
+  goat2:set-secret-capture (apps/desktop/src/app/SecretCaptureGuard.ts already keys holds by BrowserWindow).
+- apps/desktop/src/notifications/desktopNotificationIpc.ts delivered every click to the owner (main) window.
+- apps/web: the app is driven by a UiStore persisted to localStorage (apps/web/src/ui-state/uiState.ts), so a second
+  window running the full App would overwrite the main window's saved place; apps/web/src/threads/thread-mode/
+  ThreadColumn.tsx draws one thread's timeline and composer on its own (the split pane already uses it).
+- Line budgets: authored TS files are capped at 1000 lines (scripts/ratchets.json); main.ts was at 999.
+
+## Decisions
+
+- One writer: holdBackgroundThrottlingOff(contents, reason, held) keeps a WeakMap<webContents, Set<reason>> with the
+  reasons frame-capture, thread-popouts, phone-live-view and cua-stage, and sets throttling to (no reason left). The
+  preview controller counts all its holds as frame-capture; Screencast's guest toggle uses the same reason.
+- The popout registry (window/threadPopoutWindow.ts) is pure and Electron-free; the BrowserWindow factory
+  (window/threadPopouts.ts) loads with the lazy subsystems chunk, so the desktop boot chunk does not grow with it.
+- Popouts are app windows for trust (window/appWindowTrust.ts) but stay out of appWindows, so mainWindow() never
+  returns a popout. They get host endpoint pushes through the same window loader (load(win, url)).
+- Popout windows have the main window's sandboxed preferences and preload without webviewTag (the built-in browser
+  stays in the main window), the same navigation guard, and the page's title.
+- The main process maps a notification's cards key to a popout with threadOpenKey, pinned to the web client's
+  threadKey format by a source check in threadPopoutWindow.test.ts (no new package dependency for the desktop app).
+- Dock back reuses the deep-link delivery to the main window (goat2:thread-popout-close with dock: true).
+- Web: main.tsx lazy-loads popout/ThreadPopoutRoute.tsx for /popout/thread/<id>. It mounts no UiStore and none of
+  the workspace's app-wide effects (notifications, tray feed, deep links), so a popout never doubles a notification.
+- The header entry uses ThreadFrame's existing headerActions slot (left of the window controls, whose order is
+  unchanged). Dock back is an icon button with the full label as tooltip so the title keeps the room at 560px.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat2_p15_pr1_thread_popout | P15-PR1 lane | this entry | see PR (2026-12-12) |
+
+## Verification Proofs
+
+On the branch tip before push (2026-12-12):
+
+- RED then GREEN: apps/desktop/src/window/backgroundThrottling.test.ts: with the reason map but the old controller,
+  "a frame-capture controller release leaves the main window unthrottled while thread popouts hold it" and
+  "releaseAll on quit keeps the thread-popouts hold" failed; after routing the controller through the map, 53/53
+  passed together with Screencast.test.ts and StayAwake.test.ts.
+- RED then GREEN: apps/desktop/src/window/threadPopoutWindow.test.ts "routes a notification click to the popout"
+  failed (actual focusCount 0) before desktopNotificationIpc gained focusThreadWindow; 14/14 after.
+- apps/desktop full suite (node --test src/**/*.test.ts): 1738 tests, 1732 pass, 0 fail, 6 skipped; the run exits 1
+  only on a teardown ENOTEMPTY in src/screen/ScreenTabChromium.test.ts (real Chrome profile dir), whose four subtests
+  passed; that file is untouched here.
+- pnpm --filter @goat2/desktop typecheck and pnpm --filter @goat2/web typecheck: exit 0.
+- apps/web unit: src/desktop/threadPopouts.test.ts plus the thread menu, thread action menu and i18n suites: 13 files,
+  125 tests pass.
+- apps/web/e2e/thread-popout.spec.ts (Playwright, fake host scene 1NEM-1, desktop bridge stubbed): 3/3 pass; light and
+  dark captures of the popout page and the thread menu are the PR's evidence.
+- Web bundle (vite build, startup files listed by dist/index.html): base 10,289,671 B raw / 3,129,867 B gzip, branch
+  10,292,808 B / 3,130,796 B (+3,137 B raw, +929 B gzip). The popout page is its own chunk (ThreadPopoutRoute-*.js,
+  6.5 KB) and is not among the startup files. The growth is the desktop-only triggers (menu item, header button,
+  bridge helper, lazy route stub) and the English catalog's new keys (the English catalog ships in the entry for every
+  key).
+- node scripts/check-web-i18n.ts: 9 languages, 0 missing keys, 0 new hard-coded UI text.
+
+NOT RUN: the packaged desktop app with real popout windows (no Dev app build on this lane machine); the cross-platform
+full CI lane (dispatched by the coordinator per batch, never per PR).
+
+## Open Gaps
+
+- The main window's notification coordinator does not yet treat a popped-out thread as on screen, so it can still
+  notify for a thread the person is reading in a popout; the click now focuses that popout. Next step: publish the
+  popout list to the main renderer (goat2:thread-popout-list exists) and add it to threadsOnScreen.
+- Read state (read baselines) follows the main window's UiStore only; a thread read in a popout is marked read when
+  the main window shows it.
+- phone-live-view and cua-stage are reserved reasons with no caller yet; their windows adopt
+  holdBackgroundThrottlingOff when they land.
