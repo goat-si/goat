@@ -11,6 +11,7 @@ use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+use goat2_host_testkit as _;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
