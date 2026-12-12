@@ -86,7 +86,7 @@ describe("Pen mobile pairing", () => {
     s.keys.set(phoneKeyRef, toBase64Url(new Uint8Array(32).fill(4)));
 
     expect(await s.client.listPendingNodeIds()).toEqual([nodeId]);
-    expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
     expect(await s.client.identified()).toBe("completed");
     expect(s.native.pair).not.toHaveBeenCalled();
     expect(s.targets).toEqual([expect.objectContaining({ nodeId, phoneKeyRef })]);
@@ -137,14 +137,14 @@ describe("Pen mobile pairing", () => {
 
   it("polls 204 then saves the 200 machine and its exact key", async () => {
     const s = setup([{ status: 204, body: "" }, { status: 200, body: JSON.stringify(answer) }]);
-    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
     const machine = await s.client.machines.load(nodeId);
     expect(machine).toMatchObject({ ...answer, nodeId, relays: [relay] });
     expect(s.targets[0]).toMatchObject({ environmentId: "env-1", phoneKeyRef: machine?.phoneKeyRef });
     expect(s.keys.get(machine!.phoneKeyRef)).toBe(s.native.pair.mock.calls[0]![0].noiseKey);
     expect(s.native.pairRequest.mock.calls.filter((x) => x[1] === "GET")).toHaveLength(2);
     expect(s.native.pair.mock.calls[0]![0]).toMatchObject({ service: "goat2", inviteSecret: toBase64Url(secret), relays: [relay] });
-    expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
     expect(await s.client.machines.load(nodeId)).toMatchObject(answer);
   });
 
@@ -154,13 +154,13 @@ describe("Pen mobile pairing", () => {
     const direct = ["100.101.1.2:47021", "192.168.1.20:47021"];
     const v2 = encodePairQr({ nodeId, serverNoisePub: new Uint8Array(32).fill(1), secret, expiresAt: 2000000000, relays: [], direct });
     const s = setup([{ status: 200, body: JSON.stringify(answer) }]);
-    expect(await s.client.pair(v2)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.pair(v2)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
     expect(s.native.pair.mock.calls[0]![0]).toMatchObject({ relays: [], direct });
     expect(await s.client.machines.load(nodeId)).toMatchObject({ nodeId, relays: [], direct });
     expect(s.targets[0]).toMatchObject({ nodeId, relays: [], direct });
 
     const v1 = setup([{ status: 200, body: JSON.stringify(answer) }]);
-    expect(await v1.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await v1.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
     expect(v1.native.pair.mock.calls[0]![0]).not.toHaveProperty("direct");
     expect(await v1.client.machines.load(nodeId)).not.toHaveProperty("direct");
     expect(v1.targets[0]).toMatchObject({ relays: [relay] });
@@ -239,7 +239,7 @@ describe("Pen mobile pairing", () => {
 
   it("records a probe-confirmed key with identity pending, then completes it", async () => {
     const s = setup([new Error("network")]);
-    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
     expect(await s.client.machines.load(nodeId)).not.toHaveProperty("environmentId");
     expect(s.targets).toHaveLength(0);
     expect(await s.client.machines.list()).toHaveLength(1);
@@ -251,7 +251,7 @@ describe("Pen mobile pairing", () => {
   it("asks the host for a lost-200 machine's phone_hello after the probe, and registers it", async () => {
     const readIdentity = vi.fn(async () => ({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" }));
     const s = setup([new Error("network")], undefined, { readIdentity });
-    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
     expect(await s.client.identified()).toBe("completed");
     const machine = await s.client.machines.load(nodeId);
     expect(readIdentity).toHaveBeenCalledWith({ nodeId, noisePub: machine!.noisePub, relays: [relay], phoneKeyRef: machine!.phoneKeyRef });
@@ -262,7 +262,7 @@ describe("Pen mobile pairing", () => {
   it("keeps a lost-200 machine pending when the host does not answer, and recovers it later", async () => {
     const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>(async () => { throw new Error("closed"); });
     const s = setup([new Error("network")], undefined, { readIdentity });
-    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
     expect(await s.client.identified()).toBe("pending");
     expect(await s.client.machines.load(nodeId)).not.toHaveProperty("environmentId");
     expect(s.targets).toHaveLength(0);
@@ -286,7 +286,7 @@ describe("Pen mobile pairing", () => {
         return { environmentId: "env-1", label: "Mac", phoneId: "phone-1" };
       });
       const s = setup([new Error("network")], undefined, { readIdentity });
-      expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null });
+      expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
       await vi.waitFor(() => expect(readIdentity).toHaveBeenCalledTimes(1));
       // A new pairing replaced the machine's key while the read through the old key was out.
       const recordKey = `goat.pen.machine.${nodeId}`;
@@ -311,6 +311,28 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.recoverMachineIdentities()).toEqual([]);
     expect(readIdentity).toHaveBeenCalledTimes(1);
     expect(s.targets).toHaveLength(0);
+  });
+
+  it("revalidates an already identified machine without treating a plain refusal as removal", async () => {
+    const readIdentity = vi.fn<NonNullable<PenPairingOptions["readIdentity"]>>()
+      .mockResolvedValueOnce({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" })
+      .mockRejectedValueOnce(refused("ERR_PEN_REFUSED: the node refused this phone (4401)"))
+      .mockRejectedValueOnce(refused("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"));
+    const s = setup([new Error("network")], undefined, { readIdentity });
+    await s.client.pair(qr);
+    expect(await s.client.identified()).toBe("completed");
+    const direct = ["192.168.1.8:47021"];
+    await s.client.machines.setManualDirect(nodeId, direct);
+    const machine = (await s.client.machines.load(nodeId))!;
+    expect(await s.client.revalidateMachineIdentity(nodeId, machine.phoneKeyRef)).toBe("pending");
+    expect(readIdentity.mock.lastCall?.[0].direct).toEqual(direct);
+    expect(await s.client.machines.load(nodeId)).not.toHaveProperty("refusedAt");
+    expect(await s.client.revalidateMachineIdentity(nodeId, machine.phoneKeyRef)).toBe("refused");
+    expect(await s.client.machines.load(nodeId)).toMatchObject({
+      environmentId: "env-1", label: "Mac", refusedAt: expect.any(Number),
+    });
+    expect(await s.client.revalidateMachineIdentity(nodeId, machine.phoneKeyRef)).toBe("pending");
+    expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
   // Backlog P2 (Pen contract v1.15): GOAT quitting, crashing, updating or restarting leaves its node without a goat2
@@ -511,7 +533,7 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
       if (method === "POST") return { status: 202, body: "" };
       return { status: 200, body: JSON.stringify(answer) };
     });
-    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.pair(qr)).toEqual({ tag: "paired", deviceId: answer.deviceId, machineNodeId: nodeId });
   });
 
   it("cancelActivePairing during checking() sleep exits immediately without waiting 30s", async () => {

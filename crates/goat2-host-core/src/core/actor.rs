@@ -407,6 +407,39 @@ pub struct StartedSessionCapabilities {
     /// Owning bot id + durable `bot_reset_fence::current_epoch` captured under the memory read
     /// fence before building session instructions, checked again on admission in `started.rs`.
     bot_reset_epoch: Option<(String, u64)>,
+    /// Host-local MCP server mutation epoch captured before reading this session's settings.
+    mcp_servers_epoch: Option<u64>,
+    /// Redacted MCP server configuration fingerprint read with that epoch.
+    mcp_servers_fingerprint: Option<u64>,
+}
+
+/// In-memory fingerprint of the redacted external MCP server settings snapshot. Secret bytes are
+/// never part of `settings.mcp_servers`; writes that only replace secret bytes still change the
+/// companion mutation epoch, so this hash never needs plaintext.
+fn mcp_server_settings_fingerprint(settings: &goat2_contracts::HostSettings) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(&settings.mcp_servers)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+fn mcp_server_snapshot_is_current(
+    host: &Host,
+    epoch: Option<u64>,
+    fingerprint: Option<u64>,
+) -> bool {
+    let current_epoch = host
+        .inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .ok()
+        .map(|store| store.mutation_epoch());
+    let current_fingerprint = Some(mcp_server_settings_fingerprint(&host.inner.settings.get()));
+    epoch == current_epoch && fingerprint == current_fingerprint
 }
 
 /// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
@@ -454,6 +487,10 @@ struct Session {
     screen_capable: bool,
     /// Provider instance id this session was launched with.
     provider_instance_id: String,
+    /// Host-local MCP server mutation epoch this session's external server snapshot was built under.
+    mcp_servers_epoch: Option<u64>,
+    /// Redacted MCP server configuration fingerprint this session's snapshot was built from.
+    mcp_servers_fingerprint: Option<u64>,
     /// Capability mask already announced to this live engine session (at start or via turn delta).
     injected_caps: crate::skills::builtin::SessionCapabilityMask,
     /// Approval-redaction guards for resolved external MCP server secrets injected into this

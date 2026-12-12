@@ -28,7 +28,7 @@ import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./m
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
 import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
-import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
+import { subscribeToAgentNotificationResponses } from "./notificationResponseConsumer";
 import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
 import { pushRepeatsShownAlert } from "./phoneAlerts";
 import { ensureGoatPushChannels } from "./pushChannels";
@@ -271,21 +271,21 @@ export function useAgentNotificationNavigation(
         routeDoorbell,
       });
 
-    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      void Promise.resolve()
-        .then(() => handleResponse(response))
-        .catch((cause) => console.warn("GOAT Bot could not open the alert", cause));
-    });
-    void consumeLastAgentNotificationResponse({
+    const stopResponses = subscribeToAgentNotificationResponses({
       getLastResponse: () => Notifications.getLastNotificationResponseAsync(),
       clearLastResponse: () => Notifications.clearLastNotificationResponseAsync(),
       handleResponse,
+      subscribeToResponses: Notifications.addNotificationResponseReceivedListener,
+      // Dismissing the Android shade can restore window focus without an AppState change.
+      ...(Platform.OS === "android"
+        ? { subscribeToFocus: (listener) => AppState.addEventListener("focus", listener) }
+        : {}),
     });
 
     return () => {
       lifetime.abort();
       currentTap?.abort();
-      subscription.remove();
+      stopResponses();
     };
   }, [linkTo, registry]);
 }

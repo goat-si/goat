@@ -242,7 +242,7 @@ export function createPenMachines(
       for (const nodeId of await items.ids()) {
         const stored = await read(nodeId);
         if (stored?.phoneKeyRef !== phoneKeyRef) continue;
-        const { previousPhoneKeyRef, ...rest } = stored;
+        const { previousPhoneKeyRef, refusedAt: _accountRefusal, ...rest } = stored;
         if (previousPhoneKeyRef && previousPhoneKeyRef !== phoneKeyRef) {
           const back: PenMachine = { ...rest, phoneKeyRef: previousPhoneKeyRef };
           await items.set(nodeId, JSON.stringify(back));

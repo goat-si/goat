@@ -11,6 +11,10 @@ export interface RootErrorBoundaryProps {
 }
 
 const guardPrefix = "goat2:chunk-reload:";
+// A route's reload guard says what owns it: a deferred surface whose chunk failed (`surface:<reloadGuard>`), or "1" for
+// any other chunk error (a lazy route's, and every guard older builds wrote). Only its owner rendering clears it.
+const lazyOwner = "1";
+const surfaceOwnerPrefix = "surface:";
 
 export function isChunkLoadError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -21,22 +25,58 @@ export function hasChunkReloadGuard(route: string): boolean {
   try { return sessionStorage.getItem(guardPrefix + route) !== null; } catch { return false; }
 }
 
-export function reloadChunkOnce(route: string, reload: () => void): void {
+/** Reloads the page once for a chunk error on `route`; the guard stays set, with its owner, until that owner renders. */
+export function reloadChunkOnce(route: string, reload: () => void, owner: string = lazyOwner): void {
   try {
     const key = guardPrefix + route;
     if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, "1");
+    sessionStorage.setItem(key, owner);
   } catch { return; }
   reload();
 }
 
-/** Place inside the Suspense containing the lazy component, after it. */
+/** Place inside the Suspense containing the lazy component, after it. A guard a deferred surface owns stays set. */
 export function LazyRouteLoaded({ route }: { route: string }) {
   // ratchet-allow react-effect-hooks -- clear the reload guard only after the lazy content commits successfully.
   useEffect(() => {
-    try { sessionStorage.removeItem(guardPrefix + route); } catch { /* Storage may be unavailable. */ }
+    try {
+      const key = guardPrefix + route;
+      if (!sessionStorage.getItem(key)?.startsWith(surfaceOwnerPrefix)) sessionStorage.removeItem(key);
+    } catch { /* Storage may be unavailable. */ }
   }, [route]);
   return null;
+}
+
+/**
+ * A deferred surface's chunk that did not load (deferredSurface.ts), naming the surface. The route boundary reloads the
+ * page once and records the surface as the owner of the route's guard, so only that surface rendering clears it: content
+ * beside it that rendered (the route's other surfaces, a LazyRouteLoaded marker) never does, and a chunk that keeps
+ * failing reloads the page once, then shows the route's error (P14-5 Gap 1).
+ */
+export class SurfaceChunkLoadError extends Error {
+  readonly reloadGuard: string;
+  constructor(reloadGuard: string, cause: Error) {
+    super(cause.message, { cause });
+    this.name = cause.name;
+    this.reloadGuard = reloadGuard;
+    if (cause.stack !== undefined) this.stack = cause.stack;
+  }
+}
+
+/** The error a deferred surface hands its boundary: a chunk error names the surface, any other error stays as it was. */
+export function surfaceLoadError(reloadGuard: string, error: unknown): unknown {
+  return error instanceof Error && isChunkLoadError(error) ? new SurfaceChunkLoadError(reloadGuard, error) : error;
+}
+
+/** The surface rendered: clears every route guard it owns, so a later failure of its chunk reloads the page once again. */
+export function clearSurfaceReloadGuard(reloadGuard: string): void {
+  try {
+    const owner = surfaceOwnerPrefix + reloadGuard;
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(guardPrefix) && sessionStorage.getItem(key) === owner) sessionStorage.removeItem(key);
+    }
+  } catch { /* Storage may be unavailable. */ }
 }
 
 interface RootErrorBoundaryState {
@@ -93,7 +133,8 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     this.setState({ componentStack: info.componentStack ?? "" });
     if (this.props.route && isChunkLoadError(error)) {
-      reloadChunkOnce(this.props.route, this.handleReload);
+      const owner = error instanceof SurfaceChunkLoadError ? surfaceOwnerPrefix + error.reloadGuard : lazyOwner;
+      reloadChunkOnce(this.props.route, this.handleReload, owner);
     }
   }
 
