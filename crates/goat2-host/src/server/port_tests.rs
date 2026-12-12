@@ -2,6 +2,35 @@ use super::test_support::{fake_cfg, reuse_listen};
 use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+#[cfg(windows)]
+#[tokio::test]
+async fn host_opens_and_reopens_indexes_under_a_long_windows_data_dir() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let dir = super::test_support::private_tempdir();
+    // Supply the same plain Win32 path a user passes to --data-dir.
+    let root = dir.path().to_str().unwrap();
+    let root = root.strip_prefix(r"\\?\").unwrap_or(root);
+    let data_dir = Path::new(root)
+        .join(format!("데이터 [QA] {}", "a".repeat(112)))
+        .join("b".repeat(128))
+        .join("data");
+    assert!(data_dir.as_os_str().encode_wide().count() > 260);
+
+    let first = start(fake_cfg(&data_dir, 0)).await.unwrap();
+    let generation = first.ready.generation;
+    assert!(read_host_json(&data_dir.join("host.json")).is_some());
+    assert!(data_dir.join("cards.sqlite").is_file());
+    assert!(data_dir.join("search.sqlite").is_file());
+    first.shutdown().await;
+
+    let second = start(fake_cfg(&data_dir, 0)).await.unwrap();
+    assert_eq!(second.ready.generation, generation + 1);
+    assert!(data_dir.join("cards.sqlite").is_file());
+    assert!(data_dir.join("search.sqlite").is_file());
+    second.shutdown().await;
+}
+
 // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
 // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
 #[tokio::test]

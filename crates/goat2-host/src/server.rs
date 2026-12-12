@@ -296,6 +296,26 @@ async fn start_inner(
     });
     let data_dir = cfg.data_dir.clone();
     prepare_data_dir(&data_dir).map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
+    #[cfg(windows)]
+    let data_dir = {
+        use std::os::windows::ffi::OsStrExt;
+
+        // Native SQLite opens its files by name. Leave room for a database name, its WAL
+        // suffix and the NUL in MAX_PATH. Canonicalize to a verbatim path after securing the dir.
+        if data_dir
+            .join("remote_cards.sqlite-wal")
+            .as_os_str()
+            .encode_wide()
+            .count()
+            >= 259
+        {
+            data_dir
+                .canonicalize()
+                .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?
+        } else {
+            data_dir
+        }
+    };
     let host_json = data_dir.join("host.json");
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
