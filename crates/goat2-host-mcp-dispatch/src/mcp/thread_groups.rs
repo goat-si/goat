@@ -1,7 +1,6 @@
 //! Thread groups and force stop (Part 15 P15-6): the `thread_group.*` tools, `thread.force_stop`, and the
 //! person's `orchestration_change` frame, over the owner machine's store ([ThreadGroupStore],
-//! goat2-host-store). Kept out of goat2-host-core, whose part is the actor's `Msg::ForceStop` and
-//! `Host::live_session`.
+//! goat2-host-store). Kept out of goat2-host-core, whose part is the actor's `Msg::ForceStop`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -520,6 +519,12 @@ fn clamp_reason(reason: Option<String>) -> Option<String> {
         .filter(|r| !r.is_empty())
 }
 
+/// The thread's live engine session, if it has one.
+fn live_session(host: &Host, id: &ThreadId) -> Option<Arc<dyn goat2_engine_api::EngineSession>> {
+    let sessions = host.sessions_table().lock().ok()?;
+    sessions.get(id).map(|(_, session)| session.clone())
+}
+
 /// Write one audit line; a failed write is logged (the stop itself already happened).
 fn audit(host: &Host, entry: &ThreadForceStopAudit) {
     match store(host).and_then(|store| store.append_force_stop_audit(entry)) {
@@ -581,7 +586,7 @@ pub(crate) async fn force_stop_local(
         if !host.send(&thread_id, Msg::ForceStop(why.clone(), tx)) {
             return Err(not_found());
         }
-        let live = host.live_session(&thread_id);
+        let live = live_session(host, &thread_id);
         if let Some(session) = &live {
             let _ = tokio::time::timeout(FORCE_SHUTDOWN_BUDGET, session.force_shutdown(&why)).await;
         }
