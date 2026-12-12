@@ -13,6 +13,78 @@ export interface WindowsUninstallInventory {
   readonly dirs: readonly string[];
 }
 
+
+export const WINDOWS_UNINSTALL_CLOSE_SCRIPT = "resources\\goat2-uninstall-close.ps1";
+
+/**
+ * PowerShell helper packed beside the app. The uninstaller uses it because NSIS cannot match process executable
+ * paths itself: matching only process names would kill an independently installed server or another channel.
+ * Protocol cleanup deliberately parses the registered command's executable instead of deleting the scheme key by name.
+ */
+export function buildWindowsUninstallCloseScript(exeName: string): string {
+  const safeExeName = exeName.replaceAll("'", "''");
+  return [
+    "param(",
+    "  [Parameter(Mandatory = $true)][string]$InstallDir,",
+    "  [Parameter(Mandatory = $true)][string]$ProofPath,",
+    "  [ValidateSet('scan', 'close', 'protocol')][string]$Mode = 'close',",
+    "  [string]$Scheme = '',",
+    "  [string]$TempCopyPath = ''",
+    ")",
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$appExe = Join-Path $InstallDir '${safeExeName}'`,
+    "$hostExe = Join-Path $InstallDir 'resources\\bin\\goat2-host.exe'",
+    "if ($Mode -eq 'protocol') {",
+    "  Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
+    "  if ($Scheme -ne '') {",
+    "    $commandKeyPath = 'Software\\Classes\\' + $Scheme + '\\shell\\open\\command'",
+    "    $commandKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($commandKeyPath)",
+    "    if ($commandKey -ne $null) {",
+    "      $command = [string]$commandKey.GetValue('')",
+    "      $commandExe = $null",
+    "      if ($command.StartsWith('\"')) {",
+    "        $end = $command.IndexOf('\"', 1)",
+    "        if ($end -gt 1) { $commandExe = $command.Substring(1, $end - 1) }",
+    "      } elseif ($command.Length -gt 0) {",
+    "        $commandExe = ($command -split ' ', 2)[0]",
+    "      }",
+    "      if ($commandExe -and [string]::Equals($commandExe, $appExe, [StringComparison]::OrdinalIgnoreCase)) {",
+    "        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\\Classes\\' + $Scheme)",
+    "      }",
+    "    }",
+    "  }",
+    "  New-Item -ItemType File -Path $ProofPath -Force | Out-Null",
+    "  exit 0",
+    "}",
+    "$appProcessName = [IO.Path]::GetFileNameWithoutExtension($appExe)",
+    "function Get-OwnedGoatProcess {",
+    "  Get-Process -Name $appProcessName, 'goat2-host' -ErrorAction SilentlyContinue |",
+    "    Where-Object { $_.Path -and ($_.Path -ieq $appExe -or $_.Path -ieq $hostExe) }",
+    "}",
+    "$owned = @(Get-OwnedGoatProcess)",
+    "if ($Mode -eq 'scan') {",
+    "  Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
+    "  if ($owned.Count -gt 0) { New-Item -ItemType File -Path $ProofPath -Force | Out-Null }",
+    "  if ($TempCopyPath -ne '' -and $PSCommandPath) { Copy-Item -LiteralPath $PSCommandPath -Destination $TempCopyPath -Force }",
+    "  exit 0",
+    "}",
+    "foreach ($process in $owned) {",
+    "  if ($process.Path -ieq $appExe) { [void]$process.CloseMainWindow() }",
+    "}",
+    "Start-Sleep -Milliseconds 1500",
+    "$owned = @(Get-OwnedGoatProcess)",
+    "foreach ($process in $owned) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }",
+    "Start-Sleep -Milliseconds 500",
+    "Remove-Item -LiteralPath $ProofPath -Force -ErrorAction SilentlyContinue",
+    "if (@(Get-OwnedGoatProcess).Count -eq 0) {",
+    "  New-Item -ItemType File -Path $ProofPath -Force | Out-Null",
+    "  exit 0",
+    "}",
+    "exit 2",
+    "",
+  ].join("\r\n");
+}
+
 export const WINDOWS_INSTALL_PREFIX_BUDGET = 90;
 export const WINDOWS_MAX_PATH_BUDGET = 260;
 
@@ -89,14 +161,31 @@ export function buildWindowsNsisScript(params: {
   const outputExePath = escapeNsisString(params.outputExePath);
   const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
   const aumid = params.channel === "nightly" ? "si.goat.goat2.nightly" : "si.goat.goat2";
-  const deleteFileLines = params.uninstallInventory.files.map(
-    (rel) => `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
-  );
-  const removeDirLines = params.uninstallInventory.dirs.map(
-    (rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
-  );
+  const deleteFileLines = params.uninstallInventory.files.flatMap((rel, index) => [
+    `  IfFileExists "$INSTDIR\\${escapeNsisString(rel)}" 0 goat2_un_file_${index}_done`,
+    "  ClearErrors",
+    `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
+    "  IfErrors goat2_un_delete_failed",
+    `goat2_un_file_${index}_done:`,
+  ]);
+  const removeDirLines = params.uninstallInventory.dirs.flatMap((rel, index) => [
+    `  IfFileExists "$INSTDIR\\${escapeNsisString(rel)}" 0 goat2_un_dir_${index}_done`,
+    "  ClearErrors",
+    `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
+    "  IfErrors goat2_un_delete_failed",
+    `goat2_un_dir_${index}_done:`,
+  ]);
   const uninstallKey = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}`;
   const aumidKey = `Software\\Classes\\AppUserModelId\\${aumid}`;
+  const scheme = params.channel === "nightly" ? "goat2-nightly" : "goat2";
+  const scanProof = "$TEMP\\goat2-uninstall-scan-proof";
+  const closeProof = "$TEMP\\goat2-uninstall-close-proof";
+  const protocolProof = "$TEMP\\goat2-uninstall-protocol-proof";
+  const tempHelperCopy = "$TEMP\\goat2-uninstall-close-helper.ps1";
+  const helperTarget = (mode: "scan" | "close" | "protocol"): string =>
+    mode === "protocol" ? tempHelperCopy : `$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}`;
+  const helperCommand = (proof: string, mode: "scan" | "close" | "protocol"): string =>
+    `  nsExec::ExecToStack 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${helperTarget(mode)}" "$INSTDIR" "${proof}" ${mode} ${scheme} "${tempHelperCopy}"'`;
   const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
   const registryLines = (displayVersion: string): string[] => [
     `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
@@ -374,21 +463,69 @@ export function buildWindowsNsisScript(params: {
     "",
     'Section "Uninstall"',
     "  SetRegView 64",
-    // Only the registered install owns the uninstall entry and the shortcut: the swap installers built before #4262
-    // was fixed run this uninstaller on a folder beside the install (_?=), which must leave both to the install that stays.
+    // Only the registered install owns the uninstall entry, shortcut and scheme: the swap installers built before #4262
+    // was fixed run this uninstaller on a folder beside the install (_?=), which must leave all three to the install that stays.
+    '  StrCpy $2 "owner"',
     `  ReadRegStr $0 HKCU "${uninstallKey}" "InstallLocation"`,
-    '  StrCmp $0 "" goat2_un_owner 0',
-    "  StrCmp $0 $INSTDIR goat2_un_owner goat2_un_files",
+    '  StrCmp $0 "" goat2_un_ownercheck_done 0',
+    "  StrCmp $0 $INSTDIR goat2_un_ownercheck_done 0",
+    '  StrCpy $2 "guest"',
+    "goat2_un_ownercheck_done:",
+    `  Delete "${scanProof}"`,
+    `  Delete "${tempHelperCopy}"`,
+    helperCommand(scanProof, "scan"),
+    `  IfFileExists "${scanProof}" 0 goat2_un_close`,
+    `  Delete "${scanProof}"`,
+    "  IfSilent goat2_un_close",
+    `  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "${appName} is running. Uninstall will close it and its local host. Your conversations, workspaces, and settings are kept. Select OK to continue." /SD IDOK IDCANCEL goat2_un_cancel`,
+    "goat2_un_close:",
+    `  Delete "${closeProof}"`,
+    helperCommand(closeProof, "close"),
+    `  IfFileExists "${closeProof}" goat2_un_files goat2_un_process_failed`,
+    `  Delete "${closeProof}"`,
+    "goat2_un_files:",
+    '  IfFileExists "$INSTDIR\\Uninstall.exe" 0 goat2_un_uninstaller_done',
+    "  ClearErrors",
+    '  Delete "$INSTDIR\\Uninstall.exe"',
+    "  IfErrors goat2_un_delete_failed",
+    "goat2_un_uninstaller_done:",
+    `  IfFileExists "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_un_marker_done`,
+    "  ClearErrors",
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    "  IfErrors goat2_un_delete_failed",
+    "goat2_un_marker_done:",
+    ...deleteFileLines,
+    ...removeDirLines,
+    '  IfFileExists "$INSTDIR" 0 goat2_un_root_done',
+    "  ClearErrors",
+    '  RMDir "$INSTDIR"',
+    "  IfErrors goat2_un_delete_failed",
+    "goat2_un_root_done:",
+    '  StrCmp $2 "owner" goat2_un_owner goat2_un_done',
     "goat2_un_owner:",
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
     `  DeleteRegKey HKCU "${uninstallKey}"`,
     `  DeleteRegKey HKCU "${aumidKey}"`,
-    "goat2_un_files:",
-    '  Delete "$INSTDIR\\Uninstall.exe"',
-    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
-    ...deleteFileLines,
-    ...removeDirLines,
-    '  RMDir "$INSTDIR"',
+    `  Delete "${protocolProof}"`,
+    helperCommand(protocolProof, "protocol"),
+    `  IfFileExists "${protocolProof}" 0 goat2_un_done`,
+    `  Delete "${protocolProof}"`,
+    `  Delete "${tempHelperCopy}"`,
+    "goat2_un_done:",
+    `  MessageBox MB_OK|MB_ICONINFORMATION "${appName} was removed. Your conversations, workspaces, settings, and any separately installed GOAT server were kept." /SD IDOK`,
+    "  Goto goat2_un_end",
+    "goat2_un_process_failed:",
+    `  MessageBox MB_OK|MB_ICONSTOP "Could not close ${appName} and its local host. Close them and uninstall again. Your conversations, workspaces, and settings are kept." /SD IDOK`,
+    "  SetErrorLevel 9",
+    "  Quit",
+    "goat2_un_delete_failed:",
+    `  MessageBox MB_OK|MB_ICONSTOP "Could not remove every ${appName} file. Close every program using its install folder and uninstall again. Your conversations, workspaces, and settings are kept." /SD IDOK`,
+    "  SetErrorLevel 9",
+    "  Quit",
+    "goat2_un_cancel:",
+    "  SetErrorLevel 10",
+    "  Quit",
+    "goat2_un_end:",
     "SectionEnd",
     "",
   ].join("\n");

@@ -10,12 +10,16 @@ import { memoryStorage } from "./host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "./composerAttachmentDrafts.ts";
 import { composerAttachmentDraftKey, readComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
-import { readAttachmentUpload } from "./lib/attachmentUploadQueue";
+import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
 // Staged files outlive their composer (#4259); release them so one test's uploads never reach the next test's host.
-afterEach(() => { for (const close of cleanup.splice(0)) close(); __releaseComposerAttachmentDraftsForTests(); history.replaceState({}, "", location.pathname); });
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) close();
+  await __releaseComposerAttachmentDraftsForTests();
+  history.replaceState({}, "", location.pathname);
+});
 function mount(enabled: boolean, threadId: string | null) {
   history.replaceState({}, "", "?fake=composer-attachments");
   const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
@@ -62,6 +66,61 @@ it("does not expose the previous thread's uploads after switching threads, and k
   render("t-copy");
   await expect.poll(() => get().attachments).toEqual(staged);
   expect(get().items.map((item) => [item.name, item.status])).toEqual([["a.txt", "ready"]]);
+});
+
+
+it("restores a ready file attachment with its draft after a renderer restart, and deletes it after send (#5686)", async () => {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const world = demoWorld();
+  const open = () => {
+    const host = new FakeHost(world, { now: () => new Date().toISOString() });
+    host.enableComposerAttachments();
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    let current: ComposerUploads | undefined;
+    function Harness() { current = useComposerAttachmentUploads({ threadId: "t-copy" }); return <span />; }
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness /></HostProvider>);
+    return {
+      host,
+      client,
+      get: () => current!,
+      close: () => { root.unmount(); div.remove(); client.close(); },
+    };
+  };
+
+  let page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  page.get().add([new File(["hello through restart"], "hello.txt", { type: "text/plain" })]);
+  await expect.poll(() => page.get().attachments.length).toBe(1);
+
+  // Process teardown: renderer module state is gone, while the host/workspace and browser-profile storage remain.
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+
+  page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  await expect.poll(() => page.get().items.map((item) => [item.name, item.status])).toEqual([["hello.txt", "ready"]]);
+  expect(page.get().items[0]?.sizeBytes).toBe("hello through restart".length);
+  const restored = page.get().attachments;
+  expect(restored).toHaveLength(1);
+  const sent = await page.client.command({ type: "send_input", threadId: "t-copy", text: "draft back", mode: "followup", attachments: restored });
+  expect(sent.ok).toBe(true);
+  page.get().clearSent(restored.map((attachment) => attachment.id));
+  await expect.poll(() => page.get().items.length).toBe(0);
+
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+  page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get().items.length).toBe(0);
 });
 
 it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {
