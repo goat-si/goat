@@ -37,6 +37,26 @@ fn lines_of(frames: &[Frame]) -> BTreeMap<u64, LogLine> {
     out
 }
 
+/// Whether the lines came in strictly increasing seq across all frames (no repeat, no reordering).
+fn in_order(frames: &[Frame]) -> bool {
+    let mut last = 0;
+    frames.iter().all(|f| {
+        let lines: Vec<Value> = match f.value["type"].as_str() {
+            Some("thread_event") => vec![f.value["line"].clone()],
+            Some("thread_event_batch" | "page") => {
+                f.value["lines"].as_array().cloned().unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        lines.iter().all(|l| {
+            let seq = l["seq"].as_u64().unwrap_or(0);
+            let ok = seq > last;
+            last = seq;
+            ok
+        })
+    })
+}
+
 /// The store's lines from `from` (inclusive) to the end.
 fn store_from(store: &dyn ThreadStore, id: &ThreadId, from: u64) -> Vec<LogLine> {
     store
@@ -50,6 +70,7 @@ fn rebuild_integrity(
     frames: &[Frame],
     store: &dyn ThreadStore,
     id: &ThreadId,
+    first_seq: Option<u64>,
 ) -> (Result<String, String>, Vec<Value>) {
     let caught_up = frames
         .iter()
@@ -74,7 +95,9 @@ fn rebuild_integrity(
     let original = store_from(store, id, first);
     let got: Vec<LogLine> = rebuilt.into_values().collect();
     let cursor_ok = caught_up.value["cursor"]["seq"].as_u64() == store.last_seq(id);
-    let ok = got == original && cursor_ok;
+    let ordered = in_order(frames);
+    let starts = first_seq.is_none_or(|want| first == want);
+    let ok = got == original && cursor_ok && ordered && starts;
     let n = original.len();
     (
         lossless(
@@ -85,7 +108,7 @@ fn rebuild_integrity(
             ),
             || {
                 format!(
-                    "rebuilt {} lines, store has {n} from seq {first}; cursor at the end: {cursor_ok}",
+                    "rebuilt {} lines, store has {n} from seq {first} (expected start {first_seq:?}); cursor at the end: {cursor_ok}; in seq order once each: {ordered}",
                     got.len()
                 )
             },
@@ -138,7 +161,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     let mut ws = host::connect(&url).await;
     send(&mut ws, host::subscribe_thread("wire", None, None)).await;
     let legacy = until(&mut ws, caught_up).await;
-    let (integrity, _) = rebuild_integrity(&legacy, host.store.as_ref(), &id);
+    let (integrity, _) = rebuild_integrity(&legacy, host.store.as_ref(), &id, Some(1));
     rows.push(row(
         13,
         "thread-unfolded-legacy-client",
@@ -152,7 +175,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     let mut ws = host::connect(&url).await;
     send(&mut ws, client_subscribe("wire", None)).await;
     let folded = until(&mut ws, caught_up).await;
-    let (integrity, digests) = rebuild_integrity(&folded, host.store.as_ref(), &id);
+    let (integrity, digests) = rebuild_integrity(&folded, host.store.as_ref(), &id, Some(1));
     let integrity = integrity.and_then(|ok| {
         if digests.len() == 9 {
             Ok(ok)
@@ -185,7 +208,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
                 .read_page(&id, to + 1, (to + 1 - from) as usize)
                 .expect("read_page");
             let integrity = lossless(
-                got == want && got.len() as u64 == to + 1 - from,
+                got == want && got.len() as u64 == to + 1 - from && in_order(&page),
                 &format!("{} lines of the folded turn", got.len()),
                 || "the page differs from the store".into(),
             );
@@ -219,7 +242,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
             None => wire += text.len(),
         }
     }
-    let (rebuilt, _) = rebuild_integrity(&folded, host.store.as_ref(), &id);
+    let (rebuilt, _) = rebuild_integrity(&folded, host.store.as_ref(), &id, Some(1));
     rows.push(Row {
         id: 26,
         name: "pen2-remote-thread-folded-open",
@@ -255,7 +278,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
         .read_after(&id, cursor["seq"].as_u64().unwrap())
         .expect("read_after");
     let integrity = lossless(
-        got == want && !want.is_empty(),
+        got == want && !want.is_empty() && in_order(&resumed),
         &format!("the {} lines after the cursor", want.len()),
         || {
             format!(
@@ -289,7 +312,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     let mut ws = host::connect(&url).await;
     send(&mut ws, client_subscribe("long", None)).await;
     let open = until(&mut ws, caught_up).await;
-    let (integrity, _) = rebuild_integrity(&open, long_host.store.as_ref(), &long);
+    let (integrity, _) = rebuild_integrity(&open, long_host.store.as_ref(), &long, None);
     let turns = lines_of(&open)
         .values()
         .filter(|l| matches!(l.event, LogEvent::RunStarted(_)))

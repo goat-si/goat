@@ -18,7 +18,8 @@ import { type BudgetsFile, type Report, bless, table, tighten, violations } from
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const budgetsPath = resolve(repoRoot, "scripts/metrics/wire/budgets.json");
-const args = process.argv.slice(2);
+// pnpm passes a bare "--" through (pnpm report:wire -- --tighten): it separates nothing here.
+const args = process.argv.slice(2).filter((a) => a !== "--");
 const flag = (name: string) => args.includes(name);
 const value = (name: string) => {
   const at = args.indexOf(name);

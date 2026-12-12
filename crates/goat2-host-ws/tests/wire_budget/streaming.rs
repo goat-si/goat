@@ -226,6 +226,8 @@ fn stream_integrity(
     texts: &BTreeMap<&'static str, String>,
 ) -> Result<String, String> {
     let mut got: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    // Items whose first append was a replace (a tail): only those may start past offset 0.
+    let mut tails = std::collections::BTreeSet::new();
     for f in frames.iter().filter(|f| f.value["type"] == "text_append") {
         let v = &f.value;
         let (item, offset, text) = (
@@ -233,6 +235,9 @@ fn stream_integrity(
             v["offset"].as_u64().unwrap_or(0),
             v["text"].as_str().unwrap_or_default(),
         );
+        if !got.contains_key(&item) && v["replace"] == true {
+            tails.insert(item.clone());
+        }
         let entry = got.entry(item.clone()).or_insert((offset, String::new()));
         if v["replace"] == true {
             *entry = (offset, text.to_owned());
@@ -250,6 +255,11 @@ fn stream_integrity(
         let Some((base, text)) = got.get(*item) else {
             return Err(format!("{item}: no text_append"));
         };
+        if *base != 0 && !tails.contains(*item) {
+            return Err(format!(
+                "{item}: the first append starts at {base}, not 0 (the stream's start was dropped)"
+            ));
+        }
         if whole.get(*base as usize..) != Some(text.as_str()) {
             return Err(format!(
                 "{item}: the appends from {base} ({} B) are not the stream's tail ({} B)",

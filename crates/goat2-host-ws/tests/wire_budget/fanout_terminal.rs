@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::boot_shell::{burst_integrity, cards_of};
 use crate::data;
-use crate::gate::{self, Row, lossless};
+use crate::gate::{self, Row};
 use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until};
 
 fn row(
@@ -248,7 +248,7 @@ pub async fn terminal(rows: &mut Vec<Row>) {
     }
     let echoed: Vec<serde_json::Value> = echoes.iter().map(|f| f.value["data"].clone()).collect();
     let want: Vec<serde_json::Value> = keys.iter().map(|k| json!(format!("echo:{k}"))).collect();
-    let integrity = lossless(
+    let integrity = gate::lossless(
         echoed == want,
         "100 keys echoed in order (the fake core echoes \"echo:<key>\")",
         || format!("{} echoes differ", echoed.len()),

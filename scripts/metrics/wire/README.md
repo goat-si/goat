@@ -31,7 +31,7 @@ are random, so the harness counts a frame with those values replaced by fixed on
 
 ## Changing a budget
 
-- Lower: `pnpm report:wire -- --tighten` moves each ceiling down to the measurement plus headroom (2%, at least
+- Lower: `pnpm report:wire -- --tighten` (or `node scripts/metrics/wire/run.ts --tighten`) moves each ceiling down to the measurement plus headroom (2%, at least
   16 B, rounded up to 16 B). It never raises one.
 - Raise (a frame really grew): `node scripts/metrics/wire/run.ts --bless` and a line
   `Wire-Budget-Raise: <scenario>: <reason>` in a commit message or the PR description. The workflow runs

@@ -210,6 +210,11 @@ const OTHER_METHODS: [&str; 12] = [
 /// `src` with comments and the contents of string and char literals replaced by spaces, byte for
 /// byte, so structure can be read from the result and text cut from `src` at the same offsets.
 fn mask(src: &str) -> Vec<u8> {
+    mask_with(src, true)
+}
+
+/// [mask], blanking string and char literal contents only when `strings` is set.
+fn mask_with(src: &str, strings: bool) -> Vec<u8> {
     let b = src.as_bytes();
     let mut out = b.to_vec();
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
@@ -259,7 +264,9 @@ fn mask(src: &str) -> Vec<u8> {
                     .windows(close.len())
                     .position(|w| w == close.as_slice())
                     .map_or(b.len(), |p| body + p);
-                blank(&mut out, body, end);
+                if strings {
+                    blank(&mut out, body, end);
+                }
                 i = end + close.len();
             }
             b'"' => {
@@ -267,7 +274,9 @@ fn mask(src: &str) -> Vec<u8> {
                 while j < b.len() && b[j] != b'"' {
                     j += if b[j] == b'\\' { 2 } else { 1 };
                 }
-                blank(&mut out, i + 1, j.min(b.len()));
+                if strings {
+                    blank(&mut out, i + 1, j.min(b.len()));
+                }
                 i = j + 1;
             }
             b'\'' => {
@@ -283,7 +292,9 @@ fn mask(src: &str) -> Vec<u8> {
                 };
                 match close {
                     Some(len) => {
-                        blank(&mut out, i + 1, i + 1 + len);
+                        if strings {
+                            blank(&mut out, i + 1, i + 1 + len);
+                        }
                         i += len + 2;
                     }
                     None => i += 1,
@@ -293,6 +304,11 @@ fn mask(src: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// `src` with its comments blanked and its strings kept (evidence such as "no-store" lives in strings).
+fn without_comments(src: &str) -> String {
+    String::from_utf8_lossy(&mask_with(src, false)).into_owned()
 }
 
 fn is_raw_string_start(b: &[u8], i: usize) -> bool {
@@ -322,7 +338,7 @@ fn mask_test_items(masked: &mut [u8]) {
         let Some(close) = matching(masked, open) else {
             break;
         };
-        let predicate = text[open..=close].replace("not(test)", "");
+        let predicate = without_not(&text[open..=close]);
         from = close + 1;
         if !has_word(&predicate, "test") {
             continue;
@@ -344,6 +360,18 @@ fn mask_test_items(masked: &mut [u8]) {
         }
         from = end;
     }
+}
+
+/// A cfg predicate with every `not(..)` group removed: `cfg(not(test))` and
+/// `cfg(not(any(test, feature = ..)))` are production code.
+fn without_not(predicate: &str) -> String {
+    let mut out = predicate.to_owned();
+    while let Some(at) = out.find("not(") {
+        let open = at + 3;
+        let end = matching(out.as_bytes(), open).map_or(out.len(), |c| c + 1);
+        out.replace_range(at..end, "");
+    }
+    out
 }
 
 /// The index of the bracket closing the one at `open` (`(`, `[` or `{`), in masked text.
@@ -653,7 +681,8 @@ fn evidence_problems(
                 ));
             }
             Some(Wire::NoStore) => {
-                let src = read(&f.file);
+                // Outside comments: a comment saying no-store is not evidence.
+                let src = without_comments(&read(&f.file));
                 let says_no_store = src.contains("no-store")
                     || src.contains("attach_no_store")
                     || (src.contains("account_http::") && src.contains("json_response"));
@@ -676,9 +705,7 @@ fn is_test_file(path: &Path) -> bool {
         || name == "tests.rs"
         || name == "test_support.rs"
         || name.ends_with("_tests.rs")
-        || name.ends_with("_test.rs")
         || name.starts_with("tests_")
-        || name.starts_with("test_")
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
