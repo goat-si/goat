@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { cleanHostTestEnv } from "../../apps/desktop/src/test-fixtures/cleanTestEnv.ts";
 import { buildWindowsUninstallCloseScript } from "./windows-nsis-script.ts";
 
 const windowsPowerShell =
@@ -17,13 +18,13 @@ function runPowerShell(script: string, args: readonly string[]): void {
   const run = spawnSync(
     windowsPowerShell as string,
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...args],
-    { encoding: "utf8", timeout: 30_000 },
+    { encoding: "utf8", timeout: 30_000, env: cleanHostTestEnv() },
   );
   assert.equal(run.status, 0, run.stderr || run.stdout);
 }
 
 function reg(args: readonly string[]): ReturnType<typeof spawnSync> {
-  return spawnSync("reg.exe", [...args], { encoding: "utf8", timeout: 10_000 });
+  return spawnSync("reg.exe", [...args], { encoding: "utf8", timeout: 10_000, env: cleanHostTestEnv() });
 }
 
 describe("goat2-uninstall-close.ps1", () => {
@@ -42,6 +43,7 @@ describe("goat2-uninstall-close.ps1", () => {
         const child = spawn(exe, ["-n", "20", "127.0.0.1"], {
           detached: true,
           stdio: "ignore",
+          env: cleanHostTestEnv(),
         });
         children.push(child);
       };
@@ -74,7 +76,7 @@ describe("goat2-uninstall-close.ps1", () => {
         const paths = spawnSync(windowsPowerShell as string, [
           "-NoLogo", "-NoProfile", "-Command",
           "Get-Process -Name goat2-test-app,goat2-host -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }",
-        ], { encoding: "utf8", timeout: 10_000 }).stdout;
+        ], { encoding: "utf8", timeout: 10_000, env: cleanHostTestEnv() }).stdout;
         assert.equal(paths.includes(appExe), false, "install-owned app process survived");
         assert.equal(paths.includes(hostExe), false, "install-owned host process survived");
         assert.equal(paths.includes(independentExe), true, "same-named independent host was closed");
