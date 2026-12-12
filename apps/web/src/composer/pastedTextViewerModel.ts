@@ -75,6 +75,8 @@ export class PastedTextViewerModel {
   readonly #copies = new Map<number, { resolve: (blob: Blob) => void; reject: (cause: Error) => void }>();
   #edit: { readonly nextDoc: number; readonly resolve: (result: PastedTextEditResult | null) => void } | null = null;
   #copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Whether the running search scrolls to where it lands: a typed query does; one re-run after an edit keeps the view. */
+  #revealLanding = true;
 
   constructor(text: string, lineCount: number, createWorker: () => Worker = createPastedTextWorker) {
     this.#text = text;
@@ -121,7 +123,7 @@ export class PastedTextViewerModel {
     this.#fresh = new Set();
     this.#pending = new Set();
     this.setViewport(node.scrollTop, node.clientHeight || this.#state.viewportHeight, node.clientWidth || this.#state.viewportWidth);
-    if (this.#state.query) this.#startSearch(this.#state.query);
+    if (this.#state.query) this.#startSearch(this.#state.query, false);
     const stopResize = observeResize(node, () => this.setViewport(node.scrollTop, node.clientHeight, node.clientWidth));
     // A scaled track (over ~400,000 lines) would move many rows per wheel notch: move by the notch's own pixels.
     const onWheel = (event: WheelEvent) => {
@@ -166,7 +168,7 @@ export class PastedTextViewerModel {
 
   setQuery(query: string): void {
     this.#set({ query });
-    this.#startSearch(query);
+    this.#startSearch(query, true);
   }
 
   /** Moves to the next (1) or previous (-1) match, wrapping around. */
@@ -237,7 +239,7 @@ export class PastedTextViewerModel {
     this.#set({ doc, lineCount: Math.max(1, lineCount), editing: null, busy: false });
     this.#post({ type: "load", doc, text });
     this.#requestVisible();
-    if (this.#state.query) this.#startSearch(this.#state.query);
+    if (this.#state.query) this.#startSearch(this.#state.query, false);
   }
 
   /** The whole body as a Blob the worker builds in parts; pass the promise to a ClipboardItem inside the click. */
@@ -274,8 +276,9 @@ export class PastedTextViewerModel {
     this.#worker?.postMessage(request);
   }
 
-  #startSearch(query: string): void {
+  #startSearch(query: string, reveal: boolean): void {
     const generation = this.#state.search.generation + 1;
+    this.#revealLanding = reveal;
     const first = pastedTextViewport(this.#state.lineCount, this.#state.viewportHeight, this.#state.scrollTop).first;
     this.#set({ search: { generation, count: 0, done: query.length === 0, capped: false, current: -1, active: null } });
     // An empty query is posted too: it ends the worker's running search at once.
@@ -351,7 +354,7 @@ export class PastedTextViewerModel {
       this.#pending = new Set();
       this.#set({ doc: result.doc, lineCount: result.lineCount, busy: false });
       this.#requestVisible();
-      if (this.#state.query) this.#startSearch(this.#state.query);
+      if (this.#state.query) this.#startSearch(this.#state.query, false);
       edit.resolve({ text: result.text, meta: result.meta });
       return;
     }
@@ -389,7 +392,7 @@ export class PastedTextViewerModel {
             ...(landing ? { current: landing.at, active: { line: landing.line, column: landing.column, length: landing.length } } : {}),
           },
         });
-        if (landing) this.#reveal(landing);
+        if (landing && this.#revealLanding) this.#reveal(landing);
         return;
       }
       case "match": {

@@ -1,0 +1,174 @@
+// P15-2: the pasted-text viewer in Chromium with the app's styles: open from the chip, Cmd/Ctrl+F searches in the worker
+// and highlights the rows on screen, a line edit becomes a content-addressed revision of the chip in the composer, Cmd/Ctrl+Z
+// and Shift+Cmd/Ctrl+Z walk the revisions, Copy streams the body, and closing leaves no worker running.
+import "../app.css";
+import "../index.css";
+import "../lift-entry.css";
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { createLargePasteChip, type LargePasteChip } from "./largePaste.ts";
+import { LargePasteStrip } from "./LargePasteStrip.tsx";
+import { V1Boundary } from "../V1Boundary.tsx";
+
+vi.setConfig({ testTimeout: 60_000 });
+const WAIT = { timeout: 10_000 };
+const MOD = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
+
+let liveWorkers = 0;
+const NativeWorker = globalThis.Worker;
+class CountingWorker extends NativeWorker {
+  #alive = true;
+  constructor(url: string | URL, options?: WorkerOptions) {
+    super(url, options);
+    liveWorkers += 1;
+  }
+  override terminate(): void {
+    if (this.#alive) liveWorkers -= 1;
+    this.#alive = false;
+    super.terminate();
+  }
+}
+globalThis.Worker = CountingWorker;
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  vi.restoreAllMocks();
+});
+
+function body(): string {
+  return Array.from({ length: 3_000 }, (_, i) => "row " + String(i).padStart(4, "0") + (i > 0 && i % 1_200 === 0 ? " needle here" : " filler text")).join("\n");
+}
+
+function mount(initial: LargePasteChip) {
+  const replaced: Array<{ readonly from: string; readonly to: LargePasteChip }> = [];
+  let current = initial;
+  function Harness() {
+    const [pastes, setPastes] = useState<ReadonlyArray<LargePasteChip>>([initial]);
+    return (
+      <LargePasteStrip
+        pastes={pastes}
+        uploadsAvailable
+        onRemove={() => {}}
+        onReplace={(id, next) => {
+          replaced.push({ from: id, to: next });
+          current = next;
+          setPastes((list) => list.map((chip) => (chip.id === id ? next : chip)));
+          return true;
+        }}
+      />
+    );
+  }
+  const node = document.createElement("div");
+  node.style.cssText = "width:900px;padding:16px;";
+  document.body.append(node);
+  const root = createRoot(node);
+  root.render(<V1Boundary><Harness /></V1Boundary>);
+  cleanups.push(() => { root.unmount(); node.remove(); });
+  return { node, replaced, current: () => current };
+}
+
+/** The element once it is there (vi.waitFor retries only on a throw). */
+async function find<T extends HTMLElement>(selector: string, root: ParentNode = document): Promise<T> {
+  return vi.waitFor(() => {
+    const found = root.querySelector<T>(selector);
+    if (!found) throw new Error("not yet: " + selector);
+    return found;
+  }, WAIT);
+}
+
+const row = (line: number) => document.querySelector<HTMLElement>('[data-pasted-text-row="' + line + '"]');
+
+it("opens a chip, finds in it, edits a line into a revision, undoes and redoes it, copies it, and ends its worker on close", async () => {
+  const chip = createLargePasteChip(body(), { id: "paste-original" });
+  const { node, replaced, current } = mount(chip);
+  await userEvent.click(await find('[data-large-paste-toggle="paste-original"]', node));
+  await userEvent.click(await find('[data-large-paste-open="paste-original"]', node));
+  await vi.waitFor(() => expect(row(0)?.textContent).toBe("1row 0000 filler text"), WAIT);
+  expect(liveWorkers).toBe(1);
+  // Only the rows on screen are in the DOM.
+  expect(document.querySelectorAll("[data-pasted-text-row]").length).toBeLessThan(60);
+
+  // Cmd/Ctrl+F: the viewer's own find takes the key.
+  const list = document.querySelector<HTMLElement>("[data-pasted-text-list]")!;
+  list.focus();
+  await userEvent.keyboard("{" + MOD + ">}f{/" + MOD + "}");
+  const search = document.querySelector<HTMLInputElement>("[data-pasted-text-search]")!;
+  expect(document.activeElement).toBe(search);
+  await userEvent.keyboard("NEEDLE");
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-match-count]")?.textContent).toBe("1 of 2"), WAIT);
+  await vi.waitFor(() => expect(row(1_200)?.querySelector("[data-pasted-text-match-active]")?.textContent).toBe("needle"), WAIT);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(row(2_400)?.querySelector("[data-pasted-text-match-active]")).not.toBeNull(), WAIT);
+  expect(document.querySelector("[data-pasted-text-match-count]")?.textContent).toBe("2 of 2");
+  expect(row(0)).toBeNull();
+
+  // Edit line 2,401 into a new revision.
+  await userEvent.dblClick(row(2_400)!);
+  const editor = await find<HTMLTextAreaElement>("[data-pasted-text-editor]");
+  expect(editor.value).toBe("row 2400 needle here");
+  await userEvent.clear(editor);
+  await userEvent.type(editor, "row 2400 EDITED");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(replaced).toHaveLength(1), WAIT);
+  const revision = replaced[0]!.to;
+  expect(replaced[0]!.from).toBe("paste-original");
+  expect(revision.id).toBe("paste-rev-" + revision.contentHash);
+  expect(revision.text).toBe(chip.text.replace("row 2400 needle here", "row 2400 EDITED"));
+  expect(revision.lineCount).toBe(3_000);
+  expect(revision.fileName).toBe(chip.fileName);
+  await vi.waitFor(() => expect(row(2_400)?.textContent).toBe("2401row 2400 EDITED"), WAIT);
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-match-count]")?.textContent).toBe("1 of 1"), WAIT);
+  expect(document.querySelector("[data-pasted-text-edited]")).not.toBeNull();
+
+  // Cmd/Ctrl+Z on the list puts the previous revision back, Shift+Cmd/Ctrl+Z the edited one again.
+  expect(document.activeElement).toBe(list);
+  await userEvent.keyboard("{" + MOD + ">}z{/" + MOD + "}");
+  await vi.waitFor(() => expect(replaced).toHaveLength(2), WAIT);
+  expect(replaced[1]).toEqual({ from: revision.id, to: chip });
+  await vi.waitFor(() => expect(row(2_400)?.textContent).toBe("2401row 2400 needle here"), WAIT);
+  await userEvent.keyboard("{" + MOD + ">}{Shift>}z{/Shift}{/" + MOD + "}");
+  await vi.waitFor(() => expect(replaced).toHaveLength(3), WAIT);
+  expect(replaced[2]).toEqual({ from: chip.id, to: revision });
+  await vi.waitFor(() => expect(row(2_400)?.textContent).toBe("2401row 2400 EDITED"), WAIT);
+
+  // Escape in the line editor cancels the edit and keeps the viewer open.
+  await userEvent.dblClick(row(2_400)!);
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-editor]")).not.toBeNull(), WAIT);
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-editor]")).toBeNull(), WAIT);
+  expect(document.querySelector("[data-pasted-text-viewer]")).not.toBeNull();
+  expect(replaced).toHaveLength(3);
+
+  // Copy writes the current revision through a ClipboardItem whose Blob the worker builds.
+  let written: ClipboardItems = [];
+  vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => { written = items; });
+  await userEvent.click(document.querySelector<HTMLElement>("[data-pasted-text-copy]")!);
+  await vi.waitFor(() => expect(written).toHaveLength(1), WAIT);
+  expect(await (await written[0]!.getType("text/plain")).text()).toBe(current().text);
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-copy]")?.textContent).toBe("Copied"), WAIT);
+
+  await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Close viewer"]')!);
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
+  expect(liveWorkers).toBe(0);
+});
+
+it("is read-only without onReplace: no line editor and no revision controls", async () => {
+  const chip = createLargePasteChip(body(), { id: "paste-readonly" });
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  cleanups.push(() => { root.unmount(); node.remove(); });
+  root.render(<V1Boundary><LargePasteStrip pastes={[chip]} onRemove={() => {}} /></V1Boundary>);
+  await userEvent.click(await find('[data-large-paste-toggle="paste-readonly"]', node));
+  await userEvent.click(await find('[data-large-paste-open="paste-readonly"]', node));
+  await vi.waitFor(() => expect(row(3)).not.toBeNull(), WAIT);
+  await userEvent.dblClick(row(3)!);
+  expect(document.querySelector("[data-pasted-text-editor]")).toBeNull();
+  expect(document.querySelector("[data-pasted-text-undo]")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
+  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
+});
