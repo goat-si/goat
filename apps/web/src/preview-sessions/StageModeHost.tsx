@@ -39,6 +39,7 @@ import { surfaceActivityActionForToken, surfaceActivityVerbKey } from "../timeli
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { browserLiveTabId } from "./browserLiveTabId.ts";
 import { extractRuntimeTabId } from "../host/agentCursor.ts";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
@@ -212,12 +213,13 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const baseSurfaces = stageCards.map(toSurface);
   const picked = pickStageSurface(baseSurfaces, selectedId);
   const selectedCard = picked ? stageCards.find((card) => card.id === picked.id) ?? null : null;
+  const selectedBrowserLiveTabId = selectedCard?.kind === "browser" ? browserLiveTabId(selectedCard) : undefined;
   const liveTarget =
     selectedCard?.threadId && (selectedCard.kind === "desktop" || selectedCard.kind === "browser")
       ? {
           threadId: selectedCard.threadId,
           surface: selectedCard.kind,
-          ...(selectedCard.kind === "browser" && selectedCard.tabId ? { tabId: selectedCard.tabId } : {}),
+          ...(selectedBrowserLiveTabId ? { tabId: selectedBrowserLiveTabId } : {}),
           ...(selectedCard.machine ? { machine: selectedCard.machine } : {}),
         }
       : null;

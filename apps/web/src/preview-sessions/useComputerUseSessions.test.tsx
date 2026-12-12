@@ -227,6 +227,7 @@ it("classifies 4-tuple runtimeTabId cursors as browser tabs without arming deskt
   expect(sessions).toHaveLength(1);
   expect(sessions[0]?.kind).toBe("browser");
   expect(sessions[0]?.tabId).toBe("12345678-1234-1234-1234-123456789abc");
+  expect(sessions[0]?.runtimeTabId).toBe(runtimeTabId);
 });
 
 it("suppresses unresolved fallback cards when a resolved card exists and merges desktop cards when bundleId arrives later", () => {
@@ -406,14 +407,14 @@ it("deduplicates a single tab across domain navigations by tabId, updates its li
       root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><Probe /></HostProvider>);
     });
     expect(latest?.cards).toHaveLength(1);
-    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "example.com", status: "working" });
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", runtimeTabId, target: "example.com", status: "working" });
 
     // Live tab navigates to www.naver.com -> header updates immediately to naver.com (still 1 card, no locked duplicate).
     await act(async () => {
       useAgentBrowserSessions.getState().updateUrl(runtimeTabId, "https://www.naver.com/");
     });
     expect(latest?.cards).toHaveLength(1);
-    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "naver.com", status: "working" });
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", runtimeTabId, target: "naver.com", status: "working" });
 
     // Agent closes tab -> evicted immediately (0 zombie cards even though screen_run completed < 60s ago).
     await act(async () => {

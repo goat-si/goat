@@ -15,6 +15,10 @@ afterEach(() => {
 
 const desktop: PreviewCard = { id: "d", threadId: "thread", target: "Notes", thread: "T", status: "working", kind: "desktop" };
 const browser: PreviewCard = { id: "b", threadId: "thread", target: "example.com", thread: "T", status: "working", kind: "browser", tabId: "tab-1" };
+const runtimeBrowser: PreviewCard = {
+  ...browser,
+  runtimeTabId: JSON.stringify(["goat2-local", "thread", null, "tab-1"]),
+};
 const studio = { nodeId: "node-studio", name: "Studio" };
 
 function client(answer: unknown = { ok: true }) {
@@ -55,6 +59,14 @@ it("takes the browser tab's lease on its machine and marks nothing held locally,
   const refused = client({ ok: false, error: { reason: "user_in_control" } });
   await expect(cuaYield(browser, refused.value, () => {})).resolves.toBe(false);
   expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({});
+});
+
+it("addresses the desktop browser host by the card's scoped runtime tab id", async () => {
+  const { take, release, value } = client();
+  await expect(cuaYield(runtimeBrowser, value, () => {})).resolves.toBe(true);
+  expect(take).toHaveBeenCalledWith({ threadId: "thread", surface: "browser", tabId: runtimeBrowser.runtimeTabId });
+  cuaReleaseBrowserLease(runtimeBrowser, value, () => {});
+  expect(release).toHaveBeenCalledWith({ threadId: "thread", surface: "browser", tabId: runtimeBrowser.runtimeTabId });
 });
 
 it("releases the browser lease the stage took", () => {

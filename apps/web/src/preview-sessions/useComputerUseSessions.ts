@@ -303,6 +303,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       if (machine && target.kind !== "app") return;
       let resolvedBundleId = target.bundleId;
       const rawTabId = tabId ?? target.tabId;
+      const explicitRuntimeTabId = rawTabId !== undefined && extractRuntimeTabId(rawTabId) !== null ? rawTabId : undefined;
       let resolvedTabId =
         target.kind === "tab" && rawTabId
           ? (extractRuntimeTabId(rawTabId) ?? rawTabId)
@@ -379,6 +380,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ? "working"
           : status;
       const finalTabId = resolvedTabId ?? previous?.tabId;
+      const finalRuntimeTabId = explicitRuntimeTabId ?? previous?.runtimeTabId;
       // The engine of the latest finished cell on this tab; a running cell keeps the one it had.
       const engine = target.kind === "tab" ? (engineInfo?.engine ?? previous?.engine) : undefined;
       const engineChoice = target.kind === "tab" ? (engineInfo ? engineInfo.choice ?? undefined : previous?.engineChoice) : undefined;
@@ -399,6 +401,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),
         ...(fallbackImage ? { imageRef: fallbackImage } : {}),
         ...(finalTabId ? { tabId: finalTabId } : {}),
+        ...(finalRuntimeTabId ? { runtimeTabId: finalRuntimeTabId } : {}),
         ...(handoffReason ? { handoffReason } : {}),
         ...(machine ? { machine } : {}),
         ...(engine ? { engine } : {}),
@@ -516,6 +519,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         continue;
       }
       const tabId = extractBrowserTabIdFromCursorTargetId(cursor.targetId);
+      const runtimeTabId = extractRuntimeTabId(cursor.targetId) !== null ? cursor.targetId : undefined;
       if (!tabId) continue;
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
       const label = parts && parts.length > 1 ? parts[0] : undefined;
@@ -539,6 +543,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         result.set(found.id, {
           ...found,
           tabId,
+          ...(runtimeTabId ? { runtimeTabId } : {}),
           status: openHandoff || cursor.needsYou ? "waiting" : "working",
           keepLive: true,
         });
@@ -721,6 +726,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           ...existing,
           target: session.url ? target : existing.target,
           tabId: normalizedSessionTabId,
+          runtimeTabId: session.runtimeTabId,
           status: existing.status === "waiting" ? "waiting" : "working",
           keepLive: true,
         };
@@ -733,6 +739,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           status: "working",
           kind: "browser",
           tabId: normalizedSessionTabId,
+          runtimeTabId: session.runtimeTabId,
         });
       }
       // Suppress redundant domain-only screen_run browser cards matching an unambiguous live tab,

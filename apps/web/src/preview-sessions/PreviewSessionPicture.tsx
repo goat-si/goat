@@ -42,6 +42,7 @@ import {
   wasPreviewRunStopped,
 } from "./livePictureSource.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import { browserLiveTabId } from "./browserLiveTabId.ts";
 
 const DEFAULT_ASPECT = 16 / 10;
 
@@ -218,13 +219,14 @@ export function PreviewSessionPicture({
     !unscopedStoppedBrowser &&
     (card.status !== "stopped" || card.keepLive === true);
   const watching = surface !== null && Boolean(card.threadId) && canWatch;
+  const liveTabId = surface === "browser" ? browserLiveTabId(card) : undefined;
   const liveTarget = surface !== null && card.threadId
     ? {
         cardId: card.id,
         threadId: card.threadId,
         ...(card.machine ? { machine: card.machine } : {}),
         ...(surface === "browser" ? { surface } : {}),
-        ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
+        ...(surface === "browser" && liveTabId ? { tabId: liveTabId } : {}),
         ...(card.bundleId ? { bundleId: card.bundleId } : {}),
         target: card.target,
       }
@@ -254,7 +256,7 @@ export function PreviewSessionPicture({
           threadId: card.threadId,
           ...(card.machine ? { machine: card.machine } : {}),
           surface,
-          ...(surface === "browser" && card.tabId ? { tabId: card.tabId } : {}),
+          ...(surface === "browser" && liveTabId ? { tabId: liveTabId } : {}),
         }
       : null;
   const liveControl = useLiveViewControl(client, liveControlTarget);

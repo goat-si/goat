@@ -6,6 +6,7 @@
 import type { MachineRef } from "@goat2/contracts-rs";
 import { holdDesktopThread, type DesktopHoldClient } from "./desktopHolds.ts";
 import { commandFailureMessage, stopDeviceTarget } from "./surfaceStopControls.ts";
+import { browserLiveTabId } from "./browserLiveTabId.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 
 type LiveTarget = {
@@ -42,10 +43,11 @@ function granted(pending: unknown, onError: (error: unknown) => void, fallback: 
 }
 
 function browserTarget(card: PreviewCard, threadId: string): LiveTarget {
+  const tabId = browserLiveTabId(card);
   return {
     threadId,
     surface: "browser",
-    ...(card.tabId ? { tabId: card.tabId } : {}),
+    ...(tabId ? { tabId } : {}),
     ...(card.machine ? { machine: card.machine } : {}),
   };
 }

@@ -161,6 +161,20 @@ it("yields a browser tab on a typed key, never on an app shortcut, and reads hol
   expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-1" });
 });
 
+it("uses a browser card's scoped runtime tab id for Stage takeover and control state", async () => {
+  const runtimeTabId = JSON.stringify(["goat2-local", "t1", null, "tab-1"]);
+  const client = makeClient(() => Promise.resolve({ ok: true }));
+  s.client = client;
+  s.cards = [{ id: "tab", threadId: "t1", target: "example.com", thread: "T", status: "working", kind: "browser", tabId: "tab-1", runtimeTabId }];
+  await render();
+  await press();
+  expect(client.liveViewTakeControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: runtimeTabId });
+  await act(async () => { for (const cb of controlListeners) cb({ threadId: "t1", surface: "browser", tabId: runtimeTabId, controller: "you", canOperate: true, generation: 1 } as Control); });
+  expect(q("[data-stage-status]")?.getAttribute("data-stage-status")).toBe("yielded");
+  await act(async () => q<HTMLButtonElement>("[data-stage-resume]")?.click());
+  expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: runtimeTabId });
+});
+
 it("stops the shown surface on Escape only while focus is inside the stage", async () => {
   const client = makeClient(() => Promise.resolve({ ok: true }));
   s.client = client;

@@ -47,7 +47,8 @@ export function commandFailureMessage(res: unknown, fallback: string): string {
   return record.error?.message ?? record.error?.reason ?? record.error?.code ?? record.message ?? record.code ?? fallback;
 }
 
-export function runtimeTabIdForCard(card: Pick<PreviewCard, "tabId" | "threadId">): string | null {
+export function runtimeTabIdForCard(card: Pick<PreviewCard, "tabId" | "runtimeTabId" | "threadId">): string | null {
+  if (card.runtimeTabId) return card.runtimeTabId;
   if (!card.tabId) return null;
   if (card.tabId.startsWith("[")) return card.tabId;
   if (!card.threadId) return null;

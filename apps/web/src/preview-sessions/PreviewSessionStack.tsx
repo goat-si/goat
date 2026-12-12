@@ -63,6 +63,8 @@ export interface PreviewCard {
   readonly imageRef?: ScreenCellImageRef;
   readonly bundleId?: string;
   readonly tabId?: string;
+  /** Browser cards: the scoped runtime tab id the desktop browser host registered, when one exists. */
+  readonly runtimeTabId?: string;
   /** Device session identity for portrait phone cards (`kind === "device"`). */
   readonly deviceId?: string;
   readonly deviceHostId?: string;

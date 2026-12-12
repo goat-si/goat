@@ -174,6 +174,41 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
     client.close();
   });
 
+  it("PreviewSessionPicture subscribes browser live frames by the card's scoped runtime tab id", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
+    const runtimeTabId = JSON.stringify(["goat2-local", "t-br", null, "tab-1"]);
+    const browserCard: PreviewCard = {
+      id: "br-live-runtime",
+      threadId: "t-br",
+      tabId: "tab-1",
+      runtimeTabId,
+      target: "app.example.test",
+      thread: "Headless checkout",
+      status: "working",
+      kind: "browser",
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      client.close();
+    };
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <PreviewSessionPicture card={browserCard} />
+        </HostProvider>,
+      );
+    });
+    const sub = transport.sent.find((f) => f.type === "subscribe_preview_frames") as
+      | Extract<ClientFrame, { type: "subscribe_preview_frames" }>
+      | undefined;
+    expect(sub).toMatchObject({ surface: "browser", tabId: runtimeTabId });
+  });
+
   it("PreviewSessionPicture renders live browser frames and wires Take control -> mouse/wheel/key input -> Give back", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
