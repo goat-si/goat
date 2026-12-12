@@ -81,7 +81,13 @@ import does not read run attempts, so such a row comes over as a notice.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/c49089b1` | #5518 lane | all three parts | see the PR head (2026-12-13) |
+| `goat/c49089b1` | #5518 lane | all three parts, PR #5651 | see the PR head (2026-12-13) |
+
+Gate fixes on the open PR (2026-12-13): Repo Hygiene asked every goat2-host integration test to link
+goat2-host-testkit (`crates/goat2-host/tests/goat1_import.rs`, `2735a30d0e`). After `goat2` `39158532b969` was merged in
+(`3a99c08ee4`), `host-core-src-lines` measured 119820/119810 (upstream host-core growth plus this slice's arm);
+`46f73b9dea` reuses `goat2_host_service::config::home_dir` for three HOME/USERPROFILE lookups in goat2-host-core
+(instructions, worktree removal, Dev import) and shortens the import arm: 119810/119810.
 
 ## Verification Proofs
 Recorded in the PR description with the exact head and commands.
