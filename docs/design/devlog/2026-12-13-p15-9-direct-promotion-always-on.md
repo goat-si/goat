@@ -215,6 +215,13 @@ Failures on this Mac that this branch does not cause:
 NOT RUN: a live two-machine relay outage over a real Pen relay and LAN (the host-level test uses an in-process relay pipe that
 goes silent); load or flake proofs (this Mac is not a load-proof machine).
 
+Final head: `origin/goat2` `dda50f1b054` merged again (`2e5168806c9`). That base fails `generated_artifacts_are_current` on its
+own (a `CommandError` doc change from #5698 was not regenerated), so `e9034911b8b` regenerates it. Fresh on `e9034911b8b`:
+`cargo fmt --all --check`; the generated, golden and host_status contract tests (6, 2 and 11 passed); both clippy commands
+above (exit 0); `goat2-host-ws --lib` 417 passed, 1 ignored; `goat2-fleet` 112 passed; `remote_thread_promotion` 2 passed and
+`remote_thread_view` 55 passed; `pnpm -r typecheck`, `node scripts/check-discipline.ts origin/goat2 HEAD` and
+`pnpm check:ratchets`: exit 0.
+
 ## Open Gaps
 - Compacted `host.status` tiers (Summary, Minimal) omit `capacity.availability`; the full tier and Settings carry it.
 - Unit 3 (follow-up PR): `goat2 connect status` reads `meshJoin`; while `pending_approval` with a live
