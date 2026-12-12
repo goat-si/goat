@@ -6,6 +6,9 @@
 //! Freed blocks are read as bytes. Parts of a block that were never written hold whatever the
 //! allocator left there, which can only make a match less likely, never more.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::sync::Arc;
