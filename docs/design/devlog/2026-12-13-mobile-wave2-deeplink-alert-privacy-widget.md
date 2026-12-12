@@ -62,6 +62,27 @@ Class: C4 for the bundle (pairing secret on screen, clipboard, a patch to a thir
    `publishSubscriptionUsage.android.ts` unless `isAllowedInternalAppUrl` accepts it); the JS interaction listener
    goes. A widget placed before an update keeps its stored layout until GOAT opens once after the update.
 
+### A-Gate (2026-12-13, gpt-6.1-terra xhigh on 3e522ace31): FAIL, folded before building
+
+| Finding | Disposition |
+|---|---|
+| P1: a widget placed before an update keeps its stored layout, so its tap stays a dead broadcast until GOAT opens | Fixed in the patch: `WidgetsLayoutRegistry.storeLayout` stamps the stored layout with the native install (`PackageInfo.lastUpdateTime`); `chooseWidgetLayout` (`WidgetLayoutChoice.kt`) prefers the new build's embedded layout over a layout stored by another install, while a layout stored by the same install (including an over-the-air one) still wins. Android re-sends `ACTION_APPWIDGET_UPDATE` to providers of an updated package (inferred from AOSP `AppWidgetServiceImpl`, not observed), so placed widgets re-render with the native tap action. |
+| P1: the code can be drawn before FLAG_SECURE is confirmed | Fixed: `useCaptureProtection` (components/ui) masks the code (`••• •••`) until `acquireSecretCaptureGuard().ready` resolves, keeps it hidden on rejection and retries when GOAT is back in front, and holds the flag through `checking`. |
+| P1: `ci:mobile` before Ready (landing-speed.md) | Overruled by this lane's explicit instruction (Fast CI only, no `ci:*` labels; the coordinator's simulator lane runs the Release Hermes iOS boot proof before merge). The full mobile Vitest suite ran locally instead. |
+| P2: the widget URL check allowed any internal route | Fixed: only `<app scheme>://settings/usage` with at most `tab=limits`; anything else becomes a plain app open. |
+| P2: "Paste was not allowed" overstates what `hasStrings` proves | Reworded: "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced." (true for a declined paste and for a clipboard without plain text). |
+
+Further decisions while building:
+- The JS widget tap listener is removed. OTA JS cannot reach an older binary: the runtime version is a fingerprint over
+  native module files (`apps/mobile/fingerprint.config.js`, `nativeModuleSourceType: "files"`), which the patch and
+  the Kotlin changes alter. The unused `loadWidgets` bridge goes with it.
+- The `react` Vitest project compiles screens with `babel-preset-expo` for iOS, which inlines `Platform.OS`
+  (`configs/expo.js` `inlines['Platform.OS']`). Android paths are therefore tested in the `unit` project
+  (`usePairingLifecycleGuards.test.ts`, `consumedPairingClipboard.test.ts`, `PairingViewCard.test.tsx`).
+- The freeze guard (`src/freezeGuard.test.ts`) caught the new native entry: `clearClipboardIfText` runs on the UI
+  thread as two clipboard binder calls, and compares the clip's own text (no `coerceToText`, which can read a
+  content URI).
+
 ## Verification plan
 
 RED first (each new test fails on 6561eb7f60, then passes):
@@ -85,13 +106,46 @@ coordinator's simulator lane runs the Release Hermes iOS boot proof before merge
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_mobile-wave2-fixes` | Mobile Wave 2 lane | the five issues above | (pending) |
+| `goat2_mobile-wave2-fixes` | Mobile Wave 2 lane | the five issues above | code at `47c02943a6` on base `6561eb7f60` |
 
 ## Verification Proofs
 
-(pending)
+All on this Mac (macOS, Node 26, pnpm 12, TypeScript 7.1 native), observed 2026-12-13.
+
+RED on the baseline (new tests against `6561eb7f60` code), then GREEN on the fix:
+- #5673 `penPairingLink.test.ts`: "expected null to deeply equal { valid: false }"; screen test: ordinary sheet, no
+  "Invalid pairing link". Green 4/4 and 41/41.
+- #5678 `foregroundNotificationBehavior.test.ts`: the scheduled test alert came back all-false (hidden). Green:
+  `src/features/agent-awareness/` 20 files, 166 tests.
+- #5652 screen: "Could not read the clipboard" after 9 s of fake time, and "Clipboard is empty" for a declined paste;
+  `usePairingLifecycleGuards.test.ts` 4/5 failing on the baseline reader. Green 5/5 and 43/43.
+- #5667 `PairingViewCard.test.tsx`: no `setSecureWindow(true)` and the code drawn unprotected (3 Android cases);
+  screen: `clearConsumedPairingLink` never called. Green 71/71 (card and components/ui) and 45/45.
+- #5653 `SubscriptionUsage.android.test.tsx`: no `widgetURL`; `publishSubscriptionUsage.android.test.ts`: JS
+  listener registered and untrusted URLs passed through. Green: `src/widgets` 25/25.
+
+Gates on code head `47c02943a6`:
+- `cd apps/mobile && pnpm test` -> 1059 files, 9786 passed, 1 skipped, 0 failed.
+- `pnpm typecheck` -> exit 0. `pnpm check:i18n` -> 9 languages, 0 missing keys, 0 problems.
+  `pnpm check:ratchets` -> exit 0. `pnpm check:frontend --changed origin/goat2` -> 0 new imports.
+  `node scripts/check-discipline.ts origin/goat2` -> 0 findings. `pnpm check:parity` -> 0 findings.
+  `pnpm lint:oxlint` -> exit 0, no findings in changed files.
+- `pnpm install --frozen-lockfile` accepts the new `expo-widgets@58.0.20` patch hash (lockfile: 4 hash lines).
+- kotlinc 2.5 against Android 35 `android.jar`, `core`/`core-ktx` 1.13.1 and Glance 1.2.0:
+  `ConsumedClipboard.kt` exit 0; `WidgetOpenAppAction.kt`, `WidgetLayoutChoice.kt` and the edited
+  `WidgetsLayoutRegistry.kt` (with `WidgetsStorage.kt`, `WidgetsJson.kt`, an `R` stub) exit 0.
+  `chooseWidgetLayout` on the JVM: 6/6 cases (stale stamp, older build, same build or OTA, nothing stored, no
+  embedded layout, unreadable stamp).
+
+NOT RUN: Android Gradle build (no Android SDK on this Mac), so the `GoatNativeControlsModule.kt` registration line and
+the `ExpoWidgetEmittableTree.kt` edit are not compiled; any Android emulator check (widget tap cold after reboot and
+after an app update, Recents preview, clipboard clear); the iOS simulator paste prompt (agent device access is off
+in this thread); the Release Hermes iOS boot proof (coordinator's simulator lane); `ci:mobile` (lane instruction).
 
 ## Open Gaps
 
-- NOT RUN (planned): Android emulator widget tap after reboot and Recents preview, and the iOS simulator paste
-  prompt; this thread has no device access and this Mac has no Android SDK.
+- P1 risk until an Android build runs: the two uncompiled Kotlin edits listed under NOT RUN. Next step: an Android
+  Gradle build of this head (release pipeline or a lane with the Android SDK).
+- Device E2E on Android (widget after reboot and update, Recents, clipboard) and iOS (paste prompt): next step is a
+  device-capable lane following each issue's reproduction steps.
+- iOS Recents (app switcher) still shows the code; #5667 is Android-only.
