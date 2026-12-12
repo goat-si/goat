@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod auth;
+mod auto_memory;
 pub mod capabilities;
 pub mod catalog;
 pub mod engine;
