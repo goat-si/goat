@@ -26,17 +26,21 @@ function readOrNull(): Part12Record | null {
   }
 }
 
-/** The record, read on mount and again after every write made through this module; null when it cannot be read. */
+/**
+ * The record, read on mount and again after every write made through this module; null when it cannot be read. Each
+ * read lands in a new holder, so every write re-renders its readers even when the decoded record is the shared empty
+ * one (the "lifted" marker the notice reads changes with it).
+ */
 export function useLabsRecord(): Part12Record | null {
-  const [record, setRecord] = useState(readOrNull);
+  const [held, setHeld] = useState(() => ({ record: readOrNull() }));
   useEffect(() => {
-    const listener = () => setRecord(readOrNull());
+    const listener = () => setHeld({ record: readOrNull() });
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
   }, []);
-  return record;
+  return held.record;
 }
 
 /** How Settings lifted a kill in this process (Turn back on or Reset all), if it did. */

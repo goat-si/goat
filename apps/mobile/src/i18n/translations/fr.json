@@ -3736,9 +3736,7 @@
   "e2a3d27e2555b3a0": "Activé pour ce lancement.",
   "97ef3183d7345973": "Désactivé pour ce lancement.",
   "b63e54cd85e32423": "Fil natif des conversations",
-  "1dba010794007cf7": "Affiche les conversations dans la vue de liste native du téléphone pour un défilement plus fluide.",
   "5db6919cb01c8741": "Fil natif de GOAT Bot",
-  "4848e8da9527df39": "Affiche les discussions GOAT Bot dans la vue de liste native du téléphone.",
   "2a0d41f9b8e65f1f": "Cœur client Rust",
   "5282b8c9f29d6c3c": "Traite les réponses en streaming dans la bibliothèque Rust de GOAT sur ce téléphone.",
   "80b4e7e6d031341c": "Ouvre les conversations depuis un cache sur ce téléphone, fermé dès que GOAT quitte l’écran.",
@@ -3772,5 +3770,8 @@
   "73a1366c6fbf6813": "Toutes les fonctionnalités Labs restent désactivées jusqu’à ce que vous les réactiviez.",
   "382a86a5c00983b5": "Les fonctionnalités Labs se réactivent au prochain démarrage de GOAT.",
   "5f680ffff1a0fb49": "Impossible de lire les réglages Labs sur ce téléphone. Réessayez après avoir redémarré GOAT.",
-  "138db1629c59a68a": "GOAT n’a pas pu mettre à jour ses réglages Labs au démarrage ; les fonctionnalités Labs sont donc désactivées jusqu’au prochain démarrage."
+  "138db1629c59a68a": "GOAT n’a pas pu mettre à jour ses réglages Labs au démarrage ; les fonctionnalités Labs sont donc désactivées jusqu’au prochain démarrage.",
+  "b60ef0a6a84c7814": "Affiche les conversations dans la vue de liste native du téléphone pour un défilement plus fluide. Les conversations dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
+  "416aa9c2ac694d85": "Affiche les discussions GOAT Bot dans la vue de liste native du téléphone. Les discussions dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
+  "6dfb823c5f8cb609": "Pas encore disponible."
 }

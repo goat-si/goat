@@ -3736,9 +3736,7 @@
   "e2a3d27e2555b3a0": "Für diesen Start aktiv.",
   "97ef3183d7345973": "Für diesen Start aus.",
   "b63e54cd85e32423": "Nativer Thread-Feed",
-  "1dba010794007cf7": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen.",
   "5db6919cb01c8741": "Nativer GOAT Bot-Feed",
-  "4848e8da9527df39": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons.",
   "2a0d41f9b8e65f1f": "Rust-Client-Kern",
   "5282b8c9f29d6c3c": "Verarbeitet gestreamte Antworten in GOATs Rust-Bibliothek auf diesem Telefon.",
   "80b4e7e6d031341c": "Öffnet Konversationen aus einem Cache auf diesem Telefon, der geschlossen wird, sobald GOAT den Bildschirm verlässt.",
@@ -3772,5 +3770,8 @@
   "73a1366c6fbf6813": "Alle Labs-Funktionen bleiben aus, bis Sie sie wieder einschalten.",
   "382a86a5c00983b5": "Labs-Funktionen werden beim nächsten Start von GOAT wieder eingeschaltet.",
   "5f680ffff1a0fb49": "Die Labs-Einstellungen konnten auf diesem Telefon nicht gelesen werden. Starten Sie GOAT neu und versuchen Sie es dann erneut.",
-  "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus."
+  "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus.",
+  "b60ef0a6a84c7814": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen. Threads mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
+  "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
+  "6dfb823c5f8cb609": "Noch nicht verfügbar."
 }

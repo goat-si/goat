@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 
 import { conversationCacheInBuild } from "../../connection/conversation-cache";
 import { useSafeGT } from "../../i18n/safeGT";
-import { part12Flags } from "../../perf/part12Flags";
+import { part12Launch } from "../../perf/part12Flags";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
+import { labsChoicesEditable } from "./labs/labsFeatures";
 import { chooseLabsFeature, useLabsRecord } from "./labs/labsRecord";
 
 const FLAG = "mobile.conversationCache";
@@ -14,7 +15,8 @@ const FLAG = "mobile.conversationCache";
  * which closes whenever the app leaves the foreground. Shown only in builds that contain the native cache, so no build
  * shows a switch that cannot work. Like every Part 12 flag it applies at the next launch, and the kill switch and the
  * crash-loop guard turn it back off. It reads and writes the record through labsRecord, so it always agrees with the
- * same switch on Settings -> Labs (a write that fails leaves the switch on what is stored).
+ * same switch on Settings -> Labs (a write that fails leaves the switch on what is stored), and like Labs it is locked
+ * while a kill holds the flags off.
  */
 export function ConversationCacheSection() {
   const gt = useSafeGT();
@@ -34,7 +36,8 @@ export function ConversationCacheSection() {
     };
   }, []);
   if (!inBuild) return null;
-  const thisLaunch = part12Flags()[FLAG] === "on";
+  const launch = part12Launch();
+  const thisLaunch = launch.flags[FLAG] === "on";
   return (
     <SettingsSection
       title={gt("Conversation cache")}
@@ -47,6 +50,7 @@ export function ConversationCacheSection() {
           "Experimental. Opens conversations from a cache on this phone that closes whenever GOAT leaves the screen. Applies the next time GOAT starts.",
         )}
         value={next}
+        disabled={!labsChoicesEditable(record, launch.source)}
         onValueChange={(value) => void chooseLabsFeature(FLAG, value)}
       />
     </SettingsSection>

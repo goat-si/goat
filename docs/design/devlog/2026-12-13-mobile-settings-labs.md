@@ -138,3 +138,34 @@ handle users, `@legendapp/list/keyboard`, `expo-modules-core` `requireNativeView
   `hermesRuntimeSafety.test.ts` walks the whole graph (the Labs page included) for APIs Hermes lacks.
 - P3, not fixed: `ThreadFeed` hands `ref` to both the adapter and the RN list it shows while a thread loads; during
   that placeholder the adapter's `resetEndFollow` (a no-op until the native view mounts) wins over the RN list's.
+
+## C-gate round 1 at `0d962a0e96`: dispositions
+
+Reviewers: Grok 4.7 xhigh (task `thr_2f92c0aa`) FAIL with one P1; Opus 5.5 xhigh (task `thr_b322feb6`) NEAR-PASS.
+
+1. P1 (Grok; Opus P3): a crash-loop kill the guard could not save left the record unkilled with the streak, and the rows
+   promised "Applies on next launch." with live switches. Folded: `labsChoicesHeld(record, launchSource)` holds the
+   choices when a kill is stored or when this launch is `crash-loop` and the record still holds a streak; Turn back on
+   and Reset all clear the streak, so the hold lifts in the same process. A live second experimental launch
+   (`pendingLaunches: 2`, source `overrides`) is not held. Red first: `labsFeatures.test.ts` failed 3 of 12 on
+   `0d962a0e96` and passes after; the screen test now seeds `pendingLaunches: 2`.
+2. P2 (Grok; Opus P3): the Storage page's cache switch stayed live through a kill. Folded: it uses the same
+   `labsChoicesEditable`; the screen test locks both switches after a kill.
+3. P3 (Opus): "Active now." can overstate the native feeds, which keep the RN list for rows they cannot draw. Folded
+   into both descriptions ("... keep the standard list."), all nine locales.
+4. P3 (Opus): "Not included in this build." would turn false for the Rust client core once goat-pen-rs is linked.
+   Folded: that row reads "Not available yet." (status `not-yet`).
+5. P3 (Opus): the "turns back on" note outlived the choices. Folded: shown only while a feature is still chosen.
+6. P3 (Grok): a write that decodes to the shared empty record might not re-render. Folded: `useLabsRecord` keeps
+   each read in a new holder.
+7. P3 (Opus): tests. Folded: `labs/labsAvailability.test.tsx` proves Labs offers the feeds exactly when
+   `goatThreadFeedLinked` / `goatBotNativeFeedViewAvailable` say so (module and view combinations); the reset test no
+   longer asserts before rendering.
+8. P3 (Grok), pt-BR "chave" for switch: kept, the pt-BR catalog uses "chave" for switches 38 times.
+9. P2 (Opus), Android: the native feed switches show on Android, where neither feed has run on a device (P12-12 and
+   P12-11 recorded Android runtime as NOT RUN). Not folded, so Android Beta testers can try them as the brief asks: a
+   crash at launch trips the guard, and a blank or crashing thread screen later in a launch is left to the person (Labs
+   and Reset stay reachable from Settings). Raised to the coordinator; gating Labs to iOS is a one-line change in
+   `labsAvailability.ts` if the owner prefers it before an Android emulator proof.
+10. Not folded: a "Restart now" action (Opus): Labs is next-launch only like the Part 12 flags themselves; and the
+    remembered Settings page (both), as in A-gate disposition 5.

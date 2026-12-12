@@ -3736,9 +3736,7 @@
   "e2a3d27e2555b3a0": "Ativado nesta inicialização.",
   "97ef3183d7345973": "Desativado nesta inicialização.",
   "b63e54cd85e32423": "Feed nativo de threads",
-  "1dba010794007cf7": "Mostra as threads na visualização de lista do próprio telefone para uma rolagem mais suave.",
   "5db6919cb01c8741": "Feed nativo do GOAT Bot",
-  "4848e8da9527df39": "Mostra os chats do GOAT Bot na visualização de lista do próprio telefone.",
   "2a0d41f9b8e65f1f": "Núcleo do cliente em Rust",
   "5282b8c9f29d6c3c": "Processa as respostas em streaming na biblioteca Rust do GOAT neste telefone.",
   "80b4e7e6d031341c": "Abre as conversas a partir de um cache neste telefone que é fechado sempre que o GOAT sai da tela.",
@@ -3772,5 +3770,8 @@
   "73a1366c6fbf6813": "Todos os recursos do Labs ficam desativados até você ativá-los de novo.",
   "382a86a5c00983b5": "Os recursos do Labs voltam a ser ativados na próxima vez que o GOAT iniciar.",
   "5f680ffff1a0fb49": "Não foi possível ler as configurações do Labs neste telefone. Tente novamente depois de reiniciar o GOAT.",
-  "138db1629c59a68a": "O GOAT não conseguiu atualizar as configurações do Labs ao iniciar, então os recursos do Labs ficam desativados até a próxima inicialização."
+  "138db1629c59a68a": "O GOAT não conseguiu atualizar as configurações do Labs ao iniciar, então os recursos do Labs ficam desativados até a próxima inicialização.",
+  "b60ef0a6a84c7814": "Mostra as threads na visualização de lista do próprio telefone para uma rolagem mais suave. Threads com conteúdo que ela ainda não consegue mostrar continuam na lista padrão.",
+  "416aa9c2ac694d85": "Mostra os chats do GOAT Bot na visualização de lista do próprio telefone. Chats com conteúdo que ela ainda não consegue mostrar continuam na lista padrão.",
+  "6dfb823c5f8cb609": "Ainda não disponível."
 }

@@ -50,9 +50,10 @@ export const LABS_INCLUDED = [
 
 /**
  * active: on now and at the next launch. next-on: off now, on from the next launch. next-off: on now, off from the next
- * launch. off: off now and next. unavailable: this build cannot run it. checking: the build is still being asked.
+ * launch. off: off now and next. unavailable: this build cannot run it. not-yet: no build can run it yet (no reader).
+ * checking: the build is still being asked.
  */
-export type LabsRowStatus = "active" | "next-on" | "next-off" | "off" | "unavailable" | "checking";
+export type LabsRowStatus = "active" | "next-on" | "next-off" | "off" | "unavailable" | "not-yet" | "checking";
 
 export interface LabsSwitchRow {
   readonly flag: Part12FlagName;
@@ -65,9 +66,24 @@ export interface LabsSwitchRow {
   readonly switchable: boolean;
 }
 
+/**
+ * The next launch runs every flag on its safe value whatever was chosen: a kill is stored, or this launch ran under a
+ * crash-loop kill the guard could not save (the record still holds the streak, so the next launch trips it again).
+ * Turn back on (restorePart12Flags) or Reset all lifts either.
+ */
+export function labsChoicesHeld(record: Part12Record, launchSource: Part12Launch["source"]): boolean {
+  return record.killed !== null || (launchSource === "crash-loop" && record.pendingLaunches > 0);
+}
+
+/** Settings may change a Labs choice: the record reads and nothing holds the flags off. */
+export function labsChoicesEditable(record: Part12Record | null, launchSource: Part12Launch["source"]): boolean {
+  return record !== null && !labsChoicesHeld(record, launchSource);
+}
+
 export function labsSwitchRow(input: {
   readonly feature: LabsSwitchFeature;
   readonly launchFlags: Part12Flags;
+  readonly launchSource: Part12Launch["source"];
   readonly record: Part12Record | null;
   readonly availability: LabsAvailability;
 }): LabsSwitchRow {
@@ -78,15 +94,16 @@ export function labsSwitchRow(input: {
   if (available !== true) {
     return {
       flag,
-      status: available === null ? "checking" : "unavailable",
+      status: available === null ? "checking" : requires === "clientCoreReader" ? "not-yet" : "unavailable",
       chosen,
       editable: false,
       switchable: false,
     };
   }
   const activeNow = input.launchFlags[flag] === on;
-  // The next launch reads the record: a kill holds every flag on its safe value whatever was chosen.
-  const nextOn = input.record !== null && input.record.killed === null && chosen;
+  const editable = labsChoicesEditable(input.record, input.launchSource);
+  // The next launch reads the record: a held kill runs every flag on its safe value whatever was chosen.
+  const nextOn = editable && chosen;
   const status: LabsRowStatus = activeNow
     ? nextOn || input.record === null
       ? "active"
@@ -94,13 +111,7 @@ export function labsSwitchRow(input: {
     : nextOn
       ? "next-on"
       : "off";
-  return {
-    flag,
-    status,
-    chosen,
-    editable: input.record !== null && input.record.killed === null,
-    switchable: true,
-  };
+  return { flag, status, chosen, editable, switchable: true };
 }
 
 /** How Settings lifted a kill in this process, if it did. */
@@ -122,7 +133,8 @@ export function labsNotice(input: {
   if (input.record === null) return "storage-read";
   if (input.record.killed === "crash-loop") return "crash-loop";
   if (input.record.killed === "manual") return "paused";
-  if (input.lifted === "resume") return "resumed";
+  // After Turn back on, the note holds only while something is still chosen to come back.
+  if (input.lifted === "resume") return Object.keys(input.record.overrides).length > 0 ? "resumed" : null;
   if (input.lifted === "reset") return null;
   // The guard could not write its kill: the record is not killed, but this launch still runs safe values.
   if (input.launchSource === "crash-loop") return "crash-loop";

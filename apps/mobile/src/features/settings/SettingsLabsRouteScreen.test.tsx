@@ -200,11 +200,13 @@ describe("Settings -> Labs", () => {
     const { SettingsLabsRouteScreen } = await setup();
     await render(<SettingsLabsRouteScreen />);
 
-    for (const label of ["Native thread feed", "Rust client core", "Native conversation cache"]) {
+    for (const label of ["Native thread feed", "Native conversation cache"]) {
       expect(switchFor(label)).toBeNull();
       expect(rowFor(label)?.getAttribute("aria-disabled")).toBe("true");
       expect(rowFor(label)?.textContent).toContain("Not included in this build.");
     }
+    expect(switchFor("Rust client core")).toBeNull();
+    expect(rowFor("Rust client core")?.textContent).toContain("Not available yet.");
     expect(switchFor("Native GOAT Bot feed")).not.toBeNull();
     const included = section("Included for everyone")!;
     expect(included.querySelectorAll('[role="switch"]')).toHaveLength(0);
@@ -239,12 +241,25 @@ describe("Settings -> Labs", () => {
   });
 
   it("keeps the crash notice when the guard could not save its kill", async () => {
-    const { flags, SettingsLabsRouteScreen } = await setup({ source: "crash-loop" });
+    const { backend, flags, SettingsLabsRouteScreen } = await setup({ source: "crash-loop" });
     flags.setPart12FlagOverride("mobile.feedBot", "native");
+    // The guard's kill write failed: the record is not killed but still holds the streak of unhealthy launches.
+    backend.setStringSync("goat.mobile.part12.v1", JSON.stringify({ ...flags.readPart12Record(), pendingLaunches: 2 }));
     await render(<SettingsLabsRouteScreen />);
     expect(section("Labs features were turned off")).not.toBeNull();
+    // The next launch trips the guard again, so the row does not promise the feature back and stays locked.
+    expect(switchFor("Native GOAT Bot feed")!.disabled).toBe(true);
+    expect(switchFor("Native GOAT Bot feed")!.textContent).not.toContain("Applies on next launch.");
+
     act(() => button("Turn back on")!.click());
+    expect(flags.readPart12Record()).toMatchObject({ killed: null, pendingLaunches: 0 });
     expect(notices()).toContain("Labs features turn back on the next time GOAT starts.");
+    expect(switchFor("Native GOAT Bot feed")!.disabled).toBe(false);
+    expect(switchFor("Native GOAT Bot feed")!.textContent).toContain("Applies on next launch.");
+
+    // Turning the last feature off again leaves nothing to come back.
+    act(() => switchFor("Native GOAT Bot feed")!.click());
+    expect(notices()).toEqual([]);
   });
 
   it("shows a manual kill as paused, and a launch that could not count itself as off until the next start", async () => {
@@ -300,8 +315,8 @@ describe("Settings -> Labs", () => {
 
   it("resets every Labs feature after a confirmation, the kill and the streak included", async () => {
     const { backend, flags, SettingsLabsRouteScreen } = await setup({ source: "crash-loop" });
-    expect(button("Reset all Labs features")).toBeNull();
     await render(<SettingsLabsRouteScreen />);
+    // Nothing chosen and nothing killed: nothing to reset.
     expect(button("Reset all Labs features")!.disabled).toBe(true);
     act(() => root.unmount());
 
@@ -350,6 +365,14 @@ describe("Settings -> Labs", () => {
     act(() => cache(storage).click());
     expect(flags.readPart12Record().overrides["mobile.conversationCache"]).toBeUndefined();
     expect(cache(labs).getAttribute("aria-checked")).toBe("false");
+
+    // A kill locks both switches.
+    act(() => cache(labs).click());
+    flags.killPart12Flags();
+    act(() => switchFor("Native thread feed", labs)!.click());
+    expect(cache(labs).disabled).toBe(true);
+    expect(cache(storage).disabled).toBe(true);
+    expect(cache(storage).getAttribute("aria-checked")).toBe("true");
   });
 
   it("reads entirely in Korean", async () => {

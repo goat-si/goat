@@ -3736,9 +3736,7 @@
   "e2a3d27e2555b3a0": "On for this launch.",
   "97ef3183d7345973": "Off for this launch.",
   "b63e54cd85e32423": "Native thread feed",
-  "1dba010794007cf7": "Shows threads in the phone's own list view for smoother scrolling.",
   "5db6919cb01c8741": "Native GOAT Bot feed",
-  "4848e8da9527df39": "Shows GOAT Bot chats in the phone's own list view.",
   "2a0d41f9b8e65f1f": "Rust client core",
   "5282b8c9f29d6c3c": "Handles streaming replies in GOAT's Rust library on this phone.",
   "80b4e7e6d031341c": "Opens conversations from a cache on this phone that closes whenever GOAT leaves the screen.",
@@ -3772,5 +3770,8 @@
   "73a1366c6fbf6813": "Every Labs feature stays off until you turn them back on.",
   "382a86a5c00983b5": "Labs features turn back on the next time GOAT starts.",
   "5f680ffff1a0fb49": "Labs settings could not be read on this phone. Try again after restarting GOAT.",
-  "138db1629c59a68a": "GOAT could not update its Labs settings when it started, so Labs features are off until the next start."
+  "138db1629c59a68a": "GOAT could not update its Labs settings when it started, so Labs features are off until the next start.",
+  "b60ef0a6a84c7814": "Shows threads in the phone's own list view for smoother scrolling. Threads with content it cannot show yet keep the standard list.",
+  "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list.",
+  "6dfb823c5f8cb609": "Not available yet."
 }

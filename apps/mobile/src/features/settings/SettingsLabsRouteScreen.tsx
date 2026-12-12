@@ -46,13 +46,17 @@ function featureCopy(flag: Part12FlagName, gt: SafeGTFn): FeatureCopy {
       return {
         icon: "list.bullet",
         label: gt("Native thread feed"),
-        description: gt("Shows threads in the phone's own list view for smoother scrolling."),
+        description: gt(
+          "Shows threads in the phone's own list view for smoother scrolling. Threads with content it cannot show yet keep the standard list.",
+        ),
       };
     case "mobile.feedBot":
       return {
         icon: "bubble.left.and.text.bubble.right",
         label: gt("Native GOAT Bot feed"),
-        description: gt("Shows GOAT Bot chats in the phone's own list view."),
+        description: gt(
+          "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list.",
+        ),
       };
     case "mobile.clientCore":
       return {
@@ -103,6 +107,8 @@ function statusLine(status: LabsRowStatus, gt: SafeGTFn): string | null {
       return gt("Turns off on next launch.");
     case "unavailable":
       return gt("Not included in this build.");
+    case "not-yet":
+      return gt("Not available yet.");
     case "off":
     case "checking":
       return null;
@@ -142,7 +148,7 @@ export function SettingsLabsRouteScreen() {
         key={feature.flag}
         feature={feature}
         onChoose={(on) => saved(chooseLabsFeature(feature.flag, on))}
-        row={labsSwitchRow({ feature, launchFlags: launch.flags, record, availability })}
+        row={labsSwitchRow({ feature, launchFlags: launch.flags, launchSource: launch.source, record, availability })}
       />
     ));
 

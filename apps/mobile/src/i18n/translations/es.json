@@ -3736,9 +3736,7 @@
   "e2a3d27e2555b3a0": "Activada en este inicio.",
   "97ef3183d7345973": "Desactivada en este inicio.",
   "b63e54cd85e32423": "Feed nativo de hilos",
-  "1dba010794007cf7": "Muestra los hilos en la vista de lista propia del teléfono para desplazarse con más fluidez.",
   "5db6919cb01c8741": "Feed nativo de GOAT Bot",
-  "4848e8da9527df39": "Muestra los chats de GOAT Bot en la vista de lista propia del teléfono.",
   "2a0d41f9b8e65f1f": "Núcleo de cliente en Rust",
   "5282b8c9f29d6c3c": "Procesa las respuestas en streaming con la biblioteca Rust de GOAT en este teléfono.",
   "80b4e7e6d031341c": "Abre las conversaciones desde una caché en este teléfono que se cierra cada vez que GOAT sale de la pantalla.",
@@ -3772,5 +3770,8 @@
   "73a1366c6fbf6813": "Todas las funciones de Labs seguirán desactivadas hasta que las vuelvas a activar.",
   "382a86a5c00983b5": "Las funciones de Labs se volverán a activar la próxima vez que se inicie GOAT.",
   "5f680ffff1a0fb49": "No se pudo leer la configuración de Labs en este teléfono. Vuelve a intentarlo después de reiniciar GOAT.",
-  "138db1629c59a68a": "GOAT no pudo actualizar su configuración de Labs al iniciarse, así que las funciones de Labs están desactivadas hasta el próximo inicio."
+  "138db1629c59a68a": "GOAT no pudo actualizar su configuración de Labs al iniciarse, así que las funciones de Labs están desactivadas hasta el próximo inicio.",
+  "b60ef0a6a84c7814": "Muestra los hilos en la vista de lista propia del teléfono para desplazarse con más fluidez. Los hilos con contenido que aún no puede mostrar mantienen la lista estándar.",
+  "416aa9c2ac694d85": "Muestra los chats de GOAT Bot en la vista de lista propia del teléfono. Los chats con contenido que aún no puede mostrar mantienen la lista estándar.",
+  "6dfb823c5f8cb609": "Todavía no está disponible."
 }

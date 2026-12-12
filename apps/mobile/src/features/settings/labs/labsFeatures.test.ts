@@ -5,7 +5,7 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
 }));
 
-import type { Part12Flags, Part12Record } from "../../../perf/part12Flags";
+import type { Part12Flags, Part12Launch, Part12Record } from "../../../perf/part12Flags";
 import {
   LABS_INCLUDED,
   LABS_NATIVE_FEEDS,
@@ -34,8 +34,14 @@ function record(fields: Partial<Part12Record> = {}): Part12Record {
   return { overrides: {}, killed: null, pendingLaunches: 0, trace: false, ...fields };
 }
 
-function row(launch: Partial<Part12Flags>, stored: Part12Record | null, availability = LINKED, feature = THREAD) {
-  return labsSwitchRow({ feature, launchFlags: { ...SAFE, ...launch }, record: stored, availability });
+function row(
+  launch: Partial<Part12Flags>,
+  stored: Part12Record | null,
+  availability = LINKED,
+  feature = THREAD,
+  launchSource: Part12Launch["source"] = "defaults",
+) {
+  return labsSwitchRow({ feature, launchFlags: { ...SAFE, ...launch }, launchSource, record: stored, availability });
 }
 
 describe("Labs catalog", () => {
@@ -63,6 +69,20 @@ describe("Labs switch rows", () => {
     expect(row({ "mobile.feedThread": "native" }, manual)).toMatchObject({ status: "next-off", editable: false });
   });
 
+  it("holds the choices after a crash-loop kill the guard could not save, until Turn back on clears the streak", () => {
+    // loadPart12Launch returned crash-loop but its write failed: the record is not killed and still holds the streak.
+    const unsaved = record({ overrides: { "mobile.feedThread": "native" }, pendingLaunches: 2 });
+    expect(row({}, unsaved, LINKED, THREAD, "crash-loop")).toMatchObject({ status: "off", chosen: true, editable: false });
+    const resumed = record({ overrides: { "mobile.feedThread": "native" } });
+    expect(row({}, resumed, LINKED, THREAD, "crash-loop")).toMatchObject({ status: "next-on", editable: true });
+    // A launch that is merely pending (the first 10 s of an experimental launch) holds nothing.
+    const pending = record({ overrides: { "mobile.feedThread": "native" }, pendingLaunches: 2 });
+    expect(row({ "mobile.feedThread": "native" }, pending, LINKED, THREAD, "overrides")).toMatchObject({
+      status: "active",
+      editable: true,
+    });
+  });
+
   it("offers no switch where the build cannot run the feature, or is still being asked", () => {
     const missing = { ...LINKED, threadFeed: false };
     expect(row({}, record(), missing)).toMatchObject({ status: "unavailable", editable: false, switchable: false });
@@ -75,7 +95,7 @@ describe("Labs switch rows", () => {
     const core = LABS_RUST_CLIENT.find((feature) => feature.flag === "mobile.clientCore")!;
     const stored = record({ overrides: { "mobile.clientCore": "rust" } });
     expect(row({ "mobile.clientCore": "rust" }, stored, LINKED, core)).toMatchObject({
-      status: "unavailable",
+      status: "not-yet",
       chosen: true,
       switchable: false,
     });
@@ -91,7 +111,10 @@ describe("Labs notice", () => {
   it("explains a crash-loop kill until Settings lifts it", () => {
     const killed = record({ killed: "crash-loop" });
     expect(labsNotice({ launchSource: "crash-loop", record: killed, lifted: null })).toBe("crash-loop");
-    expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "resume" })).toBe("resumed");
+    const chosen = record({ overrides: { "mobile.feedBot": "native" } });
+    expect(labsNotice({ launchSource: "crash-loop", record: chosen, lifted: "resume" })).toBe("resumed");
+    // Nothing left to come back once every switch is off again.
+    expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "resume" })).toBeNull();
     expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "reset" })).toBeNull();
   });
 

@@ -13,9 +13,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../connection/conversation-cache", () => ({ conversationCacheInBuild: async () => mocks.inBuild }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (source: string) => source }));
 vi.mock("../../perf/part12Flags", () => ({
-  part12Flags: () => ({ "mobile.conversationCache": mocks.thisLaunch }),
+  part12Launch: () => ({ flags: { "mobile.conversationCache": mocks.thisLaunch }, source: "defaults", trace: false }),
   part12FlagValues: () => ["off", "on"],
-  readPart12Record: () => ({ overrides: { ...mocks.overrides } }),
+  readPart12Record: () => ({ overrides: { ...mocks.overrides }, killed: null, pendingLaunches: 0, trace: false }),
   setPart12FlagOverride: (name: string, value: string | null) => {
     mocks.set(name, value);
     if (value === null) delete mocks.overrides[name];
