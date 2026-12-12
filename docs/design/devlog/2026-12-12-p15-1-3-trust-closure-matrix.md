@@ -61,6 +61,28 @@ Observed by reading code at baseline:
 - Paged reads may split a CRLF pair across pages (v1 `readFilePage` rules); the matrix proves the pages
   join back to the exact file instead of changing paging.
 
+Review round 1 (Codex `xai/grok-4.7` xhigh, REQUEST_CHANGES, 5 P1):
+- Cookie guard: every blocked store (not only `cookie`) is refused through a member or constant key on
+  any value except a plain local `const NAME = {...}` object that is never re-bound, passed or taken as a
+  parameter (keeps the earlier R1 P2-1 `cfg.localStorage` case allowed); `this` and `opener` join the
+  window hosts; `.navigator.credentials` and `.performance.getEntries*` are refused on any value; timers
+  are refused as values or when given anything but a function literal, a `new Promise` executor
+  parameter or a `function NAME` declaration; `javascript:` URLs are refused.
+- Auto memory: subagent writes are tracked by tool id from their `tool_use` blocks and recorded as
+  untraceable (kept) when the result frame carries no structured result naming the same file (GOAT 1
+  captures show none). Each undo moves the file aside with one rename, checks the exact moved file,
+  and only then drops or replaces it; a file is put back or into place with a hard link, so nothing
+  lands over a file that appeared meanwhile (another thread of the project shares the folder).
+  Memory changes only on `canRewind: true`; settled files leave the journal and kept ones stay for a
+  retry; the byte count subtracts a replaced trace.
+- Wakes (reviewed as P1, answered by design): writes without a prompt belong to the window after the
+  latest prompt before them, which is where a rewind undoes them. A held wake replayed into a new turn
+  is now attributed before that turn's prompt (as Claude's checkpoint at that message). A wake before
+  any prompt precedes every rewind point and is never undone.
+- P2: 8.3 aliases with a truncated secret extension (`.KDB`, `.AGE`) are refused (`.PEM` / `.KEY`
+  aliases already were); protected AX nodes mask single glyphs in every field; the Windows-only test
+  keeps its spelling and blob asserts when `mklink /J` fails.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
@@ -91,4 +113,6 @@ here either way.
    with its own `maskPasswordGlyphRuns` (same glyph set now).
 3. Static evaluate analysis cannot see code a page loads itself (a `<script src>` it injects); the dynamic
    value redactor and the egress guard remain the backstop there.
+4. A rewind to a steer's uuid finds no journal entry (steers share their turn's entry), so it undoes no
+   auto memory; a rewind to the turn's prompt covers the steer's writes.
 
