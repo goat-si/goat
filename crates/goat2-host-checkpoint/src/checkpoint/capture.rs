@@ -585,16 +585,15 @@ async fn stage_folder_into_temp_index(
                     .iter()
                     .map(|path| path.to_ascii_lowercase())
                     .collect();
-                let renamed_from: Vec<&str> = records
+                let mut remove: Vec<String> = records
                     .chunks_exact(2)
                     .filter(|record| {
                         record[0] == "D" && added_names.contains(&record[1].to_ascii_lowercase())
                     })
-                    .map(|record| record[1].as_str())
+                    .map(|record| record[1].clone())
                     .collect();
                 // With core.ignoreCase, add aliases the destination to the source from HEAD.
-                // Clear only those source entries in the private index before adding disk content.
-                if !renamed_from.is_empty()
+                if !remove.is_empty()
                     && Git::new(cwd, ["config", "--bool", "--get", "core.ignoreCase"])
                         .allow_nonzero()
                         .run()
@@ -602,6 +601,21 @@ async fn stage_folder_into_temp_index(
                         .line()
                         == "true"
                 {
+                    // Missing siblings can keep the old directory spelling in the private index
+                    // until the final add -A. Clear them before Git adds the rename destinations.
+                    let missing = Git::new(
+                        cwd,
+                        cat(&[index_cfg], &["ls-files", "--deleted", "-z", "--", "."]),
+                    )
+                    .envs(env)
+                    .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
+                    .run()
+                    .await?;
+                    if !missing.truncated {
+                        remove.extend(missing.nul_records());
+                        remove.sort_unstable();
+                        remove.dedup();
+                    }
                     Git::new(
                         cwd,
                         cat(
@@ -609,7 +623,7 @@ async fn stage_folder_into_temp_index(
                             &["update-index", "--force-remove", "-z", "--stdin"],
                         ),
                     )
-                    .stdin(format!("{}\0", renamed_from.join("\0")))
+                    .stdin(format!("{}\0", remove.join("\0")))
                     .envs(env)
                     .run()
                     .await?;

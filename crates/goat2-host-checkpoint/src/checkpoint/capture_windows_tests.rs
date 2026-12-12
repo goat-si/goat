@@ -74,3 +74,54 @@ async fn combined_snapshot_keeps_staged_case_only_rename_and_unstaged_content() 
     );
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index_before);
 }
+
+#[tokio::test]
+async fn combined_snapshot_keeps_renamed_directory_spelling_when_a_sibling_was_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    git(cwd, &["init", "-q"]);
+    git(cwd, &["config", "core.ignoreCase", "true"]);
+    git(cwd, &["config", "core.autocrlf", "false"]);
+    fs::create_dir(cwd.join("Folder")).unwrap();
+    fs::write(cwd.join("Folder/Readme.txt"), "original\n").unwrap();
+    fs::write(cwd.join("Folder/deleted.txt"), "delete me\n").unwrap();
+    git(cwd, &["add", "-A"]);
+    git(cwd, &["commit", "-qm", "base"]);
+
+    git(cwd, &["mv", "--", "Folder", "intermediate"]);
+    git(cwd, &["mv", "--", "intermediate", "folder"]);
+    git(
+        cwd,
+        &["mv", "--", "folder/Readme.txt", "folder/intermediate.txt"],
+    );
+    git(
+        cwd,
+        &["mv", "--", "folder/intermediate.txt", "folder/README.txt"],
+    );
+    fs::write(cwd.join("folder/README.txt"), "unstaged edit\n").unwrap();
+    fs::remove_file(cwd.join("folder/deleted.txt")).unwrap();
+    let index_before = fs::read(cwd.join(".git/index")).unwrap();
+
+    let snapshot = capture(CaptureInput {
+        cwd,
+        publish_ref: None,
+        message_ref: "uncommitted",
+        previous_checkpoint_ref: None,
+        run_id: None,
+        start_turn: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        git(cwd, &["ls-tree", "-r", "-z", "--name-only", &snapshot.tree]),
+        "folder/README.txt\0"
+    );
+    assert_eq!(
+        git(
+            cwd,
+            &["show", &format!("{}:folder/README.txt", snapshot.tree)]
+        ),
+        "unstaged edit\n"
+    );
+    assert_eq!(fs::read(cwd.join(".git/index")).unwrap(), index_before);
+}
