@@ -22,7 +22,7 @@ export type AddMachineAnswer<T> =
 export interface AddMachinePort {
   readonly listHosts: () => Promise<AddMachineAnswer<SshHostList>>;
   /** Online tailnet computers (tailnet_peers_list). Absent on hosts without host_status.tailnetPeers. */
-  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList>>;
+  readonly listTailnetPeers?: () => Promise<AddMachineAnswer<TailnetPeerList & { readonly needsLogin?: boolean }>>;
   readonly connect: (input: {
     readonly target: string;
     readonly user?: string;
@@ -48,6 +48,8 @@ export interface AddMachineFleetMember {
   readonly nodeId: string;
   readonly name: string;
   readonly online: boolean;
+  /** The Pen node this machine is bound to (FleetMachine.penNodeId): how a code join's handshake finds it. */
+  readonly penNodeId?: string | null;
 }
 
 /** The fleet Add a machine adds to, and how to open one of its machines (Settings > Machines detail). */
@@ -75,8 +77,8 @@ export type SshPhase =
 export type CodeJoinPhase =
   | { readonly kind: "idle" }
   | { readonly kind: "starting"; readonly peerName: string }
-  | { readonly kind: "verify"; readonly joinId: string; readonly code: string; readonly peerName: string }
-  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string }
+  | { readonly kind: "verify"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
+  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
   | { readonly kind: "joined"; readonly machines?: number | null }
   | { readonly kind: "error"; readonly message: string; readonly peerAddress?: string; readonly peerName?: string };
 

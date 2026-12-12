@@ -291,6 +291,12 @@
       "client:import_from_dev": {
         "mobile": "tracked:baseline"
       },
+      "client:import_goat1_threads": {
+        "desktop": "na: GOAT 1 history is imported on the computer that holds it with `goat2 import goat1` (crates/goat2-host-cli), which drives import_goat1_threads; this surface has no import screen",
+        "web": "na: GOAT 1 history is imported on the computer that holds it with `goat2 import goat1` (crates/goat2-host-cli), which drives import_goat1_threads; this surface has no import screen",
+        "hosted": "na: a hosted web session has no GOAT 1 data folder on its computer; the import reads one on the host's computer through `goat2 import goat1`",
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): it reads a GOAT 1 data folder on this computer; the desktop and `goat2 import goat1` start it"
+      },
       "client:keybindings_get": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
       },
@@ -374,6 +380,9 @@
       },
       "client:memory_sync_now": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:orchestration_change": {
+        "mobile": "tracked:https://github.com/goat-si/goat/issues/5498"
       },
       "client:permission_guide_reply": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",

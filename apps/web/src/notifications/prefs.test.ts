@@ -46,6 +46,7 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
       hostNotifications: DEFAULT_HOST_NOTIFICATION_SETTINGS,
       hostNotificationsOnHost: false,
       mode: DEFAULT_NOTIFICATION_DELIVERY_MODE,
+      modeIsExplicit: false,
       soundPresets: DEFAULT_NOTIFICATION_SOUND_PRESETS,
     });
     expect(prefs.mode()).toBe("notification");
@@ -74,8 +75,10 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
     const listener = vi.fn();
     const unsub = prefs.subscribe(listener);
 
+    expect(prefs.get().modeIsExplicit).toBe(false);
     prefs.setMode("both");
     expect(prefs.mode()).toBe("both");
+    expect(prefs.get().modeIsExplicit).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
 
     // No-op write with identical value does not notify again.
@@ -97,6 +100,7 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
     // Reload from the same storage preserves mode and presets.
     const reloaded = new NotificationPrefs(storage);
     expect(reloaded.mode()).toBe("both");
+    expect(reloaded.get().modeIsExplicit).toBe(true);
     expect(reloaded.soundPresets()).toEqual({ completed: "subtle", needsInput: "ping" });
 
     unsub();

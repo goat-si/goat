@@ -37,3 +37,37 @@ describe("host endpoint", () => {
     assert.ok(!sameHostEndpoint(NO_HOST_ENDPOINT, hostEndpointOf({ phase: "crash-loop", announce: null, token: null })));
   });
 });
+
+describe("a host that could not bind its port (#5624)", () => {
+  // The supervisor keeps the host's last stderr line (hostSupervisor.ts onError); this is goat2-host-kit's AddrInUse text.
+  const busy = "goat2-host: port 3874 is already used by another server on this machine (Address already in use (os error 48))";
+
+  it("is down with reasonKind port_busy and the port, the raw line kept as the reason", () => {
+    assert.deepEqual(hostEndpointOf({ phase: "crash-loop", announce: null, token: null, lastError: busy }), {
+      wsUrl: null, token: null, status: "down", reason: busy, reasonKind: "port_busy", port: 3874,
+    });
+  });
+
+  it("names only goat2-host's own line as port busy", () => {
+    for (const reason of [
+      "listen EADDRINUSE: address already in use 127.0.0.1:4312",
+      "bind 127.0.0.1:3874: Permission denied (os error 13)",
+      "goat2-host: port 99999 is already used by another server on this machine (x)",
+    ]) {
+      const endpoint = hostEndpointOf({ phase: "exited", announce: null, token: null, lastError: reason });
+      assert.equal(endpoint.reasonKind, undefined, reason);
+      assert.equal(endpoint.port, undefined, reason);
+    }
+  });
+
+  it("tells a port-busy endpoint from a plain one with the same reason text", () => {
+    const busyEndpoint = hostEndpointOf({ phase: "crash-loop", announce: null, token: null, lastError: busy });
+    assert.ok(!sameHostEndpoint(busyEndpoint, { wsUrl: null, token: null, status: "down", reason: busy }));
+  });
+
+  it("matches the line goat2-host prints (crates/goat2-host-kit/src/net.rs)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const net = readFileSync(new URL("../../../../crates/goat2-host-kit/src/net.rs", import.meta.url), "utf8");
+    assert.match(net, /"port \{port\} is already used by another server on this machine \(\{err\}\)"/);
+  });
+});

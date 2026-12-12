@@ -123,8 +123,23 @@ impl Store {
         id: Option<ThreadId>,
         created: ThreadCreated,
     ) -> Result<ThreadCard> {
-        let card = self.create_thread_inner(id, created, u8::MAX)?;
+        let card = self.create_thread_inner(id, created, u8::MAX, None)?;
         // Its index row counts toward the next maintenance, which a flush runs.
+        self.want_flush();
+        Ok(card)
+    }
+
+    /// [Store::create_thread] for history recorded elsewhere (the GOAT 1 importer, #5518): the
+    /// `thread.created` line carries `at` (RFC 3339, written in UTC) instead of the current time,
+    /// so the card's `createdAt` is when the thread began there. Everything else is the same.
+    pub fn create_thread_at(
+        &self,
+        id: Option<ThreadId>,
+        created: ThreadCreated,
+        at: &str,
+    ) -> Result<ThreadCard> {
+        let (at, _) = line_time(at)?;
+        let card = self.create_thread_inner(id, created, u8::MAX, Some(at))?;
         self.want_flush();
         Ok(card)
     }
@@ -134,11 +149,12 @@ impl Store {
         id: Option<ThreadId>,
         created: ThreadCreated,
         stop_after: u8,
+        at: Option<String>,
     ) -> Result<ThreadCard> {
         let id = id.unwrap_or_else(|| ThreadId::new(new_uuid()));
         validate_new_thread_id(id.as_str())?;
         let _reservation = self.reserve_create(&id);
-        self.create_reserved(id, created, stop_after)
+        self.create_reserved(id, created, stop_after, at)
     }
 
     /// Wait until no other create of `id` runs, then hold the id until the guard drops (also on
@@ -163,6 +179,7 @@ impl Store {
         id: ThreadId,
         created: ThreadCreated,
         stop_after: u8,
+        at: Option<String>,
     ) -> Result<ThreadCard> {
         if self.slot(&id).is_some() {
             return Err(StoreError::ThreadExists(id.to_string()));
@@ -207,7 +224,10 @@ impl Store {
         }
         // 3. log with header + thread.created
         let epoch = Epoch::new(new_uuid());
-        let at = now_rfc3339()?;
+        let at = match at {
+            Some(at) => at,
+            None => now_rfc3339()?,
+        };
         let first = LogLine::new(1, at.clone(), created_event);
         let bytes = line::encode(&first)?;
         #[cfg(any(test, feature = "testing"))]

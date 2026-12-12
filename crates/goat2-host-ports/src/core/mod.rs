@@ -12,6 +12,8 @@ pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod fork;
+/// The GOAT 1 thread history import command, host free (#5518).
+pub mod goat1_import;
 /// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
 pub mod handoff;
 pub mod inbox_feed;

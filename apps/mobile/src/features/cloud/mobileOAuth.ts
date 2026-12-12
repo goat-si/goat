@@ -362,6 +362,44 @@ export function parseMobileOAuthCallback(
 }
 
 /**
+ * Android has no browser that can open the sign-in page (Chrome and every other HTTPS handler turned off): Expo
+ * rejects `openBrowserAsync` with its NoMatchingActivityException (#5608).
+ */
+export function isNoBrowserAvailableError(err: unknown): boolean {
+  const code =
+    typeof err === "object" && err !== null ? (err as { readonly code?: unknown }).code : undefined;
+  if (code === "ERR_NO_MATCHING_ACTIVITY") return true;
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /no matching browser activity found/i.test(message);
+}
+
+/**
+ * Whether a link is this attempt's OAuth return: the redirect URI's scheme, host and path, carrying `expectedState`
+ * (constant-time). A link for any other attempt, or from anywhere else, is not. It proves nothing else:
+ * parseMobileOAuthCallback still verifies the whole callback before anything is redeemed.
+ */
+export function isMobileOAuthCallbackLink(
+  url: string,
+  redirectUri: string,
+  expectedState: string,
+): boolean {
+  try {
+    const parsed = new URL(url);
+    const expected = new URL(redirectUri);
+    const state = parsed.searchParams.get("state") ?? "";
+    return (
+      parsed.protocol.toLowerCase() === expected.protocol.toLowerCase() &&
+      parsed.hostname.toLowerCase() === expected.hostname.toLowerCase() &&
+      parsed.pathname === expected.pathname &&
+      state.length > 0 &&
+      constantTimeEqual(state, expectedState)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Opens the system authentication browser (`ASWebAuthenticationSession` on iOS, Chrome Custom Tabs
  * on Android). Embedded WebViews are never used.
  */

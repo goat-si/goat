@@ -1,25 +1,27 @@
 //! Regression tests for #5526 (Codex state volume / stderr diagnostics), #5531 (Codex hook
 //! lifecycle & UserPromptSubmit block surfacing), and #5532 (honest empty command output).
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use goat2_contracts::{
-    EngineConfig, EngineDriver, InputId, ModelSelection, NoticeSeverity, ProviderInstanceId,
-    RuntimeMode, ServerProviderState, ThreadId, TurnItemBody,
-};
-use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineInput, McpEndpoint, SessionSpec, TurnOutcome, TurnSettings,
-    TurnStartResult,
-};
-use goat2_engine_codex::{
-    CodexEngineFactory, CodexEngineOptions,
-    engine::CodexDiagnostic,
-    protocol::server::{Notification, ThreadItem, parse_notification},
-};
+use goat2_engine_codex::protocol::server::{Notification, ThreadItem, parse_notification};
 use serde_json::json;
+// Every test but the protocol one runs a fake codex shell script, so these imports and the helpers below are Unix
+// only: on Windows they were unused and Windows cross-lint (-D warnings) refused the file.
+#[cfg(unix)]
+use {
+    goat2_contracts::{
+        EngineConfig, EngineDriver, InputId, ModelSelection, NoticeSeverity, ProviderInstanceId,
+        RuntimeMode, ServerProviderState, ThreadId, TurnItemBody,
+    },
+    goat2_engine_api::{
+        EngineEvent, EngineFactory, EngineInput, McpEndpoint, SessionSpec, TurnOutcome,
+        TurnSettings, TurnStartResult,
+    },
+    goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions, engine::CodexDiagnostic},
+    std::path::PathBuf,
+    std::sync::{Arc, Mutex},
+    std::time::Duration,
+};
 
+#[cfg(unix)]
 fn scratch_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "goat2-codex-diag-{tag}-{}-{}",
@@ -42,6 +44,7 @@ fn write_executable(path: &std::path::Path, body: &str) {
     std::fs::set_permissions(path, perms).unwrap();
 }
 
+#[cfg(unix)]
 fn selection() -> ModelSelection {
     ModelSelection {
         instance_id: ProviderInstanceId::new("codex"),
@@ -50,6 +53,7 @@ fn selection() -> ModelSelection {
     }
 }
 
+#[cfg(unix)]
 fn base_spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec::new(
         ThreadId::from("thr-diag-test"),
@@ -67,6 +71,7 @@ fn base_spec(cwd: &std::path::Path) -> SessionSpec {
     )
 }
 
+#[cfg(unix)]
 fn text_input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
         authored_text: None,

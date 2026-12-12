@@ -176,6 +176,16 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "fleet_usage", subId: frame.subId, seq: 1, machines: this.fleetUsageMachines });
         return;
       }
+      case "subscribe_thread_groups": {
+        const groups = this.currentThreadGroups();
+        if (groups === null) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "this host keeps no thread groups" });
+          return;
+        }
+        this.threadGroupSubs.add(frame.subId);
+        this.emit({ type: "thread_groups", subId: frame.subId, groups });
+        return;
+      }
       case "subscribe_project_clones":
         this.projectCloneSubs.add(frame.subId);
         this.emit({ type: "project_clones", subId: frame.subId, clones: this.projectClones });

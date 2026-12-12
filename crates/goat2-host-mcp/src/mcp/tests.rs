@@ -1435,6 +1435,13 @@ impl McpHost for Fake {
             "provider.login" => "provider.login",
             "provider.auth_respond" => "provider.auth_respond",
             "provider.logout" => "provider.logout",
+            "thread_group.create" => "thread_group.create",
+            "thread_group.list" => "thread_group.list",
+            "thread_group.read" => "thread_group.read",
+            "thread_group.update" => "thread_group.update",
+            "thread_group.delete" => "thread_group.delete",
+            "thread_group.spawn" => "thread_group.spawn",
+            "thread.force_stop" => "thread.force_stop",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -2568,6 +2575,28 @@ fn registry_examples_decode() {
                 "process.stop" => {
                     serde_json::from_value::<extra_dispatch::ProcessStopArgs>(a).map(|_| ())
                 }
+                // Thread groups and force stop (P15-6, #5674): goat2-contracts owns the inputs.
+                "thread_group.create" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupCreateInput>(a).map(|_| ())
+                }
+                "thread_group.list" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupListInput>(a).map(|_| ())
+                }
+                "thread_group.read" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupReadInput>(a).map(|_| ())
+                }
+                "thread_group.update" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupUpdateInput>(a).map(|_| ())
+                }
+                "thread_group.delete" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupDeleteInput>(a).map(|_| ())
+                }
+                "thread_group.spawn" => {
+                    serde_json::from_value::<goat2_contracts::ThreadGroupSpawnInput>(a).map(|_| ())
+                }
+                "thread.force_stop" => {
+                    serde_json::from_value::<goat2_contracts::ThreadForceStopInput>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
                 // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
                 p if matches!(p, "surface.describe" | "surface.call")
@@ -2783,11 +2812,23 @@ fn registry_schema_fields_match_structs() {
                 .collect()
         };
         assert_eq!(keys(&e["inputSchema"]), keys(&generated), "{}", e["path"]);
-        assert_eq!(
-            e["inputSchema"]["required"], generated["required"],
-            "{}",
-            e["path"]
-        );
+        // A keyRequired entry requires clientRequestId on the agent surface even where the shared contract input
+        // leaves it optional (thread_group.*, thread.force_stop).
+        let required = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["required"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|k| k.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut expected = required(&generated);
+        if e["keyRequired"] == true {
+            expected.insert("clientRequestId".to_owned());
+        }
+        assert_eq!(required(&e["inputSchema"]), expected, "{}", e["path"]);
     }
     fn fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
         fields_of::<T>(e, e["examples"][0]["args"].clone());
@@ -3332,6 +3373,34 @@ fn registry_schema_fields_match_structs() {
                 fields_of::<extra_dispatch::ProcessListArgs>(e, json!({ "includeEnded": true }));
             }
             "process.stop" => fields::<extra_dispatch::ProcessStopArgs>(e),
+            "thread_group.create" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupCreateInput>(),
+            ),
+            "thread_group.list" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupListInput>(),
+            ),
+            "thread_group.read" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupReadInput>(),
+            ),
+            "thread_group.update" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupUpdateInput>(),
+            ),
+            "thread_group.delete" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupDeleteInput>(),
+            ),
+            "thread_group.spawn" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupSpawnInput>(),
+            ),
+            "thread.force_stop" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadForceStopInput>(),
+            ),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
             // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),
@@ -3611,7 +3680,14 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "process.run"
                 | "process.read"
                 | "process.list"
-                | "process.stop" => {
+                | "process.stop"
+                | "thread_group.create"
+                | "thread_group.list"
+                | "thread_group.read"
+                | "thread_group.update"
+                | "thread_group.delete"
+                | "thread_group.spawn"
+                | "thread.force_stop" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

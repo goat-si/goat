@@ -3,8 +3,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeOnboardingCheckpoint } from "@goat2/client";
+import type { ComputerUsePermissions } from "@goat2/contracts-rs";
 import { OnboardingDiagnosticsBanner } from "./OnboardingDiagnosticsBanner.tsx";
-import { SetupChecklistSection } from "./SetupChecklistSection.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../../test/imeKeyEvents.ts";
+import {
+  SetupChecklistSection,
+  computerUseSetupComplete,
+  notificationSetupComplete,
+} from "./SetupChecklistSection.tsx";
 import {
   clearWebOnboardingCheckpoint,
   setOnboardingChecklistDismissed,
@@ -156,6 +162,49 @@ describe("OnboardingDiagnosticsBanner", () => {
 });
 
 describe("SetupChecklistSection", () => {
+  it("does not count default notification delivery as setup before an explicit usable choice", () => {
+    const fresh = { mode: "notification", modeIsExplicit: false } as const;
+    expect(notificationSetupComplete(fresh, "default", true)).toBe(false);
+    expect(notificationSetupComplete(fresh, "granted", false)).toBe(false);
+    expect(notificationSetupComplete(fresh, "granted", true)).toBe(true);
+    expect(notificationSetupComplete({ ...fresh, modeIsExplicit: true }, null, false)).toBe(true);
+    expect(notificationSetupComplete({ mode: "sound", modeIsExplicit: false }, null, false)).toBe(true);
+    expect(notificationSetupComplete({ mode: "off", modeIsExplicit: true }, "granted", true)).toBe(false);
+  });
+
+  it("requires Computer Use permission readiness, not only the enabled setting", () => {
+    const panes = {
+      accessibility: { url: "x-apple.systempreferences:a", name: "Accessibility" },
+      screenRecording: { url: "x-apple.systempreferences:s", name: "Screen Recording" },
+    };
+    const missing: ComputerUsePermissions = {
+      platform: "macos",
+      state: "permission_missing",
+      accessibility: "missing",
+      screenRecording: "missing",
+      nextStep: "Grant both permissions.",
+      panes,
+      checkedAt: 1,
+    };
+    const ready: ComputerUsePermissions = {
+      ...missing,
+      state: "ready",
+      accessibility: "granted",
+      screenRecording: "granted",
+      nextStep: null,
+    };
+    const linuxReady: ComputerUsePermissions = {
+      ...ready,
+      platform: "linux",
+    };
+
+    expect(computerUseSetupComplete(true, null)).toBe(false);
+    expect(computerUseSetupComplete(true, missing)).toBe(false);
+    expect(computerUseSetupComplete(false, ready)).toBe(false);
+    expect(computerUseSetupComplete(true, ready)).toBe(true);
+    expect(computerUseSetupComplete(true, linuxReady)).toBe(true);
+  });
+
   it("shows live skipped/pending steps, navigates on click, hides and re-opens cleanly, and resets interrupted checkpoints", () => {
     const fixedNow = 1_765_320_000_000;
     vi.spyOn(Date, "now").mockReturnValue(fixedNow);
@@ -179,6 +228,7 @@ describe("SetupChecklistSection", () => {
 
     expect(container.querySelector("[data-setup-checklist-rows]")).not.toBeNull();
     expect(container.querySelector('[data-row-status="setup-checklist-account"]')?.textContent).toBe("Skipped");
+    expect(container.querySelector('[data-row-status="setup-checklist-notifications"]')?.textContent).toBe("Not set up");
     expect(container.querySelector('[data-setup-checklist-recovery="resume"]')).not.toBeNull();
 
     // Clicking Open Providers jumps to /settings/providers.
@@ -196,5 +246,21 @@ describe("SetupChecklistSection", () => {
     act(() => toggle?.click());
     expect(container.querySelector("[data-setup-checklist-rows]")).not.toBeNull();
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("OnboardingDiagnosticsBanner and IME composition (issue 5566)", () => {
+  it("keeps technical details open for an IME composition's Escape and collapses them on a plain one", () => {
+    act(() => {
+      root.render(<OnboardingDiagnosticsBanner error="UNABLE_TO_VERIFY_LEAF_SIGNATURE" stage="auth" onRetry={vi.fn()} />);
+    });
+    const banner = container.querySelector<HTMLElement>("[data-onboarding-diagnostics-banner]")!;
+    const toggle = container.querySelector<HTMLButtonElement>("[data-onboarding-diag-toggle]")!;
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    for (const shape of IME_ESCAPE_SHAPES) act(() => banner.dispatchEvent(imeEscape(shape)));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    act(() => banner.dispatchEvent(plainEscape()));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 });

@@ -67,6 +67,19 @@ else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
 install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
+mkdir -p "$scratch/missing-libatomic"
+cp -R "$scratch/fixture/." "$scratch/missing-libatomic"
+cat > "$scratch/missing-libatomic/node/bin/node" <<'NODE'
+#!/bin/sh
+echo 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2
+exit 127
+NODE
+tar -czf "$scratch/missing-libatomic.tar.gz" -C "$scratch/missing-libatomic" .
+if install --archive "$scratch/missing-libatomic.tar.gz" --sha256 "$(sha_of "$scratch/missing-libatomic.tar.gz")" --version needs-libatomic --no-service; then
+ echo 'a broken bundled Node reached installation' >&2; exit 1
+fi
+grep -Fq 'sudo apt install libatomic1' "$scratch/out"
+[ ! -e "$HOME/.local/share/goat2-host/versions/needs-libatomic" ]
 # A current archive may also carry the pre-NE-3 updater stand-in; preserve it during installation.
 mkdir -p "$scratch/fixture/browser-helper/dist" "$scratch/fixture/browser-helper/node_modules"
 printf '{"name":"@goat2/browser-helper-retired","private":true}\n' > "$scratch/fixture/browser-helper/package.json"
@@ -148,6 +161,19 @@ grep -q "^bundled join test-code home=$scratch/joined-data/pen\$" "$HOME/bundled
 grep -q "Joining with $HOME/.local/share/goat2-host/versions/v1/goat2-pen" "$scratch/out"
 if grep -q '^join ' "$HOME/pen.log"; then echo 'PATH goat2-pen got the join over the bundled one' >&2; exit 1; fi
 [ ! -e "$HOME/v1-pen.log" ]
+# Failed join keeps the host installed and tells users to retry against its exact Pen home.
+cat > "$scratch/bin/goat2-pen" <<'PEN'
+#!/bin/sh
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+exit 1
+PEN
+if install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version retry-join --no-service --data-dir "$scratch/retry data" --join discarded-test-invite; then
+ echo 'a failed join returned success' >&2; exit 1
+fi
+grep -Fq "GOAT2_PEN_HOME='$scratch/retry data/pen' '$scratch/bin/goat2-pen' join 'NEW_INVITE_CODE'" "$scratch/out"
+if grep -Fq 'discarded-test-invite' "$scratch/out"; then echo 'failed invite printed' >&2; exit 1; fi
+[ -x "$HOME/.local/share/goat2-host/versions/retry-join/goat2-host" ]
+rm "$scratch/bin/goat2-pen"
 # Exercise both supported service managers independently of the host running the test.
 cat > "$scratch/bin/uname" <<'UNAME'
 #!/bin/sh
@@ -404,6 +430,36 @@ GOAT2_RELEASE_FEED_BASE_URL="file://$scratch/feeds"; export GOAT2_RELEASE_FEED_B
 install --channel nightly --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'host-nightly.json feed did not install expected tag' >&2; exit 1;; esac
 
+# The default Stable channel reports a missing feed without attempting a Nightly download.
+mkdir -p "$scratch/http-bin"
+cat > "$scratch/http-bin/curl" <<'EOF'
+#!/bin/sh
+for arg; do
+ case $arg in
+  https://fixtures.invalid/feeds/host-latest.json) printf '%s\n' "${FAKE_FEED_HTTP_STATUS:-404}"; exit 22;;
+  https://fixtures.invalid/feeds/host-nightly.json) printf '%s\n' 'unexpected Nightly fallback' >&2; exit 1;;
+ esac
+done
+exit 1
+EOF
+chmod +x "$scratch/http-bin/curl"
+if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds install --no-service; then
+ echo 'missing stable feed accepted' >&2; exit 1
+fi
+grep -q 'no Stable host release is available yet; retry with --channel nightly' "$scratch/out"
+if grep -q 'unexpected Nightly fallback' "$scratch/out"; then exit 1; fi
+if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds FAKE_FEED_HTTP_STATUS=503 install --no-service; then
+ echo 'broken stable feed accepted' >&2; exit 1
+fi
+grep -q 'could not fetch release feed' "$scratch/out"
+if grep -q 'no Stable host release' "$scratch/out"; then exit 1; fi
+
+stable_tag=goat2-v0.1.0
+sed "s/$nightly_tag/$stable_tag/g; s/0\.1\.0-nightly\.20261203\.1/0.1.0/g; s/\"channel\": \"nightly\"/\"channel\": \"stable\"/g" \
+ "$scratch/feeds/host-nightly.json" > "$scratch/feeds/host-latest.json"
+install --no-service
+case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$stable_tag"/goat2-host) ;; *) echo 'default install did not select the stable feed' >&2; exit 1;; esac
+
 # 3. Test explicit --version tag via GitHub Releases API fixture.
 cat > "$scratch/api/repos/goat-si/goat2-releases/releases/tags/$nightly_tag" <<EOF
 {
@@ -417,6 +473,44 @@ EOF
 GOAT2_GITHUB_API_BASE="file://$scratch/api"; export GOAT2_GITHUB_API_BASE
 install --version "$nightly_tag" --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'explicit --version API lookup did not install expected tag' >&2; exit 1;; esac
+
+# GitHub can return 403 for either a rate limit or an unrelated access denial.
+GOAT2_GITHUB_API_BASE='http://127.0.0.1:1'
+cat > "$scratch/bin/curl" <<'CURL'
+#!/bin/sh
+while [ "$#" -gt 1 ]; do
+ case $1 in
+  -f*) fail_on_error=true;;
+  -D) printf 'HTTP/2 302\r\nx-ratelimit-remaining: 0\r\n\r\nHTTP/2 %s\r\nx-ratelimit-remaining: %s\r\n\r\n' "$FAKE_HTTP_STATUS" "$FAKE_RATE_REMAINING" > "$2"; shift;;
+  -o)
+   if [ "${fail_on_error:-false}" != true ]; then
+    printf '{"message":"%s"}\n' "$FAKE_HTTP_MESSAGE" > "$2"
+   fi
+   shift;;
+ esac
+ shift
+done
+[ "${fail_on_error:-false}" != true ] || exit 22
+CURL
+chmod +x "$scratch/bin/curl"
+for response in primary forbidden secondary too-many; do
+ case $response in
+  primary) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=0; FAKE_HTTP_MESSAGE='API rate limit exceeded';;
+  forbidden) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='Resource not accessible';;
+  secondary) FAKE_HTTP_STATUS=403; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='You have exceeded a secondary rate limit.';;
+  too-many) FAKE_HTTP_STATUS=429; FAKE_RATE_REMAINING=1; FAKE_HTTP_MESSAGE='Too many requests';;
+ esac
+ export FAKE_HTTP_STATUS FAKE_RATE_REMAINING FAKE_HTTP_MESSAGE
+ if install --version "$nightly_tag" --no-service; then echo 'failed API response installed' >&2; exit 1; fi
+ case $response in
+  forbidden)
+   grep -Fq 'could not fetch release metadata' "$scratch/out"
+   if grep -Fq 'GitHub API rate limit' "$scratch/out"; then echo 'unrelated 403 called a rate limit' >&2; exit 1; fi;;
+  *) grep -Fq 'GitHub API rate limit' "$scratch/out" && grep -Fq -- '--archive' "$scratch/out" || exit 1;;
+ esac
+done
+rm "$scratch/bin/curl"
+GOAT2_GITHUB_API_BASE="file://$scratch/api"
 
 # 3b. Live Nightly report 2026-12-12: SSH host prepare turns the Nightly host feed into the repository's
 # releases/download base and pins the tag the feed names (host_prepare/run.rs). That base installs a pinned tag, the

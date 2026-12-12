@@ -47,6 +47,7 @@ pub mod forge_pr_write_wire;
 pub mod gateway;
 pub mod git_sync;
 pub mod goal;
+pub mod goat1_import;
 pub mod handoff_request;
 pub mod host_status;
 pub mod ids;
@@ -109,6 +110,7 @@ pub mod subscribe;
 pub mod tailnet;
 pub mod terminal;
 pub mod text;
+pub mod thread_group;
 pub mod thread_reply;
 pub mod thread_search;
 pub mod tool_output;
@@ -179,6 +181,7 @@ pub use forge_pr_write_wire::*;
 pub use gateway::*;
 pub use git_sync::*;
 pub use goal::{GoalControlAction, GoalControlResult};
+pub use goat1_import::*;
 pub use handoff_request::*;
 pub use host_status::*;
 pub use ids::*;
@@ -201,7 +204,8 @@ pub use panel::*;
 pub use peer::*;
 pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
-    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
+    PhoneInviteEndReason, PhonePairingOutcome, PhoneRow, PhoneTrustLevel,
+    TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
 };
 pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
 pub use preview_frames::*;
@@ -234,6 +238,7 @@ pub use subagent_activity::*;
 pub use subscribe::*;
 pub use tailnet::*;
 pub use terminal::*;
+pub use thread_group::*;
 pub use thread_reply::*;
 pub use thread_search::*;
 pub use tool_output_meta::*;

@@ -48,6 +48,7 @@ import type { GitPullResult } from "./GitPullResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
+import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -137,6 +138,9 @@ import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
+import type { ThreadForceStopResult } from "./ThreadForceStopResult.ts";
+import type { ThreadGroup } from "./ThreadGroup.ts";
+import type { ThreadGroupDeleteResult } from "./ThreadGroupDeleteResult.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadLocation } from "./ThreadLocation.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
@@ -653,7 +657,11 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+devImport?: DevImportReport,
+/**
+ * Result of `import_goat1_threads` (local UI only). Absent-only.
+ */
+goat1Import?: Goat1ImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */
@@ -665,4 +673,16 @@ liveViewRemote?: LiveViewRemoteState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */
-liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, issueWrite?: IssueWriteResult, };
+liveViewInput?: LiveViewInputAck, pullRequestDeployments?: PullRequestDeployments, issueComments?: IssueCommentPage, issueSearch?: IssueSearchPage, issueWrite?: IssueWriteResult,
+/**
+ * Result of `orchestration_change` create_group and update_group: the group as it is now.
+ */
+threadGroup?: ThreadGroup,
+/**
+ * Result of `orchestration_change` delete_group (or an update that left a batch empty).
+ */
+threadGroupDeleted?: ThreadGroupDeleteResult,
+/**
+ * Result of `orchestration_change` force_stop.
+ */
+forceStop?: ThreadForceStopResult, };

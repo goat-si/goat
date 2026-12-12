@@ -35,6 +35,7 @@
   "botHome.liveThinking": "Réflexion",
   "botHome.liveWorking": "En cours",
   "botHome.liveWrappingUp": "Finalisation",
+  "botHome.mainBotPurpose": "Votre bot principal",
   "botHome.modelDock.action.botSettings": "Réglages du bot",
   "botHome.modelDock.action.checkAgain": "Vérifier à nouveau",
   "botHome.modelDock.action.chooseChatModel": "Choisir le modèle de discussion",

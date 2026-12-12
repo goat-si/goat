@@ -136,10 +136,10 @@ fn run_events(r: usize, done: bool, accepted: bool) -> Vec<LogEvent> {
     if accepted {
         events.push(LogEvent::RunAccepted(RunAccepted {
             run_id: RunId::new(&run),
-            engine_turn_ref: EngineTurnRef {
+            engine_turn_ref: Some(EngineTurnRef {
                 driver: EngineDriver::Codex,
                 id: format!("turn-{r}"),
-            },
+            }),
             actual_execution: None,
         }));
     }

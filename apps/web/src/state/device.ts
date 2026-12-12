@@ -25,10 +25,12 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 
+import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
+import { readDeviceRequestError } from "./deviceRequestError.ts";
 
 export interface HostHttpConfig {
   readonly httpBase: string;
@@ -127,26 +129,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
-  const fallback = `${response.status} ${response.statusText}`.trim() || "Device request failed.";
-  try {
-    const text = await response.text();
-    if (!text) return fallback;
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (isRecord(parsed)) {
-        if (typeof parsed.error === "string" && parsed.error.trim().length > 0) return parsed.error;
-        if (typeof parsed.message === "string" && parsed.message.trim().length > 0) return parsed.message;
-      }
-    } catch {
-      // Plain-text error body.
-    }
-    return text.trim() || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 async function deviceHttpRequest<T>(
   path: string,
   options: {
@@ -170,7 +152,7 @@ async function deviceHttpRequest<T>(
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
+    throw await readDeviceRequestError(response);
   }
   if (response.status === 204) return {} as T;
   const text = await response.text();
@@ -196,7 +178,9 @@ class DeviceStateStore {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = SSE_INITIAL_BACKOFF_MS;
   private connectGen = 0;
+  private fetchSeq = 0;
   private abortController: AbortController | null = null;
+  private stopEndpointWatch: (() => void) | null = null;
 
   getSnapshot = (): DeviceStateSnapshot => this.snapshot;
 
@@ -248,12 +232,18 @@ class DeviceStateStore {
   private start(): void {
     const gen = ++this.connectGen;
     this.backoffMs = SSE_INITIAL_BACKOFF_MS;
+    this.stopEndpointWatch?.();
+    this.stopEndpointWatch = subscribeDesktopHostEndpoint((endpoint) => {
+      if (endpoint.wsUrl && this.listeners.size > 0) this.refresh();
+    });
     void this.fetchState();
     void this.connectEvents(gen);
   }
 
   private stop(): void {
     this.connectGen++;
+    this.stopEndpointWatch?.();
+    this.stopEndpointWatch = null;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -269,13 +259,16 @@ class DeviceStateStore {
   }
 
   async fetchState(): Promise<DeviceServiceState | null> {
+    const seq = ++this.fetchSeq;
     try {
       const state = await deviceHttpRequest<DeviceServiceState>("/api/device/state", {
         method: "GET",
       });
+      if (seq !== this.fetchSeq) return null;
       this.applyState(state);
       return state;
     } catch (cause) {
+      if (seq !== this.fetchSeq) return null;
       const message = cause instanceof Error ? cause.message : "Failed to load device state.";
       this.setSnapshot({ ...this.snapshot, error: message });
       return null;

@@ -85,3 +85,6 @@ export function consumeEscape(event: Pick<Event, "preventDefault" | "stopPropaga
   event.preventDefault();
   event.stopPropagation();
 }
+
+// Stop the run shown by the focused composer. Its run feed can be ahead of the sidebar card.
+export const composerStopActions = new WeakMap<Element, () => void>();

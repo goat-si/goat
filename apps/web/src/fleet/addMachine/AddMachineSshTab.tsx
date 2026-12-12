@@ -167,6 +167,17 @@ export function AddMachineSshTab(props: AddMachineSshTabProps) {
       </div>
 
       <div style={text(12, FAINT)}>{webT("fleet.add.keysOnly")}</div>
+      <div style={text(12, MUTED)}>
+        {webT("fleet.add.sshWindowsSetup")}{" "}
+        <a
+          className="add-machine-help-link"
+          href="https://learn.microsoft.com/windows-server/administration/openssh/openssh_install_firstuse"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {webT("fleet.add.sshWindowsGuide")}
+        </a>
+      </div>
 
       {props.phase.kind === "form" && props.phase.error ? (
         <div role="alert" className="add-machine-alert">

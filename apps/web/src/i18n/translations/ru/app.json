@@ -19,8 +19,10 @@
   "app.errorBoundary.reload": "Перезагрузить приложение",
   "app.errorBoundary.title": "Что-то пошло не так",
   "app.errorBoundary.tryAgain": "Попробовать ещё раз",
+  "app.hostPortBusy.guidance": "Его использует другой экземпляр GOAT или другое приложение. Закройте это приложение и выберите Файл › Запустить хост. Чтобы запустить оба, запустите GOAT с GOAT2_HOST_PORT, указав свободный порт.",
+  "app.hostPortBusy.title": "Порт GOAT {port} уже занят",
   "app.hostRefused": "Хост не принял это.",
-  "app.hostStartMenuHint": "Устраните проблему и повторите попытку в меню приложения (GOAT › Запустить хост).",
+  "app.hostStartMenuHint": "Устраните проблему и повторите попытку в меню приложения (Файл › Запустить хост).",
   "app.loading": "Загрузка…",
   "app.loadingBots": "Загрузка ботов…",
   "app.reload": "Перезагрузить"

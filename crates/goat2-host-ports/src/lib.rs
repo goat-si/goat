@@ -21,6 +21,7 @@ pub use goat2_host_kit::process_bg;
 pub mod push;
 pub mod remote_phone;
 pub mod remote_symmetry;
+pub mod remote_thread_context;
 pub mod scheduled_tasks;
 pub(crate) mod sync;
 pub mod terminal;

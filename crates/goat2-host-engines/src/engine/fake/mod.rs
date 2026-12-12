@@ -116,6 +116,11 @@ pub enum FakeCall {
     Shutdown {
         thread_id: ThreadId,
     },
+    /// `EngineSession::force_shutdown` (`thread.force_stop`); a `Shutdown` follows.
+    ForceShutdown {
+        thread_id: ThreadId,
+        reason: String,
+    },
     /// EngineFactory::generate_text (a title job).
     GenerateText {
         thread_id: Option<ThreadId>,

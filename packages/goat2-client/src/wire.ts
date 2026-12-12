@@ -79,6 +79,7 @@ export const exceedsClientFrameLimit = (data: string): boolean =>
 // Every HostFrame variant must be listed: a missing key is a type error (an unlisted frame type is
 // counted as unknown and never dispatched). phone_hello is the handshake, handled before dispatch.
 const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> = {
+  thread_groups: true,
   agent_cursor: true,
   browser_tab_owner: true,
   browser_tab_owners_caught_up: true,
@@ -118,6 +119,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
+  phone_invite_ended: true,
   phones: true,
   ping: true,
   preview_frame: true,

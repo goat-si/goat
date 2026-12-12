@@ -49,6 +49,13 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "mailbox.close",
             "review_findings.record",
             "review_findings.export",
+            "thread.force_stop",
+            "thread_group.spawn",
+            "thread_group.create",
+            "thread_group.list",
+            "thread_group.read",
+            "thread_group.update",
+            "thread_group.delete",
         ],
     },
     CatalogGroup {

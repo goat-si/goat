@@ -625,9 +625,7 @@ impl Actor {
                 summary,
                 item,
                 ..
-            } => {
-                self.on_session_request(key, kind, summary, item).await;
-            }
+            } => self.on_session_request(key, kind, summary, item).await,
             EngineEvent::ContinuationRequested { key, text } => {
                 self.on_continuation(key, text).await;
             }

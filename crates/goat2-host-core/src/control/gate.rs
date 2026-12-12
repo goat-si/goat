@@ -562,19 +562,9 @@ fn standing_in(
     }
 }
 
-fn caller_live(host: &Host, caller: &Caller) -> bool {
-    !host.is_shutting_down()
-        && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
-            rt.active_run.as_ref() == Some(&caller.run_id)
-                && rt.process_generation == caller.process_generation
-                && !rt.stopping
-                && rt.fenced.is_none()
-        })
-}
-
 #[allow(clippy::result_large_err)]
 fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
-    if !caller_live(host, caller) {
+    if !host.caller_live(caller) {
         return Err(no_active_run());
     }
     let Some(card) = host.inner.store.card(&caller.thread_id) else {

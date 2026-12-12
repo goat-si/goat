@@ -108,13 +108,6 @@ impl std::fmt::Display for DevImportError {
     }
 }
 
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
 /// Strip Windows verbatim prefix (`\\?\`) while preserving UNC roots (`\\?\UNC\server\share` ->
 /// `\\server\share`) so canonicalized and lexically-normalized paths compare consistently across
 /// platforms.
@@ -165,7 +158,7 @@ fn path_inside(root: &Path, candidate: &Path) -> bool {
 
 /// Whether `target_data_dir` is a default Nightly (`~/.goat2`) or Stable (`~/.goat2-release`) home.
 fn is_default_release_data_dir(target_data_dir: &Path) -> bool {
-    let Some(home) = user_home_dir() else {
+    let Some(home) = goat2_host_service::config::home_dir() else {
         return false;
     };
     let target = canonical_nearest_ancestor(target_data_dir);
@@ -176,7 +169,7 @@ fn is_default_release_data_dir(target_data_dir: &Path) -> bool {
 
 /// Whether `target_data_dir` is the default Dev home (`~/.goat2-dev`).
 fn is_default_dev_data_dir(target_data_dir: &Path) -> bool {
-    let Some(home) = user_home_dir() else {
+    let Some(home) = goat2_host_service::config::home_dir() else {
         return false;
     };
     let default_dir = canonical_nearest_ancestor(&home.join(".goat2-dev"));
@@ -206,7 +199,7 @@ fn sibling_snapshot_homes(
     }
     if pen_channel(target_data_dir) == PenChannel::Dev
         && is_default_dev_data_dir(target_data_dir)
-        && let Some(home) = user_home_dir()
+        && let Some(home) = goat2_host_service::config::home_dir()
     {
         for dir_name in [".goat2", ".goat2-release"] {
             let release_dir = home.join(dir_name);
@@ -279,7 +272,7 @@ pub fn resolve_dev_source_dir(
         })
         .or_else(|| {
             if is_default_release_data_dir(target_data_dir) {
-                user_home_dir().map(|home| home.join(".goat2-dev"))
+                goat2_host_service::config::home_dir().map(|home| home.join(".goat2-dev"))
             } else {
                 None
             }

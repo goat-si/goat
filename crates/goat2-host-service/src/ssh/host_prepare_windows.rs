@@ -184,7 +184,7 @@ pub(super) async fn native_probe<T: SshTransport + ?Sized>(
     if !posix_probe_missed(posix.exit_code, &posix.stdout) {
         return None;
     }
-    let cmd = build_probe_command(validated.port).ok()?;
+    let cmd = build_probe_command(validated.port.unwrap_or(super::DEFAULT_PORT)).ok()?;
     let out = exec_on(
         transport,
         &validated.host,
@@ -348,11 +348,13 @@ fn health_command(port: u16) -> Result<String, String> {
 }
 
 /// Joins an installed, healthy host: the verified goat2-pen joins the node goat2-host supervises
-/// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install.
+/// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install. Only the probe's stderr counts (the
+/// error records 2>&1 gives in Windows PowerShell 5.1 and 7): usage printed on stdout is not the Pen 2 node's.
 fn pen_join_command(join_code: &str, data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
         "{FIND_PEN}if(-not $pen){{[Console]::Error.WriteLine('verified Pen 2 (goat2-pen) is not installed on remote host');exit 1}}
-$o=((@(& $pen identity --json goat2-installer-probe 2>&1)|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim();$r=$LASTEXITCODE
+$a=@(& $pen identity --json goat2-installer-probe 2>&1);$r=$LASTEXITCODE
+$o=(($a|Where-Object{{$_ -is [Management.Automation.ErrorRecord]}}|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim()
 if($r -ne 2 -or $o -cne 'usage: goat2-pen identity [--json]'){{[Console]::Error.WriteLine('goat2-pen binary could not be verified');exit 1}}
 $env:GOAT2_PEN_HOME=Join-Path {} 'pen'
 & $pen join {}
@@ -518,10 +520,17 @@ impl Platform {
         })
     }
 
-    pub(super) fn health_command(self, port: u16) -> Result<String, String> {
-        match self {
-            Self::Posix => Ok(super::build_health_check_command(port)),
-            Self::Windows => health_command(port),
+    /// The health check: `/health` on `port`; with no port on macOS and Linux, the data folder's host as the
+    /// installed launcher's `status` finds it (#5677). Windows keeps asking [super::DEFAULT_PORT].
+    pub(super) fn health_command(
+        self,
+        port: Option<u16>,
+        data_dir: &str,
+    ) -> Result<String, String> {
+        match (self, port) {
+            (Self::Posix, Some(port)) => Ok(super::build_health_check_command(port)),
+            (Self::Posix, None) => Ok(super::build_host_status_health_command(data_dir)),
+            (Self::Windows, port) => health_command(port.unwrap_or(super::DEFAULT_PORT)),
         }
     }
 
@@ -547,3 +556,7 @@ impl Platform {
 #[cfg(test)]
 #[path = "host_prepare_windows_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "windows_installers_tests.rs"]
+mod windows_installers_tests;

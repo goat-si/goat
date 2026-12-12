@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`\nonly that run is stopped: a thread already on another run answers `already_stopped`, untouched.",
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "maxLength": 500,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId"
+  ],
+  "title": "ThreadForceStopInput",
+  "type": "object"
+}

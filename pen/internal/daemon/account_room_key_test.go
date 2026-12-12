@@ -131,27 +131,42 @@ func TestAccountRoomKeyWireRejectsOversizedOrMalformedRecords(t *testing.T) {
 }
 
 func TestAccountRoomKeyPerPeerFreshnessAndDurableState(t *testing.T) {
-	now := time.Unix(1_770_000_000, 0)
 	v := &mesh.View{Members: map[string]mesh.Member{
 		"sA": {NodeID: "nodeA", SignPub: "sA"}, "sB": {NodeID: "nodeB", SignPub: "sB"}, "sC": {NodeID: "nodeC", SignPub: "sC"},
 	}}
-	b := &roomKeyBook{peerSyncAt: map[string]time.Time{"nodeB": now}}
-	if b.allPeersSyncedSinceLocked(v, "nodeA", now) {
+	const gen = 3
+	b := &roomKeyBook{peerSync: map[string]roomKeyPeerSync{}}
+	early := b.beginExchange() // an exchange that started before the request below
+	since := b.exchangeBoundary()
+	b.markSynced("nodeB", b.beginExchange(), gen)
+	if b.allPeersSyncedAfterLocked(v, "nodeA", since, gen) {
 		t.Fatal("2 of 3 members synced must fail closed (nodeC missing)")
 	}
-	b.peerSyncAt["nodeC"] = now.Add(-time.Millisecond)
-	if b.allPeersSyncedSinceLocked(v, "nodeA", now) {
-		t.Fatal("an exchange from before this request must fail closed")
+	// #5578: it finishes after the request began, but it started before: not this request's exchange.
+	b.markSynced("nodeC", early, gen)
+	if b.allPeersSyncedAfterLocked(v, "nodeA", since, gen) {
+		t.Fatal("an exchange that started before this request must fail closed")
 	}
-	b.peerSyncAt["nodeC"] = now
-	if !b.allPeersSyncedSinceLocked(v, "nodeA", now) {
+	// One from an older account generation does not count either, and never replaces a newer one.
+	b.markSynced("nodeC", b.beginExchange(), gen-1)
+	if b.allPeersSyncedAfterLocked(v, "nodeA", since, gen) {
+		t.Fatal("an exchange from another account generation must fail closed")
+	}
+	first, second := b.beginExchange(), b.beginExchange()
+	b.markSynced("nodeC", second, gen)
+	b.markSynced("nodeC", early, gen) // an older exchange finishing last keeps the newer one
+	b.markSynced("nodeC", first, gen-1)
+	if got := b.peerSync["nodeC"]; got.seq != second || got.gen != gen {
+		t.Fatalf("newest exchange not kept: %+v", got)
+	}
+	if !b.allPeersSyncedAfterLocked(v, "nodeA", since, gen) {
 		t.Fatal("every other member synced during the request must pass")
 	}
 	// A member revoked in the replicated state (its mesh view revocation not arrived yet) is neither
 	// waited for nor treated as a peer.
-	delete(b.peerSyncAt, "nodeC")
+	delete(b.peerSync, "nodeC")
 	b.cur = testRoomState(2, "nodeA", nil, map[string]bool{"sC": true}, testRoomKey(t, 1))
-	if !b.allPeersSyncedSinceLocked(v, "nodeA", now) || !b.memberRevokedLocked(v, v.Members["sC"]) || b.memberRevokedLocked(v, v.Members["sB"]) {
+	if !b.allPeersSyncedAfterLocked(v, "nodeA", since, gen) || !b.memberRevokedLocked(v, v.Members["sC"]) || b.memberRevokedLocked(v, v.Members["sB"]) {
 		t.Fatal("replicated member revocation not honoured")
 	}
 	v.Revoked = map[string]mesh.Member{"sB": v.Members["sB"]}
@@ -337,7 +352,7 @@ func TestAccountRoomKeyTwoDesktopReplicationAndMeshWidePhoneRevocation(t *testin
 	}
 
 	// Partition: B down -> A refuses to hand out the key although it exchanged state with B moments ago.
-	b.d.Stop()
+	stopNode(t, b)
 	if _, err := a.d.AccountRoomKeyForPhone(ctx, phone2, paired); !errors.Is(err, ErrRevocationSyncRequired) {
 		t.Fatalf("partitioned A did not fail closed: %v", err)
 	}

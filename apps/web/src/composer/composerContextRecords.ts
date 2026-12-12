@@ -18,7 +18,7 @@ import {
   encodeReadableLinkUrl,
   formatTabChipMarkdown,
   unescapeReadableLinkLabel,
-} from "./composerChipNodes.tsx";
+} from "./composerChipLinks.ts";
 
 export {
   MAX_COMPOSER_CONTEXT_RECORDS,

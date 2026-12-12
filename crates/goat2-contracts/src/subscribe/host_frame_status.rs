@@ -430,6 +430,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
+                /// `thread_group.*` and `thread.force_stop` agent tools (capability
+                /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                thread_groups: bool,
                 /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
                 /// switch, as a host before this field sends; the UI shows the switch only when present.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -712,6 +718,24 @@ macro_rules! host_frame_status {
                 #[schemars(regex(pattern = r"^[a-z2-7]{26}$"))]
                 pairing_id: String,
                 outcome: crate::PhonePairingOutcome,
+            },
+            /// This machine's live phone invite stopped pairing (#5642): a QR that shows `inviteId` can no longer pair a
+            /// phone, so the pairing panel drops it (and says so when it was `replaced`). Sent after the
+            /// phone_pairing_ended of every pairing still waiting on it. A feed that fell behind sends again the ends the host
+            /// still keeps (the last 64, none older than an invite's lifetime), so a client ignores an inviteId it already has.
+            /// Never carries the QR text. Local UI only; older clients drop the unknown frame type. Closed: an unknown
+            /// member is refused.
+            #[serde(deserialize_with = "closed_phone_invite_ended")]
+            #[schemars(extend("additionalProperties" = false))]
+            PhoneInviteEnded {
+                sub_id: String,
+                #[serde(
+                    deserialize_with = "crate::phone::read_invite_id",
+                    serialize_with = "crate::phone::write_invite_id"
+                )]
+                #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+                invite_id: String,
+                reason: crate::PhoneInviteEndReason,
             },
             /// A notification became stale on every surface (N-2): a request resolved or a thread was read
             /// somewhere. Host-wide and unsolicited (no subId), sent only to connections that sent

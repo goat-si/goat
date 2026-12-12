@@ -911,6 +911,41 @@ async fn native_list_devices_does_not_start_the_daemon_without_a_phone() {
     assert!(!marker.exists(), "agent-iphone must not be started");
 }
 
+/// #5564: the no-daemon gate answers from the usbmuxd probe, on any host. Unreachable usbmuxd is the
+/// typed error for this OS (the usbmuxd step on Linux), no attached iPhone is an empty list, and
+/// neither starts agent-iphone.
+#[tokio::test]
+async fn native_list_devices_types_an_unreachable_usbmuxd_without_starting_the_daemon() {
+    let unreachable_dir = tempfile::tempdir().unwrap();
+    let marker = unreachable_dir.path().join("spawned");
+    let exe = write_fake_serve(unreachable_dir.path(), &FakeServe::Exit { marker: &marker });
+    let unreachable = supervised_backend(test_daemon(&exe, unreachable_dir.path()))
+        .with_usbmuxd_probe(|| Box::pin(async { None }));
+    let err = unreachable.list_devices().await.unwrap_err();
+    assert_eq!(
+        err,
+        PhysicalIosError::usbmuxd_unreachable(std::env::consts::OS)
+    );
+    assert_eq!(err.code(), "sidecar_unavailable");
+    assert!(!marker.exists(), "agent-iphone must not be started");
+
+    let no_phone_dir = tempfile::tempdir().unwrap();
+    let no_phone_marker = no_phone_dir.path().join("spawned");
+    let no_phone_exe = write_fake_serve(
+        no_phone_dir.path(),
+        &FakeServe::Exit {
+            marker: &no_phone_marker,
+        },
+    );
+    let no_phone = supervised_backend(test_daemon(&no_phone_exe, no_phone_dir.path()))
+        .with_usbmuxd_probe(|| Box::pin(async { Some(false) }));
+    assert!(no_phone.list_devices().await.unwrap().is_empty());
+    assert!(
+        !no_phone_marker.exists(),
+        "agent-iphone must not be started"
+    );
+}
+
 /// An event whose reply never comes (or whose request is cancelled after the write) taints the
 /// device: the next event triggers HID release + a fresh observation and is itself refused; only
 /// then does input flow again. A stale reply is never read as the next event's answer.

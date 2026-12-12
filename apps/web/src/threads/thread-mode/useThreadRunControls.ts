@@ -8,11 +8,10 @@ import type { ThreadCard } from "../../host/wire.ts";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
 
 /** The composer's Stop (persistent while the host stops the run), a held Codex turn's stop, Stop background work and goal control. */
-export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands }: {
+export function useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands }: {
   readonly card: ThreadCard | null;
   readonly viewId: string | null;
   readonly activeRunId: string | null;
-  readonly runningPrimary: boolean;
   readonly running: boolean;
   readonly fenced: boolean;
   readonly run: ThreadColumnRun;
@@ -29,7 +28,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, runningPrimary
     threadKey: viewId,
     rawThreadId: card?.id ?? null,
     activeRunId,
-    running: runningPrimary,
+    running,
     fenced,
     onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });

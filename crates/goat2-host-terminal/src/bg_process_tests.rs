@@ -1,5 +1,6 @@
 //! Unit & regression tests for host-managed background process runner security, concurrency,
-//! descendant teardown, and deterministic wake handoff.
+//! descendant teardown, and deterministic wake handoff. Unix only: `bg_process.rs` includes this module under
+//! `cfg(all(test, unix))`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,7 +51,6 @@ fn base_params(
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn spool_file_and_labels_redact_secrets_including_split_writes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -113,7 +113,6 @@ async fn spool_file_and_labels_redact_secrets_including_split_writes() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn concurrent_retries_with_same_idempotency_key_execute_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -159,7 +158,6 @@ async fn concurrent_retries_with_same_idempotency_key_execute_once() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn stop_kills_sigterm_ignoring_descendant_that_outlives_shell() {
     let tmp = tempfile::tempdir().unwrap();
@@ -223,7 +221,6 @@ async fn stop_kills_sigterm_ignoring_descendant_that_outlives_shell() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn monitor_bounds_unterminated_long_stream_without_unbounded_growth() {
     let tmp = tempfile::tempdir().unwrap();
@@ -246,7 +243,6 @@ async fn monitor_bounds_unterminated_long_stream_without_unbounded_growth() {
     assert!(snap.output_bytes >= 163_840);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn redacts_secret_straddling_forced_64kib_split_boundary() {
     let tmp = tempfile::tempdir().unwrap();
@@ -278,7 +274,6 @@ async fn redacts_secret_straddling_forced_64kib_split_boundary() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn normal_shell_exit_cleans_up_orphaned_background_descendant() {
     let tmp = tempfile::tempdir().unwrap();
@@ -309,7 +304,6 @@ async fn normal_shell_exit_cleans_up_orphaned_background_descendant() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn inline_wait_timeout_boundary_never_double_delivers_or_drops_completion() {
     let tmp = tempfile::tempdir().unwrap();

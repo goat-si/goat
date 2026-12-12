@@ -104,8 +104,11 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
 
 describe("DiscordSettingsPage", () => {
   it("builds a least-privilege OAuth2 invite URL only for valid Discord snowflake application IDs", () => {
-    expect(buildDiscordInviteUrl("123456789012345678")).toContain("client_id=123456789012345678");
-    expect(buildDiscordInviteUrl("123456789012345678")).toContain("scope=bot%20applications.commands");
+    const url = buildDiscordInviteUrl("123456789012345678");
+    expect(url).toContain("client_id=123456789012345678");
+    expect(url).toContain("permissions=274878008320");
+    expect(url).toContain("scope=bot%20applications.commands");
+    expect((274878008320n & (1n << 15n)) !== 0n).toBe(true);
     expect(buildDiscordInviteUrl("not-a-snowflake")).toBeNull();
   });
 
@@ -191,14 +194,28 @@ describe("DiscordSettingsPage", () => {
     );
   });
 
-  it("omits callbackOrigin on Desktop and Hosted Web origins while keeping loopback origins", async () => {
+  it("asks hosted web and other remote browsers for the manual handoff page, lets Desktop use the host loopback, keeps loopback origins (#5552)", async () => {
     expect(resolveWebOAuthCallbackOrigin("null")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("app://-")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("file://")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("goat2://app")).toBeUndefined();
-    expect(resolveWebOAuthCallbackOrigin("https://nightly.app.trygoat.ai")).toBeUndefined();
-    expect(resolveWebOAuthCallbackOrigin("https://app.trygoat.ai")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("goat2-dev://app")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("not a url")).toBeUndefined();
+    // A browser on another device cannot reach the host's loopback callback.
+    expect(resolveWebOAuthCallbackOrigin("https://nightly.app.trygoat.ai")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("https://app.trygoat.ai")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("http://192.168.1.20:3773")).toBe("manual");
+    expect(resolveWebOAuthCallbackOrigin("https://goat.example.ts.net")).toBe("manual");
+    // Loopback pages run on the host's machine: their own origin, or the host's loopback when unusable.
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:80")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("https://127.0.0.1:3875")).toBeUndefined();
+    // Other spellings of this machine use the host's loopback too, like the host's own rule.
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.2:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://[::ffff:127.0.0.1]:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://app.localhost:5173")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://localhost.:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1.example.com:3875")).toBe("manual");
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:3875")).toBe("http://127.0.0.1:3875");
     expect(resolveWebOAuthCallbackOrigin("http://localhost:3875")).toBe("http://localhost:3875");
     expect(resolveWebOAuthCallbackOrigin("http://[::1]:3875")).toBe("http://[::1]:3875");
@@ -208,7 +225,7 @@ describe("DiscordSettingsPage", () => {
       for (const [origin, expected] of [
         ["null", undefined],
         ["app://-", undefined],
-        ["https://nightly.app.trygoat.ai", undefined],
+        ["https://nightly.app.trygoat.ai", "manual"],
         ["http://127.0.0.1:3875", "http://127.0.0.1:3875"],
       ] as const) {
         Object.defineProperty(window, "location", {

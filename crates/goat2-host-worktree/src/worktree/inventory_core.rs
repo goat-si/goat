@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use super::directory::is_managed_worktree_location;
 use super::git::{Git, GitOptions, complete};
-use super::list::{WorktreeRecord, parse_worktree_list_z};
+use super::list::{WorktreeRecord, list_worktrees};
 
 /// v1 scans worktrees of one repository 8 at a time (`WorktreeInventoryService.ts:397`).
 pub const SCAN_CONCURRENCY: usize = 8;
@@ -384,8 +384,7 @@ pub async fn scan_repository_with(
     if !cwd.exists() {
         return None;
     }
-    let listed = read(git, cwd, &["worktree", "list", "--porcelain", "-z"]).await?;
-    let records = parse_worktree_list_z(&listed);
+    let records = list_worktrees(git, "worktree.inventory", cwd).await.ok()?;
     let first = records.first()?.path.clone();
     let repository = cwd.join(&first);
     let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
@@ -418,8 +417,11 @@ pub async fn scan_repository_with(
 
 /// The main checkout of the repository at `cwd`, canonical.
 pub async fn repository_of(git: &Git, cwd: &Path) -> Option<PathBuf> {
-    let listed = read(git, cwd, &["worktree", "list", "--porcelain", "-z"]).await?;
-    let first = parse_worktree_list_z(&listed).into_iter().next()?;
+    let first = list_worktrees(git, "worktree.inventory", cwd)
+        .await
+        .ok()?
+        .into_iter()
+        .next()?;
     Some(real(&cwd.join(first.path)))
 }
 
@@ -560,10 +562,9 @@ pub async fn scan_one(
     if !target.exists() {
         return Ok(None);
     }
-    let Some(listed) = read(git, target, &["worktree", "list", "--porcelain", "-z"]).await else {
+    let Ok(records) = list_worktrees(git, "worktree.inventory", target).await else {
         return Ok(None);
     };
-    let records = parse_worktree_list_z(&listed);
     let Some(first) = records.first().map(|r| r.path.clone()) else {
         return Ok(None);
     };
@@ -618,11 +619,10 @@ pub async fn still_listed(
         registered(git, ctx, target).await?;
         return Ok(None);
     }
-    let Some(listed) = read(git, target, &["worktree", "list", "--porcelain", "-z"]).await else {
+    let Ok(records) = list_worktrees(git, "worktree.inventory", target).await else {
         registered(git, ctx, target).await?;
         return Ok(None);
     };
-    let records = parse_worktree_list_z(&listed);
     let Some(first) = records.first().map(|r| r.path.clone()) else {
         registered(git, ctx, target).await?;
         return Ok(None);

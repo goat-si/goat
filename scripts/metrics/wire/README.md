@@ -1,11 +1,11 @@
 # Wire budget (P14-1)
 
-`pnpm report:wire` measures what a client receives in 30 deterministic scenarios and fails when any of them sends
+`pnpm report:wire` measures what a client receives in 31 deterministic scenarios and fails when any of them sends
 more, or decodes to less, than `budgets.json` allows.
 
 | file | what it does |
 |---|---|
-| `crates/goat2-host-ws/tests/wire_budget.rs` (+ `wire_budget/*.rs`) | the 30 scenarios and the gate; `WIRE_REPORT_JSON=<path>` writes one JSON row per scenario |
+| `crates/goat2-host-ws/tests/wire_budget.rs` (+ `wire_budget/*.rs`) | the 31 scenarios and the gate; `WIRE_REPORT_JSON=<path>` writes one JSON row per scenario |
 | `crates/goat2-host-ws/tests/route_wire_classification.rs` | every production GET route of the `goat2-host*` crates has a wire class |
 | `budgets.json` | ceilings, floors and P14-3 targets: the only place budgets live (not `scripts/ratchets.json`) |
 | `run.ts` | `pnpm report:wire`: runs the test, checks the report again, prints the table (`--tighten`, `--bless`) |

@@ -155,13 +155,32 @@ func (d *Daemon) setAccountJoinStatusForGen(gen uint64, st *AccountMeshJoinStatu
 	if gen != 0 && d.acctJoin.gen != gen {
 		return false
 	}
-	d.acctJoin.status = st.clone()
+	d.acctJoin.status = withApproverOf(d.acctJoin.status, st).clone()
 	if st == nil || st.State != "pending_approval" {
 		d.acctJoin.queuedMember = nil
 		zeroSecretBytes(d.acctJoin.queuedEnt)
 		d.acctJoin.queuedEnt = nil
 	}
 	return true
+}
+
+// withApproverOf keeps, on the joined status that completes a pending request to the same mesh, the member that queued
+// and admitted this machine: its name and its Pen node id, so the app's Ready step can offer a thread on that machine
+// (goat-si/goat#5551). Only those two fields carry over; the request's id, QR challenge and verify code do not. A new
+// join flow starts from "joining" (startAccountJoinFlow), so an earlier flow's pending request is never carried.
+func withApproverOf(prev, next *AccountMeshJoinStatus) *AccountMeshJoinStatus {
+	if next == nil || next.State != "joined" || prev == nil || prev.State != "pending_approval" ||
+		prev.TargetMeshID == "" || prev.TargetMeshID != next.TargetMeshID {
+		return next
+	}
+	out := next.clone()
+	if out.QueuedBy == "" {
+		out.QueuedBy = prev.QueuedBy
+	}
+	if out.QRApproverNodeID == "" {
+		out.QRApproverNodeID = prev.QRApproverNodeID
+	}
+	return out
 }
 
 func (d *Daemon) setAccountJoinStatus(st *AccountMeshJoinStatus) {

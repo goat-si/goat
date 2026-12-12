@@ -8,7 +8,8 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { CONTEXT_MENU_ICONS } from "../components/solar/nodes.ts";
 import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";

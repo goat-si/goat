@@ -57,6 +57,57 @@ if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cu
 elif command -v shasum >/dev/null 2>&1; then checksum() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
 else fail 'sha256sum or shasum is required'; fi
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
+fetch_release_metadata() {
+ headers=$work/release-headers
+ payload=$work/release.json
+ downloaded=0
+ case $1 in
+  file://*) fetch "$1" "$payload" || fail "could not fetch release metadata for $version"; return 0;;
+ esac
+ if command -v curl >/dev/null 2>&1; then
+  # Preserve the GitHub error body and check the response status below.
+  curl -sSL -D "$headers" "$1" -o "$payload" && downloaded=1
+ elif command -v wget >/dev/null 2>&1; then
+  if wget --help 2>&1 | grep -q -- '--content-on-error'; then
+   wget --content-on-error -S "$1" -O "$payload" 2>"$headers" && return 0
+  else
+   wget -S "$1" -O "$payload" 2>"$headers" && return 0
+  fi
+ else
+  fail 'curl or wget is required'
+ fi
+ # Both downloaders may record more than one response (e.g. a proxy or redirect).
+ response=$(awk '
+  { sub(/\r$/, "") }
+  $1 ~ /^HTTP\// { status=$2; limited=0 }
+  tolower($1) == "x-ratelimit-remaining:" && $2 == "0" { limited=1 }
+  tolower($1) == "retry-after:" { limited=1 }
+  END { if (status == 403 && limited) print "limited"; else print status }
+ ' "$headers" 2>/dev/null || :)
+ case $response in
+  2[0-9][0-9]) [ "$downloaded" = 0 ] || return 0;;
+  429) response=limited;;
+  403)
+   if [ -f "$payload" ] && LC_ALL=C grep -iq 'secondary rate limit' "$payload"; then
+    response=limited
+   fi;;
+ esac
+ [ "$response" != limited ] || fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
+ fail "could not fetch release metadata for $version"
+}
+# Report an unpublished Stable channel only on HTTP 404, including after redirects.
+fetch_stable_feed() {
+ if command -v curl >/dev/null 2>&1; then
+  status=$(curl -fsSL -w '%{http_code}' "$1" -o "$2") && return 0
+ elif command -v wget >/dev/null 2>&1; then
+  wget -S "$1" -O "$2" 2>"$work/stable-feed-wget.log" && return 0
+  status=$(awk '$1 ~ /^HTTP\// { code=$2 } END { print code }' "$work/stable-feed-wget.log")
+ else
+  fail 'curl or wget is required'
+ fi
+ if [ "$status" = 404 ]; then fail 'no Stable host release is available yet; retry with --channel nightly'; fi
+ return 1
+}
 # Private staging is on the same filesystem as the final versions for atomic rename.
 mkdir -p "$prefix/versions"
 work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create staging directory'
@@ -206,7 +257,11 @@ if [ -z "$archive$binary" ]; then
   feed_base=${GOAT2_RELEASE_FEED_BASE_URL:-https://raw.githubusercontent.com/$repo/main/feeds}
   feed_base=${feed_base%/}
   feed_url=$feed_base/host-$feed_channel.json
-  fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  if [ "$channel" = stable ]; then
+   fetch_stable_feed "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  else
+   fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  fi
   parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in $channel feed ($feed_url)"
   [ "$parse_code" -eq 0 ] || fail "invalid release feed JSON ($feed_url)"
@@ -226,7 +281,7 @@ if [ -z "$archive$binary" ]; then
   api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
   api_base=${api_base%/}
   rel_url=$api_base/repos/$repo/releases/tags/$version
-  fetch "$rel_url" "$work/release.json" || fail "could not fetch release metadata for $version"
+  fetch_release_metadata "$rel_url"
   parse_code=0; parsed=$(parse_release_assets "$os" "$arch" < "$work/release.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch asset is not published in release $version"
   [ "$parse_code" -eq 0 ] || fail "invalid or ambiguous assets in release $version"
@@ -311,6 +366,12 @@ if [ -n "$archive" ]; then
  done
  if [ "$os" = linux ] || [ "$os" = darwin ]; then
   if ! node_err=$("$work/version/node/bin/node" --version 2>&1 >/dev/null); then
+   if [ "$os" = linux ]; then
+    case $node_err in
+     *libatomic.so.1*"cannot open shared object file"*)
+      say 'Bundled Node needs libatomic.so.1. Install it (Ubuntu/Debian: sudo apt install libatomic1; Fedora/RHEL: sudo dnf install libatomic), then rerun the installer.';;
+    esac
+   fi
    fail "the bundled Node (node/bin/node) does not run on this machine${node_err:+: $node_err}"
   fi
  fi
@@ -576,7 +637,13 @@ if [ -n "$join" ]; then
   if [ "$probe_code" -eq 2 ] && [ "$probe" = 'usage: goat2-pen identity [--json]' ]; then verified=1; fi
  fi
  # The node goat2-host supervises is <data dir>/pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
- if [ "$verified" = 1 ]; then say "Joining with $pen"; GOAT2_PEN_HOME=$data/pen "$pen" join "$join" || fail 'Pen join failed; host is installed'
+ if [ "$verified" = 1 ]; then
+  say "Joining with $pen"
+  if ! GOAT2_PEN_HOME=$data/pen "$pen" join "$join"; then
+   say 'Generate a fresh Pen invite on the other machine, then replace NEW_INVITE_CODE in this command:'
+   say "  GOAT2_PEN_HOME=$(squote "$data/pen") $(squote "$pen") join 'NEW_INVITE_CODE'"
+   fail 'Pen join failed; host is installed'
+  fi
  else say 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'
   say 'After installing Pen 2, run: goat2-pen join <code>'
  fi

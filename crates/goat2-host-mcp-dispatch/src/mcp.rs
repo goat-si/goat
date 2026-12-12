@@ -12,6 +12,7 @@ pub mod host_status;
 pub mod part5_ops;
 pub(crate) mod provider_lifecycle;
 pub(crate) mod ssh_connect;
+pub(crate) mod thread_groups;
 
 pub mod remote_dispatch {
     pub use goat2_host_core::mcp::remote_dispatch::*;

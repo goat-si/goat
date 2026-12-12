@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
@@ -8,6 +8,25 @@ import { useComposerTriggers } from "./useComposerTriggers.ts";
 
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; });
+
+it("lets an unclaimed Escape reach the workspace shortcut from the rich editor", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onKeyDown = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
+  window.addEventListener("keydown", onKeyDown);
+  cleanup = () => {
+    window.removeEventListener("keydown", onKeyDown);
+    root.unmount();
+    host.remove();
+  };
+  root.render(<ComposerPromptEditor value="draft" placeholder="Message" sendShortcut="enter" onChange={() => {}} onSubmit={() => {}} />);
+
+  await page.getByRole("textbox").click();
+  await userEvent.keyboard("{Escape}");
+  expect(onKeyDown).toHaveBeenCalledOnce();
+  expect(onKeyDown).toHaveReturnedWith(false);
+});
 
 it("finds an issue in the # picker and inserts its issue link", async () => {
   const issue = { host: "github.com", repository: "acme/repo", number: 72, title: "Fix search", url: "https://github.com/acme/repo/issues/72", state: "open" as const, stateReason: null, body: "", commentCount: 0, author: null, labels: [], assignees: [] };

@@ -274,127 +274,13 @@ impl Store {
                 continue;
             }
             let id = ThreadId::new(name);
-            let mut unindexed = |detail: String| {
+            if self.index_folder(&entry.path(), &id, report)? {
+                built.push(id);
+            } else {
                 complete = false;
-                report.unindexed.push(Problem {
-                    thread_id: id.to_string(),
-                    detail,
-                });
-            };
-            if self.faults().fail_log_reads {
-                return Err(StoreError::Io(injected("log read")));
-            }
-            self.logs_opened
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            // The segments step takes the first checked baseline; the tail is verified on a handle
-            // compared with it. A refusal (identity unavailable) leaves the folder unindexed and
-            // untouched; the next start tries again.
-            let (baseline, segments_note) = match self.recover_segments(&entry.path(), &id, None) {
-                Ok(found) => found,
-                Err(StoreError::CorruptLog { detail, .. }) => {
-                    unindexed(detail);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            let checked =
-                match self.verify_tail_checked(&id, &entry.path().join(LOG_FILE), baseline) {
-                    Ok(checked) => checked,
-                    Err(StoreError::CorruptLog { detail, .. }) => {
-                        unindexed(detail);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
-            if let Some(note) =
-                segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
-            {
-                report.untouched.push(Problem {
-                    thread_id: id.to_string(),
-                    detail: note,
-                });
-            }
-            let identity = checked.identity.or(baseline);
-            let tail = checked.tail;
-            drop(checked.file);
-            if let Some(repair) = &tail.repair {
-                report.repaired.push(Repaired {
-                    thread_id: id.to_string(),
-                    repair: repair_text(repair),
-                });
-            }
-            let cached = read_card_file(&entry.path())?.filter(|f| {
-                f.card.id == id
-                    && f.card.epoch == tail.epoch
-                    && f.card.applied_seq <= tail.last_seq()
-            });
-            let mut slot = match cached {
-                Some(file) => {
-                    let mut slot =
-                        self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
-                    slot.log_file_id = identity;
-                    fold::refresh_counts(&mut slot.card, &slot.fold);
-                    match self.apply_tail(&mut slot, &tail) {
-                        Ok(()) => slot,
-                        Err(StoreError::CorruptLog { detail, .. }) => {
-                            unindexed(detail);
-                            continue;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                None => match self.replay_folder(&id, identity) {
-                    Ok(Some(replayed)) => {
-                        report.refolded.push(id.to_string());
-                        let mut slot = self.new_slot(
-                            id.clone(),
-                            replayed.card,
-                            replayed.fold,
-                            replayed.health,
-                        );
-                        slot.header_end = tail.header_end;
-                        slot.len = tail.len;
-                        slot.synced_len = 0;
-                        slot.log_file_id = replayed.identity;
-                        slot
-                    }
-                    Ok(None) => {
-                        unindexed("no thread.created line".into());
-                        continue;
-                    }
-                    Err(StoreError::CorruptLog { detail, .. }) => {
-                        unindexed(detail);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                },
-            };
-            // The tail seen here may not be durable yet: sync it before its row is stored.
-            self.sync_log(&mut slot)?;
-            built.push(id.clone());
-            self.insert_slot(slot);
-        }
-        let mut writes: Vec<(ThreadCard, bool, String)> = Vec::new();
-        {
-            let entries: Vec<Arc<Mutex<Slot>>> = {
-                let slots = self.slots.read().unwrap_or_else(|p| p.into_inner());
-                built
-                    .iter()
-                    .filter_map(|id| slots.get(id).cloned())
-                    .collect()
-            };
-            for slot in &entries {
-                {
-                    let slot = lock(slot);
-                    let active = needs_startup_check(&slot.fold, &slot.card);
-                    writes.push((
-                        slot.card.clone(),
-                        active,
-                        index_doc(&slot.card, &slot.fold)?,
-                    ));
-                }
             }
         }
+        let writes = self.index_rows(&built)?;
         if self.faults().stop_rebuild_before_rows {
             return Err(StoreError::Io(injected("rebuild stopped before rows")));
         }
@@ -406,6 +292,204 @@ impl Store {
         self.index_complete
             .store(complete, std::sync::atomic::Ordering::Relaxed);
         Ok(complete)
+    }
+
+    /// A complete index can still miss a thread folder: this store writes a folder's row before
+    /// the folder, so only something else put it in `threads/` (an importer, a restore from a
+    /// backup, a copy from another data folder). Index each such folder that holds a log (#5518).
+    /// With nothing missing this costs one listing of `threads/` and no log is opened. A folder that
+    /// cannot be indexed, an I/O error included, is reported in `unindexed` and marks the index
+    /// incomplete, as a rebuild would; the next start tries it again. Such a folder never stops the
+    /// start. `indexed` holds the id of every index row, loaded or not: a folder whose row did not
+    /// load (reported corrupt or left) belongs to that row and is not looked at again here.
+    pub(super) fn index_missing_folders(
+        &self,
+        indexed: &HashSet<String>,
+        report: &mut StartupReport,
+    ) -> Result<()> {
+        if self.read_only.is_some() {
+            return Ok(());
+        }
+        let mut missing: Vec<(ThreadId, PathBuf)> = {
+            let entries = self.thread_entries()?;
+            let slots = self.slots.read().unwrap_or_else(|p| p.into_inner());
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_str()?;
+                    if name.starts_with('.')
+                        || validate_thread_id(name).is_err()
+                        || indexed.contains(name)
+                    {
+                        return None;
+                    }
+                    let id = ThreadId::new(name);
+                    (!slots.contains_key(&id)).then(|| (id, entry.path()))
+                })
+                .collect()
+        };
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let mut built: Vec<ThreadId> = Vec::new();
+        let mut complete = true;
+        for (id, dir) in missing {
+            match self.index_added_folder(&id, &dir, report) {
+                Ok(Some(true)) => built.push(id),
+                Ok(Some(false)) => complete = false,
+                Ok(None) => {}
+                // A folder this store did not write may not be readable (permissions, a file
+                // in use): it stays out of the index and is reported, like a corrupt one.
+                Err(StoreError::Io(e)) => {
+                    report.unindexed.push(Problem {
+                        thread_id: id.to_string(),
+                        detail: format!("i/o error ({:?})", e.kind()),
+                    });
+                    complete = false;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if !built.is_empty() {
+            let writes = self.index_rows(&built)?;
+            let refs: Vec<(&ThreadCard, bool, bool, String)> = writes
+                .iter()
+                .map(|(c, active, doc)| (c, *active, *active, doc.clone()))
+                .collect();
+            lock(&self.shared).index.upsert_durable(&refs)?;
+            report
+                .discovered
+                .extend(built.iter().map(|id| id.to_string()));
+        }
+        if !complete {
+            self.index_complete
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// [Self::index_folder] for a folder [Self::index_missing_folders] found; `None` when it is
+    /// not a thread. Only a real folder with a log is a thread: a link, a file or a folder without
+    /// goat.jsonl stays as it is. A restore intent is reconciled by its own step first.
+    fn index_added_folder(
+        &self,
+        id: &ThreadId,
+        dir: &Path,
+        report: &mut StartupReport,
+    ) -> Result<Option<bool>> {
+        if !self.probe(dir)?.is_some_and(|meta| meta.is_dir())
+            || !self
+                .probe(&dir.join(LOG_FILE))?
+                .is_some_and(|meta| meta.is_file())
+            || self.probe(&self.restore_intent_path(id))?.is_some()
+        {
+            return Ok(None);
+        }
+        self.index_folder(dir, id, report).map(Some)
+    }
+
+    /// Index one thread folder for [Self::rebuild_from_folders] and [Self::index_missing_folders]:
+    /// check its log's tail, take its card from card.json (when it matches the log) or a replay,
+    /// sync the tail and install its slot. False, with the folder reported in `unindexed`, when
+    /// the folder cannot be indexed; I/O errors fail.
+    fn index_folder(&self, dir: &Path, id: &ThreadId, report: &mut StartupReport) -> Result<bool> {
+        let unindexed = |report: &mut StartupReport, detail: String| {
+            report.unindexed.push(Problem {
+                thread_id: id.to_string(),
+                detail,
+            });
+            Ok(false)
+        };
+        if self.faults().fail_log_reads {
+            return Err(StoreError::Io(injected("log read")));
+        }
+        self.logs_opened
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The segments step takes the first checked baseline; the tail is verified on a handle
+        // compared with it. A refusal (identity unavailable) leaves the folder unindexed and
+        // untouched; the next start tries again.
+        let (baseline, segments_note) = match self.recover_segments(dir, id, None) {
+            Ok(found) => found,
+            Err(StoreError::CorruptLog { detail, .. }) => return unindexed(report, detail),
+            Err(e) => return Err(e),
+        };
+        let checked = match self.verify_tail_checked(id, &dir.join(LOG_FILE), baseline) {
+            Ok(checked) => checked,
+            Err(StoreError::CorruptLog { detail, .. }) => return unindexed(report, detail),
+            Err(e) => return Err(e),
+        };
+        if let Some(note) =
+            segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+        {
+            report.untouched.push(Problem {
+                thread_id: id.to_string(),
+                detail: note,
+            });
+        }
+        let identity = checked.identity.or(baseline);
+        let tail = checked.tail;
+        drop(checked.file);
+        if let Some(repair) = &tail.repair {
+            report.repaired.push(Repaired {
+                thread_id: id.to_string(),
+                repair: repair_text(repair),
+            });
+        }
+        let cached = read_card_file(dir)?.filter(|f| {
+            f.card.id == *id && f.card.epoch == tail.epoch && f.card.applied_seq <= tail.last_seq()
+        });
+        let mut slot = match cached {
+            Some(file) => {
+                let mut slot = self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
+                slot.log_file_id = identity;
+                fold::refresh_counts(&mut slot.card, &slot.fold);
+                match self.apply_tail(&mut slot, &tail) {
+                    Ok(()) => slot,
+                    Err(StoreError::CorruptLog { detail, .. }) => return unindexed(report, detail),
+                    Err(e) => return Err(e),
+                }
+            }
+            None => match self.replay_folder(id, identity) {
+                Ok(Some(replayed)) => {
+                    report.refolded.push(id.to_string());
+                    let mut slot =
+                        self.new_slot(id.clone(), replayed.card, replayed.fold, replayed.health);
+                    slot.header_end = tail.header_end;
+                    slot.len = tail.len;
+                    slot.synced_len = 0;
+                    slot.log_file_id = replayed.identity;
+                    slot
+                }
+                Ok(None) => return unindexed(report, "no thread.created line".into()),
+                Err(StoreError::CorruptLog { detail, .. }) => return unindexed(report, detail),
+                Err(e) => return Err(e),
+            },
+        };
+        // The tail seen here may not be durable yet: sync it before its row is stored.
+        self.sync_log(&mut slot)?;
+        self.insert_slot(slot);
+        Ok(true)
+    }
+
+    /// The index rows of freshly indexed threads: card, whether it needs a startup check, doc.
+    fn index_rows(&self, ids: &[ThreadId]) -> Result<Vec<(ThreadCard, bool, String)>> {
+        let entries: Vec<Arc<Mutex<Slot>>> = {
+            let slots = self.slots.read().unwrap_or_else(|p| p.into_inner());
+            ids.iter().filter_map(|id| slots.get(id).cloned()).collect()
+        };
+        let mut writes = Vec::with_capacity(entries.len());
+        for slot in &entries {
+            let slot = lock(slot);
+            let active = needs_startup_check(&slot.fold, &slot.card);
+            writes.push((
+                slot.card.clone(),
+                active,
+                index_doc(&slot.card, &slot.fold)?,
+            ));
+        }
+        Ok(writes)
     }
 
     /// Startup recovery for a row marked dirty / creating / active.

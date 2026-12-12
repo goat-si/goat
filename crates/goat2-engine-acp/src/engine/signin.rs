@@ -306,4 +306,15 @@ impl EngineSession for SigninPending {
             }
         }
     }
+
+    /// The live session's hard teardown; before the agent started, the same as [Self::shutdown].
+    async fn force_shutdown(&self, reason: &str) {
+        match self.live() {
+            Some(live) => {
+                self.stopped.store(true, Ordering::SeqCst);
+                live.force_shutdown(reason).await
+            }
+            None => self.shutdown().await,
+        }
+    }
 }
