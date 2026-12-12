@@ -2,6 +2,8 @@
 // Model sit folded under More options, already filled with their defaults (empty purpose, the saved default model),
 // so a bot takes one step to make. The previews are GOAT 1's face engine (surfaces.ts V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/bot.ts";
 import { useId, useState, type ReactNode } from "react";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
@@ -21,7 +23,7 @@ const INK = "var(--goat2-ink, #111113)", MUTED = "var(--goat2-muted, #5E5E64)", 
 const input = { all: "unset", display: "block", width: "100%", color: INK, fontFamily: FONT, fontSize: 14, lineHeight: "20px" } as const;
 const label = { color: MUTED, fontFamily: FONT, fontSize: 12, fontWeight: 500, lineHeight: "16px" } as const;
 const box = { borderColor: BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", paddingBlock: 10, paddingInline: 12 } as const;
-const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": name, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } });
+const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": name, onClick, onKeyDown: (e) => { if (!isImeComposingEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onClick(); } } });
 
 function TextButton({ el, children, primary = false }: { el: P.El; children: ReactNode; primary?: boolean }) {
   return (

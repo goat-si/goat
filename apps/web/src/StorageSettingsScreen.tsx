@@ -4,6 +4,8 @@
 // of Worktrees rules + updateStorageCleanupSettings), and WorktreeCleanupPreviewPanel inside id="storage-cleanup".
 // Sections whose host endpoints are not wired yet render GOAT 1's verbatim titles with calm unavailable states
 // and zero fake numbers or lying controls.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "./i18n/groups/settings.ts";
 import type { ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";

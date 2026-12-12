@@ -12,6 +12,7 @@ import {
   TIMELINE_MINIMAP_MIN_ITEMS,
 } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
 
@@ -216,6 +217,7 @@ export function TimelineMinimap({
             }}
             onFocus={() => setActiveIndex((current) => current ?? resolveIndex() ?? 0)}
             onKeyDown={(event) => {
+              if (isImeComposingEvent(event)) return;
               if (event.key === "ArrowDown") {
                 event.preventDefault();
                 moveActiveIndex(1);

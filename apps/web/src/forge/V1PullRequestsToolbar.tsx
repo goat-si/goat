@@ -27,6 +27,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { cn } from "../lib/utils";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { SEGMENTED_GROUP_CLASS, segmentedOptionClass } from "./ForgeListViewSwitch.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   hasSecondaryFilters,
   labelFilterValues,
@@ -241,6 +242,7 @@ export function V1PullRequestsToolbar({
               value={filters.query}
               onChange={(event) => onUpdateFilters({ query: event.target.value })}
               onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) return;
                 if (event.key === "Enter") {
                   onSubmitQuery(filters.query.trim());
                 } else if (event.key === "Escape" && filters.query.length > 0) {

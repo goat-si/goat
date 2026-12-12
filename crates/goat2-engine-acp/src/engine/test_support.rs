@@ -77,6 +77,7 @@ pub(super) fn test_shared_with(
         send_refused: AtomicBool::new(false),
         program_status_check: None,
         strict_mcp_only_tools: None,
+        fork_points: Arc::default(),
     });
     (shared, rx)
 }
@@ -143,6 +144,7 @@ pub(super) fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         prompt_rpc_ids: HashMap::new(),
         steered_inputs: Vec::new(),
         permission_decline: None,
+        last_message_id: None,
         steps: SteerSteps::default(),
     }
 }

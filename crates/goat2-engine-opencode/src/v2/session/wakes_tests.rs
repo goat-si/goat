@@ -675,10 +675,15 @@ async fn a_reconnect_snapshot_invalidates_request_recovery_queued_by_a_rejected_
         "{:?}",
         sink.logs()
     );
+    // The stale drop runs in its own task and the reconnect lists the forms over HTTP, so either can come first.
     assert!(
-        fake.calls_of("session.form.list")
+        sink.wait_until(|_| fake
+            .calls_of("session.form.list")
             .iter()
-            .any(|i| i["sessionID"] == "child")
+            .any(|i| i["sessionID"] == "child"))
+            .await,
+        "{:?}",
+        fake.calls()
     );
     assert_eq!(
         sink.count(
