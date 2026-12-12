@@ -129,6 +129,54 @@ impl Shared {
         self.finalize_detached(turn_id, prompt_seq, result)
     }
 
+    /// End a finished run held only for native background commands, which keep running.
+    /// Returns false when the run is no longer in that state.
+    pub(super) fn finalize_detached(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+    ) -> bool {
+        self.finalize_checked(turn_id, prompt_seq, None, result, false, true)
+    }
+
+    /// One look of the hold of run `turn_id` / `prompt_seq` ([Shared::arm_background_hold]) at
+    /// its running native subagents, which may work where the wire shows nothing (their own record
+    /// grows): their child sessions are taken under the state lock, and their record lengths
+    /// measured on the blocking pool with no lock held. None when that run is no longer held (the
+    /// hold ends). The caller applies the lengths only to the same held run, under the lock.
+    pub(super) async fn measure_held_run_children(
+        &self,
+        turn_id: &str,
+        prompt_seq: u64,
+    ) -> Option<Vec<(String, Option<u64>)>> {
+        let children = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = state.turn.as_ref()?;
+            (turn.turn_id == turn_id
+                && turn.prompt_seq == prompt_seq
+                && turn.prompt_settled.is_some()
+                && !turn.interrupted)
+                .then(|| state.subagents.running_children(turn_id))?
+        };
+        if children.is_empty() {
+            return Some(Vec::new());
+        }
+        let flavor = Arc::clone(&self.flavor);
+        let lengths = tokio::task::spawn_blocking(move || {
+            children
+                .into_iter()
+                .map(|child| {
+                    let len = flavor.subagent_child_record_len(&child);
+                    (child, len)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        Some(lengths)
+    }
+
     /// A root-session message that reports native background tasks ended (`Task id "<id>"
     /// finished`): those commands no longer keep the process, whether or not a run is open.
     pub(super) fn forget_reported_outliving(&self, update: &Value) {

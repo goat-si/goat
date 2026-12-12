@@ -263,30 +263,13 @@ impl Shared {
     pub(super) fn arm_background_hold(self: &Arc<Self>, turn_id: String, prompt_seq: u64) {
         let shared = Arc::clone(self);
         let hold = self.background_command_hold;
-        // Native subagents the run started may work where the wire shows nothing (their own
-        // record grows): each look measures their records off the state lock and off the async
-        // workers, and growth counts as an update of the run.
+        // Each look also measures the records of the run's running subagents (outliving.rs).
         let look_every = (hold / 4).max(Duration::from_millis(50));
         tokio::spawn(async move {
             loop {
-                let Some(children) = shared.held_run_children(&turn_id, prompt_seq) else {
+                let Some(lengths) = shared.measure_held_run_children(&turn_id, prompt_seq).await
+                else {
                     return;
-                };
-                let lengths = if children.is_empty() {
-                    Vec::new()
-                } else {
-                    let flavor = Arc::clone(&shared.flavor);
-                    tokio::task::spawn_blocking(move || {
-                        children
-                            .into_iter()
-                            .map(|child| {
-                                let len = flavor.subagent_child_record_len(&child);
-                                (child, len)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .await
-                    .unwrap_or_default()
                 };
                 let wait = {
                     let mut guard = shared.state.lock().expect("state");
@@ -352,18 +335,6 @@ impl Shared {
                 tokio::time::sleep(wait).await;
             }
         });
-    }
-
-    /// The child sessions of the running subagents of the held run `turn_id` / `prompt_seq`, for
-    /// a look at their records; None when that run is no longer held (the hold ends).
-    fn held_run_children(&self, turn_id: &str, prompt_seq: u64) -> Option<Vec<String>> {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let turn = state.turn.as_ref()?;
-        (turn.turn_id == turn_id
-            && turn.prompt_seq == prompt_seq
-            && turn.prompt_settled.is_some()
-            && !turn.interrupted)
-            .then(|| state.subagents.running_children(turn_id))
     }
 
     /// Arm (or cancel) the idle turn-settlement watchdog when the flavor opts into
@@ -764,17 +735,6 @@ impl Shared {
         result: Result<Value, String>,
     ) -> bool {
         self.finalize_checked(turn_id, prompt_seq, None, result, false, false)
-    }
-
-    /// End a finished run held only for native background commands, which keep running
-    /// (src/engine/outliving.rs). Returns false when the run is no longer in that state.
-    pub(super) fn finalize_detached(
-        self: &Arc<Self>,
-        turn_id: &str,
-        prompt_seq: u64,
-        result: Result<Value, String>,
-    ) -> bool {
-        self.finalize_checked(turn_id, prompt_seq, None, result, false, true)
     }
 
     pub(super) fn finalize_with_closing(
