@@ -229,6 +229,33 @@ artifacts. Fixed forward on top:
   specifiers changed) and two `@goat2/client` comments that still named the old `threadProjectionSubagents` path
   (opus P3).
 
+## Merge of origin/goat2 and the final local gate (owner CI policy 2026-12-13)
+
+Merged `origin/goat2` `84b11b74adc` (11 commits, #5636 P13-3 among them) as `d08f3a3e3e2`, no conflicts; no upstream
+commit touched a moved file. The owner's policy of 2026-12-13 asks for every gate to run locally and the PR to open
+with Fast CI only (no `ci:*` label). On `d08f3a3e3e2` (this Mac at load 25-80 while other lanes built):
+
+- `pnpm check:ratchets` exit 0 (zones 0/0, `client-runtime-nonshim-prod-files` 353/353, lifted stale 0/0, unwired
+  seams add no item, `ts-orphan-exports-and-stubs` 252/254 from upstream); `node scripts/check-discipline.ts
+  origin/goat2 HEAD` 0 findings; `node scripts/check-surface-parity.ts` 0 findings; `pnpm check:frontend --changed
+  origin/goat2` ok; `pnpm check:i18n` 9 languages, 0 missing, 0 problems; `pnpm lint:oxlint` exit 0.
+- `pnpm -r typecheck` exit 0, 20 packages.
+- `@goat2/client` 244 files / 2356 tests; `@goat2/client-runtime` 407 / 4744; `@goat2/shared` 115 / 1773.
+- Mobile (`vp test run --project unit --project react`): 1055 files / 9757 passed, 1 skipped, exit 0.
+- Web unit (`vitest run --project unit --project unit-compiled`): 1159 of 1177 files passed in the full run at load
+  about 80. The 18 that failed (sidebar, settings, shortcuts, bot chat tabs: timeouts and late renders) pass on the
+  head when rerun at load 23 (20 project entries, 134/134); at load 50, 8 of them failed on `origin/goat2`
+  `84b11b74adc` without this change too.
+- Web browser (`vitest run --project browser`, Chromium): 190 of 194 files passed; the 4 that failed (three forge
+  click or poll timeouts and a compositor measure in `perf/threadsScreenSurfaces`) pass on rerun (98/98).
+- Desktop (`node --test`): 1786 tests, 1780 passed, 6 skipped, 0 failed, run with `MallocNanoZone`,
+  `MallocSpaceEfficient` and `GOAT2_HOST_MALLOC_ENV` unset. With them inherited from the GOAT host this shell runs in,
+  `hostSupervisor.test.ts` "only the spawned host gets the macOS allocator settings" fails (the test reads the
+  ambient environment); under load six timing tests (`ScreenTab*`, `PdfTextBounds`, the login-shell probe) also
+  failed and pass at load 22. No `apps/desktop` file imports a moved path.
+
+NOT RUN: `cargo` (no Rust change); an iOS bundle or simulator boot (no `apps/mobile` production file changed).
+
 ## Open Gaps
 
 1. The levers in "Why not 250", each its own slice: the exports only tests name (owner decision per capability), the
@@ -237,9 +264,11 @@ artifacts. Fixed forward on top:
    `src/appState/notifications.ts` and `src/quietHours.ts` both define `DEFAULT_HOST_NOTIFICATION_SETTINGS` (found by
    an identity probe; the duplicates predate this slice and now sit in one package).
 3. Scanner follow-ups listed by #5577 stay open.
+4. `apps/desktop/src/hostSupervisor.test.ts` fails inside a GOAT host that already sets `MallocNanoZone`; it should build
+   its expectation from a scrubbed environment (`cleanHostTestEnv`).
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/ce0a1bc2` | P13-M3 lane | this slice | code head `582e2c0aff9` on base `e4d2a513d27`, C-Gate fixes on top (2026-12-13) |
+| `goat/ce0a1bc2` | P13-M3 lane | this slice | code head `d08f3a3e3e2` (merged `origin/goat2` `84b11b74adc`; slice on base `e4d2a513d27`), PR open (2026-12-13) |
