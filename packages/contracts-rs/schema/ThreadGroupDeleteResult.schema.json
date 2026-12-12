@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What `thread_group.delete` (or a rollback) did.",
+  "properties": {
+    "deleted": {
+      "description": "False when the group was already gone (a repeat answers the same way).",
+      "type": "boolean"
+    },
+    "groupId": {
+      "$ref": "#/$defs/ThreadGroupId"
+    }
+  },
+  "required": [
+    "groupId",
+    "deleted"
+  ],
+  "title": "ThreadGroupDeleteResult",
+  "type": "object"
+}

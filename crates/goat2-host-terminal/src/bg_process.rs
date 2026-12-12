@@ -836,6 +836,8 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
     s[start..].to_owned()
 }
 
-#[cfg(test)]
+// Every test drives a Unix shell (sh -c, signals, process groups): on Windows the module would only leave its imports
+// and helpers unused, which Windows cross-lint (-D warnings) refuses.
+#[cfg(all(test, unix))]
 #[path = "bg_process_tests.rs"]
 mod tests;

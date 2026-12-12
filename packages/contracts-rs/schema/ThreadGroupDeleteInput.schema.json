@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread_group.delete` and the `delete` op of the `thread_group` frame. Member threads are not touched.",
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expectedRevision": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "groupId": {
+      "$ref": "#/$defs/ThreadGroupId"
+    }
+  },
+  "required": [
+    "groupId"
+  ],
+  "title": "ThreadGroupDeleteInput",
+  "type": "object"
+}

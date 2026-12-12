@@ -8,6 +8,7 @@ import { Input } from "../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
 import { formatEnvironmentQueryError } from "../state/query";
+import { physicalIosRecoveryOf } from "../state/deviceRequestError";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
 import { runThenCleanup } from "../lib/runThenCleanup.ts";
@@ -29,6 +30,11 @@ function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?
     return sanitized;
   }
   return raw;
+}
+
+/** A failed physical scan: the usbmuxd step when this machine's host names it (issue 5564), else the safe message. */
+function physicalScanError(cause: Cause.Cause<unknown>, usbmuxdStep: string, fallback: string): string {
+  return physicalIosRecoveryOf(cause) === "usbmuxd_unreachable" ? usbmuxdStep : extractSafeError(cause, fallback);
 }
 
 const readDocumentLanguage = () => (typeof document === "undefined" ? "" : document.documentElement.lang);
@@ -61,6 +67,8 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   const [confirmWifiOff, setConfirmWifiOff] = useState(false);
   const [pending, setPending] = useState<"wifi" | "pair" | "connect" | "disable-control" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The message the last failed scan showed, so a scan that later reads the list can retire it. */
+  const scanErrorRef = useRef<string | null>(null);
   const [invalidField, setInvalidField] = useState<"address" | "code" | "connect" | null>(null);
   const [pairedStatus, setPairedStatus] = useState<PairedStatus | null>(null);
   const [duplicate, setDuplicate] = useState(false);
@@ -106,8 +114,18 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       await runThenCleanup(async () => {
         const result = await physicalList({ environmentId, input: {} });
         if (!active) return;
-        if (result._tag === "Success") setPhysicalDevices(result.value);
-        else setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+        if (result._tag === "Success") {
+          setPhysicalDevices(result.value);
+          // A later scan that reads the list retires the scan's own message (say, the usbmuxd step once usbmuxd runs),
+          // never a pairing or save error the person still has to read.
+          const scanError = scanErrorRef.current;
+          scanErrorRef.current = null;
+          if (scanError !== null) setError((current) => (current === scanError ? null : current));
+        } else {
+          const message = physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable"));
+          scanErrorRef.current = message;
+          setError(message);
+        }
       }, () => { inFlight = false; });
       if (rescan && active) {
         rescan = false;
@@ -121,7 +139,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   }, [open, tab, state.hostStatus, environmentId]);
   // A closed dialog holds no pairing code, however it was closed (the code dies with the dialog's state on unmount).
   if (!open && pairingCode !== "") setPairingCode("");
-  const resetFeedback = () => { setConfirmWifiOff(false); setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
+  const resetFeedback = () => { setConfirmWifiOff(false); setError(null); scanErrorRef.current = null; setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
   // The guide link follows the document language; subscribeWebLocale watches its lang attribute.
   const documentLanguage = useSyncExternalStore(subscribeWebLocale, readDocumentLanguage, NO_DOCUMENT_LANGUAGE);
   const guideUrl = phoneSetupGuideUrl(tab, documentLanguage);
@@ -130,12 +148,15 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     if (pending !== null || state.hostStatus !== "ready") return;
     setPending("refresh");
     setError(null);
+    scanErrorRef.current = null;
     await runThenCleanup(async () => {
       const result = await physicalList({ environmentId, input: {} });
       if (result._tag === "Success") {
         setPhysicalDevices(result.value);
       } else {
-        setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+        const message = physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable"));
+        scanErrorRef.current = message;
+        setError(message);
       }
     }, () => setPending(null));
   };

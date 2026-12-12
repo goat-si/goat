@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "ThreadForceStopAudit": {
+      "description": "One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.\nA `pending` stop gets a second line with the same `auditId` once the thread takes it (`stopped` or\n`already_stopped`); the last line of an `auditId` is its outcome.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "auditId": {
+          "type": "string"
+        },
+        "by": {
+          "description": "[THREAD_GROUP_CREATED_BY_PERSON] or the id of the calling thread.",
+          "type": "string"
+        },
+        "hadRun": {
+          "description": "A run was active when the stop arrived.",
+          "type": "boolean"
+        },
+        "hadSession": {
+          "description": "A run, a starting run or an engine process was live.",
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadForceStopStatus"
+        },
+        "stoppedRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "auditId",
+        "at",
+        "threadId",
+        "by",
+        "status",
+        "hadRun",
+        "hadSession"
+      ],
+      "type": "object"
+    },
+    "ThreadForceStopStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "stopped",
+            "already_stopped",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`thread.force_stop`'s answer.",
+  "properties": {
+    "audit": {
+      "$ref": "#/$defs/ThreadForceStopAudit"
+    },
+    "status": {
+      "$ref": "#/$defs/ThreadForceStopStatus"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "status",
+    "audit"
+  ],
+  "title": "ThreadForceStopResult",
+  "type": "object"
+}

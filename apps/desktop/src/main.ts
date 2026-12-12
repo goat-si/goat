@@ -50,7 +50,6 @@ import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
   classifyIncomingDeepLink,
   describeIncomingLink,
-  registerDefaultProtocolClients,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
 } from "./app/deepLinks.ts";
@@ -132,6 +131,7 @@ import {
   attachPreviewWebviews,
   displayBounds,
   reveal as revealWindow,
+  createInitialWindowReveal,
 } from "./window/attachMainWindow.ts";
 import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
@@ -139,7 +139,7 @@ import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
-import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, protocolClientOptions, setDesktopAboutPanel } from "./mainReady.ts";
+import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
 import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
 import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
@@ -627,18 +627,11 @@ function createWindow(): BrowserWindow {
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
   });
+  const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
+    startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
   win.once("ready-to-show", () => {
     afterFirstPaint.painted("ready-to-show");
-    // After an automatic update the swap helper relaunched this app in the background: show the first window
-    // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
-    if (startedInBackground.take()) {
-      win.showInactive();
-      if (saved.mainWindowMaximized) win.maximize();
-      backgroundThrottling.reconcile(win);
-      return;
-    }
-    if (saved.mainWindowMaximized) win.maximize();
-    reveal(win);
+    revealOnLaunch();
   });
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
@@ -654,8 +647,11 @@ function createWindow(): BrowserWindow {
   win.webContents.on("did-finish-load", () => {
     if (developmentLoad.consumeErrorPageLoad()) return;
     if (!isAppUrl(win.webContents.getURL())) return;
-    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824). Only ready-to-show, or did-finish-load on Linux, opens the gate.
-    if (process.platform === "linux") afterFirstPaint.painted("did-finish-load");
+    // Linux can miss ready-to-show (v1 DesktopWindow.ts:822-824).
+    if (process.platform === "linux") {
+      afterFirstPaint.painted("did-finish-load");
+      revealOnLaunch();
+    }
     developmentLoad.noteSuccessfulAppLoad();
     if (process.platform === "darwin") syncMacosWindowButtons(win);
     desktopUpdaterBackend.ipc.syncTarget(win.webContents);
@@ -864,9 +860,7 @@ const boot = () => {
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
     // (open-url and argv are handled below): it waits for the first paint (SB-01).
-    afterFirstPaint.run("protocol-client registration", () =>
-      registerDefaultProtocolClients(app, protocolClientOptions({ IS_DEV_CHANNEL, scheme, log })),
-    );
+    afterFirstPaint.run("protocol-client registration", () => registerProtocolClients({ IS_DEV_CHANNEL, scheme, log }));
     // Install local dev self-signed cert override before any guest attaches.
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);

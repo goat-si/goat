@@ -249,6 +249,9 @@ impl Host {
 #[cfg(all(test, windows))]
 #[path = "keys_status_tests.rs"]
 mod keys_status_tests;
+#[cfg(test)]
+#[path = "mcp_oauth_reconcile_tests.rs"]
+mod mcp_oauth_reconcile_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl super::Host {

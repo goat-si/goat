@@ -14,7 +14,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { useOptionalFleetFeed } from "./fleetFeedStore.ts";
-import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { onlineFleetMachineForPenNode } from "./joinedMachine.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { isValidPenMachineName } from "../onboarding/machineSlug.ts";
 import { Button } from "../providers/ui.tsx";
@@ -24,6 +24,7 @@ import { AddMachineSshTab } from "./addMachine/AddMachineSshTab.tsx";
 import { AddMachineTailscaleTab } from "./addMachine/AddMachineTailscaleTab.tsx";
 import "./addMachine/addMachine.css";
 import { CloseIcon } from "./addMachine/icons.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   canUseCodeJoin,
   classifyJoinInput,
@@ -89,7 +90,7 @@ export function AddMachineDialog({
   readonly identity?: AddMachineIdentityInfo | undefined;
 }) {
   const webT = useWebT();
-  useOptionalFleetFeed();
+  const fleetFeed = useOptionalFleetFeed();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<AddMachineTab>(() => initialTabFor(port, initialTarget));
@@ -125,7 +126,9 @@ export function AddMachineDialog({
   const [finishCodeJoin] = useState(() => port.codeJoinFinish);
   const [leased, setLeased] = useState(false);
   const [lanStatus, setLanStatus] = useState<LanConnectionsStatus | null>(null);
-  const [joinedPeerName, setJoinedPeerName] = useState<string | null>(null);
+  // The machine a code join went through: its name for the confirmation, its Pen node id (code_join_start) for the
+  // first-thread action, which never follows a name (issue 5550).
+  const [joinedPeer, setJoinedPeer] = useState<{ readonly name: string; readonly penNodeId: string } | null>(null);
 
   // Single-flight guard for SSH connect so double-clicks cannot overlap.
   const sshInFlight = useRef(false);
@@ -214,7 +217,7 @@ export function AddMachineDialog({
   useEffect(() => {
     const detach = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !isImeComposingEvent(event) && !busy) {
         event.preventDefault();
         onClose();
       }
@@ -287,19 +290,19 @@ export function AddMachineDialog({
       return;
     }
     activeCodeJoinRef.current = started.value.joinId;
-    setCodeJoin({ kind: "verify", joinId: started.value.joinId, code: started.value.code, peerName });
+    setCodeJoin({ kind: "verify", joinId: started.value.joinId, code: started.value.code, peerName, peerNodeId: started.value.nodeId });
   };
 
   const confirmCodeJoin = async () => {
     if (codeJoin.kind !== "verify" || !port.codeJoinFinish) return;
-    const { joinId, code, peerName } = codeJoin;
+    const { joinId, code, peerName, peerNodeId } = codeJoin;
     activeCodeJoinRef.current = joinId;
-    setCodeJoin({ kind: "waiting", joinId, code, peerName });
+    setCodeJoin({ kind: "waiting", joinId, code, peerName, peerNodeId });
     const done = await port.codeJoinFinish(joinId, true);
     if (activeCodeJoinRef.current !== joinId) return;
     activeCodeJoinRef.current = null;
     if (done.ok && done.value.outcome === "joined") {
-      setJoinedPeerName(peerName);
+      setJoinedPeer({ name: peerName, penNodeId: peerNodeId });
       setCodeJoin({ kind: "joined", machines: done.value.machines ?? null });
       onJoined?.();
       return;
@@ -602,18 +605,17 @@ export function AddMachineDialog({
               onResetCodeJoin={() => setCodeJoin({ kind: "idle" })}
               onSwitchToSsh={switchToSsh}
               onClose={onClose}
-              joinedPeerName={joinedPeerName}
+              joinedPeerName={joinedPeer?.name ?? null}
               dispatchTarget={
-                onDispatchMachine && joinedPeerName
+                onDispatchMachine && joinedPeer
                   ? (() => {
-                      const liveMatch = matchUniqueRemoteMachine(onlineFleetRemoteMachines(), {
-                        name: joinedPeerName,
-                      });
+                      const liveMatch = onlineFleetMachineForPenNode(fleetFeed, joinedPeer.penNodeId);
                       if (liveMatch) return { nodeId: liveMatch.nodeId, name: liveMatch.name, online: true };
-                      const propRemotes = (fleet?.machines ?? []).map((m) => ({ nodeId: m.nodeId, name: m.name }));
-                      const propMatch = matchUniqueRemoteMachine(propRemotes, { name: joinedPeerName });
-                      if (!propMatch) return null;
-                      return fleet?.machines.find((m) => m.nodeId === propMatch.nodeId) ?? null;
+                      // With a live fleet its answer stands (a hidden or last-known row is no target); the fleet prop
+                      // is read only when this dialog has no fleet feed of its own.
+                      if (fleetFeed.snapshot !== null) return null;
+                      const propMatch = fleet?.machines.find((m) => m.penNodeId === joinedPeer.penNodeId && m.online);
+                      return propMatch ? { nodeId: propMatch.nodeId, name: propMatch.name, online: true } : null;
                     })()
                   : null
               }

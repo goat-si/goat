@@ -824,6 +824,9 @@ async fn unlinked_fleet_machines_state_reflects_pen_online_flag() {
     assert!(a.status.path.is_none());
     assert_eq!(b.status.state, MachineState::Offline);
     assert!(b.status.path.is_none());
+    // #5550/#5551: each row names the Pen node its device is bound to, so a join handshake's node id finds it.
+    assert_eq!(a.pen_node_id.as_deref(), Some(A));
+    assert_eq!(b.pen_node_id.as_deref(), Some(B));
     pen.stop();
 }
 

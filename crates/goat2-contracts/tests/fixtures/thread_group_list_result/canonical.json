@@ -1,0 +1,33 @@
+{
+  "groups": [
+    {
+      "groupId": "tg_0b6f3c2e9a1d4f7c8e5a2b9d0c4f6e1a",
+      "title": "Thread groups rollout",
+      "ownerMachine": "mac-studio",
+      "projectId": "proj-goat",
+      "members": [
+        {
+          "machineId": "mac-studio",
+          "threadId": "thr_lead",
+          "role": "parent"
+        },
+        {
+          "machineId": "build-box",
+          "threadId": "thr_ci",
+          "role": "child"
+        },
+        {
+          "machineId": "mac-studio",
+          "threadId": "thr_notes",
+          "role": "member"
+        }
+      ],
+      "createdBy": "thr_lead",
+      "rollbackOnEmpty": true,
+      "position": 0,
+      "revision": 3,
+      "createdAt": "2026-12-12T10:00:00Z",
+      "updatedAt": "2026-12-12T10:05:00Z"
+    }
+  ]
+}

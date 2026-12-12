@@ -1,0 +1,17 @@
+{
+  "title": "Fan out",
+  "projectId": "proj-goat",
+  "rollbackOnEmpty": true,
+  "tasks": [
+    {
+      "task": "Run the store tests"
+    },
+    {
+      "task": "Review the diff",
+      "target": {
+        "host": "build-box"
+      }
+    }
+  ],
+  "clientRequestId": "spawn-1"
+}

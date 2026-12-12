@@ -36,6 +36,11 @@ import {
   type PhysicalIosDeviceInfo,
 } from "../state/device";
 import { formatEnvironmentQueryError } from "../state/query";
+import {
+  type PhysicalIosRecovery,
+  physicalIosRecoveryFromDetails,
+  physicalIosRecoveryOf,
+} from "../state/deviceRequestError";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -168,13 +173,18 @@ export function DeviceSettingsScreen(props: Props) {
   );
 }
 
-type SourceResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+/** A failed physical discovery may name the person's next step on that machine (issue 5564). */
+type SourceResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: string; readonly recovery?: PhysicalIosRecovery | null };
 
 /** Where Settings > Devices reads and changes a machine's device setup: this machine's device API, or another
  * machine's device service over Pen 2 (device_settings). */
 interface DeviceSettingsSource {
   /** Another machine: connecting a device and tool updates need that machine itself. */
   readonly remote: boolean;
+  /** The other machine's name, for steps a person takes there. */
+  readonly machineLabel?: string;
   readonly canConfigure: boolean;
   readonly state: DeviceServiceState;
   readonly loaded: boolean;
@@ -207,7 +217,12 @@ function LocalDeviceSettingsControls({ projectTitles }: { readonly projectTitles
     loadError: error,
     configure: async (input) => wrap(await configure({ environmentId, input }) as Exit<unknown>),
     list: async () => wrap(await list({ environmentId, input: {} }) as Exit<unknown>),
-    physicalList: async () => wrap(await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>),
+    physicalList: async () => {
+      const result = await physicalList({ environmentId, input: {} }) as Exit<readonly PhysicalIosDeviceInfo[]>;
+      return result._tag === "Success"
+        ? { ok: true, value: result.value }
+        : { ok: false, error: formatEnvironmentQueryError(result.cause as never), recovery: physicalIosRecoveryOf(result.cause as never) };
+    },
     physicalControlMode: async (input) => wrap(await physicalControlMode({ environmentId, input }) as Exit<unknown>),
     androidControlMode: async (input) => wrap(await androidControlMode({ environmentId, input }) as Exit<unknown>),
   };
@@ -241,7 +256,13 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
   const mountedRef = useRef(true);
   const send = async (request: Record<string, unknown>): Promise<SourceResult<unknown>> => {
     const result = await client.command({ type: "device_settings", request, machine } as never);
-    if (!result.ok) return { ok: false, error: result.error?.message ?? t("settings.deviceSettings.attention") };
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error?.message ?? t("settings.deviceSettings.attention"),
+        recovery: physicalIosRecoveryFromDetails(result.error?.details),
+      };
+    }
     return { ok: true, value: (result.value as { deviceSettings?: unknown } | undefined)?.deviceSettings };
   };
   const takeState = (value: unknown) => {
@@ -271,6 +292,7 @@ function RemoteDeviceSettingsControls({ client, machine, label, projectTitles }:
   }, [client, machine.nodeId]);
   const source: DeviceSettingsSource = {
     remote: true,
+    machineLabel: label,
     canConfigure: true,
     state,
     loaded,
@@ -351,6 +373,7 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
   const [saveError, setSaveError] = useState<string | null>(null);
   const [physicalIos, setPhysicalIos] = useState<readonly PhysicalIosDeviceInfo[]>([]);
   const [physicalLoadState, setPhysicalLoadState] = useState<PhysicalLoadState>("idle");
+  const [physicalRecovery, setPhysicalRecovery] = useState<PhysicalIosRecovery | null>(null);
   const physicalReqRef = useRef(0);
   const enabled = loaded && state.hostStatus !== "disabled";
   const canDiscoverPhysical = enabled && state.hostStatus !== "failed";
@@ -368,8 +391,10 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
     if (result.ok) {
       setPhysicalIos(result.value);
       setPhysicalLoadState("ready");
+      setPhysicalRecovery(null);
     } else {
       setPhysicalLoadState("error");
+      setPhysicalRecovery(result.recovery ?? null);
     }
   };
 
@@ -379,6 +404,7 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
       physicalReqRef.current += 1;
       setPhysicalIos([]);
       setPhysicalLoadState("idle");
+      setPhysicalRecovery(null);
       return;
     }
     const seq = ++physicalReqRef.current;
@@ -388,8 +414,10 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
       if (result.ok) {
         setPhysicalIos(result.value);
         setPhysicalLoadState("ready");
+        setPhysicalRecovery(null);
       } else {
         setPhysicalLoadState("error");
+        setPhysicalRecovery(result.recovery ?? null);
       }
     });
     return () => {
@@ -568,10 +596,19 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
             </p>
           ) : physicalLoadState === "error" ? (
             <div data-physical-devices-error="" className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-              <span className="flex items-center gap-1.5">
-                <CircleAlertIcon className="size-3.5 shrink-0" />
-                {t("settings.deviceSettings.physicalScanUnavailable")}
-              </span>
+              <div className="min-w-0 flex-1 space-y-1">
+                <span className="flex items-center gap-1.5">
+                  <CircleAlertIcon className="size-3.5 shrink-0" />
+                  {t("settings.deviceSettings.physicalScanUnavailable")}
+                </span>
+                <p data-physical-recovery={physicalRecovery ?? "retry"} className="pl-5">
+                  {physicalRecovery === "usbmuxd_unreachable"
+                    ? source.remote && source.machineLabel
+                      ? t("settings.deviceSettings.physicalRecoveryUsbmuxdRemote", { machine: source.machineLabel })
+                      : t("settings.deviceSettings.physicalRecoveryUsbmuxd")
+                    : t("settings.deviceSettings.physicalRecoveryRetry")}
+                </p>
+              </div>
               <Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={() => void refreshPhysical()}>
                 {t("settings.deviceSettings.refresh")}
               </Button>

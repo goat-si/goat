@@ -549,6 +549,55 @@ describe("DeviceAuthModal management", () => {
     act(() => root.unmount()); container.remove();
   });
 
+  it("names the usbmuxd step when this machine's discovery answers with it, and keeps the host's message otherwise (issue 5564)", async () => {
+    let answer = () =>
+      Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable", recovery: "usbmuxd_unreachable" }, { status: 503 });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) return answer();
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    await act(async () => root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>));
+    try {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(
+          "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, connect the iPhone or iPad by USB, then select Refresh.",
+        ),
+      );
+      answer = () => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 });
+      await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Refresh")!.click());
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Device service unavailable"));
+      expect(document.body.textContent).not.toContain("usbmuxd");
+    } finally {
+      act(() => root.unmount()); container.remove();
+    }
+  });
+
+  it("drops the usbmuxd step once a later background scan reads the list (issue 5564)", async () => {
+    let answer = () =>
+      Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable", recovery: "usbmuxd_unreachable" }, { status: 503 });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device/physical-ios/devices")) return answer();
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(document.body.textContent).toContain("This machine can’t reach usbmuxd");
+      answer = () => Response.json({ devices: [{ udid: "USB-1", name: "Work iPhone", transport: "usb", paired_wifi: false, allow_control: false }] });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(document.body.textContent).toContain("Work iPhone");
+      expect(document.body.textContent).not.toContain("usbmuxd");
+    } finally {
+      vi.useRealTimers(); act(() => root.unmount()); container.remove();
+    }
+  });
+
   it("refreshes periodically without overlap and stops on tab change or close", async () => {
     let calls = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {

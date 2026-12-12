@@ -21,7 +21,9 @@ export interface HomeAdmissionRequest {
   readonly id: string;
   readonly machineName: string;
   readonly platform: string;
-  readonly source: DiscoveredPeerSource;
+  /** How the request arrived; absent when the request does not say (a code join comes over LAN or Tailscale alike),
+   * and the card then names no transport (issue 5540). */
+  readonly source?: DiscoveredPeerSource | null;
   readonly sasCode: string;
   readonly accountEmail?: string | null;
   readonly fingerprint?: string | null;
@@ -48,7 +50,11 @@ export function HomeAdmissionCard({
       ? webT("onboarding.j2.peerLanTag")
       : request.source === "tailnet"
         ? webT("onboarding.j2.peerTailnetTag")
-        : webT("onboarding.j2.peerAccountTag");
+        : request.source === "account"
+          ? webT("onboarding.j2.peerAccountTag")
+          : null;
+  // A request with nothing to list (a code join: no platform, account or transport) shows no empty panel.
+  const hasMeta = Boolean(request.platform || request.accountEmail || sourceLabel);
   const formattedCode =
     request.source === "account" && !/^\d{6}$/.test(request.sasCode.replace(/\s+/g, ""))
       ? request.sasCode
@@ -76,74 +82,80 @@ export function HomeAdmissionCard({
         </p>
       </header>
 
-      <dl
-        style={{
-          ...insetPanelStyle,
-          margin: 0,
-          display: "grid",
-          gridTemplateColumns: "auto 1fr",
-          columnGap: 16,
-          rowGap: 6,
-          alignItems: "baseline",
-        }}
-      >
-        {request.platform ? (
-          <>
-            <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-              {webT("onboarding.j4.metaPlatform")}
-            </dt>
-            <dd
-              style={{
-                margin: 0,
-                fontSize: 13,
-                lineHeight: "18px",
-                fontWeight: 500,
-                color: "var(--goat2-ink)",
-                textAlign: "right",
-              }}
-            >
-              {request.platform}
-            </dd>
-          </>
-        ) : null}
-
-        {request.accountEmail ? (
-          <>
-            <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-              {webT("onboarding.j4.metaAccount")}
-            </dt>
-            <dd
-              style={{
-                margin: 0,
-                fontSize: 13,
-                lineHeight: "18px",
-                fontWeight: 500,
-                color: "var(--goat2-ink)",
-                textAlign: "right",
-                overflowWrap: "anywhere",
-              }}
-            >
-              {request.accountEmail}
-            </dd>
-          </>
-        ) : null}
-
-        <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
-          {webT("onboarding.j4.metaSource")}
-        </dt>
-        <dd
+      {hasMeta ? (
+        <dl
           style={{
+            ...insetPanelStyle,
             margin: 0,
-            fontSize: 13,
-            lineHeight: "18px",
-            fontWeight: 500,
-            color: "var(--goat2-ink)",
-            textAlign: "right",
+            display: "grid",
+            gridTemplateColumns: "auto 1fr",
+            columnGap: 16,
+            rowGap: 6,
+            alignItems: "baseline",
           }}
         >
-          {sourceLabel}
-        </dd>
-      </dl>
+          {request.platform ? (
+            <>
+              <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                {webT("onboarding.j4.metaPlatform")}
+              </dt>
+              <dd
+                style={{
+                  margin: 0,
+                  fontSize: 13,
+                  lineHeight: "18px",
+                  fontWeight: 500,
+                  color: "var(--goat2-ink)",
+                  textAlign: "right",
+                }}
+              >
+                {request.platform}
+              </dd>
+            </>
+          ) : null}
+
+          {request.accountEmail ? (
+            <>
+              <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                {webT("onboarding.j4.metaAccount")}
+              </dt>
+              <dd
+                style={{
+                  margin: 0,
+                  fontSize: 13,
+                  lineHeight: "18px",
+                  fontWeight: 500,
+                  color: "var(--goat2-ink)",
+                  textAlign: "right",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {request.accountEmail}
+              </dd>
+            </>
+          ) : null}
+
+          {sourceLabel ? (
+            <>
+              <dt style={{ fontSize: 12, lineHeight: "16px", color: "var(--goat2-faint)" }}>
+                {webT("onboarding.j4.metaSource")}
+              </dt>
+              <dd
+                style={{
+                  margin: 0,
+                  fontSize: 13,
+                  lineHeight: "18px",
+                  fontWeight: 500,
+                  color: "var(--goat2-ink)",
+                  textAlign: "right",
+                }}
+              >
+                {sourceLabel}
+              </dd>
+            </>
+          ) : null}
+        </dl>
+      ) : null}
 
       <div
         role="group"

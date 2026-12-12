@@ -5,7 +5,7 @@
 // (preloadStartTerminals), so the first frame draws that drawer as before, and so do restored Space terminal panes, whose
 // terminals then start listing as before. The drawer and the panel are two deferred surfaces over that one chunk, each
 // with its own loaded state, so the start preload settles both. Otherwise the chunk loads after the first frame with the
-// other deferred surfaces (surfaces.ts), and a drawer or pane mounted before that shows up when it arrives.
+// other deferred surfaces (surfaces.shell.ts), and a drawer or pane mounted before that shows up when it arrives.
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ComponentProps } from "react";

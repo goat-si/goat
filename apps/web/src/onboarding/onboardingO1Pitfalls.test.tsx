@@ -20,6 +20,7 @@ import {
   normalizeEarlyAccessCode,
 } from "../settings/EarlyAccessRedeemCard.tsx";
 import { OnboardingIdentity } from "./OnboardingIdentity.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -261,5 +262,24 @@ describe("O1-09: OnboardingIdentity machine slug quick-fix", () => {
     // Symbol-only input produces no valid ASCII slug -> button stays hidden
     setValue("!!!");
     expect(el.querySelector("[data-identity-use-slug]")).toBeNull();
+  });
+});
+
+describe("first-run identity dialog and IME composition (issue 5566)", () => {
+  it("keeps the dialog open for an IME composition's Escape in the name field and cancels on a plain Escape", () => {
+    const onCancel = vi.fn();
+    const el = mount(
+      <OnboardingIdentity
+        identity={{ ownerName: "Jun", suggestedOwnerName: "Jun", machineName: "macbook", suggestedMachineName: "macbook", needsConfirmation: true, sharedName: null, account: "anonymous", tailscale: "running", machines: 1 }}
+        mode="first_run"
+        onSave={async () => ({ ok: true })}
+        onCancel={onCancel}
+      />,
+    );
+    const input = el.querySelector<HTMLInputElement>("[data-identity-machine]")!;
+    for (const shape of IME_ESCAPE_SHAPES) act(() => input.dispatchEvent(imeEscape(shape)));
+    expect(onCancel).not.toHaveBeenCalled();
+    act(() => input.dispatchEvent(plainEscape()));
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 });

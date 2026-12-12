@@ -1,0 +1,13 @@
+{
+  "threadId": "thr_notes",
+  "status": "already_stopped",
+  "audit": {
+    "auditId": "fsa_2",
+    "at": "2026-12-12T10:07:00Z",
+    "threadId": "thr_notes",
+    "by": "thr_lead",
+    "status": "already_stopped",
+    "hadRun": false,
+    "hadSession": false
+  }
+}

@@ -13,6 +13,30 @@ use crate::http_guard::{HttpGuard, HttpGuardConfig};
 
 use super::*;
 
+/// #5564: only a Linux host names the usbmuxd step; the code, status and public message stay those of
+/// `sidecar_unavailable`, and the fixed hint never carries a socket path.
+#[test]
+fn unreachable_usbmuxd_names_the_linux_step_and_keeps_the_503_contract() {
+    let linux = PhysicalIosError::usbmuxd_unreachable("linux");
+    assert_eq!(
+        linux,
+        PhysicalIosError::NeedsSetup(PhysicalIosRecovery::UsbmuxdUnreachable)
+    );
+    assert_eq!(linux.code(), "sidecar_unavailable");
+    assert_eq!(linux.http_status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(linux.public_message(), "Device service unavailable");
+    assert!(!linux.retryable());
+    let recovery = linux.recovery().expect("Linux names the usbmuxd step");
+    assert_eq!(recovery.id(), "usbmuxd_unreachable");
+    assert!(recovery.hint().contains("install usbmuxd"));
+    assert!(!recovery.hint().contains('/'), "{}", recovery.hint());
+    for os in ["macos", "windows"] {
+        let other = PhysicalIosError::usbmuxd_unreachable(os);
+        assert_eq!(other.code(), "sidecar_unavailable", "{os}");
+        assert_eq!(other.recovery(), None, "{os}");
+    }
+}
+
 #[path = "contention_tests.rs"]
 mod contention_tests;
 

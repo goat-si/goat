@@ -1,9 +1,14 @@
-use std::path::{Path, PathBuf};
-use std::time::Instant;
-
 use super::*;
-use crate::read_options::ReadBudget;
+// The fake AWS CLI tests (`mod cli`) are Unix only, and so are the imports and helpers only they use: on Windows they
+// were unused and Windows cross-lint (-D warnings) refused the file.
+#[cfg(unix)]
+use {
+    crate::read_options::ReadBudget,
+    std::path::{Path, PathBuf},
+    std::time::Instant,
+};
 
+#[cfg(unix)]
 fn reference(provider: &str, value: &str) -> SecretReference {
     SecretReference {
         provider: provider.to_owned(),
@@ -11,6 +16,7 @@ fn reference(provider: &str, value: &str) -> SecretReference {
     }
 }
 
+#[cfg(unix)]
 fn options(profile: Option<&str>) -> ReadOptions {
     ReadOptions {
         budget: ReadBudget::ProcessStart,
