@@ -11,12 +11,13 @@ import {
   type ThreadId,
 } from "@goat2/contracts";
 import { deriveSubagentElapsedMs, formatDuration } from "@goat2/client/orchestration-timing";
+import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { useMemo } from "react";
-import { FlatList, Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { ScreenStack } from "react-native-screens";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -99,19 +100,26 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
     );
   };
 
+  const rowInputs = useMemo(
+    () => ({ providers, hosts, hasLiveAgent, workflowGroups }),
+    [providers, hosts, hasLiveAgent, workflowGroups],
+  );
+
   const content = (
-    <FlatList
+    /* oxlint-disable-next-line goat/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling. */
+    <LegendList
       data={subagents}
       keyExtractor={(subagent) => subagent.id}
+      extraData={rowInputs}
+      estimatedItemSize={76}
       nestedScrollEnabled
-      className="flex-1"
+      style={{ flex: 1 }}
       // UIKit must inset content beneath the floating translucent iOS header.
       contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
-      contentContainerClassName="px-5 pb-6"
-      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
-      initialNumToRender={12}
-      maxToRenderPerBatch={10}
-      windowSize={5}
+      contentContainerStyle={{
+        paddingHorizontal: 20,
+        paddingBottom: Math.max(insets.bottom, 16) + 8,
+      }}
       ListEmptyComponent={
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           No agents in this turn.
