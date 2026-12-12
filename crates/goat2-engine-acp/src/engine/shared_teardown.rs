@@ -135,6 +135,8 @@ impl Shared {
                 state.subagents.release_held_tools(&mut turn.projector);
             }
             state.subagents.exited(&mut out);
+            // Commands that outlived their run die with the process (outliving.rs).
+            state.outliving_commands.clear();
             if let Some(mut turn) = open_turn {
                 turn.abort_prompts();
                 if let Some(timer) = turn.idle_timer.take() {

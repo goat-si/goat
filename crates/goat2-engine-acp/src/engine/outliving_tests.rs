@@ -38,6 +38,10 @@ impl AcpFlavor for ChildRecords {
     ) -> Option<crate::flavor::SubagentUpdate> {
         crate::agents::antigravity_subagent::subagent_update(tool)
     }
+    /// As Antigravity: a completed run completes the subagents it left running.
+    fn subagents_complete_on_turn_completion(&self) -> bool {
+        true
+    }
     fn subagent_child_record_len(&self, _child: &str) -> Option<u64> {
         let gate = self.gate.lock().unwrap().take();
         if let Some((started, release)) = gate {
@@ -123,6 +127,19 @@ fn finished(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<String> {
         }
     }
     turns
+}
+
+fn follow_up() -> Vec<EngineInput> {
+    vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        input_id: "follow-up".into(),
+        text: "also update the docs".into(),
+        attachments: vec![],
+    }]
 }
 
 /// Wait (bounded) until `ready` holds.
@@ -320,4 +337,87 @@ fn expired_commands_never_crowd_out_a_live_one() {
         session.has_pending_background_work(),
         "the command the run left running keeps the process"
     );
+}
+
+/// A follow-up never ends a held run while a native subagent it started still runs: the run's
+/// end would mark that subagent completed while it works. Once the subagent ended, a follow-up
+/// ends the held run.
+#[tokio::test]
+async fn a_follow_up_keeps_the_hold_while_a_subagent_of_the_run_still_runs() {
+    let records = Arc::new(ChildRecords::default());
+    let (shared, mut rx) = shared_with(records, Duration::from_secs(60));
+    hold_run_with_child(&shared, "turn-1", 1, CHILD_A);
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+
+    let steered = session.steer("turn-1", follow_up()).await;
+    assert!(
+        matches!(steered, SteerResult::Declined { .. }),
+        "{steered:?}"
+    );
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            EngineEvent::TurnFinished { .. } | EngineEvent::ItemCompleted { .. }
+        )),
+        "the follow-up ended the run under a running subagent: {events:#?}"
+    );
+    {
+        let state = shared.state.lock().unwrap();
+        let turn = state.turn.as_ref().expect("the run is still held");
+        assert_eq!(turn.turn_id, "turn-1");
+        assert!(turn.prompt_settled.is_some());
+        assert_eq!(state.subagents.running_children("turn-1"), [CHILD_A]);
+    }
+
+    {
+        let mut guard = shared.state.lock().unwrap();
+        let state = &mut *guard;
+        let turn = state.turn.as_mut().expect("held run");
+        let mut turn_ref = Some(crate::subagents::TurnRef {
+            turn_id: &turn.turn_id,
+            projector: &mut turn.projector,
+        });
+        let mut out = Vec::new();
+        state.subagents.finish(
+            shared.flavor.as_ref(),
+            CHILD_A,
+            TurnItemStatus::Completed,
+            Some("Suite passed.".into()),
+            &mut turn_ref,
+            &mut out,
+        );
+        assert!(state.subagents.running_children("turn-1").is_empty());
+    }
+    let steered = session.steer("turn-1", follow_up()).await;
+    assert!(
+        matches!(steered, SteerResult::Declined { .. }),
+        "{steered:?}"
+    );
+    assert_eq!(finished(&mut rx), ["turn-1"]);
+}
+
+/// The agent process ending ends the commands that outlived their runs with it, so a session
+/// handle kept after the exit no longer reports work for them.
+#[test]
+fn the_process_ending_releases_the_commands_that_outlived_their_run() {
+    let hold = Duration::from_secs(60);
+    let (shared, _rx) = shared_with(Arc::new(crate::agents::grok::Grok::default()), hold);
+    shared
+        .state
+        .lock()
+        .unwrap()
+        .outliving_commands
+        .keep("task-1", Instant::now(), hold);
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    assert!(session.has_pending_background_work());
+    shared.on_exit("the agent exited (exit status: 1)".into());
+    assert!(!session.has_pending_background_work());
 }

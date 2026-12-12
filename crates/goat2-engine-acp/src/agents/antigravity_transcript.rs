@@ -608,14 +608,16 @@ pub fn child_killed(profile: &Path, parent: &str, child: &str) -> bool {
 }
 
 /// Open a record for reading without following a link at its own name, and only when what was
-/// opened is a regular file (checked on the open file, not the path).
+/// opened is a regular file (checked on the open file, not the path). On Unix the open does not
+/// block either, so a FIFO swapped in for the record cannot hold the reading thread before the
+/// regular-file check refuses it (a regular file reads the same with `O_NONBLOCK`).
 fn open_record_no_follow(path: &Path) -> Option<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(not(unix))]
     match std::fs::symlink_metadata(path) {
@@ -1583,5 +1585,42 @@ mod tests {
         std::fs::remove_file(&record).unwrap();
         std::fs::create_dir(&record).unwrap();
         assert!(!child_killed(&profile, PARENT, CHILD));
+    }
+
+    /// A FIFO in place of the record never blocks the reading thread (it would wait for a writer
+    /// before the regular-file check ran): it is refused at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
+        use std::os::unix::fs::OpenOptionsExt;
+        const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let records = profile.join(format!(
+            "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
+        ));
+        std::fs::create_dir_all(&records).unwrap();
+        let record = records.join(format!("{CHILD}.json"));
+        let made = std::process::Command::new("mkfifo")
+            .arg(&record)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+        let reader_profile = profile.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = answer_tx.send(child_killed(&reader_profile, PARENT, CHILD));
+        });
+        let answer = answer_rx.recv_timeout(Duration::from_secs(5));
+        if answer.is_ok() {
+            reader.join().unwrap();
+        } else {
+            // Let a blocked reader's open return (a writer opened the FIFO) so its thread ends.
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&record);
+        }
+        assert_eq!(answer, Ok(false), "a FIFO record blocked the reader");
     }
 }

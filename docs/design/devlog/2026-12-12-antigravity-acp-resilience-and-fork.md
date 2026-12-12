@@ -45,13 +45,19 @@ Each item was audited against `origin/goat2` first (the branch is rebased on the
    call in a later run), and at the latest after `background_command_hold` (30 min). The store holds at most 256: every
    insert drops expired entries first, and a store still full evicts its oldest entry, so a command that just outlived
    its run is never the one dropped (C-Gate R1 P1: while a run is open the session reports work without pruning, so
-   expired entries used to fill the cap and the new live command was discarded). A Stop keeps its old behavior.
+   expired entries used to fill the cap and the new live command was discarded). A Stop keeps its old behavior. When
+   the agent process exits, the store is emptied with it (pre-merge review P2): a session handle kept after the exit
+   no longer reports work for commands that died with the process.
 2. **Detach on follow-up.** `steer` on a run whose prompt answered and that is held only for native background work
-   (`background_only_deferral`, nothing pending, not stopped) ends the run now as `Done` with an info notice ("A
-   background command from this reply is still running. Its result will come to this thread when it finishes."), keeps
-   the commands as outliving, and answers `Declined`, so the host requeues the message and starts it as the next run.
+   (`background_only_deferral`, nothing pending, not stopped, and no subagent of the run still running) ends the run
+   now as `Done` with an info notice ("A background command from this reply is still running. Its result will come to
+   this thread when it finishes."), keeps the commands as outliving, and answers `Declined`, so the host requeues the
+   message and starts it as the next run.
    The command's later report arrives the way a report after a run always did: in the next run, or as the existing
-   continuation request when no run is open. A run nobody follows up keeps the hold unchanged.
+   continuation request when no run is open. A run nobody follows up keeps the hold unchanged. A run with a subagent
+   still at work keeps its hold on a follow-up too (pre-merge review P1): the hold of a flavor that does not defer for
+   subagents does not wait for them, but ending the run would mark them completed while they work (a completed run
+   completes the subagents it left running); the follow-up is declined as before and queues behind the run.
 3. **Child record growth is liveness.** The hold looks every quarter of the hold (7.5 min in production). Each look
    takes the child sessions of the run's running subagents under the state lock, measures their records on the blocking
    pool with no lock held (`AcpFlavor::subagent_child_record_len`, a canonicalize and a metadata read), then retakes the
@@ -63,8 +69,10 @@ Each item was audited against `origin/goat2` first (the branch is rebased on the
    returns `ChildIdle { stopped: true }` when the record says killed. The record is read bounded (256 KiB), with UUID
    ids, from a folder whose canonical path is inside the profile; the record itself is opened without following a link
    at its name (`O_NOFOLLOW` on Unix, a link check before the open elsewhere) and must be a regular file on the opened
-   descriptor (C-Gate R1 P2: no window to swap a link in after a path check). A record of another conversation or one
-   caught mid-write does not count. The tracker ends the child as `Cancelled` (the web shows it as stopped) with its
+   descriptor (C-Gate R1 P2: no window to swap a link in after a path check). On Unix the open is also non-blocking
+   (`O_NONBLOCK`, pre-merge review P2), so a FIFO swapped in for the record cannot hold the blocking-pool thread before
+   the regular-file check refuses it. A record of another conversation or one caught mid-write does not count. The
+   tracker ends the child as `Cancelled` (the web shows it as stopped) with its
    report if it sent one and no answer from its record; a stop is terminal, so the off-lock read's activity and
    wake-floor checks do not apply. The watch then re-arms the parent's settlements.
 5. **Empty errors.** A transcript step counts as failed only for `status: ERROR` or a non-empty `error` value.
@@ -104,6 +112,15 @@ RED first (C-Gate R1 fixes), each fix reverted alone with the tests in place:
   run's hold went on with the next run).
 - The record opened with a plain open: `a_child_is_killed_only_when_its_whole_record_says_so` FAILED (a record that is
   a link to a killed record inside the profile was read).
+
+RED first (pre-merge review fixes), each fix reverted alone with the tests in place:
+- The running-subagent guard removed from the detach check:
+  `a_follow_up_keeps_the_hold_while_a_subagent_of_the_run_still_runs` FAILED ("the follow-up ended the run under a
+  running subagent": the run finished and its running subagent was written completed).
+- The store not emptied on exit: `the_process_ending_releases_the_commands_that_outlived_their_run` FAILED (pending
+  work still true after the exit).
+- The record opened without `O_NONBLOCK`: `a_fifo_in_place_of_a_childs_record_never_blocks_the_reader` FAILED
+  (`Err(Timeout)`: the reader was still blocked in the open after 5 s).
 
 GREEN on the commit: see the lane report for the exact receipts (crate tests, the four sign-in/probe timeout tests
 alone, `cargo fmt --all --check`, `cargo clippy -p goat2-engine-acp --all-targets --no-deps -- -D warnings`,

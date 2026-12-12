@@ -790,6 +790,7 @@ impl Shared {
                 return false;
             }
             let nothing_pending = state.pending.is_empty();
+            let children_running = detach && state.subagents.blocks_turn(turn_id);
             let Some(turn) = state.turn.as_mut() else {
                 return false;
             };
@@ -797,7 +798,7 @@ impl Shared {
                 return false;
             }
             if detach {
-                if !outliving::detachable(turn, nothing_pending) {
+                if !outliving::detachable(turn, nothing_pending, children_running) {
                     return false;
                 }
                 turn.projector.notice(

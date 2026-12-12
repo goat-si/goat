@@ -68,6 +68,11 @@ impl OutlivingCommands {
         self.since.is_empty()
     }
 
+    /// The agent process ended: every command it ran ended with it.
+    pub(super) fn clear(&mut self) {
+        self.since.clear();
+    }
+
     fn prune(&mut self, now: Instant, hold: Duration) {
         self.since
             .retain(|_, since| now.saturating_duration_since(*since) < hold);
@@ -107,7 +112,13 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return false;
             };
-            if turn.turn_id != turn_id || !detachable(turn, state.pending.is_empty()) {
+            if turn.turn_id != turn_id
+                || !detachable(
+                    turn,
+                    state.pending.is_empty(),
+                    state.subagents.blocks_turn(turn_id),
+                )
+            {
                 return false;
             }
             let Some(result) = turn.prompt_settled.clone() else {
@@ -145,13 +156,17 @@ impl Shared {
 }
 
 /// The finished run is held only for native background commands: its prompt answered, it was
-/// not stopped, nothing waits for the person (`nothing_pending`), and a flavor that does not
-/// defer for subagents holds it ([ActiveTurn::background_only_deferral]).
-pub(super) fn detachable(turn: &ActiveTurn, nothing_pending: bool) -> bool {
+/// not stopped, nothing waits for the person (`nothing_pending`), a flavor that does not defer
+/// for subagents holds it ([ActiveTurn::background_only_deferral]), and no subagent it started
+/// still runs (`children_running`). Such a flavor's hold does not wait for subagents, but ending
+/// the run would end them with it (a completed run completes its running subagents), so a run
+/// with one still at work keeps its hold.
+pub(super) fn detachable(turn: &ActiveTurn, nothing_pending: bool, children_running: bool) -> bool {
     turn.prompt_settled
         .as_ref()
         .is_some_and(|result| result.is_ok())
         && turn.background_only_deferral
         && !turn.interrupted
         && nothing_pending
+        && !children_running
 }
