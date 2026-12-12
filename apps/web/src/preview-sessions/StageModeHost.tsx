@@ -22,6 +22,8 @@ import {
 } from "../features/stage/index.ts";
 import { BrowserUseIcon, ComputerUseIcon, PhoneUseIcon, type SurfaceUseKind } from "../components/icons/SurfaceUseIcons.tsx";
 import { LockIcon, PresentationIcon, RotateCcwIcon, SquareIcon, XIcon } from "../components/solar/index.tsx";
+import "../i18n/groups/stage.ts";
+import "../i18n/groups/devices.ts";
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { HostClient } from "../host/client.ts";
@@ -90,26 +92,26 @@ function surfaceUseForMethod(method: string): SurfaceUseKind {
 function useStageCopy(): StageCopy {
   const t = useWebT();
   return {
-    region: t("stage.region"),
-    railLabel: t("stage.railLabel"),
-    surfaces: t("stage.surfaces"),
+    region: t("stageMode.region"),
+    railLabel: t("stageMode.railLabel"),
+    surfaces: t("stageMode.surfaces"),
     exit: t("stage.exit"),
-    appLock: t("stage.appLock"),
-    appLockOnHint: t("stage.appLockOnHint"),
-    appLockOffHint: t("stage.appLockOffHint"),
+    appLock: t("stageMode.appLock"),
+    appLockOnHint: t("stageMode.appLockOnHint"),
+    appLockOffHint: t("stageMode.appLockOffHint"),
     resume: t("previewSessions.resume"),
     stop: t("previewSessions.stop"),
     stopHint: t("previewSessions.stopEsc"),
     inControl: t("previewSessions.inControl"),
-    yielding: t("stage.yielding"),
-    bootedByYou: t("stage.bootedByYou"),
-    yourDevice: t("stage.yourDevice"),
+    yielding: t("stageMode.yielding"),
+    bootedByYou: t("stageMode.bootedByYou"),
+    yourDevice: t("stageMode.yourDevice"),
     physical: t("previewSessions.devicePhysical"),
     simulator: t("previewSessions.deviceSimulator"),
-    empty: t("stage.empty"),
-    plan: t("stage.plan"),
-    actions: t("stage.actions"),
-    noActions: t("stage.noActions"),
+    empty: t("stageMode.empty"),
+    plan: t("stageMode.plan"),
+    actions: t("stageMode.actions"),
+    noActions: t("stageMode.noActions"),
     typing: t("screenCell.live.typing"),
     status: {
       working: t("previewSessions.working"),

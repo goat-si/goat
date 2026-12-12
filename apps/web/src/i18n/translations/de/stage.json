@@ -1,18 +1,5 @@
 {
-  "stage.actions": "Aktionen",
-  "stage.appLock": "AppLock",
-  "stage.appLockOffHint": "Nur ansehen: Deine Klicks und Tasten lassen den Agenten weiterlaufen",
-  "stage.appLockOnHint": "Dein Klick oder Tastendruck pausiert den Agenten hier",
-  "stage.bootedByYou": "Von dir gestartet — GOAT fährt es nicht herunter",
-  "stage.empty": "Gerade keine Live-Oberfläche",
   "stage.enter": "Bühnenmodus",
   "stage.exit": "Bühnenmodus beenden",
-  "stage.noActions": "Noch keine Aktionen",
-  "stage.paletteEnter": "Bühnenmodus öffnen",
-  "stage.plan": "Plan",
-  "stage.railLabel": "Plan und Aktionen",
-  "stage.region": "Bühne",
-  "stage.surfaces": "Live-Oberflächen",
-  "stage.yielding": "Agent wird pausiert…",
-  "stage.yourDevice": "Dein Gerät — GOAT schaltet es nicht aus"
+  "stage.paletteEnter": "Bühnenmodus öffnen"
 }

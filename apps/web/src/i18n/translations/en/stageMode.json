@@ -1,0 +1,15 @@
+{
+  "stageMode.actions": "Actions",
+  "stageMode.appLock": "AppLock",
+  "stageMode.appLockOffHint": "View only: your clicks and keys leave the agent running",
+  "stageMode.appLockOnHint": "Your click or key pauses the agent here",
+  "stageMode.bootedByYou": "Booted by you — GOAT will not shut down",
+  "stageMode.empty": "No live surface right now",
+  "stageMode.noActions": "No actions yet",
+  "stageMode.plan": "Plan",
+  "stageMode.railLabel": "Plan and actions",
+  "stageMode.region": "Stage",
+  "stageMode.surfaces": "Live surfaces",
+  "stageMode.yielding": "Pausing the agent…",
+  "stageMode.yourDevice": "Your device — GOAT will not shut it down"
+}

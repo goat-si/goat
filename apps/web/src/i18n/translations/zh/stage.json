@@ -1,18 +1,5 @@
 {
-  "stage.actions": "操作",
-  "stage.appLock": "AppLock",
-  "stage.appLockOffHint": "仅查看：你的点击和按键不会让智能体暂停",
-  "stage.appLockOnHint": "在这里点击或按键会让智能体暂停",
-  "stage.bootedByYou": "由你启动 — GOAT 不会关闭它",
-  "stage.empty": "当前没有实时画面",
   "stage.enter": "舞台模式",
   "stage.exit": "退出舞台模式",
-  "stage.noActions": "还没有操作",
-  "stage.paletteEnter": "进入舞台模式",
-  "stage.plan": "计划",
-  "stage.railLabel": "计划和操作",
-  "stage.region": "舞台",
-  "stage.surfaces": "实时画面",
-  "stage.yielding": "正在暂停智能体…",
-  "stage.yourDevice": "你的设备 — GOAT 不会关闭它"
+  "stage.paletteEnter": "进入舞台模式"
 }
