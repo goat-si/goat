@@ -525,6 +525,7 @@ pub(super) async fn execute_remote_launch(
             }
         }
     }
+    let defaulted_cwd = resolved_cwd.is_none();
     let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
     let selection = model_selection
         .or(fallback_model_selection)
@@ -879,6 +880,16 @@ pub(super) async fn execute_remote_launch(
     launch_cwds(host, &card, &mut out).await;
     if work_kind == RemoteWorkKind::Task {
         out["taskId"] = json!(card.id);
+        if defaulted_cwd
+            && scratch != Some(true)
+            && let Some(cwd_str) = out.get("cwd").and_then(Value::as_str)
+            && let Some(warn) = goat2_host_ports::mcp::remote_dispatch::home_cwd_warning(
+                cwd_str,
+                &completion::active_project_roots(host),
+            )
+        {
+            out["cwdWarning"] = json!(warn);
+        }
     }
     if let Some(key) = dedupe_key {
         let mut guard = host

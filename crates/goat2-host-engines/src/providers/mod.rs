@@ -764,6 +764,27 @@ impl Providers {
         self.list.borrow().clone()
     }
 
+    /// Listed provider instance IDs that have not yet produced a probe result (or are still
+    /// showing a checking/timed-out placeholder), sorted deterministically for diagnostics.
+    pub fn pending_instances(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending: Vec<String> = state
+            .instances
+            .iter()
+            .filter(|i| {
+                self.listed(i)
+                    && (i.enabled || i.auto())
+                    && state
+                        .probes
+                        .get(&i.instance_id)
+                        .is_none_or(refresh::holds_no_result)
+            })
+            .map(|i| i.instance_id.clone())
+            .collect();
+        pending.sort();
+        pending
+    }
+
     /// Every non-empty stored secret value, for provider.list's redaction. Values must remain in
     /// memory and must never be logged or returned to clients. Values of at least
     /// [MIN_SECRET_CHARS] are redacted as substrings; shorter ones (stored before saves refused

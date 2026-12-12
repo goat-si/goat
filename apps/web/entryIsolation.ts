@@ -30,8 +30,11 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
-  // The bot inspector (app/Workspace.tsx), the Fleet Update modal and the Add a machine dialog.
-  /[\\/]src[\\/]bot-home[\\/]BotInspector\.tsx$/,
+  // Feature slots (P15-10): every feature (src/slot-features/<name>/, the bot inspector, Media Studio and the MCP app frame
+  // among them), the generated feature index and the slot host that reads it. FeatureSlot.tsx loads them on demand.
+  /[\\/]apps[\\/]web[\\/]src[\\/]features[\\/]/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
+  // The Fleet Update modal and the Add a machine dialog.
   /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
   // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.

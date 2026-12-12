@@ -215,11 +215,32 @@ impl CheckpointService {
             }
         };
         if let Err(e) = result {
+            let raw = e.to_string();
+            let reason = classify_checkpoint_error(&raw);
+            tracing::warn!(
+                target: "goat2_host_checkpoint::checkpoint",
+                thread = %thread.as_str(),
+                scope = %scope.as_str(),
+                reason,
+                error = %raw,
+                "checkpoint diff list failed"
+            );
             list.state = DiffListState::Unavailable;
-            list.message = Some(e.to_string());
+            list.message = Some(format!("{raw} ({reason})"));
             list.files.clear();
             list.from = None;
             list.to = None;
+        } else if list.state == DiffListState::Unavailable {
+            let detail = list.message.as_deref().unwrap_or("unavailable");
+            let reason = classify_checkpoint_error(detail);
+            tracing::warn!(
+                target: "goat2_host_checkpoint::checkpoint",
+                thread = %thread.as_str(),
+                scope = %scope.as_str(),
+                reason,
+                message = %detail,
+                "checkpoint diff list unavailable"
+            );
         }
         if *scope == DiffScope::Turn
             && runs.0.is_none()
@@ -358,13 +379,17 @@ impl CheckpointService {
                 list.message = Some("This turn's changes appear here when it finishes.".into());
             } else {
                 list.state = DiffListState::Unavailable;
-                list.message = Some("This turn's checkpoint could not be taken.".into());
+                list.message = Some(checkpoint_unavailable_message(
+                    entry.error_reason.as_deref(),
+                ));
             }
             return Ok(());
         }
         let Some(to) = entry.commit.clone() else {
             list.state = DiffListState::Unavailable;
-            list.message = Some("This turn's checkpoint could not be taken.".into());
+            list.message = Some(checkpoint_unavailable_message(
+                entry.error_reason.as_deref(),
+            ));
             return Ok(());
         };
         // The folder the run started from (its recorded start), never just the number before it:
@@ -377,7 +402,16 @@ impl CheckpointService {
         };
         let Some(from) = from else {
             list.state = DiffListState::Unavailable;
-            list.message = Some("The checkpoint before this turn is missing.".into());
+            let baseline_reason = index
+                .turns
+                .iter()
+                .rev()
+                .find(|t| t.run_id.is_none() && t.turn < entry.turn && t.error_reason.is_some())
+                .and_then(|t| t.error_reason.as_deref());
+            list.message = Some(match baseline_reason {
+                Some(reason) => checkpoint_unavailable_message(Some(reason)),
+                None => "The checkpoint before this turn is missing.".into(),
+            });
             return Ok(());
         };
         list.files = match (&entry.files, &entry.files_ws, ignore_whitespace) {
@@ -501,8 +535,15 @@ pub(super) async fn thread_list(
     else {
         if index.turns.iter().any(|t| t.run_id.is_some()) {
             list.state = DiffListState::Unavailable;
-            list.message =
-                Some("The folder before this thread's first run was not checkpointed.".into());
+            let baseline_reason = index
+                .turns
+                .iter()
+                .find(|t| t.turn == 0 && t.error_reason.is_some())
+                .and_then(|t| t.error_reason.as_deref());
+            list.message = Some(match baseline_reason {
+                Some(reason) => checkpoint_unavailable_message(Some(reason)),
+                None => "The folder before this thread's first run was not checkpointed.".into(),
+            });
         } else {
             list.state = DiffListState::NoCheckpoint;
             list.message = Some("No turn has a checkpoint yet.".into());

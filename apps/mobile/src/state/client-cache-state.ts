@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
 import * as MobileDatabase from "../persistence/mobile-database";
+import { clearConversationCache } from "../connection/conversation-cache";
 import { clearPenDirectAddrs } from "../connection/penDirectAddrs";
 import { projectFaviconDatabaseCache } from "../lib/projectFaviconDatabaseCache";
 import * as Runtime from "../lib/runtime";
@@ -104,6 +105,14 @@ export const clearClientCaches = (scope: ClientCacheClearScope) =>
             ),
           )
         : Effect.void,
+    ),
+    // The conversation cache (mobile.conversationCache, P12-15) holds thread baselines too.
+    Effect.andThen(() =>
+      Effect.tryPromise(() => clearConversationCache(scope)).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not clear the conversation cache.", { cause }),
+        ),
+      ),
     ),
   );
 

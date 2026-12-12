@@ -695,50 +695,76 @@ async fn execute_vcs_panel(
             commit_sha,
             ..
         } => {
-            crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref())
-                .map_err(|(_, message)| command_error(Reason::InvalidRequest, message))?;
-            let ws =
-                validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::ReadWorkspace)
-                    .await?
-                    .ok_or_else(|| {
-                        command_error(Reason::NotAvailable, "Thread has no workspace folder.")
-                    })?;
-            validate_peer_git_repo_boundary(&ws).await?;
-            let _permit = PEER_VCS_READS.try_acquire().map_err(|_| CommandError {
-                code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
-                reason: "busy".to_owned(),
-                message: "too many diff reads in flight".to_owned(),
-                retryable: true,
-                details: None,
-            })?;
-            let svc = host
-                .checkpoints()
-                .ok_or_else(|| command_error(Reason::NotAvailable, "this host serves no diffs"))?;
-            let store = host.store();
-            let diff = if let Some(sha) = commit_sha.as_deref() {
-                svc.commit_diff(
+            let res: Result<serde_json::Value, CommandError> = async {
+                crate::checkpoint::validate_commit_selector(&scope, commit_sha.as_deref())
+                    .map_err(|(_, message)| command_error(Reason::InvalidRequest, message))?;
+                let ws = validate_peer_thread_cwd(
+                    host,
                     &thread_id,
-                    &ws.canonical_cwd,
-                    run_id.as_ref(),
-                    sha,
-                    ignore_whitespace.unwrap_or(true),
+                    None,
+                    WorkspaceAccess::ReadWorkspace,
                 )
-                .await
-                .map_err(|e| command_error(Reason::NotAvailable, e.to_string()))?
-            } else {
-                Box::pin(crate::checkpoint::serve_diff_in_cwd(
-                    store.as_ref(),
-                    &svc,
+                .await?
+                .ok_or_else(|| {
+                    command_error(
+                        Reason::NotAvailable,
+                        "Thread has no workspace folder (missing_file).",
+                    )
+                })?;
+                validate_peer_git_repo_boundary(&ws).await?;
+                let _permit = PEER_VCS_READS.try_acquire().map_err(|_| CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                    reason: "busy".to_owned(),
+                    message: "too many diff reads in flight".to_owned(),
+                    retryable: true,
+                    details: None,
+                })?;
+                let svc = host.checkpoints().ok_or_else(|| {
+                    command_error(Reason::NotAvailable, "this host serves no diffs")
+                })?;
+                let store = host.store();
+                let mut diff = if let Some(sha) = commit_sha.as_deref() {
+                    svc.commit_diff(
+                        &thread_id,
+                        &ws.canonical_cwd,
+                        run_id.as_ref(),
+                        sha,
+                        ignore_whitespace.unwrap_or(true),
+                    )
+                    .await
+                    .map_err(|e| command_error(Reason::NotAvailable, e.to_string()))?
+                } else {
+                    Box::pin(crate::checkpoint::serve_diff_in_cwd(
+                        store.as_ref(),
+                        &svc,
+                        &thread_id,
+                        &ws.canonical_cwd,
+                        &scope,
+                        run_id.as_ref(),
+                        ignore_whitespace.unwrap_or(true),
+                        base_ref.as_ref().map(|b| b.as_str()),
+                    ))
+                    .await
+                };
+                let disk_critical = host
+                    .host_status()
+                    .is_some_and(|s| s.disk.level == goat2_contracts::HostPressureLevel::Critical);
+                goat2_host_ports::ws::remote_panel::finalize_remote_vcs_diff(
                     &thread_id,
-                    &ws.canonical_cwd,
                     &scope,
-                    run_id.as_ref(),
-                    ignore_whitespace.unwrap_or(true),
-                    base_ref.as_ref().map(|b| b.as_str()),
-                ))
-                .await
-            };
-            serde_json::to_value(diff).map_err(|e| command_error(Reason::Internal, e.to_string()))
+                    &mut diff,
+                    disk_critical,
+                );
+                serde_json::to_value(diff)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))
+            }
+            .await;
+            if let Err(ref err) = res {
+                goat2_host_ports::ws::remote_panel::log_remote_vcs_diff_error(
+                    &thread_id, &scope, "vcs_diff", err,
+                );
+            }
+            res
         }
         ClientFrame::VcsPatch {
             thread_id,

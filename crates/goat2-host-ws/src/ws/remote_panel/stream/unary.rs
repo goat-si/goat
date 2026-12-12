@@ -94,15 +94,26 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
                             "The remote host does not support commit diffs; update it to use this feature.",
                         )
                     }
-                    Ok(diff) => send(
-                        &tx,
-                        HostFrame::VcsDiff {
-                            machine: Some(actual_machine),
-                            req_id,
-                            thread_id,
-                            diff,
-                        },
-                    ),
+                    Ok(diff) => {
+                        if diff.state == goat2_contracts::DiffListState::Unavailable {
+                            tracing::warn!(
+                                target: "goat2_host_ws::remote_panel",
+                                machine = %actual_machine.node_id,
+                                thread = %thread_id,
+                                message = diff.message.as_deref().unwrap_or("unavailable"),
+                                "remote checkpoint diff returned unavailable"
+                            );
+                        }
+                        send(
+                            &tx,
+                            HostFrame::VcsDiff {
+                                machine: Some(actual_machine),
+                                req_id,
+                                thread_id,
+                                diff,
+                            },
+                        );
+                    }
                     Err(_) => error(
                         &tx,
                         None,
@@ -178,6 +189,16 @@ pub(in crate::ws::remote_panel) async fn forward_unary(
             }
         }
         Err(err) => {
+            if is_vcs_diff {
+                tracing::warn!(
+                    target: "goat2_host_ws::remote_panel",
+                    machine = %machine.node_id,
+                    thread = %thread_id,
+                    reason = %err.reason,
+                    message = %err.message,
+                    "remote checkpoint diff read failed"
+                );
+            }
             if is_vcs_commits || is_vcs_diff || is_vcs_patch || is_vcs_file_contents {
                 error(&tx, None, Some(req_id), &err.reason, &err.message);
             } else {

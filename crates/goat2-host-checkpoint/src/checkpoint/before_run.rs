@@ -335,12 +335,17 @@ impl CheckpointService {
         })
         .await;
         let timed_out = matches!(&captured, Err(e) if e.is_timeout());
-        let (status, commit) = match captured {
-            Ok(c) => ("ready", Some(c.commit)),
-            Err(CaptureError::Unsupported(_)) => ("missing", None),
+        let (status, commit, error_reason) = match captured {
+            Ok(c) => ("ready", Some(c.commit), None),
+            Err(CaptureError::Unsupported(_)) => ("missing", None, Some("unsupported".to_owned())),
             Err(e) => {
-                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), error = %e, "checkpoint baseline capture failed; starting without a baseline");
-                ("error", None)
+                let reason = if timed_out {
+                    "timeout"
+                } else {
+                    classify_checkpoint_error(&e.to_string())
+                };
+                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), reason = %reason, error = %e, "checkpoint baseline capture failed; starting without a baseline");
+                ("error", None, Some(reason.to_owned()))
             }
         };
         let start = commit.is_some().then_some(target);
@@ -366,6 +371,7 @@ impl CheckpointService {
                 binary_stats: false,
                 local_commits: None,
                 totals: None,
+                error_reason,
             })
         });
         (Some(timed_out), start)

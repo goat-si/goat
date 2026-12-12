@@ -82,4 +82,33 @@ describe("GoatPen Android lifecycle", () => {
     expect(discovery).toMatch(/fun candidates\(nodeId: String\): String = published\.candidates\(nodeId\)/);
     expect(discovery).not.toMatch(/\.get\(|submit\(/);
   });
+
+  it("feeds the process lifecycle to NativeSuspension from the main thread and stops on destroy (P12-15)", () => {
+    const observer = block(module, "private val suspensionObserver = LifecycleEventObserver { _, event ->");
+    expect(observer).toContain("Lifecycle.Event.ON_START -> NativeSuspension.shared.willEnterForeground()");
+    expect(observer).toContain("Lifecycle.Event.ON_RESUME -> NativeSuspension.shared.didBecomeActive()");
+    expect(observer).toContain("Lifecycle.Event.ON_PAUSE -> NativeSuspension.shared.willResignActive()");
+    expect(observer).toContain("Lifecycle.Event.ON_STOP -> NativeSuspension.shared.didEnterBackground()");
+    // Observers are added on the main thread, never after OnDestroy, and removed by it.
+    expect(block(module, "OnCreate {")).toContain(
+      "mainHandler.post { if (!isDestroyed()) ProcessLifecycleOwner.get().lifecycle.addObserver(suspensionObserver) }",
+    );
+    expect(block(module, "OnDestroy {")).toContain(
+      "mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }",
+    );
+    // The hooks only record the state; participants run on NativeSuspension's own thread, each call guarded so a
+    // participant that throws never stops it.
+    const suspension = read(KOTLIN + "NativeSuspension.kt");
+    expect(block(suspension, "private fun dispatch(")).toContain(
+      "executor.execute { current.forEach { participant -> guarded(what) { call(participant) } } }",
+    );
+    // A participant is caught up inside register, before it can run any work.
+    expect(block(suspension, "fun register(participant: SuspensionParticipant)")).toContain(
+      'AppLifecycleState.BACKGROUND -> guarded("didEnterBackground") { participant.didEnterBackground() }',
+    );
+    // The same lifecycle-process version the app already resolves through goat-agent-notifications.
+    const dependency = "androidx.lifecycle:lifecycle-process:2.9.3";
+    expect(read("./android/build.gradle")).toContain(dependency);
+    expect(read("../goat-agent-notifications/android/build.gradle")).toContain(dependency);
+  });
 });
