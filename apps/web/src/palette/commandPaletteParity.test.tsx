@@ -372,7 +372,8 @@ describe("Command Palette Parity: Per-Thread Actions, Project Pin/Update, and De
       expect(writeText).toHaveBeenNthCalledWith(1, "/Users/dev/worktrees/goat-app");
       expect(writeText).toHaveBeenNthCalledWith(
         2,
-        "[Implement OAuth refresh](goat-thread://v1/t-act-1)",
+        // #5665: the copied link opens the thread from outside GOAT (this page's origin; the desktop app: its scheme).
+        `[Implement OAuth refresh](${window.location.origin}/threads/t-act-1)`,
       );
       expect(writeText).toHaveBeenNthCalledWith(3, "t-act-1");
 

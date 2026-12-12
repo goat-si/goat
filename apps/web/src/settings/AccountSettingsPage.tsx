@@ -140,7 +140,7 @@ const NOOP_SUBSCRIBE = () => () => {};
 /** A live sign-in that could not start: the account store already shows the host's reason on the session. */
 class SignInStartReported extends Error {}
 const EMPTY_FLEET: FleetFeed = { snapshot: null, unavailable: null };
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
 const INLINE_CONTENT: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
 const ACTION_ROW: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 const ROW_BETWEEN: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };

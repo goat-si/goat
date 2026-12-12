@@ -34,6 +34,7 @@ const harness = vi.hoisted(() => ({
   flowEnvironments: [] as ReadonlyArray<unknown>,
   alerts: [] as unknown[][],
   selectedEnvironmentId: "env-mac",
+  selectedEnvironmentChosen: false,
   dispatched: [] as unknown[],
 }));
 
@@ -194,6 +195,7 @@ vi.mock("./new-task-flow-provider", () => ({
   useNewTaskFlow: () => ({
     projectScopes: harness.scopes,
     selectedEnvironmentId: harness.selectedEnvironmentId,
+    selectedEnvironmentChosen: harness.selectedEnvironmentChosen,
     setProject: () => {},
     environments: harness.flowEnvironments,
     fleetTarget: null,
@@ -306,6 +308,7 @@ beforeEach(() => {
   harness.flowEnvironments = [];
   harness.alerts = [];
   harness.selectedEnvironmentId = "env-mac";
+  harness.selectedEnvironmentChosen = false;
   harness.scopes = buildHomeProjectScopes({
     projects: PROJECTS,
     environmentId: null,
@@ -509,5 +512,57 @@ describe("Choose project (phone new-thread flow)", () => {
     expect(harness.dispatched).toEqual([
       { type: "push", name: "AddProject", params: { environmentId: "env-lidge" } },
     ]);
+  });
+
+  // #5649: New thread fell back to the first project's machine (an offline Hub); Add project opened pinned to it, with
+  // Local folder and every clone source disabled, while another machine was connected.
+  it("does not pin Add project to an offline machine the new task only fell back to", async () => {
+    harness.environments = ENVIRONMENTS.map((environment) =>
+      environment.environmentId === "env-mac" ? { ...environment, connectionState: "error" } : environment,
+    );
+    await render();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.dispatched).toEqual([{ type: "push", name: "AddProject", params: undefined }]);
+  });
+
+  it("keeps an offline machine a person chose for the new task (owner P0 2026-12-07)", async () => {
+    harness.selectedEnvironmentChosen = true;
+    harness.environments = ENVIRONMENTS.map((environment) =>
+      environment.environmentId === "env-mac" ? { ...environment, connectionState: "error" } : environment,
+    );
+    await render();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.dispatched).toEqual([
+      { type: "push", name: "AddProject", params: { environmentId: "env-mac" } },
+    ]);
+  });
+
+  it("keeps the default machine when no machine is connected, so Add project says why", async () => {
+    harness.environments = ENVIRONMENTS.map((environment) => ({ ...environment, connectionState: "error" }));
+    await render();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.dispatched).toEqual([
+      { type: "push", name: "AddProject", params: { environmentId: "env-mac" } },
+    ]);
+  });
+
+  // A healthy saved machine waits in "available" until something asks for it (1-hop policy); naming it in the route
+  // is what dials it (#4208), so a default that is only undialed or still connecting stays named.
+  it("keeps a default machine that is only waiting to be dialed or still connecting", async () => {
+    for (const phase of ["available", "connecting"]) {
+      harness.dispatched = [];
+      harness.environments = ENVIRONMENTS.map((environment) =>
+        environment.environmentId === "env-mac" ? { ...environment, connectionState: phase } : environment,
+      );
+      await render();
+      const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+      await act(async () => actions[0]!.onPress());
+      expect(harness.dispatched).toEqual([
+        { type: "push", name: "AddProject", params: { environmentId: "env-mac" } },
+      ]);
+    }
   });
 });

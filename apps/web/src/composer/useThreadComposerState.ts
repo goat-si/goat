@@ -113,6 +113,16 @@ export function useThreadComposerState(input: {
    * when this turns true, so it goes as an attachment instead of inline.
    */
   readonly pasteUploadsAvailable?: boolean | undefined;
+  /**
+   * The chips that have an upload staged for this draft (the upload store's entries with a paste chip id), which
+   * outlive an unmounted composer and a lost connection. With them the composer keeps both sides matched: a chip with
+   * no staged upload starts one (a chip another window wrote into the draft, a failed send's restore), and a staged
+   * upload whose chip left the draft is let go (another window sent or removed it), or it would ride along with the
+   * next message. Without them each chip is asked once per draft and availability.
+   */
+  readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
+  /** True while a send is in flight: its message may already name a staged upload, so none is let go until it settles. */
+  readonly pasteUploadsHeld?: boolean | undefined;
 }): ThreadComposerState {
   const {
     threadId,
@@ -124,6 +134,8 @@ export function useThreadComposerState(input: {
     onPasteUpload,
     onReleasePasteUpload,
     pasteUploadsAvailable = false,
+    pasteUploadChipIds,
+    pasteUploadsHeld = false,
   } = input;
   const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
   const historyScopeKey = explicitDraftKey ?? threadId;
@@ -153,6 +165,10 @@ export function useThreadComposerState(input: {
   const timelineRef = useRef(timelinePrompts);
   const onPasteUploadRef = useRef(onPasteUpload);
   const onReleasePasteUploadRef = useRef(onReleasePasteUpload);
+  // A send in flight may name a staged upload: a chip removed, put inline, replaced or stashed meanwhile keeps its upload
+  // until the send settles, when the reconciliation below lets it go (#5628).
+  const deferReleases = pasteUploadsHeld && pasteUploadChipIds !== undefined && sideChatDraft === null;
+  const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
     draftRef.current = draft;
@@ -162,7 +178,11 @@ export function useThreadComposerState(input: {
     timelineRef.current = timelinePrompts;
     onPasteUploadRef.current = onPasteUpload;
     onReleasePasteUploadRef.current = onReleasePasteUpload;
+    deferReleasesRef.current = deferReleases;
   });
+  const releasePasteUpload = (chipId: string) => {
+    if (!deferReleasesRef.current) onReleasePasteUploadRef.current?.(chipId);
+  };
   // Locals for the persisted draft's functions, so React Compiler keys the callbacks below on the same values as
   // their dependency lists (it cannot preserve memoization keyed on member expressions).
   const {
@@ -254,7 +274,7 @@ export function useThreadComposerState(input: {
   };
 
   const removeLargePaste = (chipId: string) => {
-    onReleasePasteUploadRef.current?.(chipId);
+    releasePasteUpload(chipId);
     if (sideChatDraft) {
       setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
     } else {
@@ -268,14 +288,14 @@ export function useThreadComposerState(input: {
       if (!chip) return;
       const unwrapped = unwrapLargePasteIntoText(draftRef.current, chip);
       if (!unwrapped.ok) return;
-      onReleasePasteUploadRef.current?.(chipId);
+      releasePasteUpload(chipId);
       sideChatDraft.setDraft(unwrapped.text);
       setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
       return;
     }
     const expanded = expandPersistedLargePaste(chipId);
     if (expanded !== null) {
-      onReleasePasteUploadRef.current?.(chipId);
+      releasePasteUpload(chipId);
     }
   };
 
@@ -298,7 +318,7 @@ export function useThreadComposerState(input: {
     pastesRef.current = nextPastes;
     setHistoryCursor(null);
     // The old revision's upload was never sent: release it, then upload the new revision under its own chip id.
-    onReleasePasteUploadRef.current?.(chipId);
+    releasePasteUpload(chipId);
     if (sideChatDraft) {
       setSidePastes(nextPastes);
     } else {
@@ -342,18 +362,38 @@ export function useThreadComposerState(input: {
   };
 
   const mountedRef = useRef(true);
+  // The draft's chips against the uploads staged for it, as one key that changes only when either set does (an upload's
+  // progress never re-runs the effect). null: the caller cannot see its staged uploads.
+  const stagedChipKey =
+    pasteUploadChipIds === undefined ? null : [...new Set(pasteUploadChipIds)].sort().join("\n");
+  const reconcileKey =
+    stagedChipKey === null ? null : largePastes.map((chip) => chip.id).join("\n") + "\u0000" + stagedChipKey;
+  const ownsPasteUploads = sideChatDraft === null;
   // Mount lifecycle, per draft and while pasted-text uploads can start. It also starts the upload of every chip that has
-  // none in this page (upload entries live in memory only): a chip from a draft saved before a reload or restart, or one
-  // pasted while uploads were unavailable. onPasteUpload is idempotent per chip id, so chips already uploading are kept.
+  // none (upload entries live in memory only): a chip from a draft saved before a reload or restart, one pasted while
+  // uploads were unavailable, one another window wrote into this draft or a failed send put back (#5628). With the staged
+  // uploads known it also lets go of an upload whose chip left the draft, never while a send is in flight.
+  // onPasteUpload is idempotent per chip id, so chips already uploading are kept.
   useEffect(() => {
     mountedRef.current = true;
-    if (pasteUploadsAvailable) {
-      for (const chip of pastesRef.current) onPasteUploadRef.current?.(chip);
+    if (ownsPasteUploads && stagedChipKey === null) {
+      if (pasteUploadsAvailable) {
+        for (const chip of pastesRef.current) onPasteUploadRef.current?.(chip);
+      }
+    } else if (ownsPasteUploads && stagedChipKey !== null) {
+      const staged = new Set(stagedChipKey === "" ? [] : stagedChipKey.split("\n"));
+      const chips = new Set(pastesRef.current.map((chip) => chip.id));
+      if (!pasteUploadsHeld) {
+        for (const chipId of staged) if (!chips.has(chipId)) onReleasePasteUploadRef.current?.(chipId);
+      }
+      if (pasteUploadsAvailable) {
+        for (const chip of pastesRef.current) if (!staged.has(chip.id)) onPasteUploadRef.current?.(chip);
+      }
     }
     return () => {
       mountedRef.current = false;
     };
-  }, [draftKey, pasteUploadsAvailable]);
+  }, [draftKey, pasteUploadsAvailable, ownsPasteUploads, reconcileKey, stagedChipKey, pasteUploadsHeld]);
 
   const restoreAfterFailedSend = (snapshot: {
     readonly text: string;
@@ -504,7 +544,7 @@ export function useThreadComposerState(input: {
     const result = stashPromptAction({ prompt: text, largePastes: pastes });
     if (!result.written) return false;
     for (const paste of pastes) {
-      onReleasePasteUploadRef.current?.(paste.id);
+      releasePasteUpload(paste.id);
     }
     setHistoryCursor(null);
     setDraftWithPastes("", []);
@@ -522,7 +562,7 @@ export function useThreadComposerState(input: {
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
-      onReleasePasteUploadRef.current?.(paste.id);
+      releasePasteUpload(paste.id);
     }
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes);

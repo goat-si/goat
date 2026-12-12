@@ -1,11 +1,10 @@
-import { Linking } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   requireOptionalNativeModule: vi.fn(),
   updateSnapshot: vi.fn(),
   schedule: vi.fn(),
-  interactionListeners: [] as Array<(event: { source: string }) => void>,
+  addUserInteractionListener: vi.fn(),
 }));
 
 vi.mock("expo", () => ({
@@ -13,10 +12,7 @@ vi.mock("expo", () => ({
 }));
 
 vi.mock("expo-widgets", () => ({
-  addUserInteractionListener: vi.fn((listener: (event: { source: string }) => void) => {
-    mocks.interactionListeners.push(listener);
-    return { remove: () => {} };
-  }),
+  addUserInteractionListener: mocks.addUserInteractionListener,
 }));
 
 vi.mock("./SubscriptionUsage", () => ({
@@ -30,9 +26,19 @@ vi.mock("react-native", () => ({
 import type { SubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage.android";
 
-const openURL = vi.mocked(Linking.openURL);
+const USAGE = "goat2://settings/usage?tab=limits";
+const snapshot = (url: string | undefined) =>
+  ({ url, checkedAt: 1, providers: [{ name: "Codex", detail: "", windows: [], expiresAt: 5_000, totalWindows: 0 }] }) as
+    SubscriptionUsageSnapshot;
 
-describe("publishSubscriptionUsage.android", () => {
+async function publishedUrl(url: string | undefined): Promise<unknown> {
+  mocks.updateSnapshot.mockClear();
+  await publishSubscriptionUsage(snapshot(url));
+  expect(mocks.updateSnapshot).toHaveBeenCalledOnce();
+  return (mocks.updateSnapshot.mock.calls[0]![0] as SubscriptionUsageSnapshot).url;
+}
+
+describe("publishSubscriptionUsage.android (#5653)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.requireOptionalNativeModule.mockImplementation((name: string) => {
@@ -40,42 +46,38 @@ describe("publishSubscriptionUsage.android", () => {
       if (name === "GoatWidgetExpiry") return { schedule: mocks.schedule };
       return null;
     });
-    openURL.mockResolvedValue(undefined);
   });
 
-  it("opens internal goat2:// widget tap URLs while rejecting untrusted schemes", async () => {
-    const baseSnapshot = {
-      url: "goat2://settings/usage?tab=limits",
-      updatedAt: 1,
-      providers: [],
-      theme: {
-        mode: "light",
-        background: "#fff",
-        foreground: "#000",
-        muted: "#666",
-        border: "#ddd",
-        accent: "#00f",
-      },
-    } as unknown as SubscriptionUsageSnapshot;
+  it("hands the widget its Usage link for the native tap action, which needs no running app", async () => {
+    await expect(publishedUrl(USAGE)).resolves.toBe(USAGE);
+    await expect(publishedUrl("goat2-dev://settings/usage?tab=limits")).resolves.toBe(
+      "goat2-dev://settings/usage?tab=limits",
+    );
+    await expect(publishedUrl("goat2:///settings/usage")).resolves.toBe("goat2:///settings/usage");
+    // The tap no longer goes through a listener in the app's JS runtime, which is gone after a reboot.
+    expect(mocks.addUserInteractionListener).not.toHaveBeenCalled();
+    expect(mocks.schedule).toHaveBeenCalledWith("SubscriptionUsage", [5_000]);
+  });
 
-    await publishSubscriptionUsage(baseSnapshot);
-    expect(mocks.interactionListeners.length).toBeGreaterThan(0);
-    const onInteraction = mocks.interactionListeners.at(-1)!;
+  it("lets the widget open nothing but Usage: other routes and untrusted or malformed links become a plain app open", async () => {
+    for (const url of [
+      "intent://scan/#Intent;end",
+      "https://evil.example/phish",
+      "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-",
+      "goat2://threads/env-1/thread-1",
+      "goat2://settings/usage?tab=limits&next=https://evil.example",
+      "goat2://settings/usage/../pair",
+      " goat2://settings/usage?tab=limits",
+      "not a link",
+      undefined,
+    ]) {
+      await expect(publishedUrl(url)).resolves.toBe("");
+    }
+  });
 
-    onInteraction({ source: "SubscriptionUsage" });
-    await vi.waitFor(() => {
-      expect(openURL).toHaveBeenCalledWith("goat2://settings/usage?tab=limits");
-    });
-
-    openURL.mockClear();
-    await publishSubscriptionUsage({ ...baseSnapshot, url: "intent://scan/#Intent;end" });
-    onInteraction({ source: "SubscriptionUsage" });
-    await Promise.resolve();
-    expect(openURL).not.toHaveBeenCalled();
-
-    await publishSubscriptionUsage({ ...baseSnapshot, url: "https://evil.example/phish" });
-    onInteraction({ source: "SubscriptionUsage" });
-    await Promise.resolve();
-    expect(openURL).not.toHaveBeenCalled();
+  it("publishes nothing where the widgets module is missing", async () => {
+    mocks.requireOptionalNativeModule.mockReturnValue(null);
+    await publishSubscriptionUsage(snapshot(USAGE));
+    expect(mocks.updateSnapshot).not.toHaveBeenCalled();
   });
 });

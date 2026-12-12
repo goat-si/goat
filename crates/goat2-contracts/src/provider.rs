@@ -259,6 +259,11 @@ pub enum ProviderAuthInteraction {
         #[ts(optional, as = "Option<u64>")]
         #[schemars(with = "Option<u64>")]
         output_offset: Option<u64>,
+        /// True when the terminal login flow also captured a loopback OAuth callback URL and
+        /// accepts manual or relayed completion via `provider_auth_complete`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        accepts_callback: Option<bool>,
     },
     Credentials {
         id: String,
@@ -278,6 +283,17 @@ pub struct ProviderCredentialField {
 pub enum CredentialOwner {
     Provider,
     T3,
+}
+/// Status of the home host's automatic loopback OAuth callback relay for a remote provider sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderLoopbackRelayState {
+    /// Home host bound an ephemeral single-use loopback listener on the browser's machine.
+    Active,
+    /// The callback port is already occupied on the home host; paste the localhost URL manually.
+    PortBusy,
+    /// Automatic relay is unavailable for this client (for example a remote web or mobile viewer).
+    Unsupported,
 }
 /// v1 `ProviderAuthState` (`provider_auth_*` results). `authorizationUrl` carries an engine `AuthRequired` URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -319,6 +335,10 @@ pub struct ProviderAuthState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub credential_owner: Option<CredentialOwner>,
+    /// Stamped by the home host when relaying a remote provider's loopback OAuth flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub loopback_relay: Option<ProviderLoopbackRelayState>,
 }
 
 /// v1 `ProviderInstallState` (`provider_install_*` results).

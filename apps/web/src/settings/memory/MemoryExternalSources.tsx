@@ -25,6 +25,7 @@ const ERROR_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   external_source_duplicate: "settings.memory.v3.errorDuplicate",
   external_source_limit: "settings.memory.v3.errorLimit",
   external_source_unknown: "settings.memory.v3.errorUnknown",
+  external_source_missing: "settings.memory.v3.errorNotFound",
   external_sources_unsupported: "settings.memory.v3.unsupported",
   external_index_error: "settings.memory.v3.errorIndex",
 };

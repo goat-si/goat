@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "ここにドラッグしてピン留め",
   "nav.expandNeedsYou": "「対応が必要」を展開",
   "nav.fleet": "フリート",
+  "nav.history.back": "戻る",
+  "nav.history.forward": "進む",
   "nav.inbox": "受信トレイ",
   "nav.inboxWaitingAria": "受信トレイ、{count} 件が対応待ち",
   "nav.inboxWaitingTitle": "受信トレイ · {count} 件が対応待ち",

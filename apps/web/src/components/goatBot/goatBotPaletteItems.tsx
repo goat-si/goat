@@ -2,6 +2,8 @@
 // Bridges live GOAT 2 bots from PaletteHostPort into CommandPalette actions (main bot) and search (member bots),
 // matching GOAT 1 goatBotPaletteItems.tsx:78-117.
 import { createElement } from "react";
+import { displayBotPurpose } from "../../bot-home/copy.ts";
+import { webT } from "../../i18n/index.ts";
 import { BotIcon } from "../solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../CommandPalette.logic";
 import { currentPalettePort, usePalettePort, type PaletteBotEntry } from "../../palette/palettePort";
@@ -34,7 +36,7 @@ export function goatBotPaletteItems(
             ...(main.purpose ? [main.purpose] : []),
           ],
           title: `Open ${main.name}`,
-          description: main.purpose || "Main bot",
+          description: displayBotPurpose(main, webT) || webT("botSidebar.roleMain"),
           icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
           run: async () => {
             currentPalettePort()?.openBot(main.botId);
@@ -69,7 +71,7 @@ export function goatBotPaletteItems(
       searchTerms: [bot.name, "bot", "goat bot", ...(bot.purpose ? [bot.purpose] : [])],
       searchNameCount: 1,
       title: `Open ${bot.name}`,
-      description: bot.purpose || "Bot",
+      description: displayBotPurpose(bot, webT) || webT("botSidebar.roleMember"),
       icon: createElement(BotIcon, { className: ITEM_ICON_CLASS }),
       run: async () => {
         currentPalettePort()?.openBot(bot.botId);

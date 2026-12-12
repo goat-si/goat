@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSnapShotEvent, DesktopSnapShotState } from "../env.d.ts";
 import { getSnapShotUiState, resetSnapShotStoreForTest } from "./snapShot.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import {
   ACTIVE_LOCAL_RUNS_POWER_KEY,
   acquirePowerSaveHold,
@@ -135,6 +136,79 @@ describe("useDesktopBridges", () => {
 
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  // #5665: a remote thread's link carries its machine as its own field; the renderer builds the cards key, so two ids at
+  // the 256-character bound still open (a key built in main would be over the bound).
+  it("opens another machine's thread from a link whose machine travels as its own field", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = { onDeepLink: (listener) => { deepLinkListener = listener; return () => {}; } };
+    const setUi = vi.fn();
+    mountHook({ cards: {}, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: null });
+    const threadId = "t".repeat(256);
+    const nodeId = "n".repeat(256);
+    act(() => deepLinkListener!({ kind: "thread", threadId, machineId: nodeId, url: "goat2-nightly://threads/x" }));
+    expect(setUi).toHaveBeenLastCalledWith({ mode: "threads", threadId: threadKey(threadId, { nodeId }) });
+    act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "a/b", url: "goat2-nightly://threads/x" }));
+    act(() => deepLinkListener!({ kind: "thread", threadId: "thr_1", machineId: "", url: "goat2-nightly://threads/x" }));
+    expect(setUi).toHaveBeenCalledTimes(1);
+    // A channel link's id is already decoded: a literal percent is part of the id, never decoded a second time.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "x%2Fy", url: "goat2-nightly://threads/x%252Fy" }));
+    act(() => deepLinkListener!({ kind: "thread", threadId: "100%done", url: "goat2-nightly://threads/100%25done" }));
+    expect(setUi.mock.calls.slice(1)).toEqual([[{ mode: "threads", threadId: "x%2Fy" }], [{ mode: "threads", threadId: "100%done" }]]);
+    // A goat-thread link keeps its id as written and its encoded-traversal check.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "a%2Fb", url: "goat-thread://v1/a%2Fb" }));
+    expect(setUi).toHaveBeenCalledTimes(3);
+  });
+
+  // #5665: a page opened at /threads/<id> (a thread link copied in a browser, or the desktop's app-route form) opens that
+  // thread once the cards are in, and the address goes back to the app root.
+  it("opens the thread a /threads/<id> start address names, also without the desktop app", () => {
+    window.history.replaceState(null, "", "/threads/t-user-9?machine=node-b&fake=1#top");
+    const setUi = vi.fn();
+    const props: UseDesktopBridgesOptions = { cards: {}, rows: [], activeThreadId: null, setUi, ready: false, keepAwakeWhileAgentsWork: null };
+    const mounted = mountHook(props);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/?fake=1#top");
+    expect(setUi).not.toHaveBeenCalled();
+    mounted.rerender({ ...props, ready: true });
+    expect(setUi).toHaveBeenCalledTimes(1);
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: threadKey("t-user-9", { nodeId: "node-b" }) });
+    window.history.replaceState(null, "", "/");
+  });
+
+  // #5621: goat2-nightly://settings reaches the page as a settings link and opens Settings at the page it names, at once
+  // even before the host's cards caught up (Settings needs none); behind an earlier queued link it keeps the order.
+  it("opens Settings at the page a settings deep link names, also before the host caught up", () => {
+    let deepLinkListener: ((event: unknown) => void) | null = null;
+    const revealWindow = vi.fn().mockResolvedValue(undefined);
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onDeepLink: (listener) => {
+        deepLinkListener = listener as (event: unknown) => void;
+        return () => {};
+      },
+      revealWindow,
+    };
+    const setUi = vi.fn();
+    const base = { cards: {}, rows: [], activeThreadId: null, setUi, keepAwakeWhileAgentsWork: true };
+    const mounted = mountHook({ ...base, ready: false });
+    act(() => deepLinkListener!({ kind: "settings", path: "/settings/computer-use", url: "goat2-nightly://settings/computer-use" }));
+    expect(setUi).toHaveBeenCalledWith({ mode: "settings", settingsPath: "/settings/computer-use", settingsSearch: {} });
+    expect(revealWindow).toHaveBeenCalledTimes(1);
+    // A thread link queued first (a cold start): the settings link waits behind it, then both open in arrival order.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "t-earlier", url: "goat-thread://v1/t-earlier" }));
+    act(() => deepLinkListener!({ kind: "settings", path: "/settings/providers", url: "goat2-nightly://settings/providers" }));
+    expect(setUi).toHaveBeenCalledTimes(1);
+    mounted.rerender({ ...base, ready: true });
+    expect(setUi.mock.calls.slice(1).map(([patch]) => (patch as { mode: string }).mode)).toEqual(["threads", "settings"]);
+    expect(setUi).toHaveBeenLastCalledWith({ mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} });
+
+    // Settings home, and nothing for a path outside Settings.
+    act(() => deepLinkListener!({ kind: "settings", path: "/settings", url: "goat2-nightly://settings" }));
+    expect(setUi).toHaveBeenLastCalledWith({ mode: "settings", settingsPath: "/settings", settingsSearch: {} });
+    setUi.mockClear();
+    act(() => deepLinkListener!({ kind: "settings", path: "/inbox", url: "goat2-nightly://settings" }));
+    act(() => deepLinkListener!({ kind: "settings", path: "/settings/../inbox", url: "goat2-nightly://settings" }));
+    expect(setUi).not.toHaveBeenCalled();
   });
 
   it("subscribes to onOpenFile and opens matched workspace files in the right-panel Files viewer", () => {

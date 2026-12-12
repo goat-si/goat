@@ -747,6 +747,7 @@ fn state(
         methods: Some(methods(None)),
         interaction: Some(interaction),
         credential_owner: Some(CredentialOwner::Provider),
+        loopback_relay: None,
     }
 }
 
@@ -888,6 +889,7 @@ fn interaction(
     flow_id: &str,
     method: &str,
     answer: &Value,
+    allow_loopback_callback: bool,
 ) -> Option<(String, ProviderAuthInteraction)> {
     let text = |key: &str| answer.get(key)?.as_str().map(str::to_string);
     let login_id = text("loginId").filter(|id| !id.is_empty())?;
@@ -897,9 +899,12 @@ fn interaction(
             ProviderAuthInteraction::Browser {
                 id: flow_id.into(),
                 requires_consent: false,
-                // Codex's own login server finishes the login; when the browser cannot reach it,
-                // the address it was sent back to can be pasted (`complete`).
-                accepts_callback: crate::auth_callback::loopback_callback(&text("authUrl")?)
+                // Codex's own login server finishes the login; advertise manual/relayed callback
+                // completion ONLY when socket-ownership verification is supported (or explicitly
+                // disabled in an in-process mock-server test).
+                accepts_callback: allow_loopback_callback
+                    .then(|| crate::auth_callback::loopback_callback(&text("authUrl")?))
+                    .flatten()
                     .map(|_| true),
                 url: sign_in_url(text("authUrl")?)?,
             },
@@ -1160,7 +1165,12 @@ impl AuthFlows {
                     end = async {
                         match key {
                             Some(key) => run_api_key(&mut codex, &target, &id, key).await,
-                            None => run(&mut codex, &target, &id, &method, &expires_at, &slot).await,
+                            None => {
+                                let allow_cb = !options.verify_callback_owner
+                                    || goat2_engine_api::loopback_callback::owner_verification_supported();
+                                run(&mut codex, &target, &id, &method, &expires_at, &slot, allow_cb)
+                                    .await
+                            }
                         }
                     } => Some(end),
                 };
@@ -1281,6 +1291,7 @@ impl AuthFlows {
     /// is refused and the flow keeps waiting. The address carries the sign-in code: never logged.
     pub async fn complete(
         &self,
+        options: &CodexEngineOptions,
         target: &ProviderTarget,
         flow_id: &str,
         callback_url: &str,
@@ -1288,7 +1299,7 @@ impl AuthFlows {
         let refuse = |message: &str| Err(EngineError::Unavailable(message.into()));
         let instance = target.instance_id.clone();
         let slot = self.slot(&instance);
-        let (callback, request) = {
+        let (callback, request, owner) = {
             let _op = slot.op.lock().await;
             let mut flow = lock(&slot.flow);
             let Some(active) = flow.as_mut().filter(|f| f.id == flow_id) else {
@@ -1304,10 +1315,22 @@ impl AuthFlows {
             else {
                 return refuse(WRONG_CALLBACK);
             };
+            let owner = if options.verify_callback_owner {
+                let pgid = active.group.load(std::sync::atomic::Ordering::SeqCst);
+                if pgid == 0 {
+                    return refuse(CALLBACK_FAILED);
+                }
+                Some(crate::auth_callback::ListenerOwner {
+                    pid: pgid,
+                    pgid: Some(pgid),
+                })
+            } else {
+                None
+            };
             active.completing = true;
-            (callback, request)
+            (callback, request, owner)
         };
-        if crate::auth_callback::deliver(&callback, &request)
+        if crate::auth_callback::deliver(&callback, &request, owner)
             .await
             .is_err()
         {
@@ -1550,6 +1573,7 @@ async fn run(
     method: &str,
     expires_at: &str,
     slot: &Slot,
+    allow_loopback_callback: bool,
 ) -> ProviderAuthState {
     let instance = &target.instance_id;
     let end = |phase, message: &str| state(instance, phase, Some(flow_id), None, message, None);
@@ -1561,11 +1585,15 @@ async fn run(
     let answer = codex.call(methods::ACCOUNT_LOGIN_START, params).await;
     let Some((login_id, interaction)) = answer
         .as_ref()
-        .and_then(|a| interaction(flow_id, method, a))
+        .and_then(|a| interaction(flow_id, method, a, allow_loopback_callback))
     else {
         return end(ProviderAuthPhase::Failed, FAILED);
     };
-    if let ProviderAuthInteraction::Browser { url, .. } = &interaction
+    if let ProviderAuthInteraction::Browser {
+        url,
+        accepts_callback: Some(true),
+        ..
+    } = &interaction
         && let Some(flow) = lock(&slot.flow).as_mut().filter(|f| f.id == flow_id)
     {
         flow.callback = crate::auth_callback::loopback_callback(url);

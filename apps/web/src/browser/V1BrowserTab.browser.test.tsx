@@ -207,9 +207,38 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
   await userEvent.click(document.querySelector<HTMLElement>("[data-browser-ask]")!);
   expect(onAsk).toHaveBeenCalledWith({ url: "https://example.com/", title: "Example Domain" });
 
-  await userEvent.fill(addressInput()!, "https://example.org/path");
+  const destination = "https://example.org/path";
+  const input = new URL(destination);
+  input.username = "fixture-user";
+  input.password = "fixture-password";
+  await userEvent.fill(addressInput()!, input.href);
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => calls.find(([name]) => name === "navigate")).toEqual(["navigate", runtimeTabId, "https://example.org/path"]);
+  await expect.poll(() => calls.some(([name, id, url]) =>
+    name === "navigate" && id === runtimeTabId && url === destination)).toBe(true);
+  for (const listener of listeners)
+    listener(runtimeTabId, {
+      tabId: runtimeTabId,
+      webContentsId: 7,
+      navStatus: { kind: "Success", url: destination, title: "Example" },
+      canGoBack: true,
+      canGoForward: false,
+      controller: "none",
+      updatedAt: "now",
+    });
+  await expect.poll(() => addressInput()?.value === destination).toBe(true);
+  const address = addressInput()!;
+  address.focus();
+  address.select();
+  const pasteTarget = document.createElement("input");
+  document.body.append(pasteTarget);
+  try {
+    await userEvent.keyboard("{Control>}c{/Control}");
+    pasteTarget.focus();
+    await userEvent.keyboard("{Control>}v{/Control}");
+    expect(pasteTarget.value === destination).toBe(true);
+  } finally {
+    pasteTarget.remove();
+  }
   expect(webviews()).toHaveLength(1);
 
   // Closing the tab unhosts its guest and releases the desktop tab.

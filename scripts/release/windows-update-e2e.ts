@@ -125,7 +125,7 @@ const PROBE_SOURCE = [
   "  static int Main(string[] args) {",
   '    string role = args.Length > 0 ? args[0] : "app";',
   '    int pid = System.Diagnostics.Process.GetCurrentProcess().Id;',
-  '    File.WriteAllText(Path.Combine(@"MARKERS", role + "-VERSION-" + pid + ".txt"), "VERSION");',
+  '    File.WriteAllText(Path.Combine(@"MARKERS", role + "-VERSION-" + pid + ".txt"), Environment.GetEnvironmentVariable("GOAT2_DATA_DIR") ?? "");',
   "    Thread.Sleep(600000);",
   "    return 0;",
   "  }",
@@ -170,6 +170,7 @@ async function main(): Promise<void> {
   const installedExe = join(installDir, IDENTITY.exeName);
   const markerDir = join(scratch, "markers");
   const updatesDir = join(scratch, "user data (x)", "updates");
+  const dataDir = join(scratch, "GOAT data [QA]");
   const started: number[] = [];
 
   const cleanup = async () => {
@@ -205,6 +206,10 @@ async function main(): Promise<void> {
       await mkdir(join(stage, "resources", "bin"), { recursive: true });
       await copyFile(exe, join(stage, IDENTITY.exeName));
       await copyFile(exe, join(stage, "resources", "bin", "probe-host.exe"));
+      // #4766: herdr-core and the console host its holders start, where a GOAT install ships them.
+      await mkdir(join(stage, "resources", "bin", "conpty", "x64"), { recursive: true });
+      await copyFile(exe, join(stage, "resources", "bin", "hc.exe"));
+      await copyFile(exe, join(stage, "resources", "bin", "conpty", "x64", "OpenConsole.exe"));
       await writeFile(join(stage, "resources", version === "1" ? "old-only.dll" : "new-only.dll"), "v" + version);
       const setup = join(updatesDir, "cache", "GOAT-2-probe-" + version + ".0.0-win-x64-setup.exe");
       const nsi = buildWindowsNsisScript({
@@ -224,8 +229,9 @@ async function main(): Promise<void> {
     }
     const failingSetup = join(updatesDir, "cache", "failing-setup.exe");
     await compile(csc, FAILING_SETUP_SOURCE, failingSetup);
-    const v1Files = [IDENTITY.exeName, "Uninstall.exe", "resources\\bin\\probe-host.exe", "resources\\old-only.dll"].sort();
-    const v2Files = [IDENTITY.exeName, "Uninstall.exe", "resources\\bin\\probe-host.exe", "resources\\new-only.dll"].sort();
+    const shippedFiles = ["resources\\bin\\probe-host.exe", "resources\\bin\\hc.exe", "resources\\bin\\conpty\\x64\\OpenConsole.exe"];
+    const v1Files = [IDENTITY.exeName, "Uninstall.exe", ...shippedFiles, "resources\\old-only.dll"].sort();
+    const v2Files = [IDENTITY.exeName, "Uninstall.exe", ...shippedFiles, "resources\\new-only.dll"].sort();
 
     // 0. Fresh silent install.
     assert.equal(await run(setups["1"] as string, ["/S"]), 0, "fresh install exit code");
@@ -249,6 +255,7 @@ async function main(): Promise<void> {
         hostProcessId: hostV1,
         execPath: installedExe,
         identity: IDENTITY,
+        relaunchDataDir: dataDir,
         env: helperEnvironment(process.env),
         waitSeconds: 120,
       },
@@ -262,13 +269,14 @@ async function main(): Promise<void> {
     assert.deepEqual(await listTree(installDir), v1Files, "nothing changes while the host runs");
     kill(hostV1);
     const appV2 = await waitForNewMarker(markerDir, "app-v2", [], 120_000);
+    assert.equal(await readFile(join(markerDir, "app-v2-" + appV2 + ".txt"), "utf8"), dataDir);
     await waitFor("the helper to exit", async () => (alive(handoff.helperPid as number) ? undefined : true), 30_000);
     assert.deepEqual(await listTree(installDir), v2Files, "no file of v1 survives");
     assert.equal(existsSync(installDir + ".update-new") || existsSync(installDir + ".update-old"), false);
     assert.equal(await regValue("DisplayVersion"), "2.0.0");
     assert.equal(await regValue("InstallLocation"), installDir);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /update installed; starting the new version/);
-    console.log("PASS 1 update: waited for app and host, installed v2 silently, started v2");
+    console.log("PASS 1 update: waited for app and host, installed v2 silently, started v2 in the original data folder");
 
     // 2. The installer refuses while the app runs and changes nothing.
     assert.equal(await run(setups["1"] as string, ["/S"]), 4, "installer exit code while the app runs");
@@ -300,6 +308,7 @@ async function main(): Promise<void> {
           lockPath: join(updatesDir, WINDOWS_HELPER_LOCK_FILENAME),
           resultPath: join(updatesDir, WINDOWS_HELPER_RESULT_FILENAME),
           waitSeconds,
+          relaunchDataDir: dataDir,
         }),
       );
       await waitFor("the helper's ready marker", async () => (existsSync(readyPath) ? true : undefined), 60_000);
@@ -324,11 +333,17 @@ async function main(): Promise<void> {
     kill(relaunched);
     assert.equal(await failed.exit, 5, "helper exit code when the installer fails");
     const afterFailure = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched], 30_000);
+    assert.equal(await readFile(join(markerDir, "app-v2-" + afterFailure + ".txt"), "utf8"), dataDir);
     kill(afterFailure);
     assert.deepEqual(await listTree(installDir), v2Files);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /exit code 7/);
-    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 7, folder: installDir + ".update-old" });
-    console.log("PASS 4 failed installer: install kept, previous app started again");
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), {
+      installerExitCode: 7,
+      folder: installDir + ".update-old",
+      helperExitCode: 5,
+      reason: "installer",
+    });
+    console.log("PASS 4 failed installer: install kept, previous app started again in the original data folder");
 
     // 6. #4262: files no uninstaller knows (left in the helper folders by an earlier in-place install) never leave a
     //    folder beside the install, and the next update runs.
@@ -394,10 +409,60 @@ async function main(): Promise<void> {
     assert.equal(await blocked.exit, 5, "helper exit code when the installer exits 6");
     const afterBlocked = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched, afterFailure, appRunning], 30_000);
     kill(afterBlocked);
-    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 6, folder: oldDir });
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 6, folder: oldDir, helperExitCode: 5, reason: "installer" });
     assert.deepEqual(await listTree(oldDir), ["notes.txt"]);
     await rm(oldDir, { recursive: true, force: true });
     console.log("PASS 8 unmarked folder: refused before quitting, installer exit 6, helper recorded the folder");
+
+    // 9. #4766: herdr-core (resources\bin\hc.exe: its core and holders) and the console host its holders start keep
+    //    running from the install folder after the app quits (a core from before #4766, or one started from the bundled
+    //    hc). The helper ends them by their shipped paths. A same-named hc.exe in another folder under the install folder
+    //    is not GOAT's: it keeps running and is named as what blocks the update; without it the update installs.
+    const shippedHc = join(installDir, "resources", "bin", "hc.exe");
+    const shippedConsole = join(installDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe");
+    const nestedDir = join(installDir, "resources", "nested");
+    await mkdir(nestedDir, { recursive: true });
+    await copyFile(shippedHc, join(nestedDir, "hc.exe"));
+    const startProbe = async (file: string, role: string, known: readonly number[]) => {
+      const child = spawn(file, [role], { detached: true, stdio: "ignore" });
+      started.push(child.pid as number);
+      return waitForNewMarker(markerDir, role + "-v2", known, 30_000);
+    };
+    const appsSoFar = [appV2, relaunched, afterFailure, appRunning, afterBlocked];
+    const appKept = await startProbe(installedExe, "app", appsSoFar);
+    const core = await startProbe(shippedHc, "hc", []);
+    const consoleHost = await startProbe(shippedConsole, "console", []);
+    const nested = await startProbe(join(nestedDir, "hc.exe"), "nested", []);
+    const kept = await runHelper(setups["1"] as string, [appKept], 10);
+    kill(appKept);
+    assert.equal(await kept.exit, 2, "a same-named process outside the shipped paths still blocks the update");
+    assert.equal(alive(core) || alive(consoleHost), false, "the shipped hc and OpenConsole were ended");
+    assert.ok(alive(nested), "the nested hc.exe is not GOAT's and keeps running");
+    const keptResult = await readWindowsInstallResult(updatesDir);
+    assert.equal(keptResult?.helperExitCode, 2);
+    assert.equal(keptResult?.reason, "blocked");
+    assert.equal(keptResult?.blocker, "hc (pid " + nested + ")", "the person is told what still runs");
+    assert.deepEqual(await listTree(installDir), [...v2Files, "resources\\nested\\hc.exe"].sort());
+    const keptRelaunch = await waitForNewMarker(markerDir, "app-v2", [...appsSoFar, appKept], 30_000);
+    kill(keptRelaunch);
+    kill(nested);
+    await waitFor("the nested hc to exit", async () => (alive(nested) ? undefined : true), 30_000);
+    await rm(nestedDir, { recursive: true, force: true });
+    const appSwept = await startProbe(installedExe, "app", [...appsSoFar, appKept, keptRelaunch]);
+    const coreAgain = await startProbe(shippedHc, "hc", [core]);
+    const consoleAgain = await startProbe(shippedConsole, "console", [consoleHost]);
+    const swept = await runHelper(setups["1"] as string, [appSwept], 60);
+    kill(appSwept);
+    assert.equal(await swept.exit, 0, "the update installs once only the shipped sidecars ran");
+    assert.equal(alive(coreAgain) || alive(consoleAgain), false, "the shipped hc and OpenConsole were ended");
+    assert.deepEqual(await listTree(installDir), v1Files);
+    assert.equal(await regValue("DisplayVersion"), "1.0.0");
+    const sweepLog = await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8");
+    assert.match(sweepLog, /stopping lingering owned sidecar .*\\resources\\bin\\hc\.exe \(pid \d+\)/);
+    assert.match(sweepLog, /stopping lingering owned sidecar .*\\conpty\\x64\\OpenConsole\.exe \(pid \d+\)/);
+    assert.doesNotMatch(sweepLog, /stopping lingering owned sidecar .*\\resources\\nested\\/);
+    kill(await waitForNewMarker(markerDir, "app-v1", [appV1], 30_000));
+    console.log("PASS 9 #4766 shipped hc and OpenConsole ended by path, a nested hc.exe left and named, then installed");
 
     // 5. Uninstall removes what the update installed.
     await new Promise((r) => setTimeout(r, 1_000));
@@ -414,4 +479,3 @@ async function main(): Promise<void> {
 }
 
 await main();
-

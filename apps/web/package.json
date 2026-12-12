@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "VITE_GOAT2_MODE=prototype vite",
+    "dev": "node scripts/vite-prototype.mjs",
     "build": "vite build",
     "build:hosted": "node scripts/build-hosted.mjs",
     "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p tsconfig.json",
@@ -16,7 +16,7 @@
     "e2e:ui": "playwright test --ui-host=127.0.0.1 --ui-port=0",
     "e2e:matrix": "playwright test e2e/goat-browser-matrix.spec.ts",
     "dev:host": "vite",
-    "build:prototype": "VITE_GOAT2_MODE=prototype vite build --base=./"
+    "build:prototype": "node scripts/vite-prototype.mjs build --base=./"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

@@ -70,6 +70,19 @@ impl crate::engine::acp::SignInEnvironment for SignInValues {
     }
 }
 
+impl goat2_engine_api::SignInEnvironmentStore for SignInValues {
+    fn store(
+        &self,
+        instance_id: &str,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        <Self as crate::engine::acp::SignInEnvironment>::store(self, instance_id, values)
+    }
+    fn forget(&self, instance_id: &str) -> Result<Vec<String>, String> {
+        <Self as crate::engine::acp::SignInEnvironment>::forget(self, instance_id)
+    }
+}
+
 pub(super) struct RegistryUsage(pub(super) std::sync::Weak<Inner>);
 
 impl crate::engine::acp::RegistryUsageSink for RegistryUsage {

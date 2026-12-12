@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Arrastra aquí para fijar",
   "nav.expandNeedsYou": "Expandir Requiere tu atención",
   "nav.fleet": "Flota",
+  "nav.history.back": "Atrás",
+  "nav.history.forward": "Adelante",
   "nav.inbox": "Bandeja de entrada",
   "nav.inboxWaitingAria": "Bandeja de entrada, {count} esperando tu respuesta",
   "nav.inboxWaitingTitle": "Bandeja de entrada · {count} esperando tu respuesta",

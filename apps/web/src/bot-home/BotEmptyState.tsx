@@ -4,9 +4,10 @@
 //   monochrome SVG starter chips that seed an empty draft without ever overwriting existing user text.
 import type { ReactNode } from "react";
 import type { BotRowData } from "../host/store.ts";
+import { useWebT } from "../i18n/index.ts";
 import { Face } from "./Face.tsx";
 import { CodeTaskGlyph, DocumentGlyph, PlanGlyph, ResearchGlyph, RoutineGlyph } from "./BotSvgChips.tsx";
-import { fillCopy, useBotHomeCopy } from "./copy.ts";
+import { displayBotPurpose, fillCopy, useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
 
 export interface BotEmptyCheck {
@@ -71,8 +72,9 @@ export interface BotEmptyStateProps {
 
 export function BotEmptyState({ bot, disabled = false, hideStarters = false, onPickPrompt }: BotEmptyStateProps) {
   const copy = useBotHomeCopy();
+  const t = useWebT();
   const botName = bot.name.trim() || "GOAT";
-  const purpose = bot.purpose.trim();
+  const purpose = displayBotPurpose(bot, t);
   const isMember = bot.role !== "main";
 
   const starters: readonly StarterChipSpec[] = isMember

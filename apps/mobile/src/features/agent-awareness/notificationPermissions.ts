@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { Platform } from "react-native";
 
 import { NEEDS_YOU_CHANNEL_ID } from "./pushChannels";
+import { SETTINGS_TEST_NOTIFICATION_ID, SETTINGS_TEST_NOTIFICATION_KIND } from "./settingsTestNotification";
 
 export type NotificationPermissionResult =
   | { readonly type: "unsupported" }
@@ -81,12 +82,13 @@ export const requestAgentNotificationPermission: Effect.Effect<
 
 /**
  * Settings › Notifications › Send test notification: one local alert through the same path real alerts take (the
- * needs-you channel on Android, the foreground handler on both), so the person sees what GOAT's alerts look like.
+ * needs-you channel on Android, the foreground handler on both), so the person sees what GOAT's alerts look like. The
+ * foreground handler shows it even though Settings is in front (settingsTestNotification.ts).
  */
 export async function sendTestNotification(copy: { readonly title: string; readonly body: string }): Promise<void> {
   await Notifications.scheduleNotificationAsync({
-    identifier: "goat-test-notification",
-    content: { title: copy.title, body: copy.body, data: { kind: "goat-test" } },
+    identifier: SETTINGS_TEST_NOTIFICATION_ID,
+    content: { title: copy.title, body: copy.body, data: { kind: SETTINGS_TEST_NOTIFICATION_KIND } },
     trigger: Platform.OS === "android" ? { channelId: NEEDS_YOU_CHANNEL_ID } : null,
   });
 }

@@ -101,10 +101,10 @@ async fn harness_with_ceiling(
                 }),
                 LogEvent::RunAccepted(RunAccepted {
                     run_id: RunId::new("run"),
-                    engine_turn_ref: EngineTurnRef {
+                    engine_turn_ref: Some(EngineTurnRef {
                         driver: EngineDriver::Codex,
                         id: "turn".into(),
-                    },
+                    }),
                     actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {

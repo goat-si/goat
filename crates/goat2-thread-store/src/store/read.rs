@@ -693,4 +693,115 @@ impl Store {
         })?;
         Ok(out)
     }
+
+    /// Stream-scan a thread's persisted segments and hot log for `find_in_thread` (`Cmd+F`),
+    /// optionally stopping at `upto_seq` (for inherited fork history) and respecting `cancelled`.
+    pub fn find_in_thread(
+        &self,
+        id: &ThreadId,
+        query: &str,
+        upto_seq: Option<u64>,
+        source_thread_id: Option<&ThreadId>,
+        max_bytes: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::find::ThreadFindScan> {
+        let trimmed = query.trim();
+        let slot_arc = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let (file, header_end, len, segments) = {
+            let mut slot = lock(&slot_arc);
+            self.ensure_ready(&mut slot)?;
+            if trimmed.is_empty() {
+                return Ok(crate::find::ThreadFindScan {
+                    matches: Vec::new(),
+                    total: 0,
+                    truncated: false,
+                    scanned_through_seq: slot.card.applied_seq,
+                });
+            }
+            let file = self.open_log_read(&slot.log_path())?;
+            let (hot_first, _, _) = self.hot_lines(&slot.dir, &slot.id, None)?;
+            let segments = if hot_first > 1 {
+                self.segments_for_read(&slot, hot_first)?
+            } else {
+                Vec::new()
+            };
+            (file, slot.header_end, slot.len, segments)
+        };
+        let folded_query = crate::find::fold_find_case(query);
+        let mut acc = crate::find::ThreadFindAccumulator::new();
+        let mut stop = false;
+
+        for seg in segments {
+            if stop || cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            if let Some(limit) = upto_seq
+                && seg.first > limit
+            {
+                break;
+            }
+            let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
+            let corrupt = |detail: String| StoreError::CorruptLog {
+                thread: id.to_string(),
+                detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+            };
+            segment::for_each_line_bounded(
+                &seg,
+                Some(MAX_RECOVERY_LINE_BYTES),
+                seg_total_cap,
+                corrupt,
+                |raw| -> Result<bool> {
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        stop = true;
+                        return Ok(false);
+                    }
+                    if let Ok(line) = serde_json::from_slice::<LogLine>(raw) {
+                        if let Some(limit) = upto_seq
+                            && line.seq > limit
+                        {
+                            stop = true;
+                            return Ok(false);
+                        }
+                        acc.observe(&line);
+                    }
+                    Ok(true)
+                },
+            )?;
+        }
+
+        if !stop && !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            log::scan_forward(&file, header_end, len, |_, raw| -> Result<bool> {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                if let Ok(line) = serde_json::from_slice::<LogLine>(raw) {
+                    if let Some(limit) = upto_seq
+                        && line.seq > limit
+                    {
+                        return Ok(false);
+                    }
+                    acc.observe(&line);
+                }
+                Ok(true)
+            })?;
+        }
+
+        let scanned_through_seq = acc.scanned_through_seq;
+        let mut sink = crate::find::FindCollectSink::new();
+        acc.collect_matches(
+            &folded_query,
+            source_thread_id,
+            max_bytes,
+            cancelled,
+            &mut sink,
+        );
+        Ok(crate::find::ThreadFindScan {
+            matches: sink.matches,
+            total: sink.total,
+            truncated: sink.truncated,
+            scanned_through_seq,
+        })
+    }
 }

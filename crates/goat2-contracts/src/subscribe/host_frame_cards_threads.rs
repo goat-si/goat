@@ -134,6 +134,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 external_mcp_injection_enabled: Option<bool>,
+                /// Present while this host's settings file was not read as written (#5720): `settings` are then not
+                /// (all) the file's own, and the host refuses every settings change. Absent from older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::HostSettingsReadIssue")]
+                settings_read_issue: Option<crate::HostSettingsReadIssue>,
             },
             /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
             /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the
@@ -674,6 +684,36 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "InheritedHistory")]
                 inherited_history: Option<InheritedHistory>,
+            },
+            /// Answer to [ClientFrame::FindInThread]: compact match coordinates in projected display order.
+            ThreadFindMatches {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                req_id: String,
+                thread_id: ThreadId,
+                matches: Vec<crate::ThreadFindMatchCoord>,
+                /// Total matches counted across the scanned persisted log (may exceed `matches.len()` when `truncated`).
+                total: u32,
+                /// True when `matches` hit the response byte budget before listing all `total` coordinates.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                truncated: bool,
+                /// True when inherited fork ancestry could not be completely scanned (e.g. missing parent log).
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                incomplete: bool,
+                /// Last persisted own-thread log seq scanned, for client live-tail merge.
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                scanned_through_seq: u64,
             },
         }
     };

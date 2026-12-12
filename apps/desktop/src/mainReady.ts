@@ -171,6 +171,10 @@ export function desktopMenuActions(input: {
   readonly mainWindow: () => BrowserWindow | undefined;
   /** Loaded in safe mode when the main window's page has crashed and has no URL of its own. */
   readonly applicationUrl: string;
+  /** Help menu (#5631). */
+  readonly showLogs: () => void;
+  readonly showCrashReports: () => void;
+  readonly copyDiagnostics: () => void;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
   const applicationMenuActions = {
@@ -209,6 +213,9 @@ export function desktopMenuActions(input: {
       activateTrayWindow();
       resetAppearanceFromMenu(mainWindow()?.webContents, MENU_ACTION_CHANNEL, input.applicationUrl);
     },
+    showLogs: input.showLogs,
+    showCrashReports: input.showCrashReports,
+    copyDiagnostics: input.copyDiagnostics,
   };
   return applicationMenuActions;
 }

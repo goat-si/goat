@@ -23,6 +23,8 @@ interface FakeWebContents {
   emit: (event: string, ...args: unknown[]) => void;
   setWindowOpenHandler: (handler: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) => void;
   setIgnoreMenuShortcuts: (ignore: boolean) => void;
+  prependListener?: (event: string, fn: (...args: unknown[]) => void) => void;
+  removeListener?: (event: string, fn: (...args: unknown[]) => void) => void;
 }
 
 function makeFakeWebContents(id: number, initialUrl: string): FakeWebContents {
@@ -142,6 +144,50 @@ describe("BD-210: decideBrowserWindowOpenRequest (window-open classifier)", () =
 });
 
 describe("BD-210: createPreviewPopupLifecycle managed adoption & orphan cleanup", () => {
+  it("hosts only gesture-activated native popups without spending quota on denied requests", () => {
+    const makeNativeContents = (id: number) => {
+      const wc = makeFakeWebContents(id, "https://example.com/");
+      wc.prependListener = wc.on;
+      wc.removeListener = wc.off;
+      return wc;
+    };
+    const owner = makeNativeContents(1);
+    const host = mock.fn((options: ManagedPopupWindowOptions) => ({
+      webContents: options.webContents!,
+      destroy: () => undefined,
+      isDestroyed: () => false,
+    }));
+    const lifecycle = createPreviewPopupLifecycle(owner as never, () => undefined, {
+      createManagedHost: host,
+    });
+    const details = {
+      url: "https://example.com/sign-in",
+      disposition: "new-window",
+      frameName: "sign-in",
+      features: "width=400,height=300",
+    } as const;
+    const open = (source: FakeWebContents, child: FakeWebContents, activated: boolean) => {
+      const request = { ...details, referrer: { url: source.url, policy: "default" as const } };
+      const response = source === owner ? lifecycle.open(request) : source.windowOpenHandler!(request);
+      assert.equal(response.action, "allow");
+      const preventDefault = mock.fn();
+      source.emit("-add-new-contents", { preventDefault }, child, request.disposition, activated);
+      assert.equal(response.createWindow?.({ webContents: child } as never), child);
+      assert.equal(preventDefault.mock.callCount(), activated ? 0 : 1);
+    };
+
+    for (let i = 0; i < 20; i++) open(owner, makeNativeContents(100 + i), false);
+    assert.equal(host.mock.callCount(), 0);
+    const activated = makeNativeContents(2);
+    open(owner, activated, true);
+    open(activated, makeNativeContents(3), false);
+    assert.equal(host.mock.callCount(), 1);
+    assert.equal(lifecycle.listPopups().length, 1);
+    lifecycle.dispose();
+    assert.equal(owner.listeners.get("-add-new-contents")?.size, 0);
+    assert.equal(activated.listeners.get("-add-new-contents")?.size, 0);
+  });
+
   it("uses createWindow for agent/background tabs with show:false, preserves options.webContents, and registers with openerTabId", () => {
     const owner = makeFakeWebContents(10, "https://postcode.map.kakao.com/guide");
     const childWc = makeFakeWebContents(20, "https://postcode.map.daum.net/search");

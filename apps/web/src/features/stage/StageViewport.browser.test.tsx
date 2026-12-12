@@ -225,3 +225,61 @@ it("lets a co-driven phone take the press itself and makes the picture inert wit
   await act(async () => root.render(view({ appLock: false, renderPicture: screen, onYield })));
   expect(q("[data-stage-picture]")?.hasAttribute("inert")).toBe(true);
 });
+
+// #5661: Chromium gives every mouse press pointer id 1. A yielding press released outside the viewport (or cancelled)
+// must not leave that id marked, or the next click's release never reaches the surface.
+it("lets the next click through after the yielding press was released outside the stage or cancelled", async () => {
+  const seen: string[] = [];
+  const live = () => (
+    <div className="size-full" onPointerDown={() => { seen.push("down"); }} onPointerUp={() => { seen.push("up"); }}>
+      <div data-live-view-interactive="true" tabIndex={0} data-fitted-screen="true" style={{ width: 320, height: 200 }} />
+    </div>
+  );
+  const held: StageSurface = { ...working, status: "paused", yielded: true };
+  const press = (target: Element, type: "pointerdown" | "pointerup" | "pointercancel") =>
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1 }));
+  await act(async () => root.render(view({ renderPicture: live })));
+  await act(async () => { press(q("[data-live-view-interactive]")!, "pointerdown"); });
+  // Dragged onto the stage header and released there.
+  press(q("[data-stage-header]")!, "pointerup");
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [held] })));
+  press(q("[data-live-view-interactive]")!, "pointerdown");
+  press(q("[data-live-view-interactive]")!, "pointerup");
+  expect(seen).toEqual(["down", "up"]);
+
+  // The agent drives again; this time the yielding press is cancelled (a system gesture took it).
+  seen.length = 0;
+  await act(async () => root.render(view({ renderPicture: live })));
+  await act(async () => { press(q("[data-live-view-interactive]")!, "pointerdown"); });
+  press(q("[data-live-view-interactive]")!, "pointercancel");
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [held] })));
+  press(q("[data-live-view-interactive]")!, "pointerdown");
+  press(q("[data-live-view-interactive]")!, "pointerup");
+  expect(seen).toEqual(["down", "up"]);
+});
+
+// #5661: turning AppLock off while the person holds the surface must not leave a view-only picture that still says
+// "you're in control" with the agent paused: the held surface stays usable until Resume hands it back.
+it("keeps a held surface usable with AppLock off until Resume, and a paused co-driven phone view only", async () => {
+  let reached = 0;
+  const live = () => (
+    <div className="size-full" onPointerDown={() => { reached++; }}>
+      <div data-live-view-interactive="true" tabIndex={0} data-fitted-screen="true" style={{ width: 320, height: 200 }} />
+    </div>
+  );
+  const held: StageSurface = { ...working, status: "paused", yielded: true };
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [held], appLock: false })));
+  const picture = q("[data-stage-picture]")!;
+  expect(picture.hasAttribute("inert")).toBe(false);
+  expect(picture.hasAttribute("data-stage-view-only")).toBe(false);
+  expect(q("[data-stage-in-control]")?.dataset.stageInControl).toBe("confirmed");
+  q("[data-live-view-interactive]")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+  expect(reached).toBe(1);
+  // Resume: the agent drives again and AppLock off makes the picture view only.
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [working], appLock: false })));
+  expect(q("[data-stage-picture]")?.hasAttribute("inert")).toBe(true);
+  // A co-driven phone the host paused is not the person's to drive here: view only with AppLock off.
+  const phone: StageSurface = { id: "p", kind: "device", title: "iPhone", status: "paused", yielded: true, yieldMode: "codrive", device: { platform: "ios", physical: true } };
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [phone], appLock: false })));
+  expect(q("[data-stage-picture]")?.hasAttribute("inert")).toBe(true);
+});

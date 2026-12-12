@@ -13,6 +13,8 @@ import type {
   AddMachinePort,
 } from "./AddMachineDialog.tsx";
 import { machineOnline } from "./machineState.ts";
+import { resolveHostHttpConfig } from "./fleetControlClient.ts";
+import { fetchFleetRuntimeStatus } from "./fleetRuntimeClient.ts";
 import { dispatchToMachine } from "./dispatchToMachine.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
@@ -72,7 +74,18 @@ export function hostAddMachinePort(
   const resolved = typeof caps === "boolean" ? { tailnetPeers: caps } : caps;
   return {
     listHosts: () => client.sshHostsList(),
-    ...(resolved.tailnetPeers ? { listTailnetPeers: () => client.tailnetPeersList() } : {}),
+    ...(resolved.tailnetPeers ? {
+      listTailnetPeers: async () => {
+        const answer = await client.tailnetPeersList();
+        if (!answer.ok || answer.value.tailscale !== "stopped") return answer;
+        const config = resolveHostHttpConfig();
+        if (config === null) return answer;
+        const runtime = await fetchFleetRuntimeStatus(config).catch(() => null);
+        return runtime?.tailscale.statusReason === "not_logged_in"
+          ? { ok: true, value: { ...answer.value, needsLogin: true } }
+          : answer;
+      },
+    } : {}),
     connect: (input) => client.sshConnect(input),
     forget: (alias) => client.sshForget(alias),
     lease: (leaseId, release) => client.lanLease(leaseId, release),

@@ -33,6 +33,7 @@ import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
+import type { HostSettingsReadIssue } from "./HostSettingsReadIssue.ts";
 import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
@@ -52,6 +53,7 @@ import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
+import type { PhoneInviteEndReason } from "./PhoneInviteEndReason.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhonePushTarget } from "./PhonePushTarget.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
@@ -81,6 +83,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
@@ -559,6 +562,11 @@ poolBrain?: PoolBrainStatus,
  */
 machineIdentity?: boolean,
 /**
+ * True when this host answers `find_in_thread` (host-side single-thread Cmd+F scan).
+ * Omitted when false, as a host before this field sends.
+ */
+threadFind?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
@@ -572,7 +580,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -602,7 +610,12 @@ machine?: MachineRef, settings: HostSettings,
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
  */
-externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+externalMcpInjectionEnabled?: boolean,
+/**
+ * Present while this host's settings file was not read as written (#5720): `settings` are then not
+ * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
+ */
+settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -727,7 +740,27 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, threadId: ThreadId, matches: Array<ThreadFindMatchCoord>,
+/**
+ * Total matches counted across the scanned persisted log (may exceed `matches.len()` when `truncated`).
+ */
+total: number,
+/**
+ * True when `matches` hit the response byte budget before listing all `total` coordinates.
+ */
+truncated?: boolean,
+/**
+ * True when inherited fork ancestry could not be completely scanned (e.g. missing parent log).
+ */
+incomplete?: boolean,
+/**
+ * Last persisted own-thread log seq scanned, for client live-tail merge.
+ */
+scannedThroughSeq: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

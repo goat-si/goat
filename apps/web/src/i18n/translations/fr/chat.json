@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "Ouvrir la conversation source",
   "chat.openSubagent": "Ouvrir le sous-agent : {title}",
   "chat.openThread": "Ouvrir le fil : {title}",
+  "chat.openUncInExplorerDescription": "Collez le chemin du projet dans la barre d’adresse de l’Explorateur de fichiers pour ouvrir le dossier partagé.",
+  "chat.openUncInExplorerTitle": "Ouvrez ce chemin réseau dans l’Explorateur de fichiers",
   "chat.openWith": "Ouvrir avec",
   "chat.outputDisplayTruncated": "Fin de la sortie affichée ({size} octets au total). Le début est masqué ; utilisez le bouton de copie pour tout copier.",
   "chat.outputLoadError": "Impossible de charger la sortie : {error}",

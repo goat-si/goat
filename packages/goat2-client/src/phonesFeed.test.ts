@@ -99,3 +99,34 @@ describe("phone refusal copy", () => {
     ).toContain("still starting");
   });
 });
+
+describe("invite ends (#5642)", () => {
+  const ended = (subId: string, inviteId: string, reason: string): HostFrame =>
+    ({ type: "phone_invite_ended", subId, inviteId, reason }) as HostFrame;
+
+  it("keeps the ends the host announces, once each and at most 64, newest last", () => {
+    const { feed, subOf, last } = setup();
+    feed.onOpen();
+    feed.onFrame(status(subOf("subscribe_host_status")!, { max: 8 }));
+    const phonesSub = subOf("subscribe_phones")!;
+    feed.onFrame(ended(phonesSub, "AAAAAAAAAAAAAAAA", "replaced"));
+    feed.onFrame(ended(phonesSub, "AAAAAAAAAAAAAAAA", "replaced"));
+    feed.onFrame(ended(phonesSub, "BBBBBBBBBBBBBBBB", "a-reason-from-a-newer-host"));
+    expect(last().endedInvites).toEqual([
+      { inviteId: "AAAAAAAAAAAAAAAA", reason: "replaced" },
+      { inviteId: "BBBBBBBBBBBBBBBB", reason: "a-reason-from-a-newer-host" },
+    ]);
+    for (let i = 0; i < 70; i += 1) feed.onFrame(ended(phonesSub, String(i).padStart(16, "0"), "expired"));
+    expect(last().endedInvites).toHaveLength(64);
+    expect(last().endedInvites.at(-1)?.inviteId).toBe("0000000000000069");
+  });
+
+  it("counts connections, so a view can tell a QR made before a reconnect", () => {
+    const { feed, last } = setup();
+    feed.onOpen();
+    const first = last().connection;
+    feed.onClosed();
+    feed.onOpen();
+    expect(last().connection).toBe(first + 1);
+  });
+});

@@ -95,7 +95,10 @@ export function AddMachineDialog({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<AddMachineTab>(() => initialTabFor(port, initialTarget));
   const [hosts, setHosts] = useState<SshHostList["hosts"]>([]);
-  const [tailnetState, setTailnetState] = useState<TailscaleState | null>(null);
+  const [tailnetStatus, setTailnetStatus] = useState<{
+    readonly state: TailscaleState;
+    readonly needsLogin: boolean;
+  } | null>(null);
   const [tailnetError, setTailnetError] = useState<string | null>(null);
   const [tailnetPeers, setTailnetPeers] = useState<ReadonlyArray<TailnetPeer>>([]);
   const [tailnetLoading, setTailnetLoading] = useState(Boolean(port.listTailnetPeers));
@@ -198,11 +201,11 @@ export function AddMachineDialog({
         setTailnetLoading(false);
         setTailnetScanning(false);
         if (answer.ok) {
-          setTailnetState(answer.value.tailscale);
+          setTailnetStatus({ state: answer.value.tailscale, needsLogin: answer.value.needsLogin === true });
           setTailnetError(null);
           setTailnetPeers(answer.value.peers.filter(sshCandidate));
         } else {
-          setTailnetState(null);
+          setTailnetStatus(null);
           setTailnetError(answer.message);
           setTailnetPeers([]);
         }
@@ -576,7 +579,7 @@ export function AddMachineDialog({
         <div className="add-machine-body" data-add-machine-body="">
           {tailscaleOff !== null && activeTab !== "tailscale" ? (
             <div role="note" data-add-machine-tailscale-off="" className="add-machine-notice">
-              <span>{webT(tailscaleOff)}</span>
+              <span>{webT(tailnetStatus?.needsLogin ? "fleet.add.tailscaleSignIn" : tailscaleOff)}</span>
             </div>
           ) : null}
 
@@ -625,7 +628,8 @@ export function AddMachineDialog({
 
           {activeTab === "tailscale" ? (
             <AddMachineTailscaleTab
-              tailscaleState={tailnetState}
+              tailscaleState={tailnetStatus?.state ?? null}
+              needsLogin={tailnetStatus?.needsLogin === true}
               tailscaleOff={tailscaleOff}
               tailnetError={tailnetError}
               loading={tailnetLoading}

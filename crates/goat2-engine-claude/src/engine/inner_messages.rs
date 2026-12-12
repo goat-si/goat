@@ -17,6 +17,7 @@ impl Inner {
                 turn.usage_limit = true;
             }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+                turn.billing_failure = error == "billing_error";
                 return;
             }
         }
@@ -644,22 +645,26 @@ impl Inner {
         };
         let turn_id = turn.id.clone();
         let interrupted = turn.interrupted;
+        let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
+        let result = message.get("result").and_then(Value::as_str);
         let auth_failure = turn.auth_failure
-            || (message.get("is_error").and_then(Value::as_bool) == Some(true)
-                && message
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| text.starts_with("Failed to authenticate")));
+            || (is_error && result.is_some_and(|text| text.starts_with("Failed to authenticate")));
+        let api_key_refused = crate::probe::has_env_api_key(&self.launch)
+            && (auth_failure
+                || (is_error
+                    && (message.get("api_error_status").and_then(Value::as_u64) == Some(401)
+                        || result.is_some_and(|text| text.starts_with("Invalid API key")))));
         let account_switch_refusal = message.get("is_error").and_then(Value::as_bool) == Some(true)
             && message
                 .get("result")
                 .and_then(Value::as_str)
                 .is_some_and(results::is_account_switch_refusal);
-        let usage_limit = turn.usage_limit;
+        let billing_failure = is_billing_failure(message, turn.billing_failure);
+        let usage_limit = turn.usage_limit && !billing_failure;
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
-        let mut outcome = result_outcome(message, interrupted, usage_limit);
+        let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
         if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
             // The login Claude has now belongs to another account than this session's. Asking for
             // sign-in lets the host open a sign-in request and re-probe the provider, so signing
@@ -675,6 +680,7 @@ impl Inner {
         }
         let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
         if !auth_failure
+            && !api_key_refused
             && !account_switch_refusal
             && !usage_limit_emitted
             && (status_429 || usage_limit)
@@ -687,7 +693,17 @@ impl Inner {
                 reset_at,
             });
         }
-        if auth_failure && !account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
+        if api_key_refused
+            && !account_switch_refusal
+            && !matches!(outcome, TurnOutcome::Interrupted)
+        {
+            outcome = TurnOutcome::Failed {
+                reason: "Claude rejected the API credentials. Update the API key in the provider instance settings or the GOAT host's launch environment, then restart the GOAT host before retrying.".to_owned(),
+            };
+        } else if auth_failure
+            && !account_switch_refusal
+            && !matches!(outcome, TurnOutcome::Interrupted)
+        {
             let text = signed_out_message(
                 &self.cwd,
                 // A home the instance gave is not named (it would land in the stored failure).

@@ -594,6 +594,9 @@ impl Host {
                 dev_import_lock: Mutex::new(()),
             }),
         };
+        host.inner
+            .providers
+            .set_sign_in_environment_store(Arc::new(SignInValues(Arc::downgrade(&host.inner))));
         host_screen::attach_app_engine_observer(&host);
         mcp_oauth_scope::install(&host);
         if let Some(desk) = &host.inner.opts.cua_desk {

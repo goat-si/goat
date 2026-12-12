@@ -2,11 +2,48 @@
 
 use super::*;
 
+const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check your configured provider's balance and billing settings, then try again. If you connect directly to Anthropic, check your API credits in the Anthropic Console under Plans & Billing.";
+
+fn is_credit_balance_error(text: &str) -> bool {
+    text.starts_with("Your credit balance is too low to access the Anthropic API.")
+        || matches!(
+            text,
+            "Credit balance is too low" | "Credit balance is too low."
+        )
+}
+
+pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool) -> bool {
+    if message.get("is_error").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    match message.get("api_error_status").and_then(Value::as_u64) {
+        Some(402) => true,
+        Some(400) | None => {
+            assistant_billing_error
+                || message
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_credit_balance_error)
+        }
+        _ => false,
+    }
+}
+
 /// v1 `terminalStatusFromResult` + `providerFailureFromResult` message choice.
-pub(super) fn result_outcome(message: &Value, interrupted: bool, usage_limit: bool) -> TurnOutcome {
+pub(super) fn result_outcome(
+    message: &Value,
+    interrupted: bool,
+    usage_limit: bool,
+    billing_failure: bool,
+) -> TurnOutcome {
     let terminal = message.get("terminal_reason").and_then(Value::as_str);
     if interrupted || matches!(terminal, Some("aborted_tools" | "aborted_streaming")) {
         return TurnOutcome::Interrupted;
+    }
+    if billing_failure {
+        return TurnOutcome::Failed {
+            reason: BILLING_GUIDANCE.to_owned(),
+        };
     }
     let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
     let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -164,12 +201,22 @@ pub(super) fn api_retry(
         "connection_error",
         "unknown",
     ];
-    let error = message
-        .get("error")
-        .and_then(Value::as_str)
+    let raw_error = &message["error"];
+    let detail = raw_error.get("error").unwrap_or(raw_error);
+    let error = detail
+        .as_str()
+        .or_else(|| detail.get("type").and_then(Value::as_str))
         .filter(|e| KNOWN_ERRORS.contains(e))
         .unwrap_or("unknown_error");
     let status = message.get("error_status").and_then(Value::as_u64);
+    let billing = status != Some(429)
+        && (status == Some(402)
+            || error == "billing_error"
+            || (error == "invalid_request_error"
+                && detail
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_credit_balance_error)));
     let count = |key: &str| {
         message
             .get(key)
@@ -178,17 +225,22 @@ pub(super) fn api_retry(
             .map(|n| n.trunc().clamp(0.0, f64::from(u32::MAX)) as u64)
     };
     let failure = goat2_contracts::ProviderFailure {
-        class: match status {
-            Some(429) => goat2_contracts::ProviderFailureClass::UsageLimit,
-            None => goat2_contracts::ProviderFailureClass::TransportError,
-            Some(_) => goat2_contracts::ProviderFailureClass::ProviderError,
+        class: match (status, billing) {
+            (Some(429), _) => goat2_contracts::ProviderFailureClass::UsageLimit,
+            (None, false) => goat2_contracts::ProviderFailureClass::TransportError,
+            _ => goat2_contracts::ProviderFailureClass::ProviderError,
         },
-        message: format!("Claude API {}.", error.replace('_', " ")),
-        code: Some(match status {
-            Some(status) => format!("api_error_{status}"),
-            None => error.to_owned(),
+        message: if billing {
+            BILLING_GUIDANCE.to_owned()
+        } else {
+            format!("Claude API {}.", error.replace('_', " "))
+        },
+        code: Some(match (status, billing) {
+            (_, true) => "billing_error".to_owned(),
+            (Some(status), false) => format!("api_error_{status}"),
+            (None, false) => error.to_owned(),
         }),
-        retryable: Some(true),
+        retryable: Some(!billing),
         reset_at: None,
         log: None,
     };

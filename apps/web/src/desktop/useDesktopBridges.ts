@@ -2,6 +2,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
+//   and opens Settings at the page a settings link names (#5621)
 // - onOpenFile: validates containment and opens a workspace file in the matching non-bot thread's right-panel Files viewer
 //   (both wait until the host's cards have caught up, then replay in arrival order)
 // - setPowerSaveBlock: ref-counted per-mode power-save block while any local (non-fenced, non-remote) thread is running
@@ -10,13 +11,14 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { useEffect, useRef, useState } from "react";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
-import { threadKeyNodeId } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyNodeId } from "../host/threadIdentity.ts";
+import { parseThreadStartPath, type ThreadStartPath } from "../lib/threadAppLinks.ts";
 import { markInferredThreadKey } from "../threads/inferredThreadKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
 
 import type { Goat2DesktopBridge as DesktopBridge, DesktopPowerSaveBlockMode } from "../env.d.ts";
-export type { DesktopThreadDeepLink } from "../env.d.ts";
+export type { DesktopDeepLink, DesktopSettingsDeepLink, DesktopThreadDeepLink } from "../env.d.ts";
 export type Goat2DesktopBridge = Partial<DesktopBridge>;
 export type PowerSaveBlockMode = DesktopPowerSaveBlockMode;
 
@@ -26,6 +28,8 @@ export const ACTIVE_LOCAL_RUNS_POWER_KEY = "goat2:active-local-runs";
 export const MAX_PENDING_DESKTOP_EVENTS = 32;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+/** A settings page a deep link may open (apps/desktop/src/app/deepLinks.ts parseSettingsDeepLink builds this shape). */
+const SETTINGS_DEEP_LINK_PATH_RE = /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/;
 const CONTROL_OR_WHITESPACE_RE = /[\s\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 const MAX_THREAD_ID_LENGTH = 256;
@@ -107,6 +111,26 @@ export function sanitizeDeepLinkThreadId(rawThreadId: unknown): string | null {
     }
   }
   return trimmed;
+}
+
+/** An id a link already percent-decoded (a channel or app-route link's thread, any link's machine): checked as written. */
+function sanitizeDecodedDeepLinkId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  return id.length === 0 || id.length > MAX_THREAD_ID_LENGTH || id === "." || id === ".." || /[/\\?#]/.test(id) || CONTROL_OR_WHITESPACE_RE.test(id) ? null : id;
+}
+
+/**
+ * #5665: the cards key of a linked thread, its id and machine each checked as a deep-link id; null when either is off.
+ * A goat-thread id comes as written in the link (sanitizeDeepLinkThreadId checks its encoded form); the channel and
+ * app-route links' ids, and every machine id, are already decoded and must not be decoded again.
+ */
+export function deepLinkThreadKey(rawThreadId: unknown, rawMachineId: unknown, decoded = true): string | null {
+  const threadId = decoded ? sanitizeDecodedDeepLinkId(rawThreadId) : sanitizeDeepLinkThreadId(rawThreadId);
+  if (threadId === null) return null;
+  if (rawMachineId === undefined || rawMachineId === null) return threadId;
+  const nodeId = sanitizeDecodedDeepLinkId(rawMachineId);
+  return nodeId === null ? null : threadKey(threadId, { nodeId });
 }
 
 /** True when at least one local (non-forwarded, non-fenced) thread is actively running. */
@@ -344,6 +368,7 @@ export type UseDesktopBridgesOptions = (
 
 type PendingDesktopEvent =
   | { readonly kind: "deep-link"; readonly threadId: string }
+  | { readonly kind: "settings-link"; readonly path: string }
   | { readonly kind: "open-file"; readonly filePath: string };
 
 /** A source of the local host's settings (HostClient.watchSettings): null while unknown or refused. */
@@ -378,16 +403,18 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   // Set by the ready effect after it drained the queue, so an event never jumps ahead of older queued ones.
   const deliverRef = useRef(false);
   const handleRef = useRef<((event: PendingDesktopEvent) => void) | null>(null);
+  // #5665: the /threads/<id> address this page was opened at, read once (a remount must not lose it).
+  const startRef = useRef<ThreadStartPath | null | undefined>(undefined);
 
   const hasRunningLocal = "cards" in options ? hasActiveLocalRunningThread(options.cards) : options.hasRunningLocal;
   const holdsAwake = hasRunningLocal && options.keepAwakeWhileAgentsWork === true;
 
   useEffect(() => {
     const bridge = readGoat2DesktopBridge();
-    if (!bridge) return;
 
     const cleanups: Array<() => void> = [];
     const revealWindow = () => {
+      if (!bridge) return;
       try {
         void Promise.resolve(bridge.revealWindow?.()).catch(() => undefined);
       } catch {
@@ -412,6 +439,11 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         revealWindow();
         return;
       }
+      if (event.kind === "settings-link") {
+        setUi({ mode: "settings", settingsPath: event.path, settingsSearch: {} });
+        revealWindow();
+        return;
+      }
       const match = resolveOpenFileTarget(event.filePath, cards, options.activeThreadId);
       if (match) {
         setUi({ mode: "threads", threadId: match.threadId });
@@ -430,10 +462,42 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
       if (pending.length > MAX_PENDING_DESKTOP_EVENTS) pending.splice(0, pending.length - MAX_PENDING_DESKTOP_EVENTS);
     };
 
+    // #5665: a page opened at /threads/<id>[?machine=<node>] (a thread link copied in a browser, the desktop's app-route
+    // form) opens that thread like a deep link, and the address goes back to the root with the page's other parameters.
+    if (startRef.current === undefined) {
+      startRef.current = typeof window === "undefined" ? null : parseThreadStartPath(window.location);
+      if (startRef.current !== null) {
+        try {
+          window.history.replaceState(window.history.state, "", startRef.current.rest);
+        } catch {
+          // A page that may not rewrite its address still opens the thread.
+        }
+      }
+    }
+    const start = startRef.current;
+    const startKey = start ? deepLinkThreadKey(start.threadId, start.machineId) : null;
+    if (startKey !== null) receive({ kind: "deep-link", threadId: startKey });
+
+    if (!bridge) {
+      return () => {
+        handleRef.current = null;
+        pendingRef.current = [];
+      };
+    }
+
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
+        if (event.kind === "settings") {
+          if (!SETTINGS_DEEP_LINK_PATH_RE.test(event.path)) return;
+          // Settings needs no cards: with nothing queued before it, it opens at once, also while the host has not caught
+          // up (the place to fix a host that never does). Behind queued links or files it keeps their order: none is lost.
+          if (pendingRef.current.length === 0) handle({ kind: "settings-link", path: event.path });
+          else receive({ kind: "settings-link", path: event.path });
+          return;
+        }
         if (event.kind !== "thread") return;
-        const threadId = sanitizeDeepLinkThreadId(event.threadId);
+        const asWritten = /^(?:goat|t3)-thread:/i.test(event.url);
+        const threadId = deepLinkThreadKey(event.threadId, event.machineId, !asWritten);
         if (threadId === null) return;
         receive({ kind: "deep-link", threadId });
       });
