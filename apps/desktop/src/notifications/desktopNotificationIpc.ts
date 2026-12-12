@@ -46,6 +46,11 @@ export interface NotificationIpcDeps<W extends NotificationWindow> {
   readonly liveAppWindows: () => readonly W[];
   readonly isAppUrl: (url: string) => boolean;
   readonly reveal: (win: W) => void;
+  /**
+   * P15: brings forward the thread popout showing this thread (the click's cards key) and says whether one did. The
+   * main window then stays where it is and its page is not sent to the thread.
+   */
+  readonly focusThreadWindow?: (threadId: string) => boolean;
   readonly log: (line: string) => void;
   /** N-3: Electron's Notification.isSupported(), the Windows AppUserModelID and the OS URL opener. */
   readonly supported: () => boolean;
@@ -108,6 +113,7 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
   const usable = (c: NotificationContents | undefined): c is NotificationContents =>
     c !== undefined && !c.isDestroyed() && d.isAppUrl(c.getURL()) && ready.has(c);
   const deliver = (click: NotificationClick, ownerId: number) => {
+    if (d.focusThreadWindow?.(click.threadId) === true) return;
     const windows = d.liveAppWindows().filter((w) => !w.isDestroyed());
     const owner = windows.find((w) => w.webContents.id === ownerId);
     const target = (owner && usable(owner.webContents) ? owner : undefined) ?? windows.find((w) => usable(w.webContents));

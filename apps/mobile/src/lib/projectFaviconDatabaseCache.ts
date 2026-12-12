@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import * as MobileDatabase from "../persistence/mobile-database";
 import { localFileUri } from "./fileUri";
+import { loadFileSystem, loadImage } from "../native/lazyNativeModules";
 
 const CACHE_KIND = "project-favicon";
 const CACHE_SCHEMA_VERSION = 1;
@@ -32,8 +33,8 @@ export async function downscaleProjectFavicon(
   signal: AbortSignal,
 ) {
   const [{ Image }, { File }] = await Promise.all([
-    import("expo-image"),
-    import("expo-file-system"),
+    loadImage(),
+    loadFileSystem(),
   ]);
   for (const size of [PROJECT_FAVICON_THUMBNAIL_SIZE, PROJECT_FAVICON_THUMBNAIL_SIZE / 2]) {
     signal.throwIfAborted();

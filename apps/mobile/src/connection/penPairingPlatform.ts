@@ -5,9 +5,9 @@ import * as Effect from "effect/Effect";
 import * as Crypto from "expo-crypto";
 import * as Device from "expo-device";
 import * as Application from "expo-application";
-import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { secureStore } from "../persistence/namespaced-secure-store";
+import { loadPenNative } from "../native/lazyNativeModules";
+import { nativeSecretStore, secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
 import { requestMobilePeerConnection } from "./one-hop-demand-instance";
@@ -25,7 +25,7 @@ const registerPen = createRuntimeCommand(connectionAtomRuntime, {
   ),
 });
 
-/** Dials the machine over Pen with its stored key, reads phone_hello and closes; the key never leaves SecureStore and native. */
+/** Dials the machine over Pen with its stored key, reads phone_hello and closes; the key never leaves the keychain and native. */
 async function readMachineIdentity(machine: PenIdentityTarget) {
   const socket = new PenSocket({
     nodeId: machine.nodeId,
@@ -34,7 +34,7 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
     ...(machine.direct !== undefined && machine.direct.length > 0 ? { direct: [...machine.direct] } : {}),
     purpose: "pairing",
     loadNoiseKey: async () => {
-      const key = await SecureStore.getItemAsync(machine.phoneKeyRef);
+      const key = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
       if (key === null) throw new Error("stored Pen key is missing");
       return key;
     },
@@ -47,14 +47,14 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
 
 /** Call once for a pairing UI controller; views are delivered to the caller. */
 export async function createMobilePenPairing(show: (view: PairingView) => void) {
-  const native = await import("@goat/mobile-pen-native");
+  const native = await loadPenNative();
   return createPenPairing({
     native, storage: secureStore,
-    // Raw SecureStore: platform.ts reads a machine's phoneKeyRef with expo-secure-store's getItemAsync.
+    // The raw keychain: platform.ts reads a machine's phoneKeyRef with nativeSecretStore.getItemAsync.
     phoneKeys: {
-      getItem: (ref) => SecureStore.getItemAsync(ref),
-      setItem: (ref, value) => SecureStore.setItemAsync(ref, value),
-      removeItem: (ref) => SecureStore.deleteItemAsync(ref),
+      getItem: (ref) => nativeSecretStore.getItemAsync(ref),
+      setItem: (ref, value) => nativeSecretStore.setItemAsync(ref, value),
+      removeItem: (ref) => nativeSecretStore.deleteItemAsync(ref),
     },
     async register(target) {
       const result = await registerPen.run(appAtomRegistry, target);
@@ -77,7 +77,7 @@ export function subscribePenNetworkPath(
 ): () => void {
   let disposed = false;
   let subscription: { remove: () => void } | null = null;
-  void import("@goat/mobile-pen-native")
+  void loadPenNative()
     .then((native) => {
       if (disposed || typeof native.addNetworkPathListener !== "function") return;
       subscription = native.addNetworkPathListener(listener);

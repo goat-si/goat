@@ -346,14 +346,31 @@ pub trait SecretRequestLedger: Send + Sync {
 pub trait ReferenceReader: Send + Sync {
     async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()>;
 
-    /// A reader that takes the process-wide read gate inside its own read (today only
-    /// [super::OnePasswordReader], so calling it directly cannot bypass the gate). When this is
+    /// A reader that takes the process-wide read gate inside its own read (only this crate's sealed
+    /// [super::GatedReader]s, so calling it directly cannot bypass the gate). When this is
     /// [Some], [read_reference] and secure-input answers read through *that* reader, without
     /// taking the gate a second time; the implementing reader's own [Self::read] is not called, so
     /// forwarding a gated reader here only delegates to it (review: no transferable token).
-    fn admitted_reader(&self) -> Option<&super::OnePasswordReader> {
+    fn admitted_reader(&self) -> Option<&dyn super::GatedReader> {
         None
     }
+
+    /// [Self::read] with per-call options (budget, AWS profile, 1Password account and vault) and a
+    /// value-free reason on failure. Readers without options keep this default.
+    async fn read_with(
+        &self,
+        reference: &SecretReference,
+        options: &super::ReadOptions,
+    ) -> Result<SecretValue, super::ReadFailure> {
+        let _ = options;
+        self.read(reference)
+            .await
+            .map_err(|()| super::ReadFailure::unavailable())
+    }
+
+    /// Drops every value this reader keeps in memory (the 1Password process-start cache). A check
+    /// calls it first so it reads fresh.
+    fn forget_cached_values(&self) {}
 }
 
 /// Milliseconds since the Unix epoch.
@@ -388,6 +405,15 @@ impl ReadAdmission {
         if let Some(admitted) = reader.admitted_reader() {
             return admitted.read(reference).await;
         }
+        let permit = self.enter().await?;
+        let value = reader.read(reference).await;
+        drop(permit);
+        value
+    }
+
+    /// A place among the running reads: at once when one is free, else after waiting (up to 128
+    /// wait; more are refused). Held for the read; dropping it frees the place.
+    pub async fn enter(&self) -> Result<tokio::sync::SemaphorePermit<'_>, ()> {
         let permit = match self.active.try_acquire() {
             Ok(permit) => permit,
             Err(_) => {
@@ -403,9 +429,7 @@ impl ReadAdmission {
                 permit.map_err(|_| ())?
             }
         };
-        let value = reader.read(reference).await;
-        drop(permit);
-        value
+        Ok(permit)
     }
 }
 

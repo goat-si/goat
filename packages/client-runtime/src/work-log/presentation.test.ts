@@ -174,6 +174,13 @@ describe("resolveWorkEntryToolPresentation", () => {
     },
   );
 
+  it("summarizes repeated code mode runs as code mode, never as environment preference updates", () => {
+    const run = (id: string) => ({ ...toolEntry("goat.goat_run", { code: "return 1;" }, { status: "ok" }), id });
+    const summary = summarizeToolGroup([run("run-1"), run("run-2")]).summary;
+    expect(summary).toBe("Ran code mode 2 times");
+    expect(summary).not.toContain("environment preferences");
+  });
+
   it("shows returned MCP errors as failures even in the live activity row", () => {
     const entry: WorkLogPresentationEntry = {
       id: "clone",

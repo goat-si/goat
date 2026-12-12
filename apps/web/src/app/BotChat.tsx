@@ -1,3 +1,5 @@
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/bot.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 // The bot chat: the bot's session thread timeline, its composer and model picker.
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -43,6 +45,7 @@ import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
+import { hasBlockingOpenRequest } from "../composer/threadComposerBanners.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../threads/contextWindowCatalog.ts";
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
@@ -658,7 +661,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           cwd={effectiveThreadCwd(bot.card) ?? undefined}
           onOpenThread={onOpenTask}
           isCompacting={compaction.compacting}
-          awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+          awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null}
           awaitingRequestId={dock.activeRequestId}
           history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
@@ -671,7 +674,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             <BotLiveStatusFooter
               bot={bot}
               fenced={fenced}
-              awaitingUser={dock.active !== null || thread.openRequests.some((request) => request.kind !== "usage_limit")}
+              awaitingUser={hasBlockingOpenRequest(thread.openRequests) || (dock.active !== null && dock.active !== "question")}
               running={running || startingTurn}
               hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
@@ -881,7 +884,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
-                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.some((request) => request.kind !== "usage_limit")}
+                parentAwaitingUser={hasBlockingOpenRequest(thread.openRequests) || dock.active === "approval"}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent || editing !== null || uploads.attachments.length > 0}
                 runStop={activeRunStop}

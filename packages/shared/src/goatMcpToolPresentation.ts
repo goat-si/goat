@@ -28,7 +28,7 @@ const CODE_RUN_CANONICAL_ALIASES: Readonly<Record<string, string>> = {
 
 const GOAT_CODE_RUN_DEFINITION: GoatMcpToolDefinition = tool(
   ["Run", "Running", "Ran", "code mode"],
-  "environment-update",
+  "code-run",
   "t3-code",
 );
 

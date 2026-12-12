@@ -102,6 +102,7 @@ impl Actor {
                             "the thread was deleted",
                         )));
                     }
+                    self.end_bg_processes().await;
                     self.deleted = true;
                     let _ = reply.send(Ok(()));
                 }
@@ -216,28 +217,14 @@ impl Actor {
                             return;
                         }
                     };
-                    if let Err(error) =
-                        crate::core::pr_watch::end_thread(&self.host, &self.id).await
-                    {
-                        tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
-                    }
-                    if let Err(error) = self.cancel_watch_wakes(None) {
-                        tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                    }
+                    self.end_watches_and_bg_processes(false).await;
                     if let Some(reply) = reply {
                         let _ = reply.send(Ok(stopped));
                     }
                 }
                 Msg::StopCascade { hold } => {
                     let _ = self.stop_inner(hold, false, hold).await;
-                    if let Err(error) =
-                        crate::core::pr_watch::end_thread(&self.host, &self.id).await
-                    {
-                        tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
-                    }
-                    if let Err(error) = self.cancel_watch_wakes(None) {
-                        tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                    }
+                    self.end_watches_and_bg_processes(false).await;
                 }
                 Msg::CancelTask {
                     reason,
@@ -772,47 +759,9 @@ impl Actor {
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
-                Msg::Organize(op, reply) => {
-                    let result = self.organize(op).await;
-                    if result
-                        .as_ref()
-                        .is_ok_and(|card| !crate::core::pr_watch::eligible(Some(card)))
-                    {
-                        match crate::core::pr_watch::end_thread(&self.host, &self.id).await {
-                            Ok(ids) => {
-                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
-                            }
-                        }
-                    }
-                    let _ = reply.send(result);
-                    self.apply_deferred_bot_switch().await;
-                    self.maybe_start();
-                }
+                Msg::Organize(op, reply) => self.handle_organize(op, None, reply).await,
                 Msg::OrganizeWithCeiling(op, ceiling, reply) => {
-                    let result = self.organize_with_ceiling(op, Some(ceiling)).await;
-                    if result
-                        .as_ref()
-                        .is_ok_and(|card| !crate::core::pr_watch::eligible(Some(card)))
-                    {
-                        match crate::core::pr_watch::end_thread(&self.host, &self.id).await {
-                            Ok(ids) => {
-                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
-                            }
-                        }
-                    }
-                    let _ = reply.send(result);
-                    self.apply_deferred_bot_switch().await;
-                    self.maybe_start();
+                    self.handle_organize(op, Some(ceiling), reply).await;
                 }
                 Msg::ArmSettleAfter { run_id, reply } => {
                     // The run is going (or published and still starting: no steer yet). A repeat
@@ -869,16 +818,7 @@ impl Actor {
                         c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                     });
                     if settled {
-                        match crate::core::pr_watch::end_thread(&self.host, &self.id).await {
-                            Ok(ids) => {
-                                if let Err(error) = self.cancel_watch_wakes(Some(&ids)) {
-                                    tracing::warn!(thread = %self.id, error = %error.message, "could not cancel pull request wakes");
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(thread = %self.id, %error, "could not stop pull request watches")
-                            }
-                        }
+                        self.end_watches_and_bg_processes(true).await;
                     }
                     if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                         self.stop_session("settled").await;
@@ -887,5 +827,43 @@ impl Actor {
                 _ => unreachable!("msg_part routed non-control message to handle_controls"),
             }
         })
+    }
+
+    async fn handle_organize(
+        &mut self,
+        op: crate::thread_actions::OrganizeOp,
+        ceiling: Option<goat2_contracts::RuntimeMode>,
+        reply: oneshot::Sender<Result<goat2_contracts::ThreadCard, Refusal>>,
+    ) {
+        let result = self.organize_with_ceiling(op, ceiling).await;
+        if result
+            .as_ref()
+            .is_ok_and(|c| !crate::core::pr_watch::eligible(Some(c)))
+        {
+            self.end_watches_and_bg_processes(true).await;
+        }
+        let _ = reply.send(result);
+        self.apply_deferred_bot_switch().await;
+        self.maybe_start();
+    }
+
+    async fn end_bg_processes(&self) {
+        if self.host.bg_processes().end_thread(&self.id).await > 0 {
+            self.host.refresh_overlay_card(&self.id);
+        }
+    }
+
+    async fn end_watches_and_bg_processes(&mut self, cancel_by_ids: bool) {
+        self.end_bg_processes().await;
+        match crate::core::pr_watch::end_thread(&self.host, &self.id).await {
+            Ok(ids) => {
+                if let Err(err) = self.cancel_watch_wakes(cancel_by_ids.then_some(ids.as_slice())) {
+                    tracing::warn!(thread = %self.id, error = %err.message, "could not cancel pull request wakes");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(thread = %self.id, %err, "could not stop pull request watches")
+            }
+        }
     }
 }

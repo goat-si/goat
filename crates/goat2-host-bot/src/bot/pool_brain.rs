@@ -54,10 +54,11 @@
 //!   login or browser is not run elsewhere silently; the notice names the machine that sleeps and
 //!   the one answering meanwhile.
 //!
-//! Off unless `GOAT2_POOL=1` (as the join): off, no keeper runs and the gate lets every write
-//! through, so a machine on its own is unchanged. On, a machine is in a Pool once its join
-//! journal says it enrolled (written before its first claim) or named a main, or once its running
-//! control record holds Pool state (a lost journal); otherwise it is not gated.
+//! On by default, off with `GOAT2_POOL=0` (as the join): off, no keeper runs and the gate lets
+//! every write through. On, a machine is in a Pool once its join journal says it enrolled
+//! (written before its first claim) or named a main, or once it is configured into a control
+//! record with another member or Pool state ([`in_pool`]); otherwise it is not gated, so a
+//! machine on its own (no control record) is unchanged.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -564,6 +565,66 @@ async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
     }
 }
 
+/// Whether this machine is in a Pool now, as [`output_allowed`] decides it: the switch is on and
+/// [`in_pool`] says so. An unreadable journal counts as in a Pool (the gate refuses then).
+pub async fn in_pool_now(host: &Host) -> bool {
+    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+        return false;
+    }
+    match read_journal(&host.options().data_dir) {
+        Ok(journal) => in_pool(host, &journal).await,
+        Err(_) => true,
+    }
+}
+
+/// A machine outside every Pool, decided without asking the record: it has no control record at
+/// all and its journal never enrolled or named a main, so [`in_pool`] is false and
+/// [`output_allowed`] lets its writes through ungated. An unreadable journal is not standalone.
+fn standalone(host: &Host) -> bool {
+    host.control_plane().state() == crate::control_plane::ControlPlaneState::Disabled
+        && never_enrolled(host)
+}
+
+/// This machine's join journal is readable and never enrolled or named a main. The join writes
+/// it before its first Pool entry, so a machine that has it set may be in a Pool.
+fn never_enrolled(host: &Host) -> bool {
+    read_journal(&host.options().data_dir).is_ok_and(|j| !(j.enrolled || j.main.is_some()))
+}
+
+/// What the last [`output_allowed`] of `thread` decided (see [`set_permit`]). A "not gated" decision
+/// holds only while the journal still says this machine never enrolled: one recorded before the
+/// join enrolled (the control plane not installed yet, a record of one machine) no longer lets a
+/// write through. With none recorded (no gated tool ran on the thread since start), a
+/// [`standalone`] machine is not gated, as the gate itself would decide; anywhere else the write
+/// still needs a check first.
+fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>> {
+    let recorded = host
+        .bot_services()
+        .brain_permits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(thread)
+        .copied();
+    match recorded {
+        Some(Some(permit)) => Some(Some(permit)),
+        Some(None) => never_enrolled(host).then_some(None),
+        None => standalone(host).then_some(None),
+    }
+}
+
+/// Whether the last [`output_allowed`] of `thread` gated it: it recorded a brain permit, so the
+/// write it allowed is one of the Pool's main bot in a Pool.
+pub fn gated(host: &Host, thread: &ThreadId) -> bool {
+    matches!(
+        host.bot_services()
+            .brain_permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(thread),
+        Some(Some(_))
+    )
+}
+
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
 pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
@@ -690,14 +751,7 @@ pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
     if main_bot_of(host, thread).is_none() {
         return Ok(());
     }
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    match permit {
+    match recorded_permit(host, thread) {
         // Not gated (outside a Pool).
         Some(None) => Ok(()),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(()),
@@ -719,14 +773,7 @@ pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermi
     if main_bot_of(host, thread).is_none() {
         return Ok(None);
     }
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    match permit {
+    match recorded_permit(host, thread) {
         Some(None) => Ok(None),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(Some(p)),
         Some(Some(_)) => Err(BrainRefusal::Expired),
@@ -750,14 +797,7 @@ pub fn dispatch_fence(
     let Some(bot) = main_bot_of(host, thread) else {
         return Ok(None);
     };
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
-    let permit = match permit {
+    let permit = match recorded_permit(host, thread) {
         // Not gated (outside a Pool).
         Some(None) => return Ok(None),
         Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => p,
@@ -864,52 +904,62 @@ pub async fn verify_peer_fence(
 
 /// Hook (Pool join start, switch on): runs the keeper while this machine is in a Pool.
 pub fn start(host: &Host) {
-    let h = host.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(BRAIN_RENEW_EVERY).await;
-            let Some(cp) = h.control_plane_slot().get().cloned() else {
-                continue;
-            };
-            let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
-                set_held(&h, None);
-                super::pool_view::set_brain(&h, None);
-                // A stand-in stops answering at once.
-                super::pool_sync::kick(&h);
-                continue;
-            };
-            let journal = match read_journal(&h.options().data_dir) {
-                Ok(j) => j,
-                Err(err) => {
-                    tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: pool/join.json unreadable");
-                    continue;
-                }
-            };
-            let Some(machine) = journal.machine.clone() else {
-                continue;
-            };
-            if !(journal.enrolled || journal.main.is_some()) {
-                // Not in a Pool yet: nothing to answer for.
-                super::pool_view::set_brain(&h, None);
-                continue;
-            }
-            let me = BrainCtx {
-                machine,
-                node: node.id(),
-                role: brain_role(&journal),
-            };
-            if let Err(err) =
-                keep_once(&h, &NodeBrain(node.clone()), &me, now_ms(), &Instant::now).await
-            {
-                tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: not renewed this time");
-            }
-            // host_status.poolBrain: who answers now, the primary computer, failover.
-            super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
-            // Back from a stand-in, the main bot takes in its replica before anything else.
-            super::pool_sync::absorb_now(&h).await;
-            // The stand-in follows the brain, and the holder sends its replica.
-            super::pool_sync::kick(&h);
-        }
-    });
+    let task = tokio::spawn(keep_loop(host.clone()));
     host.track(&task);
+}
+
+/// The keeper task ([`start`]): a tick every [`BRAIN_RENEW_EVERY`] while this machine is in a
+/// Pool. It ends once the installed control plane is disabled, after clearing the brain it held.
+pub(crate) async fn keep_loop(h: Host) {
+    loop {
+        tokio::time::sleep(BRAIN_RENEW_EVERY).await;
+        let Some(cp) = h.control_plane_slot().get().cloned() else {
+            continue;
+        };
+        let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
+            set_held(&h, None);
+            super::pool_view::set_brain(&h, None);
+            // A stand-in stops answering at once.
+            super::pool_sync::kick(&h);
+            // No control record in this process, and none can start later (the slot is set
+            // once): nothing to keep, so the keeper ends and keeps no timer.
+            if cp.state() == crate::control_plane::ControlPlaneState::Disabled {
+                // A stand-in an earlier run left active never answers outside a Pool.
+                super::pool_sync::retire_when_off(&h);
+                return;
+            }
+            continue;
+        };
+        let journal = match read_journal(&h.options().data_dir) {
+            Ok(j) => j,
+            Err(err) => {
+                tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: pool/join.json unreadable");
+                continue;
+            }
+        };
+        let Some(machine) = journal.machine.clone() else {
+            continue;
+        };
+        if !(journal.enrolled || journal.main.is_some()) {
+            // Not in a Pool yet: nothing to answer for.
+            super::pool_view::set_brain(&h, None);
+            continue;
+        }
+        let me = BrainCtx {
+            machine,
+            node: node.id(),
+            role: brain_role(&journal),
+        };
+        if let Err(err) =
+            keep_once(&h, &NodeBrain(node.clone()), &me, now_ms(), &Instant::now).await
+        {
+            tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: not renewed this time");
+        }
+        // host_status.poolBrain: who answers now, the primary computer, failover.
+        super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
+        // Back from a stand-in, the main bot takes in its replica before anything else.
+        super::pool_sync::absorb_now(&h).await;
+        // The stand-in follows the brain, and the holder sends its replica.
+        super::pool_sync::kick(&h);
+    }
 }

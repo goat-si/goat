@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { isSelectionClick } from "./selectionClick";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export function ToolCallCard(props: {
   readonly title: string;
@@ -84,7 +85,8 @@ export function ShellCommandLine({ command }: { readonly command: string }) {
         if (
           event.target !== event.currentTarget ||
           (event.key !== "Enter" && event.key !== " ") ||
-          event.repeat
+          event.repeat ||
+          isImeComposingEvent(event)
         )
           return;
         event.preventDefault();

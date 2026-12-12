@@ -95,6 +95,8 @@ pub struct GitOptions<'a> {
     pub on_line: Option<LineSink<'a>>,
     pub on_stream_line: Option<StreamLineSink<'a>>,
     pub stdin: Option<String>,
+    /// Binary standard input (a pack for `index-pack --stdin`); written after [`Self::stdin`].
+    pub stdin_bytes: Option<Vec<u8>>,
     /// Failure text when git exits non-zero, before the end of its stderr.
     pub fallback_detail: Option<&'static str>,
     /// Overrides [`STDOUT_CAP`] (tests).
@@ -196,15 +198,21 @@ impl GitCommandError {
 #[derive(Debug, Clone)]
 pub struct Git {
     program: PathBuf,
+    /// Applied to every run of this runner and its clones (carry pack handoff, `carry/pack_handoff`).
+    hardening: Option<std::sync::Arc<GitHardening>>,
 }
 
 impl Default for Git {
     fn default() -> Self {
         Self {
             program: PathBuf::from("git"),
+            hardening: None,
         }
     }
 }
+
+mod hardening;
+pub use hardening::GitHardening;
 
 /// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
 /// behind.
@@ -268,7 +276,25 @@ impl Git {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            hardening: None,
         }
+    }
+
+    /// The same git program with `hardening` applied to every run (it replaces any earlier profile).
+    pub fn hardened(&self, hardening: GitHardening) -> Self {
+        Self {
+            program: self.program.clone(),
+            hardening: Some(std::sync::Arc::new(hardening)),
+        }
+    }
+
+    /// The plain runner this one was made from, without its profile.
+    pub fn plain(&self) -> Self {
+        Self::new(self.program.clone())
+    }
+
+    pub fn is_hardened(&self) -> bool {
+        self.hardening.is_some()
     }
 
     /// Runs git and returns its output. Non-zero exit is an error unless
@@ -280,8 +306,11 @@ impl Git {
         args: &[S],
         mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
-        let args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+        let mut args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
         let command = format!("git {}", args.join(" "));
+        if let Some(hardening) = &self.hardening {
+            args.splice(0..0, hardening.config_args.iter().cloned());
+        }
         let fail = |reason, detail: String, exit_code| GitCommandError {
             operation,
             command: command.clone(),
@@ -307,7 +336,15 @@ impl Git {
         for (key, value) in &opts.env {
             cmd.env(key, value);
         }
-        cmd.stdin(if opts.stdin.is_some() {
+        if let Some(hardening) = &self.hardening {
+            for name in &hardening.env_remove {
+                cmd.env_remove(name);
+            }
+            for (key, value) in &hardening.env {
+                cmd.env(key, value);
+            }
+        }
+        cmd.stdin(if opts.stdin.is_some() || opts.stdin_bytes.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -364,11 +401,17 @@ impl Git {
             )
         })?;
         let mut guard = GroupGuard::new(child.id());
-        if let Some(input) = opts.stdin.clone()
-            && let Some(mut stdin) = child.stdin.take()
-        {
+        let mut input = opts
+            .stdin
+            .take()
+            .map(String::into_bytes)
+            .unwrap_or_default();
+        if let Some(bytes) = opts.stdin_bytes.take() {
+            input.extend(bytes);
+        }
+        if let Some(mut stdin) = child.stdin.take() {
             tokio::spawn(async move {
-                let _ = stdin.write_all(input.as_bytes()).await;
+                let _ = stdin.write_all(&input).await;
             });
         }
         let (tx, mut rx) = mpsc::channel::<(bool, Vec<u8>)>(64);
@@ -901,47 +944,7 @@ pub fn stderr_summary(stderr: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Git, GitOptions, complete};
-    use std::path::Path;
-
-    #[tokio::test]
-    async fn stdout_bytes_preserve_invalid_utf8() {
-        let cwd = Path::new(".");
-        let out = Git::new("printf")
-            .run(
-                "test",
-                cwd,
-                &["valid\\377end"],
-                GitOptions {
-                    raw_stdout: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        complete("test", cwd, &out).unwrap();
-        assert_eq!(out.stdout_bytes, b"valid\xffend");
-        assert!(out.stdout.is_empty());
-        let decoded = Git::new("printf")
-            .run("test", cwd, &["valid\\377end"], GitOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(decoded.stdout, "valid\u{fffd}end");
-        assert!(decoded.stdout_bytes.is_empty());
-    }
-
-    #[tokio::test]
-    async fn normal_git_output_does_not_keep_a_second_byte_copy() {
-        let cwd = Path::new(".");
-        let out = Git::new("printf")
-            .run("test", cwd, &["hello"], GitOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(out.stdout, "hello");
-        assert!(out.stdout_bytes.is_empty());
-    }
-}
+mod tests;
 
 /// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
 /// test can count the git processes a step spends under its own fixture folder (lane WC A2).
