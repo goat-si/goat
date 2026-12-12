@@ -103,6 +103,7 @@ export interface CreateDesktopUpdaterBackendOptions<
   /** CFBundleIdentifier of a channel build (apps/desktop/src/app/desktopChannel.ts); Nightly locks its channel. */
   readonly bundleId?: string;
   readonly userDataDir: string;
+  readonly relaunchDataDir?: string;
   readonly execPath: string;
   readonly appPath?: string;
   readonly resourcesPath?: string;
@@ -714,6 +715,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         downloadedFile,
         updatesDir,
         userDataDir: options.userDataDir,
+        ...(options.relaunchDataDir !== undefined ? { relaunchDataDir: options.relaunchDataDir } : {}),
         processId: options.processId ?? process.pid,
         isPackaged: options.isPackaged,
         execPath: options.execPath,

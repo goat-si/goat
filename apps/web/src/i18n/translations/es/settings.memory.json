@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "Esta carpeta se superpone a la carpeta de datos de la memoria.",
   "settings.memory.v3.errorSymlink": "Elija una carpeta que no sea un enlace simbólico.",
   "settings.memory.v3.errorUnknown": "Esta fuente ya no existe.",
+  "settings.memory.v3.errorUnreadable": "GOAT no puede leer esta carpeta. Los archivos indexados se conservan; revisa los permisos de la carpeta y luego actualiza.",
   "settings.memory.v3.external": "Fuentes externas",
   "settings.memory.v3.fileCount": "Archivos {count}",
   "settings.memory.v3.journal": "Notas diarias",

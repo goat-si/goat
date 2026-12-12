@@ -257,12 +257,16 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
 /// Intercepts remote-addressed settings and provider frames on the UI socket.
 /// Returns `None` if handled, or `Some(frame)` for local processing.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)] // reason: UI frame dispatcher threads connection/subscription state and relay context without allocating a wrapper struct per frame
 pub(in crate::ws) fn handle_ui_frame(
     frame: ClientFrame,
     host: &Arc<dyn WsHost>,
     tx: &Tx,
     conn: &mut RemoteSettingsConn,
     subs: &mut HashMap<String, Sub>,
+    conn_id: u64,
+    local_ui: bool,
+    oauth_relay: &Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
 ) -> Option<ClientFrame> {
     if let ClientFrame::Unsubscribe { ref sub_id } = frame {
         conn.unsubscribe(sub_id);
@@ -321,6 +325,8 @@ pub(in crate::ws) fn handle_ui_frame(
                     initial,
                     StreamKind::Settings,
                     None,
+                    None,
+                    local_ui,
                 )
                 .await;
             });
@@ -361,6 +367,7 @@ pub(in crate::ws) fn handle_ui_frame(
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
+            let relay = oauth_relay.clone();
             let initial = ClientFrame::SubscribeProviders {
                 sub_id: id.clone(),
                 machine: None,
@@ -375,6 +382,8 @@ pub(in crate::ws) fn handle_ui_frame(
                     initial,
                     StreamKind::Providers,
                     Some(refresh_rx),
+                    Some(relay),
+                    local_ui,
                 )
                 .await;
             });
@@ -551,12 +560,51 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
+            // Manual completion, cancel, or sign-out from ANY connection immediately tears down any
+            // active home-side loopback listener for this remote flow so manual paste and auto
+            // relay cannot race (P1-3).
+            match &other {
+                ClientFrame::ProviderAuthComplete {
+                    instance_id,
+                    flow_id,
+                    ..
+                }
+                | ClientFrame::ProviderAuthCancel {
+                    instance_id,
+                    flow_id,
+                    ..
+                } => {
+                    oauth_relay.cancel_flow(
+                        &machine.node_id,
+                        instance_id.as_str(),
+                        Some(flow_id.as_str()),
+                    );
+                }
+                ClientFrame::ProviderAuthLogout { instance_id, .. } => {
+                    oauth_relay.cancel_flow(&machine.node_id, instance_id.as_str(), None);
+                }
+                _ => {}
+            }
+            let is_auth_start = matches!(other, ClientFrame::ProviderAuthStart { .. });
             let refresh_subs = matches!(other, ClientFrame::RefreshProviders { .. })
                 .then(|| conn.providers_subs.clone());
             let (host, tx) = (host.clone(), tx.clone());
+            let relay = oauth_relay.clone();
             let boxed = Box::new(other);
             goat2_host_mesh::caller_authority::spawn(async move {
-                forward_unary(host, tx, machine, req_id, boxed, refresh_subs).await;
+                forward_unary(
+                    host,
+                    tx,
+                    machine,
+                    req_id,
+                    boxed,
+                    refresh_subs,
+                    conn_id,
+                    local_ui,
+                    is_auth_start,
+                    relay,
+                )
+                .await;
             });
             None
         }
@@ -758,6 +806,7 @@ async fn forward_refresh(
     );
 }
 
+#[allow(clippy::too_many_arguments)] // reason: UI frame dispatcher threads connection/subscription state and relay context without allocating a wrapper struct per frame
 async fn forward_unary(
     host: Arc<dyn WsHost>,
     tx: Tx,
@@ -765,6 +814,10 @@ async fn forward_unary(
     req_id: String,
     frame: Box<ClientFrame>,
     refresh_subs: Option<RemoteProvidersSubs>,
+    conn_id: u64,
+    local_ui: bool,
+    is_auth_start: bool,
+    oauth_relay: Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
 ) {
     if let Some(subs) = refresh_subs {
         forward_refresh(host, tx, machine, req_id, frame, subs).await;
@@ -772,7 +825,26 @@ async fn forward_unary(
     }
     match Box::pin(host.remote_settings_rpc(&machine, *frame)).await {
         Ok((value, _)) => match serde_json::from_value::<CommandValue>(value) {
-            Ok(cmd_val) => send(&tx, HostFrame::command_ok(req_id, cmd_val)),
+            Ok(mut cmd_val) => {
+                if is_auth_start
+                    && local_ui
+                    && cmd_val.auth_flow_created == Some(true)
+                    && let Some(ref auth) = cmd_val.auth_state
+                    && let Some(ref flow_id) = auth.flow_id
+                    && !flow_id.is_empty()
+                {
+                    oauth_relay.record_created_flow(
+                        conn_id,
+                        &machine,
+                        auth.instance_id.as_str(),
+                        flow_id,
+                    );
+                }
+                if let Some(ref mut auth) = cmd_val.auth_state {
+                    oauth_relay.sync_auth_state(Arc::clone(&host), &machine, auth, local_ui);
+                }
+                send(&tx, HostFrame::command_ok(req_id, cmd_val));
+            }
             Err(_) => send(
                 &tx,
                 HostFrame::command_err(req_id, invalid_settings_reply_error(&machine)),

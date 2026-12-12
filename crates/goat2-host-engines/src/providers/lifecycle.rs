@@ -13,7 +13,10 @@
 //! OpenCode) has no uninstaller to run and is never removed here. An install and a removal of one
 //! driver's CLI are admitted one at a time, and an install is refused while a removal runs.
 
-use super::auth::{auth_running, bounded, clean_auth, install_running};
+use super::auth::{
+    auth_running, auth_terminal, bounded, clean_auth, install_running,
+    recycles_sessions_on_auth_change,
+};
 use super::*;
 use goat2_contracts::{ClientFrame, CommandValue, ProviderInstallSource};
 
@@ -163,9 +166,20 @@ impl Providers {
         instance_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
-        let Some((recipe, script)) = self
+        let Some(recipe) = self
             .install_recipe(&instance, factory.as_ref())
-            .and_then(|r| Some((r, install_recipes::remove_script(r)?)))
+            .filter(|r| {
+                #[cfg(windows)]
+                {
+                    install_recipes::windows::windows_recipe_for(r.driver)
+                        .and_then(install_recipes::windows::ps1_remove_script)
+                        .is_some()
+                }
+                #[cfg(not(windows))]
+                {
+                    install_recipes::remove_script(r).is_some()
+                }
+            })
         else {
             return Err(ProviderRefusal::NotAvailable(
                 "GOAT cannot remove this provider's CLI. Remove it the way it was installed."
@@ -221,14 +235,7 @@ impl Providers {
             };
             (prefix, removing)
         };
-        self.recipe_installs
-            .remove_npm(
-                recipe,
-                Path::new("/bin/sh"),
-                &["-c".into(), script],
-                &prefix,
-                install_recipes::REMOVE_TIMEOUT,
-            )
+        install_recipes::remove_for_host(&self.recipe_installs, recipe, &prefix)
             .await
             .map_err(ProviderRefusal::Internal)?;
         {
@@ -263,8 +270,10 @@ impl Providers {
     }
 
     /// `provider_auth_complete`: the address the browser came back to, for the instance's running
-    /// flow (the same checks as [Self::auth_respond]). It carries the sign-in code: passed straight to
-    /// the driver and dropped, never logged or stored.
+    /// flow (the same checks and session admission barrier as [Self::auth_respond], plus
+    /// single-completion admission so manual paste and automatic loopback relay cannot race).
+    /// It carries the sign-in code: passed straight to the driver and dropped, never logged or
+    /// stored.
     pub async fn auth_complete(
         &self,
         host: &dyn ProvidersHost,
@@ -275,17 +284,51 @@ impl Providers {
         let (instance, factory) = self.lookup(instance_id)?;
         // One credential change of the instance at a time ([Self::auth_gate]).
         let _change = self.auth_gate(instance_id).lock_owned().await;
-        let current = (self.state.lock().expect("providers").auth)
-            .get(instance_id)
-            .cloned();
-        if !current
-            .as_ref()
-            .is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
+        let completion_key = (instance_id.to_owned(), flow_id.to_owned());
         {
-            return Err(ProviderRefusal::NotFound(format!(
-                "No running sign-in flow {flow_id} for provider instance {instance_id}."
-            )));
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = state.auth.get(instance_id);
+            let waiting = current.is_some_and(|c| {
+                c.flow_id.as_deref() == Some(flow_id) && c.phase == ProviderAuthPhase::Waiting
+            });
+            if !waiting {
+                if current.is_some_and(|c| {
+                    c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase)
+                }) {
+                    return Err(ProviderRefusal::Invalid(
+                        "This sign-in flow is already verifying.".into(),
+                    ));
+                }
+                return Err(ProviderRefusal::NotFound(format!(
+                    "No running sign-in flow {flow_id} for provider instance {instance_id}."
+                )));
+            }
+            if !state.auth_completing.insert(completion_key.clone()) {
+                return Err(ProviderRefusal::Invalid(
+                    "A sign-in completion is already in progress for this flow.".into(),
+                ));
+            }
         }
+        struct CompletingGuard<'a> {
+            state: &'a Mutex<State>,
+            key: (String, String),
+        }
+        impl Drop for CompletingGuard<'_> {
+            fn drop(&mut self) {
+                self.state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .auth_completing
+                    .remove(&self.key);
+            }
+        }
+        let _completing = CompletingGuard {
+            state: &self.state,
+            key: completion_key,
+        };
         if callback_url.trim().is_empty() || callback_url.encode_utf16().count() > 16_384 {
             return Err(ProviderRefusal::Invalid(
                 "Paste the whole address the browser shows after you sign in.".into(),
@@ -294,11 +337,32 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(
-            instance_id,
-            bounded(factory.auth_complete(&target, flow_id, callback_url)).await?,
-        );
+        // Mirror `auth_respond` (P1-5): acquire the flow-owned session admission barrier before
+        // handing credentials to a driver that recycles sessions on auth change.
+        let recycles = recycles_sessions_on_auth_change(&instance.driver);
+        let acquired_here = if recycles {
+            self.acquire_flow_auth_barrier(host, instance_id, flow_id)
+                .await?
+        } else {
+            false
+        };
+        let state = match bounded(factory.auth_complete(&target, flow_id, callback_url)).await {
+            Ok(state) => clean_auth(instance_id, state),
+            Err(err) => {
+                if acquired_here {
+                    let _ = self
+                        .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                        .await;
+                }
+                return Err(err);
+            }
+        };
         if state.flow_id.as_deref() != Some(flow_id) {
+            if acquired_here {
+                let _ = self
+                    .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                    .await;
+            }
             return Err(ProviderRefusal::Internal(
                 "the driver answered for another sign-in flow".into(),
             ));
@@ -306,7 +370,19 @@ impl Providers {
         let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
+            let _ = self
+                .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                .await;
+        }
         if stored && state.phase == ProviderAuthPhase::Succeeded {
+            invalidate_probes(
+                &mut self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                instance_id,
+            );
             self.reprobe_after_sign_in(host, instance_id);
         }
         Ok(state)
@@ -339,7 +415,15 @@ impl Providers {
                 instance_id,
                 method_id,
                 ..
-            } => auth(self.auth_start(host, instance_id.as_str(), method_id).await),
+            } => self
+                .auth_start(host, instance_id.as_str(), method_id)
+                .await
+                .map(|(s, created)| CommandValue {
+                    auth_state: Some(s),
+                    auth_flow_created: Some(created),
+                    ..Default::default()
+                })
+                .map_err(SetupRefusal::Passing),
             ClientFrame::ProviderAuthCancel {
                 instance_id,
                 flow_id,

@@ -201,7 +201,8 @@ impl CuaAppEngine {
             deadline_ms: deadline_ms(ctx.deadline),
             tree_bytes: ctx.limits.tree_bytes as usize,
             return_bytes: ctx.limits.return_bytes as usize,
-            jpeg: true,
+            // The pinned Linux driver rejects an explicit screenshot format.
+            jpeg: !cfg!(target_os = "linux"),
             model_fit: false,
         };
         let empty = Map::new();

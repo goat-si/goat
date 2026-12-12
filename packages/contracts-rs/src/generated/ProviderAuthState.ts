@@ -4,6 +4,7 @@ import type { ProviderAuthInteraction } from "./ProviderAuthInteraction.ts";
 import type { ProviderAuthMethod } from "./ProviderAuthMethod.ts";
 import type { ProviderAuthPhase } from "./ProviderAuthPhase.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
+import type { ProviderLoopbackRelayState } from "./ProviderLoopbackRelayState.ts";
 
 /**
  * v1 `ProviderAuthState` (`provider_auth_*` results). `authorizationUrl` carries an engine `AuthRequired` URL.
@@ -12,4 +13,8 @@ export type ProviderAuthState = { instanceId: ProviderInstanceId, phase: Provide
 /**
  * v1 `SignInUrl`: http(s) only; carries an engine `AuthRequired` URL.
  */
-authorizationUrl: string | null, expiresAt: string | null, message: string | null, methods?: Array<ProviderAuthMethod>, interaction?: ProviderAuthInteraction | null, credentialOwner?: CredentialOwner, };
+authorizationUrl: string | null, expiresAt: string | null, message: string | null, methods?: Array<ProviderAuthMethod>, interaction?: ProviderAuthInteraction | null, credentialOwner?: CredentialOwner,
+/**
+ * Stamped by the home host when relaying a remote provider's loopback OAuth flow.
+ */
+loopbackRelay?: ProviderLoopbackRelayState, };

@@ -171,6 +171,8 @@
   "settings.projects.openEditorFailed": "편집기를 열지 못했어요",
   "settings.projects.openFolderFailed": "폴더를 열지 못했어요",
   "settings.projects.openInEditor": "편집기에서 열기",
+  "settings.projects.openInFileExplorer": "파일 탐색기에서 열기",
+  "settings.projects.openInFileManager": "파일 관리자에서 열기",
   "settings.projects.openInFinder": "Finder에서 열기",
   "settings.projects.optionArchived": "{title} (보관됨)",
   "settings.projects.optionPinned": "{title} (고정됨)",

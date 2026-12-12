@@ -41,6 +41,14 @@ import {
 } from "./lib/asc-testflight.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import {
+  GOAT_PEN_RS_BUILD,
+  goatPenRsLinkState,
+  goatPenRsPrebuildSettings,
+  goatPenRsPreflight,
+  planGoatPenRs,
+  type GoatPenRsPlan,
+} from "./lib/mobile-goat-pen-rs.ts";
+import {
   archiveSigningArgs,
   exportArchiveArgs,
   formatLoggedCommand,
@@ -51,7 +59,6 @@ const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
 const GOAT_PEN_BUILD_IOS_COMMAND =
   "PEN_CHANNEL=release apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios";
-
 export interface Options {
   readonly variant: Exclude<MobileAppVariant, "development">;
   readonly buildNumber: string;
@@ -763,6 +770,25 @@ async function main(): Promise<void> {
   const workspace = NodePath.join(MOBILE_ROOT, "ios", `${identity.xcodeName}.xcworkspace`);
   if (!options.dryRun) NodeFS.mkdirSync(output, { recursive: true });
   const at = { cwd: MOBILE_ROOT, env, dryRun: options.dryRun };
+
+  // goat-pen-rs: built here when this Mac can, otherwise left out (auto) or a failure (GOAT_MOBILE_REQUIRE_PEN_RS=1).
+  // Prebuild then gets the outcome as strict settings, so the plugin links exactly what was decided here.
+  let penRsPlan: GoatPenRsPlan;
+  try {
+    penRsPlan = planGoatPenRs({
+      mode: goatPenRsLinkState.linkMode(env),
+      ready: goatPenRsLinkState.artifactState("ios").ready,
+      preflight: () => goatPenRsPreflight(env),
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  NodeProcess.stdout.write(`\n${penRsPlan.message}\n`);
+  if (penRsPlan.action === "build") run(GOAT_PEN_RS_BUILD, ["ios"], at);
+  for (const [name, value] of Object.entries(goatPenRsPrebuildSettings(penRsPlan))) {
+    if (value === undefined) delete env[name];
+    else env[name] = value;
+  }
 
   run(
     NodePath.join(MOBILE_ROOT, "node_modules/.bin/expo"),

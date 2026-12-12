@@ -72,6 +72,7 @@
   "search.resultsCapped": "Показаны первые результаты: {count}. Введите больше, чтобы сузить поиск.",
   "search.retry": "Повторить",
   "search.retrying": "Повторная попытка…",
+  "search.threadFind.loadOlder": "Искать в более старых сообщениях",
   "search.unreachableDetailsLabel": "Недоступные машины",
   "search.wholeWord": "Слово целиком",
   "search.workspaceContents": "Поиск в рабочей области",

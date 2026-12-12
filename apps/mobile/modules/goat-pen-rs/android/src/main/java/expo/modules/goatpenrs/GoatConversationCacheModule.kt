@@ -15,7 +15,8 @@ import kotlinx.coroutines.cancel
  * Expo entrypoint of the conversation cache (PRD Part 12 P12-15). JS calls start only with
  * mobile.conversationCache = "on"; start builds the host (no file is opened yet) and registers it with goat-pen's
  * NativeSuspension. Every call runs on the module's own single thread: never the JS thread, the main thread or Expo's
- * shared queue. Not linked yet (no expo-module.config.json in goat-pen-rs). iOS twin: ios/GoatConversationCacheModule.swift.
+ * shared queue. Linked only into builds whose Rust artifacts match the sources (plugins/withGoatPenRs.cjs). iOS twin:
+ * ios/GoatConversationCacheModule.swift.
  */
 class GoatConversationCacheModule : Module() {
   private val executor = Executors.newSingleThreadExecutor { work -> Thread(work, "goat-conversation-cache") }

@@ -557,7 +557,7 @@ impl EngineFactory for OpencodeFactory {
         ProviderSetup {
             can_authenticate: false,
             can_install: false,
-            documentation_url: None,
+            documentation_url: Some("https://opencode.ai/docs/providers/".into()),
         }
     }
 }

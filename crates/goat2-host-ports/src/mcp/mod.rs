@@ -22,6 +22,7 @@ pub mod keys;
 pub mod outbound;
 pub mod part5_ops;
 pub mod pr_action;
+pub mod provider_lifecycle;
 pub mod remote_dispatch;
 pub mod repo_map;
 pub mod schedule;

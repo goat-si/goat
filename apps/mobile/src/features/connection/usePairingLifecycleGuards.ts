@@ -18,6 +18,7 @@ export function usePairedPenMachines(input: {
 }) {
   const penMachinesLoadRef = useRef(0);
   const [penMachines, setPenMachines] = useState<ReadonlyArray<PenMachine>>([]);
+  const [pendingPenNodeIds, setPendingPenNodeIds] = useState<readonly string[]>([]);
   const [penMachinesLoading, setPenMachinesLoading] = useState(false);
   const [penMachinesError, setPenMachinesError] = useState<string | null>(null);
   const [penRetryingIdentity, setPenRetryingIdentity] = useState(false);
@@ -29,10 +30,11 @@ export function usePairedPenMachines(input: {
       async () => {
         try {
           const handle = await getMobilePenMachines();
-          const list = await handle.list();
+          const [list, pending] = await Promise.all([handle.list(), handle.listPendingNodeIds()]);
           if (!input.mountedRef.current) return;
           if (penMachinesLoadRef.current !== loadId) return;
           setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
+          setPendingPenNodeIds(pending);
           setPenMachinesError((prev) => (prev === null ? prev : null));
         } catch (error) {
           if (!input.mountedRef.current) return;
@@ -84,6 +86,7 @@ export function usePairedPenMachines(input: {
 
   return {
     penMachines,
+    pendingPenNodeIds,
     penMachinesLoading,
     penMachinesError,
     penRetryingIdentity,
@@ -94,23 +97,49 @@ export function usePairedPenMachines(input: {
 
 const CLIPBOARD_READ_TIMEOUT_MS = 6_000;
 
+export type ClipboardTextRead =
+  | { readonly ok: true; readonly text: string }
+  /**
+   * `not-pasted`: iOS returned no text although the clipboard has some (the person chose Don't Allow Paste, or it
+   * holds no plain text). `unreadable`: the read failed or, off iOS, hung.
+   */
+  | { readonly ok: false; readonly reason: "not-pasted" | "unreadable" };
+
+/**
+ * Reads the clipboard for Paste pairing link. On iOS the read waits while the system asks the person to allow the
+ * paste, so it runs without a timer (#5652); the caller drops a late answer once the screen is gone. Elsewhere no
+ * prompt holds the read, and one that hangs for `timeoutMs` counts as unreadable.
+ */
 export async function readClipboardTextSafely(
   timeoutMs = CLIPBOARD_READ_TIMEOUT_MS,
-): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false }> {
+): Promise<ClipboardTextRead> {
+  if (Platform.OS === "ios") return readIosClipboardText();
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const readPromise = Clipboard.getStringAsync().then(
-      (text): { readonly ok: true; readonly text: string } => ({ ok: true, text: text ?? "" }),
-      (): { readonly ok: false } => ({ ok: false }),
+      (text): ClipboardTextRead => ({ ok: true, text: text ?? "" }),
+      (): ClipboardTextRead => ({ ok: false, reason: "unreadable" }),
     );
-    const timeoutPromise = new Promise<{ readonly ok: false }>((resolve) => {
-      timer = setTimeout(() => resolve({ ok: false }), timeoutMs);
+    const timeoutPromise = new Promise<ClipboardTextRead>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, reason: "unreadable" }), timeoutMs);
     });
     return await Promise.race([readPromise, timeoutPromise]);
   } catch {
-    return { ok: false };
+    return { ok: false, reason: "unreadable" };
   } finally {
     if (timer !== null) clearTimeout(timer);
+  }
+}
+
+async function readIosClipboardText(): Promise<ClipboardTextRead> {
+  // hasStringAsync reads UIPasteboard.hasStrings and hasHTML, which never show the paste prompt.
+  const hasText = await Clipboard.hasStringAsync().catch(() => null);
+  try {
+    const text = (await Clipboard.getStringAsync()) ?? "";
+    if (text.length === 0 && hasText === true) return { ok: false, reason: "not-pasted" };
+    return { ok: true, text };
+  } catch {
+    return { ok: false, reason: "unreadable" };
   }
 }
 

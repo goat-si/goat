@@ -449,7 +449,8 @@ impl AcpFlavor for Antigravity {
                 == antigravity_auth::AntigravityCredentialStorage::SystemCli
                 && let Some(home) = profile.user_home.as_deref()
             {
-                antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home);
+                antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home)
+                    .map_err(|err| EngineError::Unavailable(err.to_string()))?;
             }
         }
         let environment = antigravity_auth::antigravity_environment(
@@ -605,7 +606,8 @@ impl AcpFlavor for Antigravity {
         if auth.credential_storage == antigravity_auth::AntigravityCredentialStorage::SystemCli
             && let Some(home) = profile.user_home.as_deref()
         {
-            antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home);
+            antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home)
+                .map_err(|err| EngineError::Unavailable(err.to_string()))?;
         }
         if target.home.is_some()
             && let Some(Ok(crate::agents::antigravity_goat1_sign_in::Adoption::Adopted)) =

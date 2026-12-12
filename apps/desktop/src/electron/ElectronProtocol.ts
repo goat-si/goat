@@ -2,7 +2,7 @@
 // removed, legacy T3 schemes, origin migration, Clerk and the dev-server proxy dropped).
 // The renderer is served from <scheme>://app/ out of the packaged apps/web build.
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 import * as Electron from "electron";
 import { isUntrustedSandboxShellPathname } from "../window/rendererNavigation.ts";
 
@@ -124,6 +124,28 @@ const CONTENT_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
+/**
+ * The packaged renderer is built with `--base=./` (scripts/build-dev-app.sh, goat2-release.yml), so a page at a nested
+ * route (`/threads/<id>` from a thread link, `/popout/thread/<id>`) asks for `./assets/...`, `./theme-boot.js` under that
+ * route (#5665: the window stayed white). Under those two routes a missing non-HTML file is served from the shortest
+ * existing suffix of its path inside the web root (`/threads/assets/x.js` -> `/assets/x.js`). Every module of one page
+ * resolves against that page's base, so no module loads under two URLs; HTML is never resolved this way, so a shell page
+ * keeps its own path and CSP; any other missing file stays missing.
+ */
+const NESTED_APP_ROUTES = [["threads"], ["popout", "thread"]] as const;
+
+async function nestedRouteAsset(root: string, assetPath: string): Promise<string | null> {
+  const ext = extname(assetPath).toLowerCase();
+  if (ext === "" || ext === ".html" || ext === ".htm") return null;
+  const parts = relative(root, assetPath).split(sep);
+  if (!NESTED_APP_ROUTES.some((route) => route.every((segment, index) => parts[index] === segment))) return null;
+  for (let start = 1; start < parts.length; start++) {
+    const candidate = join(root, ...parts.slice(start));
+    if ((await stat(candidate).catch(() => null))?.isFile()) return candidate;
+  }
+  return null;
+}
+
 export async function serveDesktopAsset(request: Request, assetDirectory: string): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== DESKTOP_HOST) return new Response(null, { status: 404 });
@@ -145,11 +167,15 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
   const info = await stat(assetPath).catch(() => null);
   let filePath = assetPath;
   if (!info?.isFile()) {
+    const nested = await nestedRouteAsset(root, assetPath);
     const wantsHtml = request.headers.get("accept")?.includes("text/html") ?? false;
-    if (extname(assetPath) !== "" && !wantsHtml) {
+    if (nested !== null) {
+      filePath = nested;
+    } else if (extname(assetPath) !== "" && !wantsHtml) {
       return new Response(null, { status: 404 });
+    } else {
+      filePath = join(root, "index.html");
     }
-    filePath = join(root, "index.html");
   }
   const contents = await readFile(filePath).catch(() => null);
   if (contents === null) return new Response(null, { status: 404 });

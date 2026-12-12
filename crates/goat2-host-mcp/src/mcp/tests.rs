@@ -1429,6 +1429,12 @@ impl McpHost for Fake {
             "process.read" => "process.read",
             "process.list" => "process.list",
             "process.stop" => "process.stop",
+            "provider.add" => "provider.add",
+            "provider.remove" => "provider.remove",
+            "provider.install" => "provider.install",
+            "provider.login" => "provider.login",
+            "provider.auth_respond" => "provider.auth_respond",
+            "provider.logout" => "provider.logout",
             "thread_group.create" => "thread_group.create",
             "thread_group.list" => "thread_group.list",
             "thread_group.read" => "thread_group.read",
@@ -2221,6 +2227,30 @@ fn registry_examples_decode() {
                     serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
                 }
                 "provider.check" => serde_json::from_value::<api::ProviderCheckArgs>(a).map(|_| ()),
+                "provider.add" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,
+                >(a)
+                .map(|_| ()),
+                "provider.remove" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs,
+                >(a)
+                .map(|_| ()),
+                "provider.install" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs,
+                >(a)
+                .map(|_| ()),
+                "provider.login" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs,
+                >(a)
+                .map(|_| ()),
+                "provider.auth_respond" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs,
+                >(a)
+                .map(|_| ()),
+                "provider.logout" => serde_json::from_value::<
+                    goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs,
+                >(a)
+                .map(|_| ()),
                 "machine.status" => serde_json::from_value::<api::MachineStatusArgs>(a).map(|_| ()),
                 "machine.connect" => {
                     serde_json::from_value::<api::MachineConnectArgs>(a).map(|_| ())
@@ -2993,6 +3023,24 @@ fn registry_schema_fields_match_structs() {
             }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
             "provider.check" => fields::<api::ProviderCheckArgs>(e),
+            "provider.add" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs>(e)
+            }
+            "provider.remove" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs>(e)
+            }
+            "provider.install" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs>(e)
+            }
+            "provider.login" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs>(e)
+            }
+            "provider.auth_respond" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs>(e)
+            }
+            "provider.logout" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs>(e)
+            }
             "machine.status" => fields::<api::MachineStatusArgs>(e),
             "machine.connect" => fields::<api::MachineConnectArgs>(e),
             "machine.trust" => fields::<api::MachineTrustArgs>(e),
@@ -3539,6 +3587,12 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "provider.update"
                 | "provider.set_default"
                 | "provider.check"
+                | "provider.add"
+                | "provider.remove"
+                | "provider.install"
+                | "provider.login"
+                | "provider.auth_respond"
+                | "provider.logout"
                 | "machine.status"
                 | "machine.connect"
                 | "machine.trust"
@@ -7670,4 +7724,33 @@ async fn invalid_params_carries_allowed_values_and_a_compact_schema() {
     );
     assert!(!schema.to_string().contains("description"), "{result}");
     assert!(!details.to_string().contains("queue"), "{result}");
+}
+
+/// #5656 C4 security invariant: `provider.auth_respond` must never persist raw `secretRef` /
+/// `secretRefs` into the durable idempotency store, and `sanitize_args_for_keying` strips secret
+/// fields before hashing/keying.
+#[test]
+fn provider_auth_respond_sanitizes_secret_refs_before_keying() {
+    let raw = json!({
+        "instanceId": "codex",
+        "flowId": "flow_1",
+        "responseKind": "callback_secret_ref",
+        "secretRef": "secret-ref:0123456789abcdef0123456789abcdef",
+        "secretRefs": { "apiKey": "secret-ref:fedcba9876543210fedcba9876543210" },
+        "clientRequestId": "auth_resp_1"
+    });
+    let sanitized = goat2_host_ports::mcp::provider_lifecycle::sanitize_args_for_keying(
+        "provider.auth_respond",
+        "thr_test",
+        &raw,
+    );
+    let dumped = sanitized.to_string();
+    assert!(!dumped.contains("0123456789abcdef"), "{dumped}");
+    assert!(!dumped.contains("fedcba9876543210"), "{dumped}");
+    assert_ne!(sanitized["secretRef"], raw["secretRef"]);
+    assert_ne!(
+        sanitized["secretRefs"]["apiKey"],
+        raw["secretRefs"]["apiKey"]
+    );
+    assert_eq!(sanitized["instanceId"], "codex");
 }

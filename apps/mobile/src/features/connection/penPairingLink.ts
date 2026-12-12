@@ -10,15 +10,18 @@ export type PenPairingDeepLink =
 /**
  * Normalizes the `pen` query param from an OS Camera deep-link (`goat2://pair?pen=<payload>`, or
  * `goat2-dev://` in the development build) into a canonical Pen pairing payload string, or flags an
- * invalid non-empty param. A bare payload gets the scheme of this build's channel: the OS only opens
- * this build for its own scheme, and a payload rebuilt on another channel's scheme fails the channel check.
+ * invalid param. Only a link without the param (`goat2://pair`) is no pairing link; a present but empty
+ * or blank one (`goat2://pair?pen=`) is invalid. A bare payload gets the scheme of this build's channel:
+ * the OS only opens this build for its own scheme, and a payload rebuilt on another channel's scheme
+ * fails the channel check.
  */
 export function resolvePenPairingDeepLink(
   penParam: string | undefined,
   channel: PenBuildChannel | null,
 ): PenPairingDeepLink | null {
-  const trimmed = penParam?.trim() ?? "";
-  if (trimmed.length === 0) return null;
+  if (penParam === undefined) return null;
+  const trimmed = penParam.trim();
+  if (trimmed.length === 0) return { valid: false };
   if (isPenPairingQrPayload(trimmed)) {
     return { valid: true, payload: trimmed };
   }

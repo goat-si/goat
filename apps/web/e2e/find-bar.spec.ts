@@ -166,6 +166,13 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("searchbox", { name: "Find in thread" }).fill("sidebar");
     await expect(page.locator("[data-thread-find-bar]")).toContainText("1/2");
     await page.screenshot({ path: `e2e/out/cmd-f-thread-${theme}.png`, animations: "disabled" });
+    // Verify 3-4 digit counters (e.g. 221/231) stay on a single line without wrapping.
+    const counter = page.locator("[data-thread-find-count]");
+    await counter.evaluate((el) => { el.textContent = "221/231"; });
+    const box = await counter.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThanOrEqual(22);
+    await page.locator("[data-thread-find-bar]").screenshot({ path: `e2e/out/cmd-f-counter-${theme}.png`, animations: "disabled" });
     await page.goto("/?fake=2R-1");
     const timeline = page.locator('[data-bot-timeline="t-reviewer"]');
     await expect(timeline).toContainText("Finished reviewing opencodex #7712");

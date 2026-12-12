@@ -146,8 +146,13 @@ async fn two_sign_in_starts_of_one_instance_reach_the_driver_once() {
     // discipline-allow: test-fixed-sleep negative assertion: the second start gets time to reach the driver while the first is still held
     tokio::time::sleep(Duration::from_millis(100)).await;
     hold.release();
-    first.await.unwrap().unwrap();
-    second.await.unwrap().unwrap();
+    let (_, first_created) = first.await.unwrap().unwrap();
+    let (_, second_created) = second.await.unwrap().unwrap();
+    assert!(first_created, "first caller created the running flow");
+    assert!(
+        !second_created,
+        "second caller joined an existing flow and must not claim flow creation"
+    );
     // Unserialized, the second start reaches the driver whenever it runs, so the count is two
     // regardless of timing; serialized, it is given the first's running flow.
     assert_eq!(t.fake.auth_starts(), 1);

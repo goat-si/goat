@@ -154,6 +154,11 @@ describe("Downloads path helpers", () => {
   it("sanitizes data/blob URLs to their scheme only and caps oversized http(s) URLs", () => {
     assert.equal(sanitizeDownloadUrl("data:application/pdf;base64," + "A".repeat(100_000)), "data:");
     assert.equal(sanitizeDownloadUrl("BLOB:https://example.com/1234-5678"), "blob:");
+    const destination = "https://example.com/files/page.pdf";
+    const input = new URL(destination);
+    input.username = "fixture-user";
+    input.password = "fixture-password";
+    assert.ok(sanitizeDownloadUrl(input.href) === destination);
     const longUrl = `https://example.com/files/${"a".repeat(5_000)}`;
     const cappedUrl = sanitizeDownloadUrl(longUrl);
     assert.equal(cappedUrl.length, MAX_DOWNLOAD_URL_LENGTH);

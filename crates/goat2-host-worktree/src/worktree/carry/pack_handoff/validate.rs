@@ -93,7 +93,9 @@ impl SensitivePathPolicy {
                 && w[1].starts_with("antigravity")
                 && matches!(
                     w[2].as_str(),
-                    "antigravity-oauth-token" | "jetski-standalone-oauth-token"
+                    "antigravity-oauth-token"
+                        | "antigravity-oauth-token-unified"
+                        | "jetski-standalone-oauth-token"
                 )
         });
         credential

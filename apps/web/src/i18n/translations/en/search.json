@@ -72,6 +72,7 @@
   "search.resultsCapped": "Showing the top {count} results. Type more to narrow them down.",
   "search.retry": "Retry",
   "search.retrying": "Retrying…",
+  "search.threadFind.loadOlder": "Search older messages",
   "search.unreachableDetailsLabel": "Unreachable machines",
   "search.wholeWord": "Match whole word",
   "search.workspaceContents": "Search workspace contents",

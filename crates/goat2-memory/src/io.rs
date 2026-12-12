@@ -308,6 +308,16 @@ pub fn safe_read_to_string(root: &Path, rel_path: &Path) -> Result<Option<String
     }
 }
 
+/// Safely reads the bytes of `root.join(rel_path)`, refusing symlinks; text or not.
+pub fn safe_read_bytes(root: &Path, rel_path: &Path) -> Result<Option<Vec<u8>>, MemoryError> {
+    let abs_path = resolve_no_symlinks(root, rel_path)?;
+    match fs::read(&abs_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(MemoryError::Io(e)),
+    }
+}
+
 fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();

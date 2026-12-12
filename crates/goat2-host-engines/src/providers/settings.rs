@@ -552,6 +552,13 @@ fn write_private_new(dest: &Path, body: &[u8]) -> std::io::Result<()> {
 /// Write `value` as JSON to `path`, readable by this user only (0600): a unique exclusively
 /// created temporary file, synced, renamed over the old one, then the folder synced.
 pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    save_private_bytes(path, &body)
+}
+
+/// Write pre-serialized `body` bytes to `path`, readable by this user only (0600): a unique
+/// exclusively created temporary file, synced, renamed over the old one, then the folder synced.
+pub fn save_private_bytes(path: &Path, body: &[u8]) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     save_hook::run(path);
     if let Some(dir) = path.parent() {
@@ -562,8 +569,7 @@ pub fn save_private(path: &Path, value: &impl serde::Serialize) -> std::io::Resu
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
-    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    write_private_new(&tmp, &body)?;
+    write_private_new(&tmp, body)?;
     if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);

@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "Ce dossier chevauche le dossier de données de mémoire.",
   "settings.memory.v3.errorSymlink": "Choisissez un dossier qui n'est pas un lien symbolique.",
   "settings.memory.v3.errorUnknown": "Cette source n'existe plus.",
+  "settings.memory.v3.errorUnreadable": "GOAT ne peut pas lire ce dossier. Les fichiers indexés sont conservés ; vérifiez les autorisations du dossier, puis actualisez.",
   "settings.memory.v3.external": "Sources externes",
   "settings.memory.v3.fileCount": "Fichiers {count}",
   "settings.memory.v3.journal": "Notes quotidiennes",

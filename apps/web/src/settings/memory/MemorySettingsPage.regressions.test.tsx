@@ -311,3 +311,42 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
     expect(container.querySelector<HTMLButtonElement>("[data-memory-dream-now]")?.disabled).toBe(true);
   });
 });
+describe("Settings > Memory file list failure (#5736)", () => {
+  it("shows the list error without the empty state or Create USER.md", async () => {
+    const world = demoWorld();
+    const fakeHost = new FakeHost(world, { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
+    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: "legacy" });
+    cleanups.push(() => client.close());
+    vi.spyOn(client, "watchMemoryStatus").mockImplementation((cb) => {
+      cb({ state: "ready", status: makeLegacyStatus(), message: null });
+      return () => {};
+    });
+    vi.spyOn(client, "command").mockImplementation(async (body: CommandBody) => ({
+      type: "command_result",
+      reqId: "r1",
+      ok: false,
+      error: body.type === "memory_list_files"
+        ? { code: "internal", reason: "memory_io", message: "io error: permission denied", retryable: false }
+        : { code: "unavailable", reason: "unknown_command", message: "Unsupported", retryable: false },
+    }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, rawTransport: fakeHost, now: () => DEMO_NOW, desktop: false, build: null }}>
+          <MemorySettingsMain />
+        </HostProvider>,
+      );
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    await vi.waitFor(() => expect(container.querySelector('[data-settings-ld-list] [role="alert"]')?.textContent).toContain("io error: permission denied"));
+    const list = container.querySelector("[data-settings-ld-list]");
+    expect(list?.querySelector("[data-memory-tree-empty]")).toBeNull();
+    expect(list?.querySelector("[data-memory-create-user-md]")).toBeNull();
+    expect(list?.textContent).not.toContain("No memory files yet");
+  });
+});

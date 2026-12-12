@@ -427,3 +427,41 @@ pub struct ThreadSearchResults {
     #[schemars(with = "bool")]
     pub local_only: Option<bool>,
 }
+
+/// Maximum character length for an in-thread find query (`find_in_thread.query`).
+pub const THREAD_FIND_QUERY_MAX_CHARS: usize = 200;
+
+/// One match coordinate returned by `find_in_thread` (`HostFrame::ThreadFindMatches`),
+/// in projected chronological display order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ThreadFindMatchCoord {
+    /// Projected timeline entry id (user/assistant `messageId` or `proposed_plan` `id`).
+    pub entry_id: String,
+    /// Run that owns this entry, when known (used to expand a single folded turn on demand).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunId")]
+    pub run_id: Option<RunId>,
+    /// 0-based occurrence ordinal within `entry_id`.
+    pub occurrence: u32,
+    /// Log sequence number of the persisted line that produced this entry.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub seq: u64,
+    /// Ancestor thread id when this match comes from inherited fork history; omitted for own log.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadId")]
+    pub source_thread_id: Option<ThreadId>,
+}

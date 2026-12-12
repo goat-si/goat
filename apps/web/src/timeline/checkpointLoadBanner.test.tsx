@@ -102,22 +102,23 @@ describe("checkpoint load banner", () => {
     expect(banner()).toBeNull();
   });
 
-  it("asks a busy host again past the queue's own retries and loads without a banner", async () => {
+  it("asks a busy host again past the host client's own retries and loads without a banner", async () => {
     const world = demoWorld();
     const card = makeCard("t-busy-long");
     const lines = twoTurnLines(card.id);
     world.threads[card.id] = { card, lines };
     const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
     const real = client.vcsDiff.bind(client);
-    let busyAnswers = 4;
+    // vcsDiff is mocked, so each refusal stands for a read the host client already asked again (vcsReadGate.ts).
+    let busyAnswers = 2;
     vi.spyOn(client, "vcsDiff").mockImplementation((input) => {
       if (input.scope === "turn" && input.runId === undefined && busyAnswers > 0) { busyAnswers -= 1; return Promise.reject(new Error(BUSY)); }
       return real(input);
     });
     await act(async () => { render(client, card.id, lines); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
-    // The queue's three attempts (100 + 200 ms apart) are spent: the old hook showed the banner here.
-    expect(turnListReads(client)).toBeGreaterThanOrEqual(3);
+    // The first read was refused: the old hook showed the banner here.
+    expect(turnListReads(client)).toBeGreaterThanOrEqual(1);
     expect(banner()).toBeNull();
     await act(async () => {
       await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.loaded).toBe(true), { timeout: 3000 });
@@ -144,8 +145,8 @@ describe("checkpoint load banner", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(total + 5000); });
     expect(banner()?.textContent).toContain("Checkpoints didn't load");
     expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("busy");
-    // Queue attempts per read (3) times the first read plus every retry.
-    expect(turnListReads(client)).toBe(3 * (CHECKPOINT_BUSY_RETRY_DELAYS_MS.length + 1));
+    // The first read plus every retry; the host client's own retries sit below this mocked vcsDiff.
+    expect(turnListReads(client)).toBe(CHECKPOINT_BUSY_RETRY_DELAYS_MS.length + 1);
   });
 
   it("explains disk pressure and remote unreachable reasons in the checkpoint load banner (#5532)", async () => {
