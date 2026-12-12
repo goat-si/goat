@@ -35,6 +35,13 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
       if (!win.isDestroyed() && deps.isAppUrl(contents.getURL())) syncMacosWindowButtons(win);
     });
   }
+  if (deps.platform === "darwin") {
+    // Full screen skips the sync (its traffic lights are hidden): a zoom made meanwhile shows when it ends (GOAT 1
+    // DesktopWindow.ts re-syncs on leave-full-screen).
+    win.on("leave-full-screen", () => {
+      if (!win.isDestroyed()) syncMacosWindowButtons(win);
+    });
+  }
 }
 
 /**

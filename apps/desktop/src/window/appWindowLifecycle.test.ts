@@ -30,6 +30,14 @@ class FakeWindow {
   isDestroyed() {
     return this.destroyed;
   }
+  readonly windowListeners = new Map<string, Array<() => void>>();
+  on(event: string, listener: () => void) {
+    this.windowListeners.set(event, [...(this.windowListeners.get(event) ?? []), listener]);
+    return this;
+  }
+  emitWindow(event: string) {
+    for (const listener of this.windowListeners.get(event) ?? []) listener();
+  }
   isFullScreen() {
     return this.fullScreen;
   }
@@ -135,5 +143,20 @@ describe("app window lifecycle (#5630)", () => {
     other.destroyed = true;
     zoomAppWindow("in", other.asWindow, () => [other.asWindow], "win32");
     assert.equal(other.zoomLevel, -0.5);
+  });
+
+  it("re-centres the traffic lights when a window leaves full screen after a zoom made there, on macOS", () => {
+    const win = new FakeWindow();
+    attach(win, { syncButtonsOnLoad: false });
+    win.fullScreen = true;
+    zoomAppWindow("in", win.asWindow, () => [win.asWindow], "darwin");
+    zoomAppWindow("in", win.asWindow, () => [win.asWindow], "darwin");
+    assert.equal(win.buttons, null, "full screen hides the traffic lights: no sync there");
+    win.fullScreen = false;
+    win.emitWindow("leave-full-screen");
+    assert.deepEqual(win.buttons, { x: 16, y: 17 });
+    const linux = new FakeWindow();
+    attach(linux, { platform: "linux" });
+    assert.equal(linux.windowListeners.size, 0);
   });
 });
