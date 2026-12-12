@@ -151,7 +151,11 @@
     },
     "goat2-client-impure-imports": {
       "max": 0,
-      "description": "@goat2/client imports, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own files (vitest and node: in tests): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)"
+      "description": "@goat2/client Zone A (src/) imports, lib/types references, declared globals, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own src/ files (vitest and node: in tests; the manifest may also name Zone B's packages): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)"
+    },
+    "goat2-client-runtime-zone-impure-imports": {
+      "max": 0,
+      "description": "@goat2/client Zone B (runtime/) imports beyond effect, @goat2/contracts, @goat2/contracts-rs, @goat2/client/<subpath> and its own runtime/ files (vitest and node: in tests), barrels, lib/types references, globals off its allowlist, a runtime/tsconfig.json lib or types beyond ESNext, or exports into runtime/ other than ./runtime/* (scripts/lib/ratchet-client-core.ts)"
     },
     "react-effect-hooks-justified": {
       "max": 397,

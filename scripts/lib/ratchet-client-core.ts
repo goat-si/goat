@@ -1,14 +1,20 @@
 // Part 3 client-core ratchets: the web host client only shrinks while its domains move into @goat2/client, and
-// @goat2/client stays platform-neutral (only @goat2/contracts-rs and its own files; no DOM, React, Electron or React
-// Native), so the Web/Desktop UI and the phone can both run it.
+// @goat2/client stays platform-neutral so the Web/Desktop UI and the phone can both run it. The package has two zones
+// (Part 13 P13-M1): Zone A (src/, @goat2/client/<subpath>) imports only @goat2/contracts-rs and its own files; Zone B
+// (runtime/, @goat2/client/runtime/*) adds effect, @goat2/contracts and @goat2/client/<subpath>. Neither has DOM, React,
+// Electron or React Native, and Zone B has no barrels.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
-import { countLines, normalizeRepoPath } from "./ratchet-source.ts";
+import { countLines, normalizeRepoPath, scriptKindFor } from "./ratchet-source.ts";
 import type { RatchetFinding } from "./ratchets.ts";
 
-export const CLIENT_CORE_RATCHET_IDS = ["host-client-lines", "goat2-client-impure-imports"] as const;
+export const CLIENT_CORE_RATCHET_IDS = [
+  "host-client-lines",
+  "goat2-client-impure-imports",
+  "goat2-client-runtime-zone-impure-imports",
+] as const;
 
 export type ClientCoreRatchetId = (typeof CLIENT_CORE_RATCHET_IDS)[number];
 
@@ -16,18 +22,36 @@ export const CLIENT_CORE_DESCRIPTIONS: Readonly<Record<ClientCoreRatchetId, stri
   "host-client-lines":
     "Production lines in apps/web/src/host/client.ts and apps/web/src/host/client/: the web host client only shrinks while its domains move into @goat2/client (Part 3)",
   "goat2-client-impure-imports":
-    "@goat2/client imports, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own files (vitest and node: in tests): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)",
+    "@goat2/client Zone A (src/) imports, lib/types references, declared globals, dependencies or tsconfig lib/types beyond @goat2/contracts-rs and its own src/ files (vitest and node: in tests; the manifest may also name Zone B's packages): no DOM, React, Electron or React Native (scripts/lib/ratchet-client-core.ts)",
+  "goat2-client-runtime-zone-impure-imports":
+    "@goat2/client Zone B (runtime/) imports beyond effect, @goat2/contracts, @goat2/contracts-rs, @goat2/client/<subpath> and its own runtime/ files (vitest and node: in tests), barrels, lib/types references, globals off its allowlist, a runtime/tsconfig.json lib or types beyond ESNext, or exports into runtime/ other than ./runtime/* (scripts/lib/ratchet-client-core.ts)",
 };
 
 const HOST_CLIENT_FACADE = "apps/web/src/host/client.ts";
 const HOST_CLIENT_DIR = "apps/web/src/host/client/";
 const GOAT2_CLIENT = "packages/goat2-client";
 const GOAT2_CLIENT_SRC = `${GOAT2_CLIENT}/src/`;
-const ALLOWED_DEPENDENCIES: ReadonlySet<string> = new Set(["@goat2/contracts-rs"]);
+const GOAT2_CLIENT_RUNTIME = `${GOAT2_CLIENT}/runtime/`;
+/** The golden wire vectors, which either zone's tests may read. */
+const GOAT2_CLIENT_FIXTURES = `${GOAT2_CLIENT}/fixtures/`;
+/** Zone A imports only @goat2/contracts-rs; the manifest also carries the packages Zone B may import. */
+const ALLOWED_DEPENDENCIES: ReadonlySet<string> = new Set(["@goat2/contracts-rs", "@goat2/contracts", "effect"]);
+/**
+ * The globals Zone B's program may declare (runtime/*.d.ts): WHATWG APIs every GOAT client runtime provides and
+ * @goat2/contracts reads (browser, Electron, Node and the phone's Hermes); nothing DOM-only.
+ */
+export const RUNTIME_ZONE_GLOBALS: ReadonlySet<string> = new Set([
+  "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "atob", "btoa", "AbortSignal", "File",
+]);
+const RUNTIME_EXPORT_KEY = "./runtime/*";
+const RUNTIME_EXPORT_TARGET = "./runtime/*.ts";
 const SOURCE_PATTERN = /\.(?:[cm]?[jt]sx?)$/u;
+const DECLARATION_PATTERN = /\.d\.[cm]?ts$/u;
 const TEST_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\/|\.test-utils\.[cm]?[jt]sx?$/u;
 /** Test helpers in the web host client; @goat2/client's own testing/ folder is a published entry and stays production. */
 const HOST_CLIENT_TEST_DIR = /(?:^|\/)testing\//u;
+/** tsconfig libs that declare no host globals: the ECMAScript ones and decorators (DOM, WebWorker and ScriptHost do). */
+const PURE_LIB = /^(?:es\d+|esnext)(?:\.|$)|^decorators(?:\.|$)/iu;
 
 /** The facade and the files it was split into, test files and test helpers excluded. */
 export function isHostClientSource(filePath: string): boolean {
@@ -36,58 +60,180 @@ export function isHostClientSource(filePath: string): boolean {
   return file === HOST_CLIENT_FACADE || file.startsWith(HOST_CLIENT_DIR);
 }
 
-function allowedSpecifier(specifier: string, testFile: boolean): boolean {
-  if (specifier.startsWith("./") || specifier.startsWith("../")) return true;
-  if (specifier === "@goat2/contracts-rs" || specifier.startsWith("@goat2/contracts-rs/")) return true;
-  return testFile && (specifier === "vitest" || specifier.startsWith("vitest/") || specifier.startsWith("node:"));
+const isPackage = (specifier: string, name: string) => specifier === name || specifier.startsWith(`${name}/`);
+const isTestSpecifier = (specifier: string) => isPackage(specifier, "vitest") || specifier.startsWith("node:");
+
+interface Zone {
+  readonly ratchet: "goat2-client-impure-imports" | "goat2-client-runtime-zone-impure-imports";
+  readonly dir: string;
+  readonly allowsPackage: (specifier: string) => boolean;
+  /** Names a declaration file or a script (no imports or exports) may add to the zone's globals. */
+  readonly globals: ReadonlySet<string>;
+  readonly barrels: boolean;
+}
+
+const ZONE_A: Zone = {
+  ratchet: "goat2-client-impure-imports",
+  dir: GOAT2_CLIENT_SRC,
+  allowsPackage: (specifier) => isPackage(specifier, "@goat2/contracts-rs"),
+  globals: new Set(),
+  barrels: true,
+};
+
+const ZONE_B: Zone = {
+  ratchet: "goat2-client-runtime-zone-impure-imports",
+  dir: GOAT2_CLIENT_RUNTIME,
+  allowsPackage: (specifier) =>
+    ["effect", "@goat2/contracts", "@goat2/contracts-rs"].some((name) => isPackage(specifier, name)) ||
+    specifier.startsWith("@goat2/client/"),
+  globals: RUNTIME_ZONE_GLOBALS,
+  barrels: false,
+};
+
+function declaredNames(statement: ts.Statement): string[] {
+  if (ts.isVariableStatement(statement)) {
+    return statement.declarationList.declarations.flatMap((declaration) => (ts.isIdentifier(declaration.name) ? [declaration.name.text] : []));
+  }
+  if (
+    (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) &&
+    statement.name !== undefined && ts.isIdentifier(statement.name)
+  ) {
+    return [statement.name.text];
+  }
+  return [];
 }
 
 /**
- * One finding per import of a module @goat2/client may not depend on. TypeScript's own pre-processor finds the
- * specifiers (static, type-only, re-export, side-effect, dynamic with or without options, require, import = require),
- * so strings and comments that only look like imports are never read as one.
+ * One finding per import of a module the zone may not depend on (TypeScript's pre-processor finds the specifiers:
+ * static, type-only, re-export, side-effect, dynamic, require, import = require), per relative import that leaves the
+ * zone, per triple-slash lib/types/path reference, per declare global or declare module, per global a declaration
+ * file or script adds beyond the zone's list, and in Zone B per export * (no barrels).
  */
-export function goat2ClientImportFindings(filePath: string, text: string): RatchetFinding[] {
+function zoneSourceFindings(zone: Zone, filePath: string, text: string): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   const testFile = TEST_PATTERN.test(file);
-  const { importedFiles } = ts.preProcessFile(text, true, true);
   const findings: RatchetFinding[] = [];
+  const push = (line: number, detail: string) => findings.push({ ratchet: zone.ratchet, file, line, detail });
+  const lineAt = (pos: number) => countLines(text.slice(0, pos + 1));
+  const { importedFiles, libReferenceDirectives, typeReferenceDirectives, referencedFiles } = ts.preProcessFile(text, true, true);
   for (const { fileName, pos } of importedFiles) {
-    if (allowedSpecifier(fileName, testFile)) continue;
-    const line = countLines(text.slice(0, pos + 1));
-    findings.push({ ratchet: "goat2-client-impure-imports", file, line, detail: `imports ${fileName}` });
+    if (fileName.startsWith("./") || fileName.startsWith("../")) {
+      const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), fileName));
+      if (target.startsWith(zone.dir) || (testFile && target.startsWith(GOAT2_CLIENT_FIXTURES))) continue;
+      push(lineAt(pos), `imports ${fileName}, outside ${zone.dir}`);
+    } else if (!zone.allowsPackage(fileName) && !(testFile && isTestSpecifier(fileName))) {
+      push(lineAt(pos), `imports ${fileName}`);
+    }
+  }
+  for (const [kind, references] of [["lib", libReferenceDirectives], ["types", typeReferenceDirectives], ["path", referencedFiles]] as const) {
+    for (const { fileName, pos } of references) push(lineAt(pos), `references ${kind} ${fileName}`);
+  }
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, scriptKindFor(file));
+  // A declaration file, or a script with no import or export, puts its top-level names in the zone's global scope.
+  const addsGlobals = DECLARATION_PATTERN.test(file) || !ts.isExternalModule(source);
+  for (const statement of source.statements) {
+    const line = source.getLineAndCharacterOfPosition(statement.getStart(source)).line + 1;
+    if (
+      !zone.barrels && ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      (statement.exportClause === undefined || ts.isNamespaceExport(statement.exportClause))
+    ) {
+      push(line, `export * from ${statement.moduleSpecifier.text}: Zone B has no barrels`);
+      continue;
+    }
+    if (ts.isModuleDeclaration(statement) && (statement.flags & ts.NodeFlags.GlobalAugmentation) !== 0) {
+      push(line, "declare global");
+      continue;
+    }
+    if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
+      push(line, `declare module ${statement.name.text}`);
+      continue;
+    }
+    if (!addsGlobals) continue;
+    for (const name of declaredNames(statement)) {
+      if (!zone.globals.has(name)) push(line, `declares global ${name}`);
+    }
   }
   return findings.sort((a, b) => a.line - b.line);
 }
 
-/** The manifest names only @goat2/contracts-rs at runtime, and the tsconfig gives the code no DOM or ambient types. */
+/** Zone A (src/): only @goat2/contracts-rs and its own src/ files (vitest and node: in tests). */
+export function goat2ClientImportFindings(filePath: string, text: string): RatchetFinding[] {
+  return zoneSourceFindings(ZONE_A, filePath, text);
+}
+
+/** Zone B (runtime/): effect, @goat2/contracts, @goat2/contracts-rs, @goat2/client/<subpath> and its own files. */
+export function runtimeZoneSourceFindings(filePath: string, text: string): RatchetFinding[] {
+  return zoneSourceFindings(ZONE_B, filePath, text);
+}
+
+/** A zone's tsconfig: lib set to ECMAScript libs only, no ambient types, and include/files inside the zone. */
+function zoneTsconfigFindings(zone: Zone, tsconfigFile: string, tsconfigJson: string): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  const push = (detail: string) => findings.push({ ratchet: zone.ratchet, file: tsconfigFile, line: 1, detail });
+  const tsconfig = JSON.parse(tsconfigJson) as { compilerOptions?: { lib?: string[]; types?: string[] }; include?: string[]; files?: string[] };
+  const options = tsconfig.compilerOptions ?? {};
+  // With no lib, tsc picks the target's default set, which includes DOM.
+  if (!Array.isArray(options.lib)) push("tsconfig lib is not set");
+  else for (const lib of options.lib.filter((entry) => !PURE_LIB.test(entry))) push(`tsconfig lib includes ${lib}`);
+  if (!Array.isArray(options.types) || options.types.length > 0) push("tsconfig types is not empty");
+  const configDir = NodePath.posix.dirname(tsconfigFile);
+  for (const field of ["include", "files"] as const) {
+    for (const entry of tsconfig[field] ?? []) {
+      const target = `${NodePath.posix.normalize(NodePath.posix.join(configDir, entry))}/`;
+      if (!target.startsWith(zone.dir)) push(`tsconfig ${field} ${entry} leaves ${zone.dir}`);
+    }
+  }
+  return findings;
+}
+
+/** Zone A's manifest names only @goat2/contracts-rs and Zone B's packages at runtime; its tsconfig is ECMAScript only. */
 export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: string): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   const manifest = JSON.parse(packageJson) as Record<string, Record<string, string> | undefined>;
   for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
     for (const name of Object.keys(manifest[field] ?? {})) {
       if (ALLOWED_DEPENDENCIES.has(name)) continue;
+      findings.push({ ratchet: "goat2-client-impure-imports", file: `${GOAT2_CLIENT}/package.json`, line: 1, detail: `${field} names ${name}` });
+    }
+  }
+  return [...findings, ...zoneTsconfigFindings(ZONE_A, `${GOAT2_CLIENT}/tsconfig.json`, tsconfigJson)];
+}
+
+function exportTargets(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (value === null || typeof value !== "object") return [];
+  return Object.values(value as Record<string, unknown>).flatMap(exportTargets);
+}
+
+/**
+ * Zone B is reachable only through "./runtime/*" -> "./runtime/*.ts" (one module per subpath, never a barrel), and once
+ * runtime/ holds code it has its own tsconfig with ECMAScript libs and no ambient types.
+ */
+export function runtimeZoneManifestFindings(packageJson: string, runtimeTsconfigJson: string | null, hasRuntimeFiles: boolean): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  const file = `${GOAT2_CLIENT}/package.json`;
+  const manifest = JSON.parse(packageJson) as { exports?: unknown };
+  const exportsMap = manifest.exports !== null && typeof manifest.exports === "object" ? (manifest.exports as Record<string, unknown>) : {};
+  for (const [key, value] of Object.entries(exportsMap)) {
+    for (const target of new Set(exportTargets(value))) {
+      if (!target.startsWith("./runtime")) continue;
+      if (key === RUNTIME_EXPORT_KEY && target === RUNTIME_EXPORT_TARGET) continue;
       findings.push({
-        ratchet: "goat2-client-impure-imports",
-        file: `${GOAT2_CLIENT}/package.json`,
+        ratchet: "goat2-client-runtime-zone-impure-imports",
+        file,
         line: 1,
-        detail: `${field} names ${name}`,
+        detail: `export ${key} targets ${target}: Zone B is reachable only through ${RUNTIME_EXPORT_KEY}`,
       });
     }
   }
-  const tsconfig = JSON.parse(tsconfigJson) as { compilerOptions?: { lib?: string[]; types?: string[] } };
-  const options = tsconfig.compilerOptions ?? {};
-  const tsconfigFile = `${GOAT2_CLIENT}/tsconfig.json`;
-  // With no lib, tsc picks the target's default set, which includes DOM.
-  if (!Array.isArray(options.lib)) {
-    findings.push({ ratchet: "goat2-client-impure-imports", file: tsconfigFile, line: 1, detail: "tsconfig lib is not set" });
-  } else if (options.lib.some((lib) => lib.toLowerCase().startsWith("dom"))) {
-    findings.push({ ratchet: "goat2-client-impure-imports", file: tsconfigFile, line: 1, detail: "tsconfig lib includes DOM" });
+  const tsconfigFile = `${GOAT2_CLIENT_RUNTIME}tsconfig.json`;
+  if (runtimeTsconfigJson === null) {
+    if (hasRuntimeFiles) findings.push({ ratchet: "goat2-client-runtime-zone-impure-imports", file: tsconfigFile, line: 1, detail: "runtime/tsconfig.json is missing" });
+    return findings;
   }
-  if (!Array.isArray(options.types) || options.types.length > 0) {
-    findings.push({ ratchet: "goat2-client-impure-imports", file: tsconfigFile, line: 1, detail: "tsconfig types is not empty" });
-  }
-  return findings;
+  return [...findings, ...zoneTsconfigFindings(ZONE_B, tsconfigFile, runtimeTsconfigJson)];
 }
 
 function listFiles(repoRoot: string, paths: readonly string[]): string[] {
@@ -118,18 +264,31 @@ export function measureClientCoreRatchets(repoRoot: string): Record<ClientCoreRa
     hostClient.push({ ratchet: "host-client-lines", file, line: lines, detail: `${lines} lines`, weight: lines });
   }
 
-  const impure: RatchetFinding[] = [];
-  for (const file of listFiles(repoRoot, [GOAT2_CLIENT_SRC])) {
-    if (!SOURCE_PATTERN.test(file)) continue;
-    const text = readIfPresent(repoRoot, file);
-    if (text !== null) impure.push(...goat2ClientImportFindings(file, text));
-  }
+  const zoneFindings = (zone: Zone, scan: (file: string, text: string) => RatchetFinding[]) => {
+    const findings: RatchetFinding[] = [];
+    let sources = 0;
+    for (const file of listFiles(repoRoot, [zone.dir])) {
+      if (!SOURCE_PATTERN.test(file)) continue;
+      const text = readIfPresent(repoRoot, file);
+      if (text === null) continue;
+      sources++;
+      findings.push(...scan(file, text));
+    }
+    return { findings, sources };
+  };
+  const zoneA = zoneFindings(ZONE_A, goat2ClientImportFindings);
+  const zoneB = zoneFindings(ZONE_B, runtimeZoneSourceFindings);
   const manifest = readIfPresent(repoRoot, `${GOAT2_CLIENT}/package.json`);
   const tsconfig = readIfPresent(repoRoot, `${GOAT2_CLIENT}/tsconfig.json`);
-  if (manifest !== null && tsconfig !== null) impure.push(...goat2ClientManifestFindings(manifest, tsconfig));
+  if (manifest !== null && tsconfig !== null) zoneA.findings.push(...goat2ClientManifestFindings(manifest, tsconfig));
+  if (manifest !== null) {
+    zoneB.findings.push(...runtimeZoneManifestFindings(manifest, readIfPresent(repoRoot, `${GOAT2_CLIENT_RUNTIME}tsconfig.json`), zoneB.sources > 0));
+  }
 
   return {
     "host-client-lines": hostClient.sort((a, b) => b.line - a.line),
-    "goat2-client-impure-imports": impure,
+    "goat2-client-impure-imports": zoneA.findings,
+    "goat2-client-runtime-zone-impure-imports": zoneB.findings,
   };
 }
+
