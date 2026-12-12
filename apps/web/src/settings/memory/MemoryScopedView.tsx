@@ -4,10 +4,12 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 // Keeps MemorySettingsPage.tsx well under the 1000-line ratchet while letting people configure all six
 // HostSettings memory fields on a remote machine or across "All environments".
 import { useRef, useState } from "react";
-import type { MemoryEpisodicRetention } from "@goat2/contracts-rs";
+import type { MemoryDreamModelConfig, MemoryEpisodicRetention, ModelSelection } from "@goat2/contracts-rs";
 import { V1Boundary } from "../../surfaces.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useWebT, webT as translate } from "../../i18n/index.ts";
+import { ModelChip } from "../../providers/ModelChip.tsx";
+import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   formatAllEnvironmentsToast,
@@ -28,6 +30,7 @@ export type ScopedMemorySettingsPatch = Pick<
   | "memoryEpisodicRetention"
   | "memoryDreamEnabled"
   | "memoryDreamRequireL1Approval"
+  | "memoryDreamModel"
   | "memorySemanticEnabled"
 >;
 
@@ -143,6 +146,7 @@ export function MemoryRemoteScopeView() {
     status,
     unavailableReason,
     targetLabel,
+    remoteMachine,
     scopeGeneration,
     savePatch,
   } = useScopedHostSettingsFeed({
@@ -168,6 +172,7 @@ export function MemoryRemoteScopeView() {
     liveSettings?.memoryEpisodicRetention ?? "90d";
   const dreamEnabled = liveSettings?.memoryDreamEnabled ?? true;
   const dreamRequireL1Approval = liveSettings?.memoryDreamRequireL1Approval ?? true;
+  const dreamModel: MemoryDreamModelConfig = liveSettings?.memoryDreamModel ?? { mode: "auto" };
   const semanticEnabled = liveSettings?.memorySemanticEnabled ?? true;
 
   const commit = (patch: ScopedMemorySettingsPatch) => {
@@ -193,6 +198,32 @@ export function MemoryRemoteScopeView() {
         setSaveError(error instanceof Error ? error.message : webT("settings.memory.scoped.saveFailed"));
       });
   };
+
+  const remoteDreamSelection: ModelSelection | null =
+    dreamModel.mode === "pinned" && dreamModel.selection ? dreamModel.selection : null;
+  const remoteModelPicker = (
+    <ModelChip
+      label={webT("settings.memory.dreamBar.modelPickerAria")}
+      variant="field"
+      popupAlign="end"
+      disabled={saving}
+      selection={remoteDreamSelection}
+      onChange={(next) =>
+        commit({
+          memoryDreamModel: {
+            mode: "pinned",
+            selection: {
+              instanceId: next.instanceId,
+              model: next.model,
+              ...(next.options && next.options.length > 0
+                ? { options: next.options.map((opt) => ({ id: opt.id, value: opt.value })) }
+                : {}),
+            },
+          },
+        })
+      }
+    />
+  );
 
   return (
     <V1Boundary
@@ -330,6 +361,62 @@ export function MemoryRemoteScopeView() {
                   disabled={saving}
                   onChange={(next) => commit({ memoryDreamRequireL1Approval: next })}
                 />
+              </div>
+
+              <div style={ROW_STYLE}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={text(13, INK, 500)}>{webT("settings.memory.dreamBar.title")}</span>
+                  <span style={text(12, MUTED)}>
+                    {webT("settings.memory.dreamBar.autoChainTooltip")}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <select
+                    className="goat2-select"
+                    aria-label={webT("settings.memory.dreamBar.routingModeAria")}
+                    data-memory-remote-dream-mode=""
+                    value={dreamModel.mode}
+                    disabled={saving}
+                    onChange={(event) => {
+                      const nextMode = event.target.value as MemoryDreamModelConfig["mode"];
+                      if (nextMode === "auto") {
+                        commit({ memoryDreamModel: { mode: "auto" } });
+                      } else if (nextMode === "deterministic_only") {
+                        commit({ memoryDreamModel: { mode: "deterministic_only" } });
+                      } else if (remoteDreamSelection) {
+                        commit({
+                          memoryDreamModel: { mode: "pinned", selection: remoteDreamSelection },
+                        });
+                      }
+                    }}
+                    style={{
+                      backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
+                      border: "1px solid var(--goat2-input-border, #D8DADF)",
+                      borderRadius: 7,
+                      padding: "5px 28px 5px 10px",
+                      ...text(12, INK, 500),
+                    }}
+                  >
+                    <option value="auto">{webT("settings.memory.dreamBar.autoOption")}</option>
+                    <option value="deterministic_only">
+                      {webT("settings.memory.dreamBar.deterministicOption")}
+                    </option>
+                    {dreamModel.mode === "pinned" ? (
+                      <option value="pinned">
+                        {remoteDreamSelection
+                          ? `${remoteDreamSelection.instanceId}/${remoteDreamSelection.model}`
+                          : webT("settings.memory.dreamBar.modelPickerAria")}
+                      </option>
+                    ) : null}
+                  </select>
+                  {remoteMachine ? (
+                    <RemoteProvidersScope machine={remoteMachine}>
+                      {remoteModelPicker}
+                    </RemoteProvidersScope>
+                  ) : (
+                    remoteModelPicker
+                  )}
+                </div>
               </div>
 
               <div style={ROW_STYLE}>

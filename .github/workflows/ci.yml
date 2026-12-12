@@ -823,6 +823,42 @@ jobs:
             node scripts/check-surface-parity.ts --no-diff
           fi
 
+      # Part 13 frontend lattice (scripts/check-frontend-layers.py; Python stdlib and Node built-ins only, about 5 s): its
+      # fixture tests, then the layer DAG over apps and packages. The allowlist, scripts/frontend-layers.json and the
+      # frozen exemption lists (lifted v1 package files, mobile lazy imports) are compared with the base, so they only
+      # shrink: a pull request's merge commit against its base (HEAD^1), a direct push against the commit before the
+      # push when it is an ancestor (every pushed commit counts), else HEAD^1. pnpm check:ratchets runs the same full
+      # scan, and against origin/goat2 where a clone has it.
+      - name: Frontend lattice layers (scripts/check-frontend-layers.py)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          node --test scripts/lib/frontend-layers.test.ts
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            for depth in 50 500 5000; do
+              if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then base="$PUSH_BEFORE"; break; fi
+              git fetch --no-tags --quiet --deepen="$depth" origin "$GITHUB_REF" || break
+            done
+            if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
+              base="$PUSH_BEFORE"
+            elif [ "${PUSH_FORCED:-false}" = "true" ]; then
+              echo "lattice: forced push, the commit before it is not an ancestor; comparing with HEAD^1"
+            else
+              echo "lattice: the commit before this push is not in its history; cannot compare the frozen lists" >&2
+              exit 1
+            fi
+          fi
+          if git rev-parse --verify -q "$base" >/dev/null; then
+            python3 scripts/check-frontend-layers.py --changed "$base"
+          else
+            python3 scripts/check-frontend-layers.py
+          fi
+
       # The Go reader of the golden node id vectors (pen/internal/ident/golden_test.go reads its in-module copy) runs
       # here when a pull request changes them or Pen's id rules; the Pen (Go) jobs are opt-in or full CI only.
       - name: Detect golden vector changes for Go

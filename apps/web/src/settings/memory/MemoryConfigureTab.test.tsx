@@ -107,6 +107,13 @@ function makeDetail(overrides: Partial<MemoryStatusDetail> = {}): MemoryStatusDe
     dreamLastRunAt: "2026-12-02T08:00:00.000Z",
     dreamStage: null,
     hasGitDir: false,
+    dreamModel: { mode: "auto" },
+    dreamResolvedModel: "codex/gpt-6-luna",
+    dreamResolvedMode: "agentic",
+    dreamFallbackReason: null,
+    dreamLastRunTier: "agentic",
+    dreamLastRunModel: "codex/gpt-6-luna",
+    dreamLastRunSummary: "3 turns · 1.8s",
     ...overrides,
   };
 }

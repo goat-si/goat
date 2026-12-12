@@ -5,6 +5,7 @@ import type { DirectMode } from "./DirectMode.ts";
 import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
 import type { HostNotificationSettings } from "./HostNotificationSettings.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
+import type { MemoryDreamModelConfig } from "./MemoryDreamModelConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
@@ -225,6 +226,10 @@ memoryDreamEnabled?: boolean,
  * Whether memory dreaming proposals affecting L1 require user approval (default true).
  */
 memoryDreamRequireL1Approval?: boolean,
+/**
+ * Model selection policy for Agentic Memory Dreaming (default `Auto`).
+ */
+memoryDreamModel?: MemoryDreamModelConfig,
 /**
  * Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
  * for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).

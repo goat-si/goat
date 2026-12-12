@@ -834,6 +834,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn rewrite_user_text(&self, text: String) -> String {
         text
     }
+    /// Whether this ACP flavor enforces strict MCP-only sandboxing (disables all native tools
+    /// via session metadata and relies strictly on the driver's allowlisted `goat` MCP tools).
+    /// Defaults to `false` (fail-closed).
+    fn supports_strict_mcp_session(&self) -> bool {
+        false
+    }
+    /// Native tool names disabled via session metadata when `strict_mcp_only` is active.
+    fn strict_mcp_disabled_tools(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// v1 `rewriteUserText` when the rewrite needs the session (Grok asks `grok inspect` for its
     /// skills). Applied to the start of the message before [Self::rewrite_user_text].
     fn rewrite_user_text_for(

@@ -847,6 +847,7 @@ pub(super) async fn stage_l1_and_archive_plans(
                     base_sha256,
                     proposed_content: l1_plan.new_l1_content,
                     unified_diff: diff,
+                    path: Some("MEMORY.md".to_owned()),
                 });
             } else {
                 let allow_shrink = !mem_archived_keys.is_empty() || l1_plan.duplicates_pruned > 0;

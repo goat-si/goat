@@ -27,11 +27,19 @@ pub(super) async fn start_session(
     options: CodexEngineOptions,
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
+    strict_mcp_only_tools: Option<Vec<String>>,
 ) -> Result<EngineHandle, EngineError> {
     let (launch, redact) = launch_for(&options, &spec)?;
-    start_launched(options, spec, launch, redact.clone(), rejected)
-        .await
-        .map_err(|e| redact_error(&redact, e))
+    start_launched(
+        options,
+        spec,
+        launch,
+        redact.clone(),
+        rejected,
+        strict_mcp_only_tools,
+    )
+    .await
+    .map_err(|e| redact_error(&redact, e))
 }
 
 pub(super) async fn start_launched(
@@ -40,6 +48,7 @@ pub(super) async fn start_launched(
     mut launch: Launch,
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
+    strict_mcp_only_tools: Option<Vec<String>>,
 ) -> Result<EngineHandle, EngineError> {
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
@@ -65,7 +74,8 @@ pub(super) async fn start_launched(
         options.transport.clone(),
     );
 
-    let opened = open_thread(&conn, &options, &spec).await;
+    let opened =
+        open_thread_with_strict(&conn, &options, &spec, strict_mcp_only_tools.as_deref()).await;
     let (codex_thread_id, opened_active, native_code_mode) = match opened {
         Ok(opened) => opened,
         Err((stage, error)) => {
@@ -180,6 +190,7 @@ pub(super) async fn start_launched(
         terminals: terminal_watch::TerminalWatch::new(terminal_recheck, !opened_active),
         native_code_mode_reported: native_code_mode,
         start_hold: None,
+        strict_mcp_only_tools,
         exited: false,
     };
     let mut actor = actor;
@@ -365,10 +376,20 @@ pub(super) fn collect_codex_skill_extra_roots(
 
 /// initialize, initialized, config/read (when external MCP servers are present),
 /// skills/extraRoots/set (when host skill directories are present), thread/start or thread/resume.
+#[cfg(test)]
 pub(super) async fn open_thread(
     conn: &Connection,
     options: &CodexEngineOptions,
     spec: &SessionSpec,
+) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
+    open_thread_with_strict(conn, options, spec, None).await
+}
+
+pub(super) async fn open_thread_with_strict(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+    strict_mcp_only_tools: Option<&[String]>,
 ) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
     let initialized: Value = conn
         .request(
@@ -385,7 +406,43 @@ pub(super) async fn open_thread(
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
     let mut native_code_mode = None;
-    let external_mcp = if spec.external_mcp_servers.is_empty() {
+    let mut disabled_user_mcp_servers = Vec::new();
+    let external_mcp = if strict_mcp_only_tools.is_some() {
+        let configured_result = conn
+            .request_value(
+                methods::CONFIG_READ,
+                &json!({ "cwd": spec.engine.cwd, "includeLayers": false }),
+            )
+            .await
+            .map_err(|e| {
+                (
+                    "config/read",
+                    format!("strict MCP sandbox requires reading Codex config: {e}"),
+                )
+            })?;
+        let configured_map = extract_codex_user_mcp_servers(&configured_result).map_err(|()| {
+            (
+                "config/read",
+                "strict MCP sandbox could not inspect user MCP servers".to_owned(),
+            )
+        })?;
+        if let Some(map) = configured_map {
+            for key in map.keys() {
+                if !key.eq_ignore_ascii_case(crate::protocol::client::GOAT_MCP_SERVER)
+                    && !key.eq_ignore_ascii_case(crate::protocol::client::GOAT_DIRECT_MCP_SERVER)
+                    && (key.is_empty() || key.contains('.') || key.chars().any(char::is_whitespace))
+                {
+                    return Err((
+                        "config/read",
+                        "strict MCP sandbox cannot safely disable user MCP server with dotted/invalid key"
+                            .to_owned(),
+                    ));
+                }
+                disabled_user_mcp_servers.push(key.clone());
+            }
+        }
+        Vec::new()
+    } else if spec.external_mcp_servers.is_empty() {
         Vec::new()
     } else {
         let configured_result = conn
@@ -419,7 +476,11 @@ pub(super) async fn open_thread(
         }
         kept
     };
-    let extra_skill_roots = collect_codex_skill_extra_roots(&spec.skills);
+    let extra_skill_roots = if strict_mcp_only_tools.is_some() {
+        Vec::new()
+    } else {
+        collect_codex_skill_extra_roots(&spec.skills)
+    };
     if !extra_skill_roots.is_empty() {
         match tokio::time::timeout(
             SKILLS_EXTRA_ROOTS_TIMEOUT,
@@ -469,8 +530,14 @@ pub(super) async fn open_thread(
         goat_mcp: Some((spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
         thread_id: Some(spec.thread_id.to_string()),
         external_mcp,
-        native_subagent_limit: spec.native_subagent_limit,
+        native_subagent_limit: if strict_mcp_only_tools.is_some() {
+            Some(0)
+        } else {
+            spec.native_subagent_limit
+        },
         codex_version,
+        strict_mcp_only_tools: strict_mcp_only_tools.map(<[String]>::to_vec),
+        disabled_user_mcp_servers,
     };
     let opened: ThreadOpenResponse = match &spec.resume {
         Some(engine_ref) => conn

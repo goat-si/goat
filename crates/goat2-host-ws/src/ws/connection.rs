@@ -56,9 +56,12 @@ pub(super) async fn connection(
     let mut live_access_rx = live_access_fence.as_ref().map(|fence| fence.subscribe());
     // This connection's desktop tab relay attachment, once it attached with the relay credential.
     let mut relay_seq: Option<u64> = None;
-    // SchemaBinary negotiation and the S2 credit window (Part 9 P9-1): binary frames close with 1003
-    // until a grant exists.
-    let mut transport = super::transport_negotiation::ConnTransport::new(app.options.schema_binary);
+    // SchemaBinary (Part 9 P9-1) and client_ws.zstd/1 (Part 14 P14-3) negotiation:
+    // binary frames close with 1003 until a matching grant exists.
+    let mut transport = super::transport_negotiation::ConnTransport::new_with(
+        app.options.schema_binary,
+        app.options.client_ws_zstd,
+    );
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -255,7 +258,7 @@ pub(super) async fn connection(
                     break;
                 }
                 let msg = match msg {
-                    Message::Binary(bytes) => match transport.inbound_binary(&bytes) {
+                    Message::Binary(bytes) => match transport.inbound_binary_off_runtime(bytes.to_vec()).await {
                         super::codec::Inbound::Text { text, ack } => {
                             if let Some(ack) = ack
                                 && sink.send(Message::Binary(ack.into())).await.is_err()
@@ -624,7 +627,9 @@ pub(super) async fn connection(
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
                 let len=out.len();
                 // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let (text, write_cancel, write_commit) = match out.body {
+                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
+                let is_preview = matches!(out.body, Body::PreviewFrame { .. });
+                let (text, write_cancel, write_commit) = match out.body {
                     // A relay request whose gate refuses is dropped unsent (its cell already ended it).
                     Body::Relay { mut frame, gate, .. } => {
                         let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
@@ -641,7 +646,21 @@ pub(super) async fn connection(
                     }
                     body => (Outgoing { body, live: None }.into_text(), None, None),
                 };
-                let sent = write_frame_with_cancel(&mut sink, text, write_cancel).await;
+                let sent = if !is_preview && write_cancel.is_none() && transport.client_ws_zstd().is_enabled() {
+                    let mode = transport.client_ws_zstd();
+                    match super::client_compression::encode_outbound_off_runtime(text, mode).await {
+                        Some((text, packed)) => {
+                            let msg = match packed {
+                                Some(bytes) => Message::Binary(bytes.into()),
+                                None => Message::Text(text.into()),
+                            };
+                            sink.send(msg).await.map_err(|_| ())
+                        }
+                        None => Err(()),
+                    }
+                } else {
+                    write_frame_with_cancel(&mut sink, text, write_cancel).await
+                };
                 if sent.is_ok()
                     && let Some(commit) = write_commit
                 {

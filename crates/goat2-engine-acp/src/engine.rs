@@ -241,6 +241,8 @@ pub struct AcpEngineFactory {
     /// ([crate::capabilities::native_fork_backed]); clones share it, so the factory's
     /// capabilities offer native fork only where the runtime backs it.
     fork_advertised: Arc<AtomicBool>,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
 }
 
 /// [AcpEngineFactory::with_write_hook].
@@ -599,6 +601,8 @@ struct Shared {
     send_refused: AtomicBool,
     /// Optional staleness monitor checked by `EngineSession::program_status`.
     program_status_check: Option<Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>>,
+    /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
+    strict_mcp_only_tools: Option<Vec<String>>,
 }
 
 impl Drop for Shared {
