@@ -56,6 +56,12 @@ describe("fresh main bot with no chosen model", () => {
     expect(textbox.textContent).toBe(draft);
     expect(transport.sent.filter((f) => f.type === "send_input")).toHaveLength(0);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    // #5664: with no provider set up, the picker Send opened says one is needed and offers to add one; it is not an
+    // empty Favorites list.
+    const panel = document.querySelector<HTMLElement>("[data-model-panel] [data-no-providers]");
+    expect(panel?.textContent).toContain("Add a provider to start");
+    expect(panel?.querySelector("[data-no-providers-add]")?.textContent).toBe("Add a provider");
+    expect(document.querySelector("[data-model-panel]")?.textContent).not.toContain("Star a model to keep it here.");
     view.unmount(); client.close(); restore();
   });
 
