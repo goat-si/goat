@@ -698,6 +698,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     token: endpoint.token,
     status: endpoint.status,
     ...(endpoint.serviceVersion !== undefined ? { serviceVersion: endpoint.serviceVersion } : {}), ...(endpoint.reason !== undefined ? { reason: endpoint.reason } : {}),
+    ...(endpoint.reasonKind !== undefined ? { reasonKind: endpoint.reasonKind, port: endpoint.port } : {}),
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
     ...bench?.hostInfo(),
   };

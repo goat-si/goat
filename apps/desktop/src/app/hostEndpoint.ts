@@ -9,6 +9,9 @@
  */
 export type HostEndpointStatus = "pending" | "ready" | "down";
 
+/** A down host's cause the page can name in the person's language (#5624); other causes show the raw reason only. */
+export type HostDownReasonKind = "port_busy";
+
 export interface HostEndpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
@@ -16,6 +19,10 @@ export interface HostEndpoint {
   readonly serviceVersion?: string;
   /** Redacted diagnostic reason when status is "down". */
   readonly reason?: string;
+  /** What the reason says, when it is a cause the page names (status "down" only). */
+  readonly reasonKind?: HostDownReasonKind;
+  /** The port another server holds, with reasonKind "port_busy". */
+  readonly port?: number;
 }
 
 export const NO_HOST_ENDPOINT: HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
@@ -34,6 +41,15 @@ export interface HostEndpointState {
   readonly lastExit?: string | null;
 }
 
+// goat2-host's own line for a port another server holds (crates/goat2-host-kit/src/net.rs bind_exclusive, pinned by
+// hostEndpoint.test.ts). Only this line counts: a bare EADDRINUSE can be any socket of the host.
+const PORT_BUSY = /\bport (\d{1,5}) is already used by another server on this machine\b/;
+
+function downCause(reason: string): { readonly reasonKind: HostDownReasonKind; readonly port: number } | null {
+  const port = Number(PORT_BUSY.exec(reason)?.[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? { reasonKind: "port_busy", port } : null;
+}
+
 /** {wsUrl, token} of a ready host that announced an address and has a token; an empty endpoint otherwise. */
 export function hostEndpointOf(state: HostEndpointState): HostEndpoint {
   const wsUrl = state.announce?.wsUrl;
@@ -43,9 +59,11 @@ export function hostEndpointOf(state: HostEndpointState): HostEndpoint {
   // A ready host without an address or token cannot be reached yet: still pending.
   if (PENDING_PHASES.has(state.phase) || state.phase === "ready") return NO_HOST_ENDPOINT;
   const reason = state.blockedBy?.trim() || state.lastError?.trim() || state.lastExit?.trim() || undefined;
-  return reason ? Object.freeze({ wsUrl: null, token: null, status: "down", reason }) : HOST_DOWN;
+  if (!reason) return HOST_DOWN;
+  return Object.freeze({ wsUrl: null, token: null, status: "down", reason, ...downCause(reason) });
 }
 
 export function sameHostEndpoint(a: HostEndpoint, b: HostEndpoint): boolean {
-  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status && a.serviceVersion === b.serviceVersion && a.reason === b.reason;
+  return a.wsUrl === b.wsUrl && a.token === b.token && a.status === b.status && a.serviceVersion === b.serviceVersion && a.reason === b.reason
+    && a.reasonKind === b.reasonKind && a.port === b.port;
 }

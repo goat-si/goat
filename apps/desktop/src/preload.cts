@@ -82,26 +82,32 @@ interface Goat2HostEndpoint {
   readonly status: "pending" | "ready" | "down";
   readonly serviceVersion?: string;
   readonly reason?: string;
+  /** A cause the page names in the person's language (#5624; app/hostEndpoint.ts). */
+  readonly reasonKind?: "port_busy";
+  readonly port?: number;
 }
 const NO_ENDPOINT: Goat2HostEndpoint = Object.freeze({ wsUrl: null, token: null, status: "pending" });
 /** Main trusts this page: it answered goat2:host-info with a build. A refused page never holds an endpoint. */
 const hostTrusted = info.build !== null;
 const endpointOf = (value: unknown): Goat2HostEndpoint => {
   if (typeof value !== "object" || value === null) return NO_ENDPOINT;
-  const { wsUrl, token, status, serviceVersion, reason } = value as { wsUrl?: unknown; token?: unknown; status?: unknown; serviceVersion?: unknown; reason?: unknown };
+  const { wsUrl, token, status, serviceVersion, reason, reasonKind, port } = value as { wsUrl?: unknown; token?: unknown; status?: unknown; serviceVersion?: unknown; reason?: unknown; reasonKind?: unknown; port?: unknown };
   // Authenticated endpoint only: an address without its token is no endpoint.
   if (typeof wsUrl === "string" && wsUrl.length > 0 && typeof token === "string" && token.length > 0) {
     return Object.freeze({ wsUrl, token, status: "ready", ...(typeof serviceVersion === "string" ? { serviceVersion } : {}) });
   }
   const safeReason = typeof reason === "string" && reason.trim().length > 0 ? reason.trim().slice(0, 240) : undefined;
-  return status === "down" ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}) }) : NO_ENDPOINT;
+  const portBusy = reasonKind === "port_busy" && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
+  return status === "down"
+    ? Object.freeze({ wsUrl: null, token: null, status: "down", ...(safeReason ? { reason: safeReason } : {}), ...(portBusy ? { reasonKind: "port_busy" as const, port } : {}) })
+    : NO_ENDPOINT;
 };
 let hostEndpoint: Goat2HostEndpoint = hostTrusted ? endpointOf(info) : NO_ENDPOINT;
 const hostEndpointListeners = new Set<(endpoint: Goat2HostEndpoint) => void>();
 if (hostTrusted) {
   ipcRenderer.on("goat2:host-endpoint-changed", (_event: unknown, value: unknown) => {
     const next = endpointOf(value);
-    if (next.wsUrl === hostEndpoint.wsUrl && next.token === hostEndpoint.token && next.status === hostEndpoint.status && next.serviceVersion === hostEndpoint.serviceVersion && next.reason === hostEndpoint.reason) return;
+    if (next.wsUrl === hostEndpoint.wsUrl && next.token === hostEndpoint.token && next.status === hostEndpoint.status && next.serviceVersion === hostEndpoint.serviceVersion && next.reason === hostEndpoint.reason && next.reasonKind === hostEndpoint.reasonKind && next.port === hostEndpoint.port) return;
     // An empty push (host gone, restarting) clears the cached endpoint at once.
     hostEndpoint = next;
     for (const listener of [...hostEndpointListeners]) {
