@@ -332,7 +332,7 @@ export function AccountSettingsMain({
     const started = await startSignInFromTap(provider, onOpenExternalUrl);
     if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
     if (started === "failed") throw new SignInStartReported();
-    if (started === "blocked" && mountedRef.current) setSignInTabBlocked(true);
+    if (started === "blocked") setSignInTabBlocked(true);
   };
   const effectiveOnStartSignIn =
     onStartSignIn ??
