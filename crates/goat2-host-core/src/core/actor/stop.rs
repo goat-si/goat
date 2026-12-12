@@ -320,8 +320,10 @@ impl Actor {
                 None
             }
             Phase::Running(run) => {
-                // `hold` marks the person's Stop action. Parent and cascaded stops are unmarked.
-                // The first stopper wins, including an unmarked stop or a recorded interrupt.
+                // `hold` is the person's Stop button (stop_thread); a parent's thread.stop and
+                // the cascade to wait children stop without it and are not marked. The first
+                // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
+                // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
                 if mark_person && !already_stopping && run.interrupted_by.is_none() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: None,
