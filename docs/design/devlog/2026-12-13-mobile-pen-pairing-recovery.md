@@ -15,6 +15,9 @@ branch is based on `868bcae59b7c`.
   A saved local catalog remains authoritative on later launches.
 - The existing Pair screen tests were split at the Pen flow to bring both
   authored files below the 1,000-line limit.
+- Review fixes at `9b845cc99b`, `a3b8f57d3d`, and `6c134a5c5a` cover an
+  interruption after the approved key is promoted, forgetting a Pen connection
+  before reinstall, and resuming the specific machine from a fresh scan.
 
 ## Verification
 
@@ -23,5 +26,9 @@ branch is based on `868bcae59b7c`.
   regressions include resuming after a confirmation timeout and explicitly
   discarding a stored attempt without dialing.
 - Mobile TypeScript typecheck passed.
+- The pre-review mobile suite passed 9,761 tests, with one skipped.
+  After review, the focused mobile suite passed 124 tests, the Pen Protocol
+  suite passed 465, and the Release React Compiler project passed all 43
+  Pair screen tests. Pen Protocol typecheck passed.
 - NOT RUN: the paired iOS Release Hermes build and GOAT Phone Use screenshot.
   The Linux VM has no Xcode simulator.
