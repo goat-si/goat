@@ -81,7 +81,8 @@ A-gate round 1 (Terra xhigh, read-only, on `796dedcff3`): FAIL with one P1 (#562
   The recheck checks a recorded path that is an existing file through its folder and by opening the file, so a denial
   on the file alone stays (A-gate P2).
 - #5621: a `settings` deep-link kind for `<own scheme>://settings[/<page>]` and same-origin `/settings[/<page>]` app
-  links with no query or fragment, with lowercase `[a-z0-9-]` segments only. An app link with a query or fragment
+  links with no query or fragment, with at most three `[a-z0-9-]` page segments, matched case-insensitively and
+  opened lowercased (C-gate P2: the plain-segment rule is case-insensitive on purpose). An app link with a query or fragment
   (OAuth's `/settings/channels#state=...` resume) stays a page load as today, and OAuth callbacks are classified first.
   The link rides the thread-link queue to the main window (cold start included); preload and renderer accept the new
   kind, and the renderer opens Settings at that path (`resolveSettingsRoute` maps `/settings` to General). Only the
@@ -90,11 +91,22 @@ A-gate round 1 (Terra xhigh, read-only, on `796dedcff3`): FAIL with one P1 (#562
 - #5661: a press of the same pointer id proves the stored yielding press ended, and `pointercancel` clears it. With
   AppLock off the picture is view-only unless the person holds the surface (`yieldMode` `hold`, confirmed); a paused
   co-driven phone stays view-only. Resume hands it back and the picture becomes view-only.
-- #5662: the path is resolved through its deepest resolvable ancestor (any resolution error walks up, so an
-  uncreated or unreadable subpath behind a symlink still resolves), put in plain form (Windows), and a member holds it
-  when the ancestor at the member's depth is the same folder by `paths::same_folder` (string, then case-insensitive
-  with device and inode). Deepest member wins; no match still falls back to the primary, as a worktree outside every
-  member is the primary's.
+- #5662 (A-gate round 2 P1 folded): the path is resolved through its deepest existing ancestor, stepping only over
+  parts that do not exist at all; any other failure (an unreadable folder, a symlink loop, a dangling symlink) leaves
+  the folder unresolved. The resolved path is put in plain form (Windows), and a member holds it when the ancestor at
+  the member's depth is the same folder by `paths::same_folder` (string, then case-insensitive with device and inode).
+  Deepest member wins; a folder outside every member is the primary's; an unresolved folder has no member at all, and
+  every caller (secrets, run script, settle scripts, observed check) refuses or skips it. Single-folder projects resolve
+  nothing.
+
+C-gate round 1 on `50b71adf3a` (Terra xhigh, read-only): FAIL with two P1s, both folded. #5662: a member folder that
+is gone and a folder spelled in other letter case cannot be compared by device and inode, and `same_folder` answered
+"another folder", so the primary's secrets applied: member matching is now three-way and "cannot tell" fails closed
+(`a_case_variant_of_a_member_folder_that_is_gone_has_no_member`, which answered `Ok(Some("api"))` before). #5628: the
+remove, inline, replace and stash handlers still released uploads during an in-flight send: they now defer to the
+reconciliation once the send settles (`lets go of an upload removed, inlined, replaced or stashed during a send only
+once the send settles`, which released three uploads at once before). GOAT 1 also forwards trackpad scroll begin
+(`DesktopWindow.ts`); GOAT 2's main window never did, so it stays out of this parity fix.
 
 ## Active Branches/SHAs
 
