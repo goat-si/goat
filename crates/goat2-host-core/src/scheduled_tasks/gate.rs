@@ -220,16 +220,6 @@ fn standing_in(
     }
 }
 
-fn caller_live(host: &Host, caller: &Caller) -> bool {
-    !host.is_shutting_down()
-        && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
-            rt.active_run.as_ref() == Some(&caller.run_id)
-                && rt.process_generation == caller.process_generation
-                && !rt.stopping
-                && rt.fenced.is_none()
-        })
-}
-
 fn runtime_mode_rank(mode: &RuntimeMode) -> u8 {
     match mode {
         RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
@@ -248,7 +238,7 @@ fn normalize_runtime_mode(mode: &RuntimeMode) -> RuntimeMode {
 
 #[allow(clippy::result_large_err)]
 fn check_preconditions(host: &Host, caller: &Caller) -> Result<ThreadCard, SurfaceResult> {
-    if !caller_live(host, caller) {
+    if !host.caller_live(caller) {
         return Err(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "no_active_run",
