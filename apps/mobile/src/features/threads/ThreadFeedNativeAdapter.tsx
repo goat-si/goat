@@ -5,7 +5,7 @@ import {
   type FeedEvents,
   type FeedRow,
   type GoatThreadFeedHandle,
-} from "@goat/mobile-thread-feed-native";
+} from "../../../modules/goat-thread-feed";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import type { RunId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
@@ -20,8 +20,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { View, type LayoutChangeEvent, type NativeSyntheticEvent } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { Keyboard, Platform, View, type LayoutChangeEvent, type NativeSyntheticEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
 
@@ -102,6 +101,21 @@ function checkpointFor(rows: ReadonlyArray<ThreadFeedRow>, turnId: string): Thre
 
 type Handler<K extends keyof FeedEvents> = (event: NativeSyntheticEvent<FeedEvents[K]>) => void;
 
+/** The software keyboard's height while it is shown (the native feed lifts its tail by it). */
+function useKeyboardHeight(): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const show = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hide = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const subscriptions = [
+      Keyboard.addListener(show, (event) => setHeight(event.endCoordinates.height)),
+      Keyboard.addListener(hide, () => setHeight(0)),
+    ];
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, []);
+  return height;
+}
+
 /**
  * The thread timeline on the native feed: the same presented rows as the RN list, sent as row batches. Anything
  * the native feed cannot show with the RN feed's actions (nativeThreadFeedBlocker, worktree setup, a pending
@@ -128,7 +142,7 @@ export function ThreadFeedNativeAdapter({
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
   const insets = useSafeAreaInsets();
-  const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
+  const keyboardHeight = useKeyboardHeight();
   const [interaction, setInteraction] = useState<Interaction>({
     expandedWorkGroups: {},
     expandedWorkRows: {},
@@ -183,14 +197,14 @@ export function ThreadFeedNativeAdapter({
     if (blocker !== null) onFallback(blocker);
   }, [blocker, onFallback]);
 
-  const thinkingLabel = gt("Thinking");
   const rows = useMemo<Array<FeedRow>>(
     () =>
       mapThreadFeedRows(presented, {
-        labels: { thinking: thinkingLabel, changedFiles: (count) => gt("{count} files", { count }) },
+        // The RN thinking row's own fallback label (thread-work-log ThreadThinkingRow).
+        labels: { thinking: "Thinking", changedFiles: (count) => gt("{count} files", { count }) },
         expandedWorkRows: interaction.expandedWorkRows,
       }),
-    [presented, interaction.expandedWorkRows, thinkingLabel, gt],
+    [presented, interaction.expandedWorkRows, gt],
   );
   const toggles = useMemo(() => toggleTargets(presented), [presented]);
   const showNative = blocker === null && props.contentPresentation.kind === "ready" && rows.length > 0;

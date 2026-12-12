@@ -6,7 +6,7 @@
  * place); anything else is `replaceText`. Rows the native feed cannot draw with the RN feed's actions yet make
  * `nativeThreadFeedBlocker` name a reason, and the screen keeps the RN feed.
  */
-import type { FeedRow, RowBatch, RowOp, TextLane, TextLaneName } from "@goat/mobile-thread-feed-native";
+import type { FeedRow, RowBatch, RowOp, TextLane, TextLaneName } from "../../../modules/goat-thread-feed";
 import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
 
 import type { ThreadFeedActivity } from "../../lib/threadActivity";

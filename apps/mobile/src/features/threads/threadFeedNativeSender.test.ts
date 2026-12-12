@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { FeedRow, RowBatch } from "@goat/mobile-thread-feed-native";
+import type { FeedRow, RowBatch } from "../../../modules/goat-thread-feed";
 import {
   applyRowBatch,
   emptyFeedState,
   type FeedState,
-} from "@goat/mobile-thread-feed-native/src/reducer.ts";
+} from "../../../modules/goat-thread-feed/src/reducer.ts";
 
 import { createNativeFeedSender, type NativeBatchResult } from "./threadFeedNativeRowMapper";
 

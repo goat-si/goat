@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { FeedRow } from "@goat/mobile-thread-feed-native";
+import type { FeedRow } from "../../../modules/goat-thread-feed";
 // The reference reducer only: the package index also loads the native view.
 import {
   applyRowBatch,
   emptyFeedState,
   type FeedState,
-} from "@goat/mobile-thread-feed-native/src/reducer.ts";
+} from "../../../modules/goat-thread-feed/src/reducer.ts";
 
 import type { ThreadFeedRow } from "./pending-thread-feed";
 import {
