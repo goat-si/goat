@@ -6,7 +6,7 @@ import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 
 const loadStageMode = () => import("./StageModeHost.tsx");
 
-export const StageModeRail = deferredSurface(() => loadStageMode().then((m) => m.StageModeRail));
+export const StageModeRail = deferredSurface(() => loadStageMode().then((m) => m.StageModeRail), { reloadGuard: "stage-mode-rail" });
 export const StageModeSurface = deferredSurface(() => loadStageMode().then((m) => m.StageModeSurface), {
   failed: DeferredLoadFailedNotice,
 });

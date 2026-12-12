@@ -923,7 +923,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"
             ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></RootErrorBoundary>
-            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></LazyRouteBoundary>}
+            : <LazyRouteBoundary route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></LazyRouteBoundary>}
         </div>
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}

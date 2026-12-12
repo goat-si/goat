@@ -117,16 +117,16 @@ export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
 // its own Suspense; preloadDeferredSurfaces fetches them once the page is idle after the first frame.
 // The right panel mounts in every thread view: a chunk that failed to load shows in the panel, never in the thread.
 const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel), { failed: RightPanelLoadFailed });
-const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen));
-const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar));
-const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen));
-const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar));
-const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail));
-const GeneralScreen = deferredSurface(() => import("./GeneralSettingsScreen").then((m) => m.GeneralSettingsScreen));
-const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").then((m) => m.StorageSettingsScreen));
-const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection));
-const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection));
-const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection));
+const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen), { reloadGuard: "fleet-screen" });
+const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar), { reloadGuard: "fleet-sidebar" });
+const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen), { reloadGuard: "inbox-screen" });
+const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar), { reloadGuard: "inbox-sidebar" });
+const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail), { reloadGuard: "inbox-detail" });
+const GeneralScreen = deferredSurface(() => import("./GeneralSettingsScreen").then((m) => m.GeneralSettingsScreen), { reloadGuard: "general-settings" });
+const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").then((m) => m.StorageSettingsScreen), { reloadGuard: "storage-settings" });
+const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection), { reloadGuard: "disk-usage" });
+const WorktreeTableSection = deferredSurface(() => import("./WorktreeTableSection").then((m) => m.V1WorktreeTableSection), { reloadGuard: "worktree-table" });
+const WorktreeSettingsSection = deferredSurface(() => import("./WorktreeSettingsSection").then((m) => m.V1WorktreeSettingsSection), { reloadGuard: "worktree-settings" });
 // P14-4a: the keyboard shortcuts dialog is mounted closed in every workspace, so its own chunk (deferredDialog.ts); closing
 // goes through its owner or its store, as the dialog's own close does.
 const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
