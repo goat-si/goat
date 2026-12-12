@@ -3,7 +3,7 @@ import { PenError } from "../../../../packages/pen-protocol/src/client/errors";
 import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView as ProtocolPairingView, type PairResponse } from "../../../../packages/pen-protocol/src/client/pairingFlow";
 import type { Clock, Random } from "../../../../packages/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
-import { createPenMachines } from "./penMachines";
+import { createPenMachines, penMachineDirect } from "./penMachines";
 import { nodeItems, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
@@ -454,7 +454,7 @@ export function createPenPairing(options: PenPairingOptions) {
     async revalidateMachineIdentity(nodeId: string, phoneKeyRef: string): Promise<IdentityOutcome> {
       const machine = await machines.load(nodeId);
       if (!machine || machine.phoneKeyRef !== phoneKeyRef || machine.refusedAt !== undefined) return "pending";
-      return identify(machine, undefined, true);
+      return identify({ ...machine, direct: penMachineDirect(machine) }, undefined, true);
     },
     /** Settles once the identity read started by the last lost-200 pairing has finished (tests, and a UI that waits). */
     async identified(): Promise<IdentityOutcome | undefined> { return identifying; },

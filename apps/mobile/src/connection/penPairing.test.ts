@@ -282,8 +282,11 @@ describe("Pen mobile pairing", () => {
     const s = setup([new Error("network")], undefined, { readIdentity });
     await s.client.pair(qr);
     expect(await s.client.identified()).toBe("completed");
+    const direct = ["192.168.1.8:47021"];
+    await s.client.machines.setManualDirect(nodeId, direct);
     const machine = (await s.client.machines.load(nodeId))!;
     expect(await s.client.revalidateMachineIdentity(nodeId, machine.phoneKeyRef)).toBe("pending");
+    expect(readIdentity.mock.lastCall?.[0].direct).toEqual(direct);
     expect(await s.client.machines.load(nodeId)).not.toHaveProperty("refusedAt");
     expect(await s.client.revalidateMachineIdentity(nodeId, machine.phoneKeyRef)).toBe("refused");
     expect(await s.client.machines.load(nodeId)).toMatchObject({
