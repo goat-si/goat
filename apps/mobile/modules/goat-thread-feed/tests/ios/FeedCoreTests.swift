@@ -99,6 +99,9 @@ func testPolicies() {
     case "inset":
       let result = anchor.insetChanged(contentHeight: step["contentHeight"]!.number!, viewport: step["viewport"]!.number!)
       check(targetJSON(result.target) == step["target"]! && emitJSON(result.emit) == step["emit"]!, label)
+    case "repin":
+      let result = anchor.repin(contentHeight: step["contentHeight"]!.number!, viewport: step["viewport"]!.number!)
+      check(targetJSON(result.target) == step["target"]! && emitJSON(result.emit) == step["emit"]!, label)
     default:
       anchor.liftMode = KeyboardLiftMode(rawValue: step["mode"]!.string!)!
     }

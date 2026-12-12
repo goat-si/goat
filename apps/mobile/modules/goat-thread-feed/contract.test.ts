@@ -122,6 +122,10 @@ describe("pinned-tail anchor (shared fixture)", () => {
         const result = anchor.insetChanged(step.contentHeight, step.viewport);
         expect(result.target, label).toBe(step.target);
         expect(result.emit, label).toEqual(step.emit);
+      } else if (step.op === "repin") {
+        const result = anchor.repin(step.contentHeight, step.viewport);
+        expect(result.target, label).toBe(step.target);
+        expect(result.emit, label).toEqual(step.emit);
       } else {
         anchor.setLiftMode(step.mode);
       }

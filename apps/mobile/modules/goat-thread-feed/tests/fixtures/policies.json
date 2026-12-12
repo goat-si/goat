@@ -407,6 +407,54 @@
     "pinned": true,
     "nearBottom": true,
     "target": 0
+   },
+   {
+    "op": "liftMode",
+    "mode": "whenAtEnd",
+    "pinned": true,
+    "nearBottom": true
+   },
+   {
+    "op": "scroll",
+    "offset": 0,
+    "contentHeight": 1500,
+    "viewport": 500,
+    "user": true,
+    "pinned": false,
+    "nearBottom": false,
+    "emit": {
+     "pinned": false,
+     "nearBottom": false
+    }
+   },
+   {
+    "op": "repin",
+    "contentHeight": 1500,
+    "viewport": 500,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 1000,
+    "emit": {
+     "pinned": true,
+     "nearBottom": true
+    }
+   },
+   {
+    "op": "content",
+    "contentHeight": 1800,
+    "viewport": 500,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 1300
+   },
+   {
+    "op": "repin",
+    "contentHeight": 1800,
+    "viewport": 500,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 1300,
+    "emit": null
    }
   ]
  }

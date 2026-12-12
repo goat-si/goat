@@ -100,6 +100,10 @@ private fun testPolicies() {
         val result = anchor.insetChanged(height!!, viewport!!)
         check(target(result.target) == step["target"] && emitJson(result.emit) == step["emit"]) { label }
       }
+      "repin" -> {
+        val result = anchor.repin(height!!, viewport!!)
+        check(target(result.target) == step["target"] && emitJson(result.emit) == step["emit"]) { label }
+      }
       else -> anchor.liftMode = KeyboardLiftMode.of(step["mode"]!!.string)
     }
     check(anchor.pinned == step["pinned"]!!.bool && anchor.nearBottom == step["nearBottom"]!!.bool) { label + " state" }
