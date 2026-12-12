@@ -168,18 +168,22 @@ impl Tracker {
 }
 
 /// Replaces the file, never writes in place: a crash mid-write leaves the previous log. Only inside a data dir that
-/// still exists (a heartbeat never recreates a removed one).
+/// still exists: `fleet/` is made with `create_dir`, which fails when the data dir itself is gone, so a heartbeat
+/// never recreates a removed one.
 fn save(path: &Path, log: &AwakeLog) {
     let Some(fleet) = path.parent() else {
         return;
     };
-    if !fleet.is_dir() && !fleet.parent().is_some_and(Path::is_dir) {
-        return;
+    if !fleet.is_dir() {
+        match std::fs::create_dir(fleet) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return,
+        }
     }
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    let written = std::fs::create_dir_all(fleet)
-        .and_then(|()| std::fs::write(&tmp, log.to_json().to_string()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+    let written =
+        std::fs::write(&tmp, log.to_json().to_string()).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

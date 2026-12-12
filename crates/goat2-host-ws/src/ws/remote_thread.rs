@@ -517,8 +517,6 @@ async fn relay(
             () = async { match promoter.as_deref_mut() { Some(p) => p.due().await, None => std::future::pending().await } },
                 if promoter.is_some() && candidate.is_idle() && want.sub.is_some() && got_first && resume.cursor.is_some() && relayed(path.as_ref()) => {
                 if let Some(p) = promoter.as_deref() {
-                    // Only resyncs sent from now on may lack their answer when the stream is replaced.
-                    resynced.clear();
                     candidate = Candidate::Opening(p.open());
                 }
             }

@@ -6,6 +6,7 @@
 use goat2_host_testkit as _;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,9 +36,17 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The owner machine B as its peer router sees it: the real host, plus the binding of A's Pen node.
+/// The owner machine B as its peer router sees it: the real host, plus the binding of A's Pen node. It counts the
+/// thread subscriptions it serves and can hold its direct links from one of them on (the overlap of AC1).
 struct BoundHost {
     host: Host,
+    /// Subscriptions started (`watch_thread`, before their replay reads the store) and replayed (`running_items`,
+    /// after it).
+    started: watch::Sender<usize>,
+    replayed: watch::Sender<usize>,
+    /// From the subscription with this number on (0: never), B's direct links hold what B sends.
+    hold_from: AtomicUsize,
+    direct_hold: Arc<watch::Sender<bool>>,
 }
 
 #[async_trait]
@@ -63,12 +72,21 @@ impl WsHost for BoundHost {
         self.host.watch_cards()
     }
     fn watch_thread(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        let mut started = 0;
+        self.started.send_modify(|n| {
+            *n += 1;
+            started = *n;
+        });
+        if started == self.hold_from.load(Ordering::SeqCst) {
+            self.direct_hold.send_replace(true);
+        }
         self.host.watch_thread(id)
     }
     fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
         WsHost::live_streams(&self.host, id, streams)
     }
     fn running_items(&self, id: &ThreadId) -> Vec<Arc<TurnItem>> {
+        self.replayed.send_modify(|n| *n += 1);
         self.host.running_items(id)
     }
     fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
@@ -127,6 +145,8 @@ struct PromotionDialer {
     streams: mpsc::Sender<(PeerIo, Peer)>,
     hint: watch::Sender<DirectPathHint>,
     relay_cut: watch::Sender<bool>,
+    /// While set, direct links hold what B sends (in order) until it is cleared.
+    direct_hold: Arc<watch::Sender<bool>>,
     candidate: Mutex<Vec<Candidate>>,
     bound_node: Mutex<String>,
     /// Direct candidates opened so far (tests wait on it).
@@ -135,10 +155,12 @@ struct PromotionDialer {
 }
 
 /// Copies bytes both ways until either side ends; once `cut` is set it forwards nothing more and keeps both open.
+/// While `hold` is set, what B sends waits here, in order, until it is cleared.
 async fn pipe(
     mut near: DuplexStream,
     mut far: DuplexStream,
     mut cut: Option<watch::Receiver<bool>>,
+    mut hold: Option<watch::Receiver<bool>>,
 ) {
     let (mut up, mut down) = ([0u8; 16 * 1024], [0u8; 16 * 1024]);
     loop {
@@ -151,7 +173,12 @@ async fn pipe(
                 _ => break,
             },
             n = far.read(&mut down) => match n {
-                Ok(n) if n > 0 => if near.write_all(&down[..n]).await.is_err() { break },
+                Ok(n) if n > 0 => {
+                    if let Some(hold) = hold.as_mut() {
+                        let _ = hold.wait_for(|held| !*held).await;
+                    }
+                    if near.write_all(&down[..n]).await.is_err() { break }
+                }
                 _ => break,
             },
         }
@@ -180,7 +207,8 @@ impl PromotionDialer {
         let (client, near) = tokio::io::duplex(1 << 16);
         let (far, server) = tokio::io::duplex(1 << 16);
         let cut = relayed.then(|| self.relay_cut.subscribe());
-        let link = tokio::spawn(pipe(near, far, cut));
+        let hold = (!relayed).then(|| self.direct_hold.subscribe());
+        let link = tokio::spawn(pipe(near, far, cut, hold));
         self.links.lock().unwrap().push(link.abort_handle());
         self.streams
             .send((
@@ -300,6 +328,7 @@ async fn test_host(device: &str) -> TestHost {
 struct Mesh {
     a: TestHost,
     b: TestHost,
+    bound: Arc<BoundHost>,
     dialer: Arc<PromotionDialer>,
     peer_server: tokio::task::JoinHandle<()>,
     ui_server: tokio::task::JoinHandle<()>,
@@ -310,8 +339,13 @@ impl Mesh {
     async fn new(candidates: Vec<Candidate>) -> Self {
         let a = test_host("device-a").await;
         let b = test_host("device-b").await;
+        let direct_hold = Arc::new(watch::channel(false).0);
         let bound = Arc::new(BoundHost {
             host: b.host.clone(),
+            started: watch::channel(0).0,
+            replayed: watch::channel(0).0,
+            hold_from: AtomicUsize::new(0),
+            direct_hold: direct_hold.clone(),
         });
         let access = PeerAccess::new("node-b");
         access.set_members(
@@ -322,12 +356,13 @@ impl Mesh {
         let (streams, rx) = mpsc::channel(32);
         let peer_server = tokio::spawn(serve_peers(
             rx,
-            peer_router(bound, access, WsOptions::default()),
+            peer_router(bound.clone(), access, WsOptions::default()),
         ));
         let dialer = Arc::new(PromotionDialer {
             streams,
             hint: watch::channel(DirectPathHint::default()).0,
             relay_cut: watch::channel(false).0,
+            direct_hold,
             candidate: Mutex::new(candidates),
             bound_node: Mutex::new("node-b".into()),
             direct_dials: watch::channel(0).0,
@@ -341,6 +376,7 @@ impl Mesh {
         Self {
             a,
             b,
+            bound,
             dialer,
             peer_server,
             ui_server,
@@ -366,6 +402,15 @@ impl Mesh {
     /// The relay goes silent: no byte either way, no close.
     fn blackhole_relay(&self) {
         self.dialer.relay_cut.send_replace(true);
+    }
+
+    /// Waits (bounded) until B's subscription number `n` has read its replay.
+    async fn replayed(&self, n: usize, what: &str) {
+        let mut replayed = self.bound.replayed.subscribe();
+        tokio::time::timeout(Duration::from_secs(10), replayed.wait_for(|r| *r >= n))
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
+            .unwrap();
     }
 
     async fn close(self) {
@@ -589,12 +634,19 @@ async fn a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage() {
         .await;
     assert_eq!(*mesh.dialer.direct_dials.borrow(), 0);
 
-    // Make before break: while the direct candidate opens and catches up, the relayed stream keeps delivering (a
-    // line and live text in the overlap must reach the viewer once).
+    // Make before break, with the overlap pinned: from the candidate's subscription on (B's second), B's direct link
+    // holds what B sends. The next line and text are written only after the candidate's replay read the store, so
+    // the candidate gets them live after its catch-up, while the relayed stream delivers them first. Released, the
+    // candidate catches up, is adopted, and then carries that line once more: the move must drop it (no line twice).
+    mesh.bound.hold_from.store(2, Ordering::SeqCst);
     mesh.card_link_direct(1);
-    mesh.dialer
-        .direct_dialed(1, "no direct candidate was opened")
+    mesh.replayed(2, "the direct candidate never subscribed")
         .await;
+    assert!(
+        *mesh.dialer.direct_hold.borrow(),
+        "B's direct link holds the candidate's catch-up"
+    );
+    assert_eq!(*mesh.dialer.direct_dials.borrow(), 1);
     delta(&mesh.b, &id, &turn, "answer", ",");
     rename(&mesh.b.host, &id, "During the move", "rename-overlap").await;
     let overlap = newest_line(&mesh.b.host, &id);
@@ -603,6 +655,7 @@ async fn a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage() {
             v.lines.contains(&overlap) && v.texts.get("answer").is_some_and(|t| t == "Hello,")
         })
         .await;
+    mesh.dialer.direct_hold.send_replace(false);
     mesh.blackhole_relay();
     delta(&mesh.b, &id, &turn, "answer", " world");
     rename(&mesh.b.host, &id, "After the relay went silent", "rename-2").await;

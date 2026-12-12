@@ -37,6 +37,9 @@ pub(super) const RETRY_BACKOFF: [Duration; 5] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
 ];
+/// A promoted stream that ran this long before the view was back on a relay lets the next move start at once; one that
+/// ended sooner counts as a failed move, so a direct stream that keeps dying backs off instead of cycling.
+pub(super) const PROMOTED_HELD: Duration = Duration::from_secs(60);
 /// From the candidate's dial to its own catch-up.
 pub(super) const CATCH_UP_WAIT: Duration = Duration::from_secs(10);
 /// What a candidate may hold before its catch-up (a replay that large is a stale cursor, not a path move).
@@ -132,14 +135,55 @@ pub(super) fn drop_seen_lines(value: &mut Value, last: u64) -> bool {
     }
 }
 
+/// When the next candidate may open, within one hint epoch.
+#[derive(Debug)]
+pub(super) struct Backoff {
+    attempts: usize,
+    next_try: Instant,
+    adopted_at: Option<Instant>,
+}
+
+impl Backoff {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            attempts: 0,
+            next_try: now,
+            adopted_at: None,
+        }
+    }
+
+    /// A candidate was not adopted: wait before the next one.
+    pub(super) fn failed(&mut self, now: Instant) {
+        let wait = RETRY_BACKOFF[self.attempts.min(RETRY_BACKOFF.len() - 1)];
+        self.attempts = self.attempts.saturating_add(1);
+        self.next_try = now + wait;
+    }
+
+    /// A candidate was adopted; how the move counts is settled once the view is back on a relay.
+    pub(super) fn adopted(&mut self, now: Instant) {
+        self.adopted_at = Some(now);
+    }
+
+    /// The view runs on a relay again (the promoted stream ended and a redial landed on a relay). See [PROMOTED_HELD].
+    pub(super) fn back_on_relay(&mut self, now: Instant) {
+        match self.adopted_at.take() {
+            Some(at) if now.saturating_duration_since(at) >= PROMOTED_HELD => {
+                self.attempts = 0;
+                self.next_try = now;
+            }
+            Some(_) => self.failed(now),
+            None => {}
+        }
+    }
+}
+
 /// Follows one machine's hint for one subscription and opens its candidates.
 pub(super) struct Promoter {
     dialer: Arc<dyn PeerDialer>,
     machine: MachineRef,
     hint: watch::Receiver<DirectPathHint>,
     epoch: Option<u64>,
-    attempts: usize,
-    next_try: Instant,
+    backoff: Backoff,
 }
 
 impl Promoter {
@@ -151,22 +195,22 @@ impl Promoter {
             machine,
             hint,
             epoch: None,
-            attempts: 0,
-            next_try: Instant::now(),
+            backoff: Backoff::new(Instant::now()),
         })
     }
 
-    /// Resolves once a candidate should be opened: the hint says direct and this epoch's retry time came. Cancel safe.
+    /// Resolves once a candidate should be opened: the hint says direct and this epoch's retry time came. Polled only
+    /// while the view runs on a relay. Cancel safe.
     pub(super) async fn due(&mut self) {
+        self.backoff.back_on_relay(Instant::now());
         loop {
             let hint = *self.hint.borrow_and_update();
             if hint.direct {
                 if self.epoch != Some(hint.epoch) {
                     self.epoch = Some(hint.epoch);
-                    self.attempts = 0;
-                    self.next_try = Instant::now();
+                    self.backoff = Backoff::new(Instant::now());
                 }
-                if Instant::now() >= self.next_try {
+                if Instant::now() >= self.backoff.next_try {
                     return;
                 }
             }
@@ -175,22 +219,19 @@ impl Promoter {
                     // The machine's links ended: nothing will say direct again.
                     std::future::pending::<()>().await;
                 },
-                () = tokio::time::sleep_until(self.next_try), if hint.direct => {}
+                () = tokio::time::sleep_until(self.backoff.next_try), if hint.direct => {}
             }
         }
     }
 
     /// A candidate was not adopted: wait before the next one.
     pub(super) fn failed(&mut self) {
-        let wait = RETRY_BACKOFF[self.attempts.min(RETRY_BACKOFF.len() - 1)];
-        self.attempts = self.attempts.saturating_add(1);
-        self.next_try = Instant::now() + wait;
+        self.backoff.failed(Instant::now());
     }
 
-    /// A candidate was adopted: a later move (after a redial onto a relay) starts without backoff.
+    /// A candidate was adopted (see [Backoff::back_on_relay] for the next move).
     pub(super) fn adopted(&mut self) {
-        self.attempts = 0;
-        self.next_try = Instant::now();
+        self.backoff.adopted(Instant::now());
     }
 
     /// The device's binding now.
@@ -385,5 +426,34 @@ mod tests {
         assert!(drop_seen_lines(&mut caught_up, 7));
         let mut text = json!({"type": "text_append", "offset": 0, "text": "x"});
         assert!(drop_seen_lines(&mut text, 7));
+    }
+
+    #[test]
+    fn a_promoted_stream_that_ends_soon_backs_off_and_one_that_held_starts_over() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut b = Backoff::new(t0);
+        assert_eq!(b.next_try, t0);
+        b.failed(t0);
+        assert_eq!(b.next_try, t0 + s(2));
+        // Adopted, then back on a relay 10 s later: a failed move, the backoff goes on (5 s).
+        let t1 = t0 + s(3);
+        b.adopted(t1);
+        b.back_on_relay(t1 + s(10));
+        assert_eq!(b.next_try, t1 + s(10) + s(5));
+        // Settled once: polling again on the relay changes nothing.
+        b.back_on_relay(t1 + s(11));
+        assert_eq!(b.next_try, t1 + s(10) + s(5));
+        // Adopted and held a minute: the next move starts at once, and its backoff starts over.
+        let t2 = t1 + s(100);
+        b.adopted(t2);
+        b.back_on_relay(t2 + PROMOTED_HELD);
+        assert_eq!(b.next_try, t2 + PROMOTED_HELD);
+        b.failed(t2 + PROMOTED_HELD);
+        assert_eq!(b.next_try, t2 + PROMOTED_HELD + s(2));
+        // Never adopted: being on a relay is no move to settle.
+        let before = b.next_try;
+        b.back_on_relay(t2 + s(500));
+        assert_eq!(b.next_try, before);
     }
 }
