@@ -33,7 +33,7 @@ export type SidebarSection = ThreadListSection;
 export type SidebarThreadStatus = ThreadListStatus;
 /** Settled state each Priority row had when Activity last showed it, by scoped thread key. */
 export type SidebarPriorityHolds = ThreadPriorityHolds;
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@goat2/shared/threadPullRequests";
 import * as React from "react";

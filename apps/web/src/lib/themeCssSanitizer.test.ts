@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeThemeCss, THEME_CSS_MAX_LENGTH } from "./themeCssSanitizer.ts";
-import { ThemeCssResourceError } from "./themeCssErrors.ts";
+import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
 describe("theme CSS sanitizer", () => {
   it.each([

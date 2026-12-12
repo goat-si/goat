@@ -6,6 +6,11 @@
 //! `Content-Range`, streams (`text/event-stream`, `multipart/x-mixed-replace`), already-compressed
 //! media ([PASS_THROUGH_TYPES]) and bodies of unknown size. Bodies under [MIN_COMPRESS_BYTES], and
 //! bodies zstd does not shrink, keep their `ETag` and go out as they are.
+//!
+//! URLs whose bytes never change (content-addressed or write-once blobs, P14-2) answer
+//! [IMMUTABLE_CACHE_CONTROL] instead of revalidating: the browser's private copy is a hit for a year and is
+//! not asked for again on reload. `tests/route_wire_classification.rs` allows it only on routes classified
+//! `Immutable` or `Media` (the asset route, for its content-addressed sources only).
 
 use axum::{
     body::{Body, HttpBody, to_bytes},
@@ -15,6 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sha2::{Digest, Sha256};
+
+/// `private, max-age=31536000, immutable`: one value for every immutable answer of the host.
+pub use goat2_host_assets::assets::IMMUTABLE_CACHE_CONTROL;
 
 /// Bodies smaller than this are sent as they are: the frame overhead outweighs the saving.
 pub const MIN_COMPRESS_BYTES: usize = 512;

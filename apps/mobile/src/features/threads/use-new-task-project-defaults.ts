@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   GOAT_PROJECT_FILE_NAME,
   type ProjectReadFileResult,
+  type ServerConfig,
 } from "@goat2/contracts";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { parseGoatProjectFile } from "@goat2/shared/goatProjectFile";
@@ -18,19 +19,27 @@ import { environmentSession } from "../../state/session";
 
 type WorkspaceMode = "local" | "worktree";
 
-export function useNewTaskProjectDefaults(selectedProject: EnvironmentProject | null) {
-  const selectedEnvironmentServerConfig = useEnvironmentServerConfig(
-    selectedProject?.environmentId ?? null,
-  );
+/**
+ * fleet: the project is on a machine of a paired host's fleet. Its models come from that config, and nothing is read
+ * from its folder (the paired host's files at that path are another checkout; no file read reaches that machine here).
+ */
+export function useNewTaskProjectDefaults(
+  selectedProject: EnvironmentProject | null,
+  fleet?: { readonly serverConfig: ServerConfig | null },
+) {
+  const localProject = fleet === undefined ? selectedProject : null;
+  const environmentServerConfig = useEnvironmentServerConfig(localProject?.environmentId ?? null);
+  const selectedEnvironmentServerConfig =
+    fleet === undefined ? environmentServerConfig : fleet.serverConfig;
   const isScratchDraft =
     selectedProject !== null &&
     isScratchProject(selectedProject, selectedEnvironmentServerConfig?.scratchWorkspaceRoot);
   const fileAccessSession = useEnvironmentQuery(
-    selectedProject !== null && selectedProject.workspaceRoot !== ""
-      ? environmentSession.sessionStateAtom(selectedProject.environmentId)
+    localProject !== null && localProject.workspaceRoot !== ""
+      ? environmentSession.sessionStateAtom(localProject.environmentId)
       : null,
   );
-  const fileEnvironment = useEnvironmentPresentation(selectedProject?.environmentId ?? null);
+  const fileEnvironment = useEnvironmentPresentation(localProject?.environmentId ?? null);
   const fileAccess = resolveFilesystemReadAccess({
     isCatalogReady: fileEnvironment.isReady,
     connection: fileEnvironment.presentation?.connection ?? null,
@@ -39,13 +48,13 @@ export function useNewTaskProjectDefaults(selectedProject: EnvironmentProject | 
   });
   const { canReadFiles } = fileAccess;
   const fileAccessPending =
-    selectedProject !== null && selectedProject.workspaceRoot !== "" && fileAccess.isPending;
+    localProject !== null && localProject.workspaceRoot !== "" && fileAccess.isPending;
   const goatProjectFileQuery = useEnvironmentQuery(
-    canReadFiles && selectedProject !== null && selectedProject.workspaceRoot !== ""
+    canReadFiles && localProject !== null && localProject.workspaceRoot !== ""
       ? projectEnvironment.readFile({
-          environmentId: selectedProject.environmentId,
+          environmentId: localProject.environmentId,
           input: {
-            cwd: selectedProject.workspaceRoot,
+            cwd: localProject.workspaceRoot,
             relativePath: GOAT_PROJECT_FILE_NAME,
             allowMissing: true,
           },
@@ -59,12 +68,12 @@ export function useNewTaskProjectDefaults(selectedProject: EnvironmentProject | 
   );
   const legacyProjectFileQuery = useEnvironmentQuery(
     canReadFiles &&
-      selectedProject !== null &&
-      selectedProject.workspaceRoot !== "" &&
+      localProject !== null &&
+      localProject.workspaceRoot !== "" &&
       projectFilePath !== GOAT_PROJECT_FILE_NAME
       ? projectEnvironment.readFile({
-          environmentId: selectedProject.environmentId,
-          input: { cwd: selectedProject.workspaceRoot, relativePath: projectFilePath },
+          environmentId: localProject.environmentId,
+          input: { cwd: localProject.workspaceRoot, relativePath: projectFilePath },
         })
       : null,
   );

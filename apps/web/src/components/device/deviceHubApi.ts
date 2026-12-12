@@ -1,5 +1,5 @@
-import { withDeviceHubQuery } from "~/runtime-overrides/client-runtime/state/deviceHubAccess.ts";
-import type { DeviceHubAccess } from "~/runtime-overrides/client-runtime/state/deviceHubAccess.ts";
+import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
+import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
 import type { DevicePlatform } from "@goat2/contracts";
 
 export interface DeviceAxElement {

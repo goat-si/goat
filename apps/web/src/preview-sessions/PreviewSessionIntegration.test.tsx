@@ -10,7 +10,7 @@ import { PreviewSessionStack } from "./PreviewSessionStack.tsx";
 import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { openGoat2BrowserTab } from "../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

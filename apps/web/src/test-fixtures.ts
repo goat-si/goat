@@ -1,4 +1,4 @@
-import { presentThreadShell } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import { presentThreadShell } from "@goat2/client-runtime/state/models";
 import {
   EnvironmentId,
   MessageId,

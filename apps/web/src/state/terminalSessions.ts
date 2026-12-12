@@ -6,7 +6,7 @@ import {
   selectRunningSubprocessTerminalIds,
   type KnownTerminalSession,
   type TerminalSessionState,
-} from "~/runtime-overrides/client-runtime/state/terminal.ts";
+} from "@goat2/client-runtime/state/terminal-session";
 import {
   EnvironmentId,
   ThreadId,

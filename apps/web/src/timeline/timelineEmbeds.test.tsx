@@ -17,7 +17,7 @@ import {
   type OrchestrationV2TurnItem,
   type ResponseContextRecord,
 } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
 import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -939,10 +939,20 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
     expect(video).not.toBeNull();
     expect(video?.getAttribute("src")).toContain("/api/assets/vid-att-1");
 
-    // Video error triggers automatic URL refresh; when the same URL fails again, MediaVideoPlayer
-    // shows the unavailable alert and manual Retry re-mints & recovers <video>.
+    // A video error triggers one automatic URL refresh. The host answers the same URL (a thread blob keeps its URL
+    // while its claim lives, P14-2), so the player loads it again in a fresh element; a second error shows the
+    // unavailable alert and manual Retry re-mints and recovers <video>.
     act(() => {
       video!.dispatchEvent(new Event("error"));
+    });
+    await flushMicrotasks();
+    const reloaded = host.querySelector<HTMLVideoElement>("video");
+    expect(reloaded).not.toBeNull();
+    expect(reloaded).not.toBe(video);
+    expect(reloaded?.getAttribute("src")).toContain("/api/assets/vid-att-1");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    act(() => {
+      reloaded!.dispatchEvent(new Event("error"));
     });
     await flushMicrotasks();
     const alert = host.querySelector('[role="alert"]');

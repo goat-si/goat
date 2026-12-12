@@ -14,14 +14,13 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
   MessageId,
-  repositoryGroupingKeyOf,
   ThreadId,
 } from "@goat2/contracts";
 import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextReferences";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import { useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import {
@@ -96,15 +95,26 @@ import {
 } from "./new-task-context-presentation";
 import {
   isSameRepository,
+  matchCarriedFleetProject,
   resolveEnvironmentProjectMatch,
-  workspaceFolderName,
 } from "./new-task-project-selection";
 import { useNewTaskRouteFlow } from "./use-new-task-route-flow";
 import { useNewTaskProjectDefaults } from "./use-new-task-project-defaults";
 import { findQueuedPendingTask, pendingTaskDraftKey } from "./new-task-pending-task";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
+import { newTaskEnvironmentOptions } from "./new-task-environment-options";
+import {
+  buildNewTaskFleetThreadStart,
+  fleetCheckoutBranch,
+  useNewTaskFleet,
+  useNewTaskProjects,
+} from "./use-new-task-fleet";
 
-import type { NewTaskFlowContextValue, WorkspaceMode } from "./new-task-flow-types";
+import type {
+  NewTaskFleetSwitchOutcome,
+  NewTaskFlowContextValue,
+  WorkspaceMode,
+} from "./new-task-flow-types";
 
 // Track ownership across providers so old unmount flushes cannot drop newer drafts or drain locks.
 let activeEditingMessageId: string | null = null;
@@ -120,7 +130,7 @@ export function NewTaskFlowProvider(
   }>,
 ) {
   const isActive = props.active !== false;
-  const projects = useProjects();
+  const projects = useNewTaskProjects();
   const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
@@ -225,14 +235,25 @@ export function NewTaskFlowProvider(
             ? (projectsForEnvironment[0] ?? null)
             : null));
 
-  const verifiedThreadHosts = useThreadContextHosts(
-    isActive ? (selectedProject?.environmentId ?? null) : null,
-  );
-  const storedStickyModelSelection = useStickyComposerModelSelection();
-  const projectDefaults = useNewTaskProjectDefaults(isActive ? selectedProject : null);
-  const isScratchDraft = projectDefaults.isScratch;
   const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
+  const fleet = useNewTaskFleet({
+    isActive,
+    selectedEnvironmentId,
+    connectedEnvironments,
+    pairedEnvironmentIds: Object.keys(savedConnectionsById),
+    serverConfigs,
+  });
+  const { machines: fleetMachines, target: fleetTarget, serverConfig: fleetServerConfig } = fleet;
+  const verifiedThreadHosts = useThreadContextHosts(
+    isActive && fleetTarget === null ? (selectedProject?.environmentId ?? null) : null,
+  );
+  const storedStickyModelSelection = useStickyComposerModelSelection();
+  const projectDefaults = useNewTaskProjectDefaults(
+    isActive ? selectedProject : null,
+    fleetTarget === null ? undefined : { serverConfig: fleetServerConfig },
+  );
+  const isScratchDraft = projectDefaults.isScratch;
   const selectedProjectDraftKey = editingPendingTask
     ? pendingTaskDraftKey(editingPendingTask.messageId)
     : selectedProject
@@ -286,27 +307,32 @@ export function NewTaskFlowProvider(
   const selectedProjectDraft = useComposerDraft(selectedProjectDraftKey);
   const prompt = selectedProjectDraft.text;
   const attachments = selectedProjectDraft.attachments;
+  const pairedProject = fleetTarget === null ? selectedProject : null;
   const projectGitStatus = useEnvironmentQuery(
-    props.active !== false && selectedProject !== null && selectedProject.workspaceRoot !== ""
+    props.active !== false && pairedProject !== null && pairedProject.workspaceRoot !== ""
       ? vcsEnvironment.status({
-          environmentId: selectedProject.environmentId,
-          input: { cwd: selectedProject.workspaceRoot },
+          environmentId: pairedProject.environmentId,
+          input: { cwd: pairedProject.workspaceRoot },
         })
       : null,
   );
-  const currentCheckoutBranchName = projectGitStatus.data?.refName ?? null;
+  const branchEnvironmentId =
+    fleetTarget?.transportEnvironmentId ?? selectedProject?.environmentId ?? null;
+  const branchMachine = fleetTarget?.machine ?? null;
   // The unfiltered ref list also provides repository capability while offline.
   const projectBranches = useBranches({
-    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    environmentId: isActive ? branchEnvironmentId : null,
     cwd: isActive ? selectedProject?.workspaceRoot || null : null,
+    machine: branchMachine,
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
   const { projectSettings, defaultWorkspaceMode, defaultWorkspaceModeSettled } = projectDefaults;
   const canChooseWorkspace = !isScratchDraft;
   const branchState = usePaginatedBranches({
-    environmentId: isActive ? (selectedProject?.environmentId ?? null) : null,
+    environmentId: isActive ? branchEnvironmentId : null,
     cwd: isActive ? selectedProject?.workspaceRoot || null : null,
+    machine: branchMachine,
   });
   const branchesLoading = branchState.isPending && branchState.data === null;
   const allBranchRefs = branchState.refs;
@@ -314,6 +340,8 @@ export function NewTaskFlowProvider(
     allBranchRefs,
     Arr.filter((branch) => !branch.isRemote),
   );
+  const currentCheckoutBranchName =
+    projectGitStatus.data?.refName ?? (fleetTarget ? fleetCheckoutBranch(projectBranches.data) : null);
 
   const resolveWorkspaceSelection = (selection: ComposerDraftWorkspaceSelection | undefined) =>
     resolveNewTaskDraftWorkspace({
@@ -484,7 +512,20 @@ export function NewTaskFlowProvider(
     }
   };
 
+  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const setSwitchingToEnvironmentId = (switchingToEnvironmentId: EnvironmentId | null) =>
+    updateFlow({ switchingToEnvironmentId });
+  const { request: latestSwitchRef } = useMemo(
+    () => ({ flowKey, request: React.createRef<object | null>() }),
+    [flowKey],
+  );
+  // A person's own pick wins over a machine still opening: its late answer must not move the draft.
+  const cancelPendingSwitch = () => {
+    latestSwitchRef.current = null;
+    if (readFlow().switchingToEnvironmentId !== null) setSwitchingToEnvironmentId(null);
+  };
   const setProject = (project: EnvironmentProject) => {
+    cancelPendingSwitch();
     carryDraftContentTo(project);
     updateFlow({
       environmentId: project.environmentId,
@@ -493,6 +534,7 @@ export function NewTaskFlowProvider(
   };
 
   const selectEnvironment = (environmentId: EnvironmentId) => {
+    cancelPendingSwitch();
     const match = resolveEnvironmentProjectMatch(
       projects.filter((project) => project.environmentId === environmentId),
       selectedProject,
@@ -507,14 +549,34 @@ export function NewTaskFlowProvider(
     setSelectedProjectKey(match ? scopedProjectKey(match.environmentId, match.id) : null);
   };
 
-  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
-  const setSwitchingToEnvironmentId = (switchingToEnvironmentId: EnvironmentId | null) =>
-    updateFlow({ switchingToEnvironmentId });
-  const { request: latestSwitchRef } = useMemo(
-    () => ({ flowKey, request: React.createRef<object | null>() }),
-    [flowKey],
-  );
+  // A fleet machine's one copy of the draft's project takes the draft (its PR checkout cannot be prepared there); without
+  // one the draft stays and the person picks a project there. Not while a queued task is edited (it starts from the outbox).
+  const switchToFleetMachine = async (
+    environmentId: EnvironmentId,
+  ): Promise<NewTaskFleetSwitchOutcome> => {
+    if (editingPendingTask !== null) return "failed";
+    if (environmentId === selectedEnvironmentId && selectedProject !== null) {
+      cancelPendingSwitch();
+      return "switched";
+    }
+    const request = {};
+    latestSwitchRef.current = request;
+    setSwitchingToEnvironmentId(environmentId);
+    const opened = await fleet.open(environmentId, () => latestSwitchRef.current === request);
+    if (latestSwitchRef.current !== request) return "failed";
+    latestSwitchRef.current = null;
+    setSwitchingToEnvironmentId(null);
+    if (opened === null) return "failed";
+    const match = matchCarriedFleetProject(opened, selectedProject);
+    if (match === null) return "chooseProject";
+    carryDraftContentTo(match);
+    updateFlow({ environmentId, projectKey: scopedProjectKey(match.environmentId, match.id) });
+    return "switched";
+  };
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
+    if (fleet.isListed(environmentId)) {
+      return (await switchToFleetMachine(environmentId)) === "switched";
+    }
     if (environmentId === selectedEnvironmentId) {
       latestSwitchRef.current = null;
       setSwitchingToEnvironmentId(null);
@@ -657,7 +719,8 @@ export function NewTaskFlowProvider(
     metadata: TurnCommandMetadata,
     options?: { readonly currentCheckoutBranch?: string | null },
   ): QueuedThreadMessage | null => {
-    if (!selectedProject || !selectedProjectDraftKey) {
+    // A fleet machine's thread starts through its relaying host at once (buildFleetThreadStart), never from the outbox.
+    if (!selectedProject || !selectedProjectDraftKey || fleetTarget !== null) {
       return null;
     }
     const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
@@ -734,6 +797,18 @@ export function NewTaskFlowProvider(
     };
   };
 
+  const buildFleetThreadStart = (metadata: TurnCommandMetadata) =>
+    buildNewTaskFleetThreadStart({
+      target: fleetTarget,
+      project: selectedProject,
+      draft: selectedProjectDraftKey ? getComposerDraftSnapshot(selectedProjectDraftKey) : null,
+      resolveWorkspace: resolveWorkspaceSelection,
+      metadata,
+      serverConfig: selectedEnvironmentServerConfig,
+      fallbackModel: selectedModel,
+      defaultRuntimeMode,
+      startFromOrigin,
+    });
   const finishEditingPendingTask = () => {
     const editing = editingPendingTaskRef.current;
     editingPendingTaskRef.current = null;
@@ -830,60 +905,14 @@ export function NewTaskFlowProvider(
       ) !== null,
   );
 
-  const selectedRepositoryKey = selectedProject?.repositoryIdentity
-    ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
-    : null;
-  const selectedWorkspaceBasename = selectedProject
-    ? workspaceFolderName(selectedProject.workspaceRoot)
-    : null;
-  const selectedProjectTitle = selectedProject?.title ?? null;
-  const environments = (() => {
-    if (isScratchDraft) {
-      return scratchEnvironments.map((environment) => ({
-        environmentId: environment.environmentId,
-        environmentLabel: environment.environmentLabel,
-      }));
-    }
-    const seen = new Set<EnvironmentId>();
-    const result: Array<{
-      readonly environmentId: EnvironmentId;
-      readonly environmentLabel: string;
-    }> = [];
-    const hostsSelectedRepository = (project: EnvironmentProject) => {
-      if (selectedRepositoryKey === null && selectedWorkspaceBasename === null) {
-        return true;
-      }
-      const projectKey = project.repositoryIdentity
-        ? repositoryGroupingKeyOf(project.repositoryIdentity)
-        : null;
-      if (selectedRepositoryKey !== null && projectKey !== null) {
-        return projectKey === selectedRepositoryKey;
-      }
-      return (
-        (selectedWorkspaceBasename !== null &&
-          workspaceFolderName(project.workspaceRoot) === selectedWorkspaceBasename) ||
-        (selectedProjectTitle !== null && project.title === selectedProjectTitle)
-      );
-    };
-    for (const project of projects) {
-      if (!hostsSelectedRepository(project)) {
-        continue;
-      }
-      if (seen.has(project.environmentId)) {
-        continue;
-      }
-      const environment = savedConnectionsById[project.environmentId];
-      if (!environment) {
-        continue;
-      }
-      seen.add(project.environmentId);
-      result.push({
-        environmentId: project.environmentId,
-        environmentLabel: environment.environmentLabel,
-      });
-    }
-    return result;
-  })();
+  const environments = newTaskEnvironmentOptions({
+    projects,
+    selectedProject,
+    savedConnectionsById,
+    scratchEnvironments: isScratchDraft ? scratchEnvironments : null,
+    fleetMachines: editingPendingTask === null ? fleetMachines : [],
+    fleetTarget,
+  });
 
   const value = {
     activeNewTask,
@@ -927,6 +956,10 @@ export function NewTaskFlowProvider(
     getSelectedProjectKey: () => readFlow().projectKey,
     selectEnvironment,
     switchEnvironment,
+    switchToFleetMachine,
+    fleetTarget,
+    environmentServerConfig: selectedEnvironmentServerConfig,
+    buildFleetThreadStart,
     switchingToEnvironmentId,
     setSelectedModelKey,
     setWorkspaceMode,

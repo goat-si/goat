@@ -1,4 +1,4 @@
-import { scopedThreadKey, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vitest";
 
