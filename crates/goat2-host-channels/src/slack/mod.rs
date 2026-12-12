@@ -51,7 +51,7 @@ use crate::secrets::store::{FileSecretStore, SecretStore, StoreError};
 use self::auth::{
     IssuedLinkCode, LinkedSlackUser, RedeemLinkOutcome, SlackAuthDecision, SlackAuthDenyReason,
     SlackAuthGuard, SlackAuthRequest, SlackAuthStoreError, SlackBotBindingError,
-    validate_bot_bindings,
+    canonicalize_slack_bot_bindings, canonicalize_slack_channel_ids, validate_bot_bindings,
 };
 use self::config_store::{PersistedSlackConnection, SlackConfigStore, SlackConfigStoreError};
 use self::dedup::{DedupMatchKind, SlackDedupError, SlackDedupStore};

@@ -332,4 +332,50 @@ describe("ChannelsSettingsMain", () => {
       Object.defineProperty(window, "location", { configurable: true, value: origLocation });
     }
   });
+
+  it("normalizes Slack case variants before adding duplicate routing entries", async () => {
+    setWebLocaleForTest("en");
+    const connection = channelConn({
+      connectionId: "slack-routing-case",
+      platform: "slack",
+      channelScope: "listed",
+      allowedScopeIds: ["C0123456789"],
+      botBindings: [{ scopeId: "C0123456789", botId: "goat" }],
+    });
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [connection] });
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort: slackPortMock({ kind: "unavailable" }),
+        botChannelPort,
+        availableBots: [{ id: "goat", name: "GOAT" }],
+      }),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+
+    const setInput = async (selector: string, value: string) => {
+      const input = host.querySelector<HTMLInputElement>(selector);
+      expect(input).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    await setInput("[data-binding-scope-input]", "c0123456789");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-binding-add]")?.click());
+    expect(host.querySelectorAll("[data-channel-binding-row]")).toHaveLength(1);
+    expect(host.querySelector<HTMLElement>("[data-channel-bindings-editor]")?.textContent).toContain("That ID is already bound.");
+
+    const allowedInput = host.querySelector<HTMLInputElement>('[data-channel-routing-panel="slack-routing-case"] input[placeholder="Channel or chat ID"]');
+    expect(allowedInput).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(allowedInput, "c0123456789");
+      allowedInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const addAllowed = [...host.querySelectorAll<HTMLButtonElement>('[data-channel-routing-panel="slack-routing-case"] button')]
+      .find((button) => button.textContent === "Add");
+    await act(async () => addAllowed?.click());
+    expect(host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-routing-case"]')?.textContent).not.toContain("c0123456789");
+  });
 });

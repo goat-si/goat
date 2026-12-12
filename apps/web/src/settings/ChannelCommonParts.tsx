@@ -259,11 +259,17 @@ export function ChannelOAuthPendingBanner({
   );
 }
 
-export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions, disabled, onChange }: {
+export function normalizeChannelScopeId(platform: ChannelPlatform, raw: string): string {
+  const trimmed = raw.trim();
+  return platform === "slack" ? trimmed.toUpperCase() : trimmed;
+}
+
+export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions, disabled, platform, onChange }: {
   readonly bindings: readonly ChannelBotBinding[];
   readonly availableBots?: readonly SlackBotOption[] | undefined;
   readonly scopeOptions?: readonly ChannelScopeOption[] | undefined;
   readonly disabled: boolean;
+  readonly platform: ChannelPlatform;
   readonly onChange: (next: readonly ChannelBotBinding[]) => void;
 }) {
   const t = useWebT();
@@ -272,7 +278,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
   const [error, setError] = useState<string | null>(null);
 
   const add = () => {
-    const trimmedScope = scopeId.trim();
+    const trimmedScope = normalizeChannelScopeId(platform, scopeId);
     const chosenBot = (availableBots && availableBots.length > 0 ? botId || availableBots[0]?.id || "" : botId).trim();
     if (!trimmedScope) return setError(t("settings.channels.bindings.scopeRequired"));
     if (!chosenBot) return setError(t("settings.channels.bindings.botRequired"));
@@ -539,7 +545,7 @@ export function ChannelConnectionCard({
   };
 
   const addAllowedId = () => {
-    const trimmed = allowedInput.trim();
+    const trimmed = normalizeChannelScopeId(connection.platform, allowedInput);
     if (!trimmed) return;
     if (!allowedIds.includes(trimmed)) setAllowedIds([...allowedIds, trimmed]);
     setAllowedInput("");
@@ -648,7 +654,7 @@ export function ChannelConnectionCard({
             ) : null}
           </div>
           <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12 }}>
-            <ChannelBotBindingsEditor bindings={bindings} availableBots={availableBots} scopeOptions={scopeOptions} disabled={busy} onChange={setBindings} />
+            <ChannelBotBindingsEditor bindings={bindings} availableBots={availableBots} scopeOptions={scopeOptions} disabled={busy} platform={connection.platform} onChange={setBindings} />
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <ChannelPrimaryButton disabled={busy} onClick={() => void saveRouting()} dataAttr={{ "data-channel-save-routing": "" }}>

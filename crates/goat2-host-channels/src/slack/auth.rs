@@ -116,7 +116,35 @@ pub enum SlackAuthStoreError {
     Io(#[from] std::io::Error),
 }
 
-/// Validates channel-to-bot bindings (limit <= 100, non-empty IDs, unique `channel_id`).
+pub(crate) fn canonical_slack_channel_id(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
+pub(crate) fn canonicalize_slack_channel_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in ids {
+        let id = canonical_slack_channel_id(&raw);
+        if !id.is_empty() && seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+pub(crate) fn canonicalize_slack_bot_bindings(
+    bindings: Vec<SlackBotBinding>,
+) -> Vec<SlackBotBinding> {
+    bindings
+        .into_iter()
+        .map(|mut binding| {
+            binding.channel_id = canonical_slack_channel_id(&binding.channel_id);
+            binding
+        })
+        .collect()
+}
+
+/// Validates channel-to-bot bindings (limit <= 100, non-empty IDs, unique canonical `channel_id`).
 pub fn validate_bot_bindings(bindings: &[SlackBotBinding]) -> Result<(), SlackBotBindingError> {
     if bindings.len() > SLACK_BOT_BINDING_LIMIT {
         return Err(SlackBotBindingError::LimitExceeded {
@@ -126,18 +154,18 @@ pub fn validate_bot_bindings(bindings: &[SlackBotBinding]) -> Result<(), SlackBo
     }
     let mut seen_channels = BTreeSet::new();
     for binding in bindings {
-        let channel = binding.channel_id.trim();
+        let channel = canonical_slack_channel_id(&binding.channel_id);
         if channel.is_empty() {
             return Err(SlackBotBindingError::EmptyChannelId);
         }
         if binding.bot_id.as_str().trim().is_empty() {
             return Err(SlackBotBindingError::EmptyBotId {
-                channel_id: channel.to_owned(),
+                channel_id: channel.clone(),
             });
         }
-        if !seen_channels.insert(channel.to_owned()) {
+        if !seen_channels.insert(channel.clone()) {
             return Err(SlackBotBindingError::DuplicateChannel {
-                channel_id: channel.to_owned(),
+                channel_id: channel,
             });
         }
     }
@@ -146,10 +174,10 @@ pub fn validate_bot_bindings(bindings: &[SlackBotBinding]) -> Result<(), SlackBo
 
 /// Resolves the GOAT bot bound to `channel_id`, if any.
 pub fn resolve_bot_binding(bindings: &[SlackBotBinding], channel_id: &str) -> Option<BotId> {
-    let channel_id = channel_id.trim();
+    let channel_id = canonical_slack_channel_id(channel_id);
     bindings
         .iter()
-        .find(|b| b.channel_id.trim() == channel_id)
+        .find(|b| canonical_slack_channel_id(&b.channel_id) == channel_id)
         .map(|b| b.bot_id.clone())
 }
 
@@ -622,12 +650,13 @@ impl SlackAuthGuard {
             });
         }
 
+        let canonical_channel_id = canonical_slack_channel_id(channel_id);
         if !req.is_direct_message
             && config.channel_scope == SlackChannelScope::Listed
             && !config
                 .allowed_channel_ids
                 .iter()
-                .any(|allowed| allowed.trim() == channel_id)
+                .any(|allowed| canonical_slack_channel_id(allowed) == canonical_channel_id)
         {
             return Ok(SlackAuthDecision::Denied {
                 reason: SlackAuthDenyReason::ChannelNotAllowed {
