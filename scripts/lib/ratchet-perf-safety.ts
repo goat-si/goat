@@ -193,6 +193,100 @@ function storeSubscriptionProblem(node: ts.CallExpression, shallowNames: Readonl
   return null;
 }
 
+/** A reviewed false positive of hot-map-subscriptions: a file-local hook named like a store hook that only reads context. */
+export interface HotMapContextReader {
+  readonly hook: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
+/**
+ * Hooks named use*Store that read a store object from React context and subscribe to nothing (their callers subscribe to
+ * the field they need). An entry exempts up to `count` calls of `hook` in its own file, and only while that file declares
+ * `function <hook>()` as a context read: `return use(X)` / `return useContext(X)`, or exactly
+ * `const v = use(X); if (!v) { throw ...; } return v;`. Calls past the count, other hooks and a declaration that does anything
+ * else are findings. The list is exact: an entry whose file is gone, whose hook no longer reads context or that allows more
+ * calls than the file has is a finding (`hotMapContextReaderStaleFindings`). Never list a hook whose context value changes.
+ */
+export const HOT_MAP_CONTEXT_READERS: Readonly<Record<string, readonly HotMapContextReader[]>> = {
+  "apps/mobile/src/features/threads/existing-thread-settings-route.tsx": [{
+    hook: "useExistingThreadSettingsRouteStore",
+    count: 2,
+    reason: "reads the route store object its provider creates once with useState; the session subscription is the useSyncExternalStore(store.subscribe, store.getSession) beside it, and the presentation hook reads only its stable actions",
+  }],
+};
+
+/** use(X) / useContext(X) (or React.use / React.useContext) with one identifier argument. */
+function isContextCall(node: ts.Expression | undefined): boolean {
+  if (!node) return false;
+  const call = unwrap(node);
+  if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isIdentifier(call.arguments[0] as ts.Expression)) return false;
+  const name = calleeName(call);
+  return name === "use" || name === "useContext";
+}
+
+/** Whether `statement` is if (!v) / if (v == null) / if (v === null) with a lone throw and no else. */
+function isMissingContextGuard(statement: ts.Statement, binding: string): boolean {
+  if (!ts.isIfStatement(statement) || statement.elseStatement) return false;
+  const condition = unwrap(statement.expression);
+  const checksBinding =
+    (ts.isPrefixUnaryExpression(condition) && condition.operator === ts.SyntaxKind.ExclamationToken && ts.isIdentifier(unwrap(condition.operand)) && (unwrap(condition.operand) as ts.Identifier).text === binding) ||
+    (ts.isBinaryExpression(condition) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken].includes(condition.operatorToken.kind) &&
+      ts.isIdentifier(unwrap(condition.left)) && (unwrap(condition.left) as ts.Identifier).text === binding && unwrap(condition.right).kind === ts.SyntaxKind.NullKeyword);
+  const then = statement.thenStatement;
+  const body = ts.isBlock(then) ? then.statements : [then];
+  return checksBinding && body.length === 1 && ts.isThrowStatement(body[0] as ts.Statement);
+}
+
+/** Whether the file declares `function <hook>()` at its top level as a pure context read (see HOT_MAP_CONTEXT_READERS). */
+function declaresContextReader(source: ts.SourceFile, hook: string): boolean {
+  const declaration = source.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === hook);
+  const statements = declaration?.body?.statements;
+  if (!statements) return false;
+  const [first, second, third] = statements;
+  if (statements.length === 1) return !!first && ts.isReturnStatement(first) && isContextCall(first.expression);
+  if (statements.length !== 3 || !first || !second || !third || !ts.isVariableStatement(first)) return false;
+  if (!(first.declarationList.flags & ts.NodeFlags.Const) || first.declarationList.declarations.length !== 1) return false;
+  const binding = first.declarationList.declarations[0];
+  if (!binding || !ts.isIdentifier(binding.name) || !isContextCall(binding.initializer)) return false;
+  const name = binding.name.text;
+  return isMissingContextGuard(second, name) && ts.isReturnStatement(third) && !!third.expression && ts.isIdentifier(unwrap(third.expression)) &&
+    (unwrap(third.expression) as ts.Identifier).text === name;
+}
+
+/** Calls of `hook` with no arguments (the whole-store shape a context reader is flagged for). */
+function bareHookCalls(source: ts.SourceFile, hook: string): number {
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments.length === 0 && ts.isIdentifier(unwrap(node.expression)) && (unwrap(node.expression) as ts.Identifier).text === hook) count++;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return count;
+}
+
+/** HOT_MAP_CONTEXT_READERS entries whose file is gone, whose hook no longer reads context or that allow more calls than remain. */
+export function hotMapContextReaderStaleFindings(
+  readers: Readonly<Record<string, readonly HotMapContextReader[]>>,
+  read: (file: string) => string | undefined,
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const [file, entries] of Object.entries(readers)) {
+    const text = read(file);
+    const source = text === undefined ? null : parse(file, text);
+    for (const entry of entries) {
+      const prefix = `HOT_MAP_CONTEXT_READERS lists ${entry.hook}`;
+      if (!source) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix}, the file is gone: remove the entry` });
+      else if (!declaresContextReader(source, entry.hook)) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix}, which no longer reads context: remove the entry` });
+      else {
+        const calls = bareHookCalls(source, entry.hook);
+        if (calls < entry.count) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix} and allows ${entry.count} calls of ${entry.hook}, the file has ${calls}: lower or remove the entry` });
+      }
+    }
+  }
+  return findings;
+}
+
 // loop-string-concat ------------------------------------------------------------------------------------------------
 /** Array methods whose callback runs once per element, like a loop body. */
 const ITERATION_METHODS = new Set(["forEach", "map", "flatMap", "reduce", "reduceRight", "filter", "some", "every", "find", "findIndex", "findLast", "findLastIndex"]);
@@ -470,6 +564,7 @@ export function perfSafetyFindings(
   filePath: string,
   text: string,
   lazyImports: readonly MobileLazyImportEntry[] = MOBILE_LAZY_IMPORTS,
+  contextReaders: Readonly<Record<string, readonly HotMapContextReader[]>> = HOT_MAP_CONTEXT_READERS,
 ): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   if (!isPerfSafetySource(file)) return [];
@@ -485,10 +580,15 @@ export function perfSafetyFindings(
   const findings: RatchetFinding[] = [];
   if (wantStores) {
     const shallowNames = useShallowNames(source);
+    // Reviewed context readers (HOT_MAP_CONTEXT_READERS): calls left to exempt, per hook, only while the hook reads context.
+    const exemptLeft = new Map((contextReaders[file] ?? []).filter((entry) => declaresContextReader(source, entry.hook)).map((entry) => [entry.hook, entry.count]));
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const problem = storeSubscriptionProblem(node, shallowNames);
-        if (problem) findings.push({ ratchet: "hot-map-subscriptions", file, line: lineOf(node), detail: problem });
+        const hook = ts.isIdentifier(unwrap(node.expression)) ? (unwrap(node.expression) as ts.Identifier).text : "";
+        const left = node.arguments.length === 0 ? (exemptLeft.get(hook) ?? 0) : 0;
+        if (problem && left > 0) exemptLeft.set(hook, left - 1);
+        else if (problem) findings.push({ ratchet: "hot-map-subscriptions", file, line: lineOf(node), detail: problem });
       }
       ts.forEachChild(node, visit);
     };

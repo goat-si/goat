@@ -162,11 +162,11 @@
       "description": "React effect hooks in apps/web a reason comment takes out of react-effect-hooks: frozen, so comments cannot grow the effect count (Part 13 P13-0)"
     },
     "hot-map-subscriptions": {
-      "max": 31,
+      "max": 0,
       "description": "use*Store calls with no selector, an identity selector, a new object/array/collection or a whole by*/*ById/*Map/*Set/*List/entries member, not wrapped in useShallow (scripts/lib/ratchet-perf-safety.ts)"
     },
     "loop-string-concat": {
-      "max": 217,
+      "max": 41,
       "description": "String building with += or x = x + ... inside a loop or array-iteration callback (Hermes copies the string each time; scripts/lib/ratchet-perf-safety.ts)"
     },
     "ime-enter-guard-missing": {
