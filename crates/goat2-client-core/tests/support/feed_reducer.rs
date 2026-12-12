@@ -49,9 +49,22 @@ fn schema(kind: &str) -> (Fields, Fields) {
     match kind {
         "user" => (
             vec![],
-            vec![("pending", "boolean"), ("timestamp", "string")],
+            vec![
+                ("pending", "boolean"),
+                ("timestamp", "string"),
+                ("meta", "string"),
+                ("actions", "actions"),
+            ],
         ),
-        "assistant" => (vec![], vec![("streaming", "boolean"), ("model", "string")]),
+        "assistant" => (
+            vec![],
+            vec![
+                ("streaming", "boolean"),
+                ("model", "string"),
+                ("meta", "string"),
+                ("actions", "actions"),
+            ],
+        ),
         "reasoning" => (vec![], vec![("collapsed", "boolean"), ("label", "string")]),
         "tool" => (
             vec![("title", "string"), ("status", "status")],
@@ -201,6 +214,15 @@ fn field_valid(ty: &str, value: &Value) -> bool {
                     && item["id"].is_string()
                     && item["label"].is_string()
                     && matches!(item["kind"].as_str(), Some("image" | "video" | "file"))
+            })
+        }),
+        // Footer buttons under a message (#5493): a non-empty id, a label, an optional SF Symbol name.
+        "actions" => value.as_array().is_some_and(|a| {
+            a.iter().all(|item| {
+                item.is_object()
+                    && item["id"].as_str().is_some_and(|id| !id.is_empty())
+                    && item["label"].is_string()
+                    && item.get("symbol").is_none_or(Value::is_string)
             })
         }),
         other => unreachable!("field type {other}"),
