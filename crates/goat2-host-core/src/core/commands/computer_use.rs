@@ -395,12 +395,11 @@ impl Host {
                     .to_owned(),
             );
         }
-        // Never waits on the permission check read above: a check still running reads as pending.
+        // Never waits on the permission check read above, whose own pending state it never repeats (#5726).
         let app_diag = self.screen_app_snapshot(&ThreadId::new("_host")).await;
-        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
-        {
-            perms.diagnostic_reason = Some(app_diag.message);
-        }
+        perms.diagnostic_reason = perms
+            .diagnostic_reason
+            .or_else(|| app_diag.settings_diagnostic());
         perms
     }
 
