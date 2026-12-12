@@ -11,6 +11,7 @@ import {
   initialComposition,
   measureChunks,
   measureInitial,
+  missingStartRoutes,
   moduleGroup,
 } from "./check-entry-bundle.mjs";
 
@@ -69,7 +70,12 @@ test("the first frame adds each awaited route chunk, found by its facade, with i
   assert.equal(firstFrameChunkNames(BUNDLE, ["apps/web/src/app/BotChat.tsx", "apps/web/src/threads/ThreadMode.tsx"]), null);
 });
 
-test("over budget names the measure that is over", () => {
+test("a start route that is a chunk or an entry module is found; one in neither is stale", () => {
+  assert.deepEqual(missingStartRoutes(BUNDLE, ["apps/web/src/app/BotChat.tsx", "apps/web/src/main.tsx"]), []);
+  assert.deepEqual(missingStartRoutes(BUNDLE, ["apps/web/src/threads/ThreadMode.tsx"]), ["apps/web/src/threads/ThreadMode.tsx"]);
+});
+
+test("over budget names the measure that is over, raw or gzip", () => {
   assert.deepEqual(budgetProblems("entry JS", { raw: 10, gzip: 5 }, { raw: 10, gzip: 5 }), []);
   assert.deepEqual(budgetProblems("entry JS", { raw: 11, gzip: 5 }, { raw: 10, gzip: 5 }), ["entry JS is 11 B raw, over the 10 B budget"]);
   assert.deepEqual(budgetProblems("entry JS", { raw: 10, gzip: 6 }, { raw: 10, gzip: 5 }), ["entry JS is 6 B gzip, over the 5 B budget"]);

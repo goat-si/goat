@@ -79,6 +79,17 @@ export function firstFrameChunkNames(bundle, routes) {
   return staticClosure(bundle, [...initialChunkNames(bundle), ...routeChunks]);
 }
 
+/**
+ * Start routes that are neither a chunk's facade nor a module of the entry closure: gone from the build, so
+ * START_MODE_ROUTES no longer names what main.tsx awaits. (A route inside the entry is the forbidden-module check's.)
+ */
+export function missingStartRoutes(bundle, routes) {
+  const initial = initialChunkNames(bundle);
+  const facades = Object.values(bundle).map((chunk) => (chunk.type === "chunk" ? normalize(chunk.facadeModuleId ?? "") : ""));
+  const entryModules = initial.flatMap((fileName) => Object.keys(bundle[fileName].modules ?? {}).map(normalize));
+  return routes.filter((route) => !facades.some((id) => id.endsWith(route)) && !entryModules.some((id) => id.endsWith(route)));
+}
+
 function normalize(id) {
   return id.replaceAll("\\", "/");
 }
@@ -229,10 +240,7 @@ async function buildAndCheck(argv) {
   const firstFrame = {};
   for (const [mode, routes] of Object.entries(START_MODE_ROUTES)) {
     const names = firstFrameChunkNames(bundle, routes);
-    // No chunk for a route: it is either in the entry closure (the forbidden-module check names it) or gone from the
-    // build, and then START_MODE_ROUTES no longer names what main.tsx awaits.
-    const inEntry = (route) => initial.some((fileName) => Object.keys(bundle[fileName].modules ?? {}).some((id) => normalize(id).endsWith(route)));
-    if (!names) for (const route of routes.filter((r) => !inEntry(r))) problems.push("no chunk or entry module for " + route + " (" + mode + "): update START_MODE_ROUTES");
+    for (const route of missingStartRoutes(bundle, routes)) problems.push("no chunk or entry module for " + route + " (" + mode + "): update START_MODE_ROUTES");
     const frame = names ? measureChunks(bundle, names) : size;
     firstFrame[mode] = { chunks: names ?? initial, ...frame };
     console.log("first-frame JS, " + mode + ": " + line(frame) + (names ? " (entry + " + (names.length - initial.length) + " route chunks)" : " (routes in the entry)"));

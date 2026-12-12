@@ -7,6 +7,7 @@ import { BotPanelSkeleton, BotTranscriptSkeleton } from "../bot-home/BotTranscri
 import type { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import type { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
 import * as P from "../paper/parts.tsx";
 import type { ThreadMode } from "../threads/ThreadMode.tsx";
@@ -23,15 +24,16 @@ export const ThreadModeRoute = deferredSurface<Parameters<typeof ThreadMode>[0]>
   { pending: ({ rail }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} /> },
 );
 
-// A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton.
+// A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a
+// chunk that did not load says so in that slot with a retry instead of taking the bot screen down.
 export const SplitThreadPaneRoute = deferredSurface<Parameters<typeof SplitThreadPane>[0]>(
   () => import("../bot-home/SplitThreadPane.tsx").then((m) => m.SplitThreadPane),
-  { pending: () => <BotPanelSkeleton /> },
+  { pending: () => <BotPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
 export const WorkerPanelRoute = deferredSurface<Parameters<typeof WorkerPanel>[0]>(
   () => import("../bot-home/WorkerPanel.tsx").then((m) => m.WorkerPanel),
-  { pending: () => <BotPanelSkeleton /> },
+  { pending: () => <BotPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
 const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];

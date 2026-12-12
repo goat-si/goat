@@ -3,17 +3,20 @@ import { type ReactNode } from "react";
 import { type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
 import { DEFAULT_HOSTED_AUTH_ORIGIN, signOutHostedAuth, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 
 // P14-4a: the hosted full-screen views are their own chunks; only a hosted browser origin (or a hosted ?fake= scene)
 // shows them, so a desktop or ?host= page never downloads them. main.tsx preloads them on that origin: they show only
-// after the hosted sign-in and session answered over the network, by when their chunks are there.
+// after the hosted sign-in and session answered over the network, by when their chunks are there. One that did not load
+// says so in its place with a retry.
 const hostedScreens = () => import("../hosted/AllHostsOfflineScreen.tsx");
-const AllHostsOfflineScreen = deferredSurface(() => hostedScreens().then((m) => m.AllHostsOfflineScreen));
-const HostedSessionRevokedDialog = deferredSurface(() => hostedScreens().then((m) => m.HostedSessionRevokedDialog));
-const HostedTierGatedScreen = deferredSurface(() => hostedScreens().then((m) => m.HostedTierGatedScreen));
-const MobileHandoffBanner = deferredSurface(() => import("../hosted/MobileHandoffBanner.tsx").then((m) => m.MobileHandoffBanner));
-const MobileLiteWorkspace = deferredSurface(() => import("../hosted/MobileLiteWorkspace.tsx").then((m) => m.MobileLiteWorkspace));
+const failed = { failed: DeferredLoadFailedNotice };
+const AllHostsOfflineScreen = deferredSurface(() => hostedScreens().then((m) => m.AllHostsOfflineScreen), failed);
+const HostedSessionRevokedDialog = deferredSurface(() => hostedScreens().then((m) => m.HostedSessionRevokedDialog), failed);
+const HostedTierGatedScreen = deferredSurface(() => hostedScreens().then((m) => m.HostedTierGatedScreen), failed);
+const MobileHandoffBanner = deferredSurface(() => import("../hosted/MobileHandoffBanner.tsx").then((m) => m.MobileHandoffBanner), failed);
+const MobileLiteWorkspace = deferredSurface(() => import("../hosted/MobileLiteWorkspace.tsx").then((m) => m.MobileLiteWorkspace), failed);
 const HOSTED_VIEWS = [AllHostsOfflineScreen, HostedSessionRevokedDialog, HostedTierGatedScreen, MobileHandoffBanner, MobileLiteWorkspace];
 
 /** Fetches every hosted full-screen view; resolves once each renders without waiting. */
