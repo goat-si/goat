@@ -80,6 +80,16 @@ test("B6 rich input: dispatchRichTextSteps emits Input.insertText and real Enter
   );
   assert.equal(sent[1]?.params["windowsVirtualKeyCode"], 13);
   assert.equal(sent[3]?.params["windowsVirtualKeyCode"], 9);
+  // The full CDP key events and their request ids: Enter is a keyDown carrying "\r", Tab a rawKeyDown.
+  assert.deepEqual(
+    sent.slice(1, 5).map((s) => [s.params, s.requestId]),
+    [
+      [{ type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" }, "req-rich:t1"],
+      [{ type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }, "req-rich:t1u"],
+      [{ type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 }, "req-rich:t2"],
+      [{ type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 }, "req-rich:t2u"],
+    ],
+  );
   // P2 #9: Input.imeSetComposition is suppressed as agent input.
   assert.deepEqual(agentInputOptionsForCdp("Input.imeSetComposition", { text: "한" }), { kind: "key" });
 });

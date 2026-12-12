@@ -22,6 +22,7 @@ import { SlackToolOptInsPanel } from "./SlackToolOptInsPanel.tsx";
 import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
 import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
 import { useSlackChannelList } from "./useSlackChannelList.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED, WARN, boxStyle, cardStyle, choicePillStyle,
   codeChipStyle, colGap, disclosureBtnStyle, inputStyle, pillStyle, rowBetween, rowCenter,
@@ -447,7 +448,7 @@ export function SlackSettingsPage({
   };
 
   const submitOnEnter = (fn: () => void) => (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !isImeComposingEvent(event)) {
       event.preventDefault();
       fn();
     }

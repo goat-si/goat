@@ -650,7 +650,10 @@ const mountPickerOverlay = (): void => {
       textarea.addEventListener("keydown", (event) => {
         if (!event.isTrusted) return;
         event.stopPropagation();
-        if (isComposingKeyEvent(event)) return;
+        // A sandboxed preload cannot import the web IME helper (ui-state/ime), so this handler reads the event's own
+        // isComposing flag, which the ime-enter-guard-missing ratchet checks for; isComposingKeyEvent adds the page's
+        // compositionstart..compositionend window, keyCode 229 and Process/Dead keys.
+        if (event.isComposing || isComposingKeyEvent(event)) return;
         if (event.key === "Escape") {
           event.preventDefault();
           unmountPickerOverlay();

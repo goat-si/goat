@@ -21,7 +21,7 @@ const INK = "var(--goat2-ink, #111113)", MUTED = "var(--goat2-muted, #5E5E64)", 
 const input = { all: "unset", display: "block", width: "100%", color: INK, fontFamily: FONT, fontSize: 14, lineHeight: "20px" } as const;
 const label = { color: MUTED, fontFamily: FONT, fontSize: 12, fontWeight: 500, lineHeight: "16px" } as const;
 const box = { borderColor: BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", paddingBlock: 10, paddingInline: 12 } as const;
-const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": name, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } });
+const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": name, onClick, onKeyDown: (e) => { if (!isImeComposingEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onClick(); } } });
 
 function TextButton({ el, children, primary = false }: { el: P.El; children: ReactNode; primary?: boolean }) {
   return (

@@ -5,6 +5,7 @@
 // fill (DESIGN.md FE-COLOR-RESTRAINT-01, FE-PILL-NEST-01); pure CSS hover.
 import { useState, type KeyboardEvent } from "react";
 import type { BotChatTabRow } from "./botChatTabs.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import "./botChatTabs.css";
 
 export interface BotChatTabBarProps {
@@ -46,6 +47,7 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
     if (id && title && title !== before) onRename(id, title);
   };
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>, tab: BotChatTabRow) => {
+    if (isImeComposingEvent(event)) return;
     if (event.key === "F2") {
       event.preventDefault();
       startRename(tab);
@@ -87,6 +89,7 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
                 onBlur={commit}
                 onKeyDown={(e) => {
                   e.stopPropagation();
+                  if (isImeComposingEvent(e)) return;
                   if (e.key === "Enter") commit();
                   else if (e.key === "Escape") setRenaming(null);
                 }}

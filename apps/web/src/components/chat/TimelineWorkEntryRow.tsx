@@ -63,6 +63,7 @@ import {
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
+import { isImeComposingEvent } from "~/ui-state/ime";
 import { SessionClearedDivider } from "../../timeline/SessionClearedDivider";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from "./V2ItemInspector";
@@ -537,7 +538,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         "aria-label": accessibleDisplayText,
         "aria-expanded": expanded,
         onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
-          if (!e.repeat && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          if (!e.repeat && e.target === e.currentTarget && !isImeComposingEvent(e) && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             toggleExpanded();
           }

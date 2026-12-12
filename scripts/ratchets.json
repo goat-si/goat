@@ -166,7 +166,7 @@
       "description": "String building with += or x = x + ... inside a loop or array-iteration callback (Hermes copies the string each time; scripts/lib/ratchet-perf-safety.ts)"
     },
     "ime-enter-guard-missing": {
-      "max": 31,
+      "max": 0,
       "description": "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain"
     },
     "mobile-unsafe-dynamic-imports": {

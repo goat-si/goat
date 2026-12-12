@@ -18,6 +18,7 @@ import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { openPullRequestInSystemBrowser } from "../../forge/pullRequestExternalClick.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 type T = ReturnType<typeof useWebT>;
 
@@ -197,7 +198,7 @@ export function PrWatchEventRow({ row, wake }: { row: Extract<TimelineRow, { kin
           "aria-expanded": expanded,
           onClick: toggle,
           onKeyDown: (event) => {
-            if (event.key === "Enter" || event.key === " ") {
+            if (!isImeComposingEvent(event) && (event.key === "Enter" || event.key === " ")) {
               event.preventDefault();
               toggle();
             }

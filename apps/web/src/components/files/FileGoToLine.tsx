@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { InputGroup, InputGroupInput } from "~/components/ui/input-group";
+import { isImeComposingEvent } from "~/ui-state/ime";
 
 function lineCountOf(contents: string): number {
   return contents.split(/\r\n|\r|\n/).length;
@@ -40,6 +41,7 @@ export function FileGoToLine(props: {
           setInvalid(false);
         }}
         onKeyDown={(event) => {
+          if (isImeComposingEvent(event)) return;
           if (event.key === "Escape") {
             event.preventDefault();
             props.onClose();

@@ -17,6 +17,7 @@ import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill, type PillTone
 import { copySlackText } from "./slackManifest.ts";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
 import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED,
   boxStyle, choicePillStyle, codeChipStyle, colGap, disclosureBtnStyle, inputStyle, rowBetween, rowCenter,
@@ -244,7 +245,7 @@ export function ChannelOAuthPendingBanner({
               id={`${id}-handoff`} data-oauth-handoff-input="" type="text" autoComplete="off" spellCheck={false}
               disabled={submitting} value={handoffCode} placeholder={t("settings.channels.oauth.handoffPlaceholder")}
               onChange={(e) => { setLocalError(null); setHandoffCode(e.target.value); }}
-              onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); void handleSubmit(); } }}
+              onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter" && !isImeComposingEvent(e)) { e.preventDefault(); void handleSubmit(); } }}
               style={{ ...inputStyle(submitting), flex: "1 1 0%", fontFamily: MONO }}
             />
             <ChannelPrimaryButton disabled={submitting} onClick={() => void handleSubmit()} dataAttr={{ "data-oauth-handoff-submit": "" }}>
