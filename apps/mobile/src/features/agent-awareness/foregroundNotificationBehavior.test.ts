@@ -1,8 +1,34 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { Notification } from "expo-notifications";
 
+const harness = vi.hoisted(() => ({
+  os: "android" as "android" | "ios",
+  scheduled: [] as Array<{
+    readonly identifier: string;
+    readonly content: Record<string, unknown>;
+    readonly trigger: unknown;
+  }>,
+}));
+
+vi.mock("react-native", () => ({
+  Platform: {
+    get OS() {
+      return harness.os;
+    },
+  },
+}));
+vi.mock("expo-notifications", () => ({
+  AndroidImportance: { MIN: 1, LOW: 2, DEFAULT: 3, HIGH: 4, MAX: 5 },
+  AndroidNotificationVisibility: { SECRET: -1, PRIVATE: 0, PUBLIC: 1 },
+  scheduleNotificationAsync: vi.fn(async (request: (typeof harness.scheduled)[number]) => {
+    harness.scheduled.push(request);
+    return request.identifier;
+  }),
+}));
+
 import { foregroundNotificationBehavior, shouldSuppressForegroundAlert } from "./foregroundNotificationBehavior";
 import { createNotificationFatiguePolicy } from "./notificationFatiguePolicy";
+import { sendTestNotification } from "./notificationPermissions";
 
 const notificationWith = (data: Record<string, unknown>) =>
   ({ request: { identifier: "n", content: { data } } }) as unknown as Notification;
@@ -43,6 +69,50 @@ describe("alerts while the person is in the app", () => {
     const fatigue = { evaluate: vi.fn() };
     for (const data of ALERTS) foregroundNotificationBehavior(notificationWith(data), true, fatigue);
     expect(fatigue.evaluate).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Settings test notification (#5678)", () => {
+  /** The request Settings › Send test notification schedules, as expo-notifications hands it to the handler. */
+  async function deliveredTestAlert(os: "android" | "ios"): Promise<Notification> {
+    harness.os = os;
+    harness.scheduled.length = 0;
+    await sendTestNotification({
+      title: "GOAT test notification",
+      body: "Alerts from your computers will look like this.",
+    });
+    expect(harness.scheduled).toHaveLength(1);
+    const request = harness.scheduled[0]!;
+    // Native serializers: Android's ChannelAwareTrigger.toBundle() is { channelId }; iOS reports a nil trigger as null.
+    return {
+      date: 0,
+      request: { identifier: request.identifier, content: request.content, trigger: request.trigger },
+    } as unknown as Notification;
+  }
+
+  const withRequest = (notification: Notification, change: Record<string, unknown>) =>
+    ({ ...notification, request: { ...notification.request, ...change } }) as unknown as Notification;
+
+  it("shows the alert the person asked for while GOAT is in front, on Android and iOS", async () => {
+    for (const os of ["android", "ios"] as const) {
+      const alert = await deliveredTestAlert(os);
+      expect(foregroundNotificationBehavior(alert, true)).toMatchObject(SHOWN);
+      expect(foregroundNotificationBehavior(alert, false)).toMatchObject(SHOWN);
+    }
+  });
+
+  it("keeps pushes and other local alerts that copy it silent while GOAT is in front", async () => {
+    const alert = await deliveredTestAlert("android");
+    const { content } = alert.request;
+    const fcm = withRequest(alert, {
+      trigger: { type: "push", channelId: "needs_you", remoteMessage: { data: content.data } },
+    });
+    const apns = withRequest(alert, { trigger: { type: "push", payload: content.data } });
+    const otherKind = withRequest(alert, { content: { ...content, data: { kind: "goat-bot-attention" } } });
+    const otherIdentifier = withRequest(alert, { identifier: "goat-bot-attention-1" });
+    for (const notification of [fcm, apns, otherKind, otherIdentifier]) {
+      expect(foregroundNotificationBehavior(notification, true)).toMatchObject(HIDDEN);
+    }
   });
 });
 

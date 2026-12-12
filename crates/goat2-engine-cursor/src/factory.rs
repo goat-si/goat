@@ -194,6 +194,12 @@ impl EngineFactory for CursorFactory {
             documentation_url: Some(crate::INSTALL_DOCS_URL.to_owned()),
         }
     }
+    fn set_sign_in_environment_store(
+        &self,
+        store: Arc<dyn goat2_engine_api::SignInEnvironmentStore>,
+    ) {
+        self.auth.set_environment_store(store);
+    }
     async fn auth_methods(
         &self,
         target: &ProviderTarget,
@@ -208,6 +214,27 @@ impl EngineFactory for CursorFactory {
     ) -> Result<ProviderAuthState, EngineError> {
         self.auth
             .start(&self.effective(target), method_id, updates)
+            .await
+    }
+    async fn auth_respond(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: goat2_contracts::ProviderAuthResponse,
+    ) -> Result<ProviderAuthState, EngineError> {
+        self.auth
+            .respond(&self.effective(target), flow_id, interaction_id, response)
+            .await
+    }
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        self.auth
+            .complete(&self.effective(target), flow_id, callback_url)
             .await
     }
     async fn auth_cancel(

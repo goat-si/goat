@@ -444,3 +444,173 @@ async fn an_echoed_paste_is_masked_and_never_becomes_the_link() {
     }
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_token_and_api_key_verify_before_storing_and_managed_logout_forgets() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MemStore(Mutex<BTreeMap<String, BTreeMap<String, String>>>);
+    impl goat2_engine_api::SignInEnvironmentStore for MemStore {
+        fn store(&self, instance_id: &str, values: BTreeMap<String, String>) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(instance_id.to_owned(), values);
+            Ok(())
+        }
+        fn forget(&self, instance_id: &str) -> Result<Vec<String>, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .remove(instance_id)
+                .map(|m| m.into_keys().collect())
+                .unwrap_or_default())
+        }
+    }
+
+    let (target, home) = target("setup-token");
+    std::fs::create_dir_all(&home).unwrap();
+    let bin = home.join("fake-claude");
+    // Mirrors real Claude Code CLI behavior: `claude auth status` reports `loggedIn: true` for ANY
+    // non-empty `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` without validating remotely.
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nif [ \"$1\" = auth ] && [ \"$2\" = status ]; then\n  if [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then\n    echo '{\"loggedIn\":true,\"authMethod\":\"oauth_token\"}'\n    exit 0\n  fi\n  if [ -n \"$ANTHROPIC_API_KEY\" ]; then\n    echo '{\"loggedIn\":true,\"authMethod\":\"api_key\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}'\n    exit 0\n  fi\n  echo '{\"loggedIn\":false}'\n  exit 1\nfi\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Local mock Anthropic `/v1/models` server verifying real headers + refusing redirects.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let resp = if (req.contains("authorization: bearer oat-valid-token-123")
+                && req.contains("anthropic-beta: oauth-2025-04-20"))
+                || req.contains("x-api-key: sk-ant-api03-valid-key")
+            {
+                "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}"
+            } else if req.contains("x-api-key: sk-ant-redirect-key") {
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\n\r\n"
+            } else {
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
+            };
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let mut opts = ClaudeEngineOptions::default();
+    opts.launch.binary = bin;
+    opts.auth_verify_base_url = Some(format!("http://127.0.0.1:{port}"));
+    let factory = ClaudeEngineFactory::new(opts);
+    let store = Arc::new(MemStore::default());
+    factory.set_sign_in_environment_store(store.clone());
+
+    let methods = factory.auth_methods(&target).await.unwrap();
+    assert!(methods.iter().any(|m| m.id == "setup-token"));
+    assert!(methods.iter().any(|m| m.id == "api-key"));
+
+    // Invalid setup-token must fail remote verification (401) even though `claude auth status`
+    // would claim `loggedIn: true`, and must not touch the store.
+    let (tx1, _rx1) = mpsc::unbounded_channel();
+    let start1 = factory
+        .auth_start(&target, Some("setup-token".into()), tx1)
+        .await
+        .unwrap();
+    let bad = factory
+        .auth_respond(
+            &target,
+            start1.flow_id.as_deref().unwrap(),
+            "credentials",
+            ProviderAuthResponse::Credentials {
+                values: [("token".into(), "oat-bad-token-999".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.phase, ProviderAuthPhase::Failed);
+    assert!(store.0.lock().unwrap().is_empty());
+
+    // Redirect on API key verification must be refused without following.
+    let (tx_redir, _rx_redir) = mpsc::unbounded_channel();
+    let start_redir = factory
+        .auth_start(&target, Some("api-key".into()), tx_redir)
+        .await
+        .unwrap();
+    let redir = factory
+        .auth_respond(
+            &target,
+            start_redir.flow_id.as_deref().unwrap(),
+            "credentials",
+            ProviderAuthResponse::Credentials {
+                values: [("apiKey".into(), "sk-ant-redirect-key".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(redir.phase, ProviderAuthPhase::Failed);
+    assert!(store.0.lock().unwrap().is_empty());
+
+    // Valid setup-token verifies remotely first, then stores, and logout forgets it even when
+    // `claude auth logout` exits 1.
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let start2 = factory
+        .auth_start(&target, Some("setup-token".into()), tx2)
+        .await
+        .unwrap();
+    let good = factory
+        .auth_respond(
+            &target,
+            start2.flow_id.as_deref().unwrap(),
+            "credentials",
+            ProviderAuthResponse::Credentials {
+                values: [("token".into(), "oat-valid-token-123".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(good.phase, ProviderAuthPhase::Succeeded);
+    assert_eq!(
+        store.0.lock().unwrap()[target.instance_id.as_str()]["CLAUDE_CODE_OAUTH_TOKEN"],
+        "oat-valid-token-123"
+    );
+
+    let out = factory.auth_logout(&target).await.unwrap();
+    assert_eq!(out.phase, ProviderAuthPhase::Idle);
+    assert!(store.0.lock().unwrap().is_empty());
+
+    // Valid API key verifies remotely via `x-api-key` and stores `ANTHROPIC_API_KEY`.
+    let (tx3, _rx3) = mpsc::unbounded_channel();
+    let start3 = factory
+        .auth_start(&target, Some("api-key".into()), tx3)
+        .await
+        .unwrap();
+    let good_key = factory
+        .auth_respond(
+            &target,
+            start3.flow_id.as_deref().unwrap(),
+            "credentials",
+            ProviderAuthResponse::Credentials {
+                values: [("apiKey".into(), "sk-ant-api03-valid-key".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(good_key.phase, ProviderAuthPhase::Succeeded);
+    assert_eq!(
+        store.0.lock().unwrap()[target.instance_id.as_str()]["ANTHROPIC_API_KEY"],
+        "sk-ant-api03-valid-key"
+    );
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(home);
+}

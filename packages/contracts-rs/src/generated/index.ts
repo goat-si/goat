@@ -807,6 +807,7 @@ export type * from "./ProviderInstanceId.ts";
 export type * from "./ProviderInteractionMode.ts";
 export type * from "./ProviderInteractionModeKnown.ts";
 export type * from "./ProviderLoginState.ts";
+export type * from "./ProviderLoopbackRelayState.ts";
 export type * from "./ProviderOptionChoice.ts";
 export type * from "./ProviderOptionDescriptor.ts";
 export type * from "./ProviderOptionRole.ts";

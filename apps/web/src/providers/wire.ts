@@ -17,5 +17,5 @@ export type ProviderCommandBody = ClientFrame extends infer F
   ? F extends { type: ProviderCommandType } ? Omit<F, "reqId" | "clientRequestId"> : never
   : never;
 /** command_result.value fields the provider commands fill. */
-export type ProviderCommandValue = Pick<CommandValue, "installState" | "authState" | "accepted" | "registrySearch" | "registryPrepare" | "registryUninstall" | "acpSessions">;
+export type ProviderCommandValue = Pick<CommandValue, "installState" | "authState" | "authFlowCreated" | "accepted" | "registrySearch" | "registryPrepare" | "registryUninstall" | "acpSessions">;
 export type ProvidersFrame = Extract<HostFrame, { type: "providers" }>;

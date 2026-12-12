@@ -202,7 +202,10 @@ function SlackChannelPage({
               botChannelPort: botChannels.port,
               workspaces: slackWorkspaces,
               onUpsertWorkspace: botChannels.upsertConnection,
-              onRemoveWorkspace: botChannels.removeFromState,
+              onRemoveWorkspace: (connectionId) => {
+                botChannels.removeFromState(connectionId);
+                if (readyConfig?.connectionId === connectionId) retry();
+              },
               onReloadWorkspaces: botChannels.retry,
             }
           : {})}
