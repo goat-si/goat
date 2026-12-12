@@ -49,7 +49,11 @@ impl AcpEngineFactory {
             (stderr, exit_status)
         };
         // initialize (v1 AcpSessionRuntime.ts:995-1009, :1427-1442).
-        let caps = flavor.client_capabilities();
+        let caps = if self.strict_mcp_only_tools.is_some() {
+            crate::flavor::ClientCaps::default()
+        } else {
+            flavor.client_capabilities()
+        };
         let client_caps = ClientCapabilities::new()
             .fs(FileSystemCapabilities::new()
                 .read_text_file(caps.read_text_file)
@@ -251,7 +255,29 @@ impl AcpEngineFactory {
         if let Some(text) = first_message_preamble {
             preamble_parts.push(text);
         }
-        let meta = meta_of(flavor.session_meta(&init, append.as_deref()));
+        let mut session_meta = flavor.session_meta(&init, append.as_deref());
+        if self.strict_mcp_only_tools.is_some() {
+            let disabled = flavor.strict_mcp_disabled_tools();
+            if !disabled.is_empty() {
+                let meta_map = session_meta.get_or_insert_with(Map::new);
+                let agy = meta_map
+                    .entry("antigravity")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(agy_obj) = agy.as_object_mut() {
+                    let existing = agy_obj
+                        .entry("disabledTools")
+                        .or_insert_with(|| Value::Array(Vec::new()));
+                    if let Some(arr) = existing.as_array_mut() {
+                        for tool in disabled {
+                            if !arr.iter().any(|v| v.as_str() == Some(*tool)) {
+                                arr.push(Value::String((*tool).to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let meta = meta_of(session_meta);
         let system_prompt = via_system_prompt.then(|| {
             SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(
                 append.clone().unwrap_or_default(),

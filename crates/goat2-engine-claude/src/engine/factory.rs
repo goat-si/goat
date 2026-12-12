@@ -194,6 +194,40 @@ impl EngineFactory for ClaudeEngineFactory {
         .await
     }
 
+    fn supports_strict_mcp_session(&self) -> bool {
+        !crate::text_generation::has_managed_mcp_config()
+    }
+
+    async fn start_strict_mcp_session(
+        &self,
+        mut spec: SessionSpec,
+        allowed_goat_mcp_tools: Vec<String>,
+    ) -> Result<EngineHandle, EngineError> {
+        if crate::text_generation::has_managed_mcp_config() {
+            return Err(EngineError::Unsupported(
+                "managed-mcp.json prevents --strict-mcp-config".into(),
+            ));
+        }
+        if allowed_goat_mcp_tools.is_empty() {
+            return Err(EngineError::StartFailed(
+                "strict_mcp_session requires at least one allowed tool".into(),
+            ));
+        }
+        spec.external_mcp_servers.clear();
+        spec.skills = goat2_engine_api::SessionSkills::default();
+        spec.native_subagent_limit = Some(0);
+        spec.engine.runtime_mode = goat2_contracts::RuntimeMode::ApprovalRequired;
+        start_session_with_strict(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.usage_cache),
+            Arc::clone(&self.model_routes),
+            None,
+            Some(allowed_goat_mcp_tools),
+        )
+        .await
+    }
+
     fn terminal_resume(
         &self,
         target: &ProviderTarget,

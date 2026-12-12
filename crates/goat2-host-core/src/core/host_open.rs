@@ -115,6 +115,7 @@ impl Host {
             initial_settings.memory_dream_require_l1_approval,
             initial_settings.memory_semantic_enabled,
         );
+        memory.hydrate_dream_model_from_settings(initial_settings.memory_dream_model.clone());
         if !initial_settings
             .memory_dream_authorized_providers
             .is_empty()

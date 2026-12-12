@@ -3,6 +3,7 @@ import {
   memoryEffectivePrompt,
   memoryReadFile,
   type MemoryClientLike,
+  type MemoryDreamModelConfig,
   type MemoryEffectivePromptPreview,
   type MemoryEpisodicRetention,
   type MemoryFileDocument,
@@ -25,6 +26,7 @@ export interface LocalDetailOverrides {
   readonly episodicRetention?: MemoryEpisodicRetention | undefined;
   readonly dreamEnabled?: boolean | undefined;
   readonly dreamRequireL1Approval?: boolean | undefined;
+  readonly dreamModel?: MemoryDreamModelConfig | undefined;
   readonly semanticEnabled?: boolean | undefined;
   readonly semantic?: MemorySemanticStatus | undefined;
 }
@@ -101,6 +103,7 @@ export function mergeDetailWithOverrides(
     episodicRetention: overrides.episodicRetention ?? base.episodicRetention,
     dreamEnabled: overrides.dreamEnabled ?? base.dreamEnabled,
     dreamRequireL1Approval: overrides.dreamRequireL1Approval ?? base.dreamRequireL1Approval,
+    dreamModel: overrides.dreamModel ?? base.dreamModel,
     semantic,
   };
 }

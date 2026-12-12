@@ -343,6 +343,7 @@ fn default_selection_update_frame(
         memory_episodic_retention: None,
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
+        memory_dream_model: None,
         memory_dream_authorized_providers: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval: None,

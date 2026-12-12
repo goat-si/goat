@@ -62,6 +62,20 @@ impl Shared {
             }
             return;
         }
+        if self.strict_mcp_only_tools.is_some() && method != "session/request_permission" {
+            match text_generation_request_reply(method) {
+                Some(reply) => {
+                    let _ = responder.respond(reply);
+                }
+                None => {
+                    let _ = responder.respond_with_error(agent_client_protocol::Error::new(
+                        -32601,
+                        "Disabled in strict MCP sandbox.",
+                    ));
+                }
+            }
+            return;
+        }
         match method {
             "session/request_permission" => self.on_permission(params, responder),
             "elicitation/create" => self.on_elicitation(params, responder, false),
@@ -207,6 +221,20 @@ impl Shared {
         let Some(terminals) = self.terminals.clone() else {
             return;
         };
+        if self.strict_mcp_only_tools.is_some() && method != "session/request_permission" {
+            match text_generation_request_reply(method) {
+                Some(reply) => {
+                    let _ = responder.respond(reply);
+                }
+                None => {
+                    let _ = responder.respond_with_error(agent_client_protocol::Error::new(
+                        -32601,
+                        "Disabled in strict MCP sandbox.",
+                    ));
+                }
+            }
+            return;
+        }
         match method {
             "terminal/create" => {
                 let result = self
@@ -362,6 +390,28 @@ impl Shared {
             Resolution::Identified(identity) => Some(identity),
             Resolution::Ordinary => None,
         };
+        if let Some(allowed_tools) = &self.strict_mcp_only_tools {
+            let is_allowed = identity.as_ref().is_some_and(|id| {
+                id.server == crate::mcp::SERVER_NAME
+                    && allowed_tools
+                        .iter()
+                        .any(|tool| !tool.is_empty() && tool == &id.tool)
+            });
+            if is_allowed
+                && let Some(option_id) = self
+                    .flavor
+                    .permission_option_id(&options, PermissionChoice::Accept)
+            {
+                let _ = responder.respond(selected(&option_id));
+                return;
+            }
+            self.refuse_permission(
+                "only sandboxed memory MCP tools are permitted",
+                &options,
+                responder,
+            );
+            return;
+        }
         // v1 adapter.ts:5148-5175 with autoAcceptPolicyRequest (autoAcceptEdits.ts:148-160): policy
         // reads every path this call's updates named, not only the request's (final review
         // finding 2). Tracked calls are the root session's.
