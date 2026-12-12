@@ -121,10 +121,11 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false).
+      # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false). shared-key: the same
+      # cache as pr-rust-clippy (rust-cache otherwise keys by job id); -lidge keeps the lidge box's newer glibc apart.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
+          shared-key: rust-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           cache-on-failure: true
 
       - name: Check formatting
@@ -186,10 +187,11 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # One dependency cache per shard: each shard builds a different set of test targets.
+      # One dependency cache per shard: each shard builds a different set of test targets. shared-key: pr-rust-test
+      # restores and (on lidge) saves the same cache per shard (rust-cache otherwise keys by job id).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          shared-key: rust-tests-${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           cache-on-failure: true
 
       # ort-sys records a link path under its separate download cache, which
@@ -918,6 +920,7 @@ jobs:
       rust_full: ${{ steps.detect.outputs.rust_full }}
       rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
       pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
+      pr_rust_shards: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
       pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
       pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
@@ -1044,6 +1047,24 @@ jobs:
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
           emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
+
+      # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
+      # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
+      # files: this job installs no Rust. Without the label it stays ["smoke"], so pr-rust-test's matrix always parses.
+      - name: Plan PR Rust test shards
+        id: pr_rust
+        shell: bash
+        env:
+          PR_RUST_TEST: ${{ steps.detect.outputs.pr_rust_test }}
+        run: |
+          set -euo pipefail
+          if [ "$PR_RUST_TEST" != "true" ]; then
+            echo 'shards=["smoke"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          shards="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --pr-shards)"
+          echo "pr-rust-test shards: $shards"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
   # Fast subset (push and pull_request, path-filtered via `changes`; see the CI policy at the top). Names differ from
   # every REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
@@ -1363,6 +1384,12 @@ jobs:
     if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_rust_test == 'true' }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
+    # One job per lane=full rust-tests bucket that holds a touched crate, each testing only its touched crates
+    # (scripts/ci-select-rust-crates.py --pr-shards / --pr-shard). The default keeps fromJSON valid when changes skipped.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.pr_rust_shards || '["smoke"]') }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -1398,12 +1425,12 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # The lidge box links build scripts against a newer glibc than ubuntu-latest, so it keeps its own key (as fast-rust).
+      # The rust-tests cache of the same shard (smoke uses core's). Saved only on lidge, which runs same-repository
+      # non-Dependabot PRs alone; a hosted (fork or Dependabot) run restores and never writes.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: fast-check
-          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
-          save-if: false
+          shared-key: rust-tests-${{ matrix.shard == 'smoke' && 'core' || matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: ${{ runner.environment == 'self-hosted' }}
           cache-on-failure: true
 
       # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
@@ -1411,45 +1438,41 @@ jobs:
         with:
           go-version-file: pen/go.mod
           cache: false
-      # Matches engines.node ("26.12.1") in root package.json (no pnpm here, so no pnpm cache).
+      # Matches engines.node ("26.12.1") in root package.json (no pnpm cache: a lidge slot keeps its own store).
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
 
-      - name: Select touched Rust crates for scoped PR tests
-        id: select
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --format github-output)"
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+      # As in rust-tests: goat2-host and its split crates run Node packages and target/debug/goat2-screen-cell.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        if: ${{ startsWith(matrix.shard, 'host-') }}
+
+      - name: Install Node dependencies for host tests
+        if: ${{ startsWith(matrix.shard, 'host-') }}
+        run: pnpm install --frozen-lockfile
 
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
 
-      - name: Run scoped PR Rust tests
+      - name: Build screen-cell helper for host tests
+        if: ${{ startsWith(matrix.shard, 'host-') }}
+        run: cargo build --locked -p goat2-screen-cell
+
+      - name: Run the touched crates of this shard
         shell: bash
         env:
-          TOUCHED: ${{ steps.select.outputs.touched }}
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          if [ -z "$TOUCHED" ]; then
-            echo "pr-rust-test: no specific crate touched (e.g. Cargo.lock-only); running goat2-contracts smoke test"
-            cargo test --locked --no-fail-fast -p goat2-contracts
-            exit 0
-          fi
-          read -r -a crates <<< "$TOUCHED"
+          cmds="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --pr-shard "$SHARD")"
           rc=0
-          for crate in "${crates[@]}"; do
-            if [ "$crate" = "goat2-host" ]; then
-              echo "+ cargo test --locked --no-fail-fast -p goat2-host --lib"
-              cargo test --locked --no-fail-fast -p goat2-host --lib || rc=1
-            else
-              echo "+ cargo test --locked --no-fail-fast -p $crate"
-              cargo test --locked --no-fail-fast -p "$crate" || rc=1
-            fi
-          done
+          while IFS= read -r cmd; do
+            [ -n "$cmd" ] || continue
+            echo "+ $cmd"
+            # Crate and target names hold no spaces or globs, so word splitting rebuilds the argument list.
+            # shellcheck disable=SC2086
+            $cmd || rc=1
+          done <<< "$cmds"
           exit "$rc"
 
   pr-rust-clippy:
@@ -1489,11 +1512,11 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
+      # rust-lint's Clippy cache. Saved only on lidge (same-repository non-Dependabot PRs); hosted runs never write.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: fast-check
-          key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
-          save-if: false
+          shared-key: rust-lint${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: ${{ runner.environment == 'self-hosted' }}
           cache-on-failure: true
 
       - name: Check and lint workspace targets (Clippy)
@@ -1505,6 +1528,12 @@ jobs:
     if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_web == 'true' }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
+    # Four parallel jobs: build-desktop typechecks web and desktop, runs the desktop tests, builds web and checks the
+    # ratchets; unit-<i>-of-3 runs one Vitest shard of the web unit tests (--shard=<i>/3).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [build-desktop, unit-1-of-3, unit-2-of-3, unit-3-of-3]
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -1535,21 +1564,30 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck web, desktop
+        if: ${{ matrix.shard == 'build-desktop' }}
         run: |
           pnpm --filter @goat2/web typecheck
           pnpm --filter @goat2/desktop typecheck
 
-      - name: Test web, desktop
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          pnpm --filter @goat2/web test
-          pnpm --filter @goat2/desktop test
+      - name: Test desktop
+        if: ${{ matrix.shard == 'build-desktop' && !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/desktop test
 
       - name: Build web and check ratchets
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ matrix.shard == 'build-desktop' && !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/web build
           pnpm check:ratchets
+
+      # The flag follows the script name with no "--": pnpm passes it straight to vitest run (with "--" Vitest ran
+      # every file).
+      - name: Test web (Vitest shard)
+        if: ${{ startsWith(matrix.shard, 'unit-') }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          part="${SHARD#unit-}"
+          pnpm --filter @goat2/web test --shard="${part/-of-//}"
 
   pr-mobile:
     name: PR Mobile (opt-in)
@@ -1557,6 +1595,11 @@ jobs:
     if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_mobile == 'true' }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
+    # Two parallel Vitest shards of the mobile tests (--shard=<i>/2); the first also typechecks.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1-of-2, 2-of-2]
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -1585,10 +1628,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck and test mobile
-        run: |
-          pnpm --filter @goat/mobile typecheck
-          pnpm --filter @goat/mobile test
+      - name: Typecheck mobile
+        if: ${{ matrix.shard == '1-of-2' }}
+        run: pnpm --filter @goat/mobile typecheck
+
+      # No "--" before the flag: pnpm passes it straight to vp test run.
+      - name: Test mobile (Vitest shard)
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm --filter @goat/mobile test --shard="${SHARD/-of-//}"
 
   pr-pen:
     name: PR Pen (Go) (opt-in)
