@@ -1,7 +1,5 @@
 import { screen, type BrowserWindow } from "electron";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
-import { type MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
-import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
 import {
   MIN_MAIN_WINDOW_HEIGHT,
   MIN_MAIN_WINDOW_WIDTH,
@@ -27,14 +25,6 @@ export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => vo
   win.focus();
   // Keep normal background throttling enabled unless an explicit recording/screencast hold is active.
   reconcile(win);
-}
-
-/** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
-export function zoomMain(direction: MainWindowZoomDirection, win: BrowserWindow | undefined): void {
-  if (win === undefined) return;
-  const contents = win.webContents;
-  contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
-  if (process.platform === "darwin") syncMacosWindowButtons(win);
 }
 
 export function attachPreviewWebviews(

@@ -5,6 +5,8 @@
 // (the thread's), and a reload after a renderer crash. Loaded with the subsystems (mainSubsystems.ts): popouts open on
 // a renderer's request, never at boot.
 import { BrowserWindow, nativeTheme, screen } from "electron";
+import { attachAppWindowLifecycle } from "./appWindowLifecycle.ts";
+import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
 import { getInitialWindowBackgroundColor, getWindowTitleBarOptions, readWindowBackground } from "./DesktopWindowAppearance.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
@@ -19,12 +21,17 @@ import {
   type ThreadPopoutRequest,
 } from "./threadPopoutWindow.ts";
 
-/** What main.ts knows about its own windows: the preload, the kept background colour, safe mode and the window icon. */
+/**
+ * What main.ts knows about its own windows: the preload, the kept background colour, safe mode, the window icon, whether
+ * an update is quitting the app, and how a window zooms (#5630: a popout gets the main window's lifecycle hooks).
+ */
 export interface ThreadPopoutWindowOptions {
   readonly preload: string;
   readonly windowBackgroundFile: string;
   readonly safeMode: boolean;
   readonly icon?: string | undefined;
+  readonly isQuittingForUpdate: () => boolean;
+  readonly zoom: (direction: MainWindowZoomDirection, win: BrowserWindow) => void;
 }
 
 export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
@@ -104,6 +111,14 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
   };
   contents.on("will-navigate", guard("navigate"));
   contents.on("will-redirect", guard("redirect"));
+  // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
+  attachAppWindowLifecycle(win, {
+    platform: process.platform,
+    isAppUrl: deps.isAppUrl,
+    isQuittingForUpdate: deps.isQuittingForUpdate,
+    onZoom: (direction) => deps.zoom(direction, win),
+    syncButtonsOnLoad: true,
+  });
   const planRecovery = createRendererRecovery((line) => deps.log("thread popout: " + line));
   contents.on("render-process-gone", (_event, details) => {
     const reloadInMs = planRecovery(details, win.isDestroyed());

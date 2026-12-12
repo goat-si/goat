@@ -1,0 +1,55 @@
+// The hooks every app window needs, the main window and each thread popout alike (#5630: popouts had none of them):
+// macOS trackpad scroll-end forwarding (the timeline's auto-follow), an update quit that no page's beforeunload may
+// hold, wheel and pinch zoom on the window it happened in (GOAT 1 DesktopWindow.ts zooms the originating window), and
+// on macOS the traffic lights kept centred in the zoomed top bar. No Electron runtime import, so it is tested with fakes.
+import type * as Electron from "electron";
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
+import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
+
+export interface AppWindowLifecycleDeps {
+  readonly platform: NodeJS.Platform;
+  readonly isAppUrl: (url: string | undefined) => boolean;
+  /** An update is quitting the app: a page's beforeunload must not keep it open. */
+  readonly isQuittingForUpdate: () => boolean;
+  /** A wheel or pinch zoom in this window. */
+  readonly onZoom: (direction: MainWindowZoomDirection) => void;
+  /** Centre the traffic lights when the app page loads (a popout; the main window does it in its own load handler). */
+  readonly syncButtonsOnLoad: boolean;
+}
+
+export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
+  const contents = win.webContents;
+  contents.on("input-event", (_event, input) => {
+    if (win.isDestroyed()) return;
+    if (input.type === "gestureScrollEnd") contents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
+  });
+  contents.on("will-prevent-unload", (event) => {
+    if (deps.isQuittingForUpdate()) event.preventDefault();
+  });
+  contents.on("zoom-changed", (_event, direction) => {
+    if (!win.isDestroyed()) deps.onZoom(direction);
+  });
+  if (deps.syncButtonsOnLoad && deps.platform === "darwin") {
+    contents.on("did-finish-load", () => {
+      if (!win.isDestroyed() && deps.isAppUrl(contents.getURL())) syncMacosWindowButtons(win);
+    });
+  }
+}
+
+/**
+ * Zooms `win` half a step (v1 DesktopWindow.zoomWindow). Chromium keeps one zoom level per origin, so every app window
+ * on the app's page scales with it: on macOS each one's traffic lights follow its own top bar.
+ */
+export function zoomAppWindow(
+  direction: MainWindowZoomDirection,
+  win: Electron.BrowserWindow | undefined,
+  appWindows: () => Iterable<Electron.BrowserWindow>,
+  platform: NodeJS.Platform,
+): void {
+  if (win === undefined || win.isDestroyed()) return;
+  const contents = win.webContents;
+  contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
+  if (platform !== "darwin") return;
+  for (const each of appWindows()) syncMacosWindowButtons(each);
+}

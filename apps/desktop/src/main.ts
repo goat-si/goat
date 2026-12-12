@@ -132,8 +132,8 @@ import {
   attachPreviewWebviews,
   displayBounds,
   reveal as revealWindow,
-  zoomMain as zoomMainWindow,
 } from "./window/attachMainWindow.ts";
+import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
@@ -288,6 +288,8 @@ const screenRelayTarget = createScreenRelayTargetLookup(DATA_DIR);
 
 const appWindows = new Set<BrowserWindow>();
 const liveAppWindows = (): BrowserWindow[] => [...appWindows].filter((win) => !win.isDestroyed());
+/** The main window and every thread popout: one zoom level per origin, so a zoom re-centres all their traffic lights. */
+const allAppWindows = (): BrowserWindow[] => [...liveAppWindows(), ...mainIpc.threadPopoutWindows()];
 // P4-A: every app window loads the moment it is created; the host's authenticated endpoint reaches its page over
 // goat2:host-endpoint-changed (only a page on the app's origin, in the window's top frame, gets it), never a reload.
 const windowLoader = createAppWindowLoader<BrowserWindow>({
@@ -572,7 +574,12 @@ function reveal(win: BrowserWindow): void {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomMainWindow(direction, mainIpc.frontAppWindow());
+  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, process.platform);
+}
+
+/** An update is quitting the app: no window's beforeunload may keep it open. */
+function isQuittingForUpdate(): boolean {
+  return subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 }
 
 function runMainContentsCommand(command: MainWindowContentsCommand): void {
@@ -639,17 +646,15 @@ function createWindow(): BrowserWindow {
   });
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
-  win.webContents.on("input-event", (_event, input) => {
-    if (win.isDestroyed()) return;
-    if (input.type === "gestureScrollEnd") {
-      win.webContents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
-    }
+  // Scroll-end forwarding, the update quit past beforeunload and wheel zoom, shared with thread popouts (#5630).
+  attachAppWindowLifecycle(win, {
+    platform: process.platform,
+    isAppUrl,
+    isQuittingForUpdate,
+    onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform),
+    syncButtonsOnLoad: false,
   });
-  win.webContents.on("will-prevent-unload", (e) => { if (subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate()) e.preventDefault(); });
   win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
-  win.webContents.on("zoom-changed", (_event, direction) => {
-    if (!win.isDestroyed()) zoomMain(direction);
-  });
   const developmentLoad = createDevelopmentLoadController({
     win,
     applicationUrl,
@@ -738,7 +743,8 @@ const mainIpc = createMainIpcHandlers({
   createWindow,
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
-    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined },
+    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
+    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform) },
   reveal,
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,

@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type * as Electron from "electron";
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import { attachAppWindowLifecycle, zoomAppWindow, type AppWindowLifecycleDeps } from "./appWindowLifecycle.ts";
+
+/** An app window with the parts the hooks touch: its page's events and sends, zoom, and its macOS traffic lights. */
+class FakeWindow {
+  destroyed = false;
+  fullScreen = false;
+  buttons: { x: number; y: number } | null = null;
+  readonly sent: string[] = [];
+  readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  url = "goat2-dev://app/popout/thread/t-1";
+  zoomLevel = 0;
+  readonly webContents = {
+    on: (event: string, listener: (...args: unknown[]) => void) => {
+      this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
+    },
+    send: (channel: string) => {
+      this.sent.push(channel);
+    },
+    getURL: () => this.url,
+    getZoomLevel: () => this.zoomLevel,
+    setZoomLevel: (level: number) => {
+      this.zoomLevel = level;
+    },
+    getZoomFactor: () => Math.pow(1.2, this.zoomLevel),
+  };
+  isDestroyed() {
+    return this.destroyed;
+  }
+  isFullScreen() {
+    return this.fullScreen;
+  }
+  setWindowButtonPosition(position: { x: number; y: number }) {
+    this.buttons = position;
+  }
+  emit(event: string, ...args: unknown[]) {
+    for (const listener of this.listeners.get(event) ?? []) listener(...args);
+  }
+  get asWindow(): Electron.BrowserWindow {
+    return this as unknown as Electron.BrowserWindow;
+  }
+}
+
+function attach(win: FakeWindow, overrides: Partial<AppWindowLifecycleDeps> = {}) {
+  const zooms: string[] = [];
+  let quittingForUpdate = false;
+  attachAppWindowLifecycle(win.asWindow, {
+    platform: "darwin",
+    isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
+    isQuittingForUpdate: () => quittingForUpdate,
+    onZoom: (direction) => zooms.push(direction),
+    syncButtonsOnLoad: true,
+    ...overrides,
+  });
+  return { zooms, quitForUpdate: () => (quittingForUpdate = true) };
+}
+
+describe("app window lifecycle (#5630)", () => {
+  it("forwards a trackpad scroll end to the page, and nothing else, while the window lives", () => {
+    const win = new FakeWindow();
+    attach(win);
+    win.emit("input-event", {}, { type: "gestureScrollBegin" });
+    win.emit("input-event", {}, { type: "gestureScrollEnd" });
+    assert.deepEqual(win.sent, [IPC_CHANNELS.TRACKPAD_SCROLL_END]);
+    win.destroyed = true;
+    win.emit("input-event", {}, { type: "gestureScrollEnd" });
+    assert.deepEqual(win.sent, [IPC_CHANNELS.TRACKPAD_SCROLL_END]);
+  });
+
+  it("lets an update quit past the page's beforeunload, and only an update quit", () => {
+    const win = new FakeWindow();
+    const { quitForUpdate } = attach(win);
+    let prevented = 0;
+    const event = { preventDefault: () => { prevented++; } };
+    win.emit("will-prevent-unload", event);
+    assert.equal(prevented, 0);
+    quitForUpdate();
+    win.emit("will-prevent-unload", event);
+    assert.equal(prevented, 1);
+  });
+
+  it("hands a wheel or pinch zoom in the window to its zoom", () => {
+    const win = new FakeWindow();
+    const { zooms } = attach(win);
+    win.emit("zoom-changed", {}, "in");
+    win.emit("zoom-changed", {}, "out");
+    win.destroyed = true;
+    win.emit("zoom-changed", {}, "in");
+    assert.deepEqual(zooms, ["in", "out"]);
+  });
+
+  it("centres a popout's traffic lights in its zoomed top bar when the app page loads, on macOS only", () => {
+    const win = new FakeWindow();
+    win.zoomLevel = 1;
+    attach(win);
+    win.url = "https://example.com/";
+    win.emit("did-finish-load");
+    assert.equal(win.buttons, null);
+    win.url = "goat2-dev://app/popout/thread/t-1";
+    win.emit("did-finish-load");
+    // 40 px top bar at 1.2x: centre 24, less the 7 px button radius.
+    assert.deepEqual(win.buttons, { x: 16, y: 17 });
+    const linux = new FakeWindow();
+    attach(linux, { platform: "linux" });
+    linux.emit("did-finish-load");
+    assert.equal(linux.buttons, null);
+    const main = new FakeWindow();
+    attach(main, { syncButtonsOnLoad: false });
+    main.emit("did-finish-load");
+    assert.equal(main.buttons, null);
+  });
+
+  it("zooms the window half a step and re-centres the traffic lights of every app window on the page's origin", () => {
+    const main = new FakeWindow();
+    const popout = new FakeWindow();
+    const windows = () => [main.asWindow, popout.asWindow];
+    zoomAppWindow("in", popout.asWindow, windows, "darwin");
+    assert.equal(popout.zoomLevel, 0.5);
+    // Chromium gave the main window the same level (one per origin): both follow.
+    main.zoomLevel = 0.5;
+    zoomAppWindow("in", popout.asWindow, windows, "darwin");
+    assert.equal(popout.zoomLevel, 1);
+    assert.deepEqual(popout.buttons, { x: 16, y: 17 });
+    assert.deepEqual(main.buttons, { x: 16, y: Math.round((40 * Math.pow(1.2, 0.5)) / 2 - 7) });
+    zoomAppWindow("reset", popout.asWindow, windows, "darwin");
+    assert.equal(popout.zoomLevel, 0);
+    // Elsewhere there are no traffic lights; a closed window is left alone.
+    const other = new FakeWindow();
+    zoomAppWindow("out", other.asWindow, () => [other.asWindow], "win32");
+    assert.equal(other.zoomLevel, -0.5);
+    assert.equal(other.buttons, null);
+    other.destroyed = true;
+    zoomAppWindow("in", other.asWindow, () => [other.asWindow], "win32");
+    assert.equal(other.zoomLevel, -0.5);
+  });
+});
