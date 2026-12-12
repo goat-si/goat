@@ -297,8 +297,7 @@ pub fn project_for_new_thread(
     }
 }
 
-/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case per C5-15; v1 ProjectOperationError is
-/// unavailable / project_operation, except a missing workspace root: not_found / workspace_root_not_found (#5682).
+/// v1 ProjectServiceError tags (ProjectService.ts:64-103) in snake case per C5-15; v1 ProjectOperationError is unavailable / project_operation, except a missing workspace root: not_found / workspace_root_not_found (#5682).
 pub fn project_error(error: ProjectsError) -> CommandError {
     use AgentSurfaceErrorCode as Code;
     let message = error.to_string();

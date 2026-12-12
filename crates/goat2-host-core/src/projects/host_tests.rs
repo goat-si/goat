@@ -183,9 +183,6 @@ fn a_thread_delete_failure_during_forced_delete_answers_project_operation() {
     assert!(projects.get(&pid("p1"), false).is_some());
 }
 
-/// #5682: opening a folder that does not exist answers not_found / workspace_root_not_found (the
-/// assets reason for the same fact), so the palette's Create & Add fallback can fire; a root that
-/// exists but is a file stays project_operation.
 #[test]
 fn open_project_folder_on_a_missing_root_answers_workspace_root_not_found() {
     use super::frames::ProjectFrame;
