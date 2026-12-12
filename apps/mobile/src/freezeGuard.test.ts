@@ -61,6 +61,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync isFilePreviewFinished": "reads one field under a lock that is held only to read or write it",
   "goat-native-controls/ios async-main updateFile": MAIN_UI,
   "goat-native-controls/ios async-main shareFileFromSource": MAIN_UI,
+  "goat-native-controls/ios async-main captureAsync":
+    "UIImagePickerController presentation; the access prompt answers off main and the JPEG is written off main",
   "goat-native-controls/ios async-main dismissVideo": MAIN_UI,
   "goat-native-controls/ios async-main releaseVideoAudioSession": "AVAudioSession deactivation, only when inline playback left it active",
   "goat-native-controls/ios async-main dismissFile": MAIN_UI,

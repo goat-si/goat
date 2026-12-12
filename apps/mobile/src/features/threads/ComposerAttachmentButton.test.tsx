@@ -115,3 +115,27 @@ it("on Android the menu drops down, so Photo Library comes first and Media Studi
   expect(view.choices()).toEqual(["Photo Library", "Take Photo", "Choose Files", "Media Studio"]);
   await view.unmount();
 });
+
+// A JS error that escapes a native menu callback is fatal in a release build (RCTFatal closes the app).
+it("a Take Photo that throws or rejects stays inside the menu and the app keeps running", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const view = await render({ supportsFiles: true });
+    view.handlers.onTakePhoto.mockRejectedValueOnce(new Error("camera failed"));
+    await view.press("Take Photo");
+    view.handlers.onTakePhoto.mockImplementationOnce(() => {
+      throw new Error("camera threw");
+    });
+    await view.press("Take Photo");
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(view.handlers.onTakePhoto).toHaveBeenCalledTimes(2);
+    expect(unhandled).toEqual([]);
+    await view.unmount();
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    warn.mockRestore();
+  }
+});
