@@ -89,7 +89,8 @@ registers a frame sink, so every frame reaches JS exactly as before.
 
 ## Status
 
-A gate done (below); build done; C gate and final gates recorded below.
+Done: A gate, build, C gate (Grok 4.7 APPROVE, Opus 5.5 APPROVE) and the final gates are recorded below; the PR is Ready,
+not merged.
 
 ## Audit (A gate)
 
@@ -129,7 +130,7 @@ machine (its default model is not available for the account), so the A gate had 
 - `apps/mobile/src/features/threads/thread-settings-sheet-state.test.ts` (react project) fails to load with
   `SyntaxError: Unexpected token 'typeof'`, also with the base version of every file this branch touches; not changed here.
 
-## Verification (build head `5bb6154ad45`, juniui-Macmini, macOS, Rust 1.95, Swift 6.2, Node 26.12.1)
+## Verification (juniui-Macmini, macOS, Rust 1.95, Swift 6.2, Node 26.12.1)
 
 RED -> GREEN (each new test seen failing without its change):
 
@@ -141,21 +142,22 @@ RED -> GREEN (each new test seen failing without its change):
 | No drainer, nothing taken (A gate P1-1) | ffi `nothing_is_taken_without_the_change_drainer` | failed |
 | Per-item ownership (A gate P1-2) | ffi `an_item_that_started_before_the_route_stays_with_javascript` | failed |
 
-Gates on the head:
+Gates on the final code head `a8df3381904` (C-gate fixes in; later commits are docs only):
 
-- `cargo fmt --all --check`: clean. `cargo test --locked -p goat2-client-ffi -p goat2-client-core`: 117 passed, 0 failed (22
-  binaries; ffi: 17 raw ingress, 4 card indexes, 10 contract, 5 snapshot, 1 bindgen). `cargo clippy --locked -p goat2-client-ffi
+- `cargo fmt --all --check`: clean. `cargo test --locked -p goat2-client-ffi -p goat2-client-core`: 119 passed, 0 failed (22
+  binaries; ffi: 19 raw ingress, 4 card indexes, 10 contract, 5 snapshot, 1 bindgen). `cargo clippy --locked -p goat2-client-ffi
   -p goat2-client-core --all-targets -- -D warnings` and the ffi with `--features bindgen-cli`: clean.
   `python3 scripts/check-layers.py --manifests`: ok, 60 crates, 0 violations.
 - `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, 80 engine methods exported, the Swift 6
-  smoke test passes (now also three sockets: A streams with a drainer and only A beats, B passes handshake, grant and A's
-  subscription id, C without a drainer passes everything, A's gap returns the `resync_item` frame, A's close releases it).
+  smoke test passes (three sockets: A streams with a drainer and only A beats, B passes handshake, grant and A's
+  subscription id, C without a drainer passes everything, A's gap returns the `resync_item` frame, A's close hands over all
+  200 consumed deltas and releases it, a never-opened or closed socket takes no engine).
   `modules/goat-pen/tests/swift/run.sh`: ok (batcher, NativeFrameIngress, LAN discovery).
 - `pnpm --filter @goat/mobile typecheck`, `pnpm --filter @goat2/client-runtime typecheck`: exit 0.
-- Mobile `vp test run --project unit --project react`: 1043 of 1044 files, 9591 tests passed, 1 skipped (the one file is
-  the base failure above). Includes freezeGuard, reactCompilerCoverage, colorClassCoverage, hermesRuntimeSafety,
-  startupModuleGraph, the goat-pen module tests and every PenSocket test. Client-runtime `vp test run`: 440 files, 4911
-  tests passed.
+- Mobile `vp test run` of freezeGuard, reactCompilerCoverage, colorClassCoverage, hermesRuntimeSafety, startupModuleGraph,
+  `src/connection`, `modules/goat-pen` and `src/perf`: 55 files, 2389 tests passed, 1 skipped. Client-runtime `src/goat2`: 87
+  files, 641 tests passed. The full suites ran on `5bb6154ad45` (no TypeScript changed after it): mobile 1043 of 1044 files,
+  9591 tests passed, 1 skipped (the one file is the base failure above); client-runtime 440 files, 4911 tests passed.
 - `pnpm check:ratchets`: exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 
 NOT RUN: Kotlin compile and the Android unit test `NativeFrameIngressTest.kt` (no JDK or kotlinc on this Mac).
@@ -163,3 +165,42 @@ NOT RUN: iOS and Android app builds with goat-pen-rs linked, and iOS/Android Rus
 Rust targets; toolchain installs are owner-only), so goat-pen-rs stays unlinked. NOT RUN: the Expo glue compile of
 `GoatPenModule.swift` / `GoatPenRsModule.swift` (needs ExpoModulesCore and the Go framework). NOT RUN here: the iOS
 Simulator screenshot for the PR Evidence check (no Simulator on this Mac; captured on the owner's Mac for the PR head).
+
+## Post-build review (C gate)
+
+Grok 4.7 (codex, xhigh; the A-gate reviewer continued), round 1 on `5bb6154ad45`: APPROVE. It confirmed both A-gate P1s are
+closed on the paths that run (the drainer check before any decode, one owner per item, the owner-set clears, GoatBot keys per
+source thread, locking with no two engine locks held, per-socket isolation from engine to wire). P2s taken in `9f4ddd261bd`:
+
+- A late `run.finished` or an older run's `item.completed` cleared JavaScript's ownership although JavaScript keeps that live
+  text (`threadProjection.ts` drops it only for the newest run), so a replace right after it would have been taken. Ownership
+  now ends only where JavaScript drops the text (RED -> GREEN: `ownership_ends_only_where_javascript_drops_the_text`).
+- With the ownership set full (`MAX_JS_ITEMS`, 4096) an unrecorded JavaScript item's replace could be taken. A full set now
+  takes no new item (RED -> GREEN: `a_full_ownership_set_takes_no_new_item`).
+
+P2 kept as documented behavior: a frame racing the drainer's `unsubscribe` may still be taken, as if it arrived just
+before; its change waits for the next drainer (`classify_and_ingest_raw` docs). Checking the drainer inside the state lock
+would hold the listener and core locks together, which the engine's locking contract rules out.
+
+Opus 5.5: the `aside exec` review on mbp-hub (through a remote task, `5bb6154ad45`) ended CHANGES with one blocking finding,
+but its answer was cut off when captured and the session could not be read back afterwards ("Session not found"), so its
+finding is unknown. The owner's fallback ran instead: a local Opus 5.5 review task (codex, xhigh) on `9f4ddd261bd`, APPROVE,
+no P0/P1. Taken in `a8df3381904`:
+
+- P2: `detach` could lose one delta: a frame that passed the drainer check before the bridge's last drain could be applied
+  after it. The check now also runs under the core lock (`CoreState::drainer`, set by `subscribe`, cleared by the change
+  listener's `unsubscribe`), and `finish()` unsubscribes the change listener before its last drain (Swift and Kotlin), so
+  every frame Rust took is drained. The Swift 6 smoke test now checks that A's close hands over all 200 consumed deltas.
+- P3: `attach` for a socket that already closed left a sink nothing would release. `NativeFrameIngress` now tracks open
+  sockets (`opened` from GoatPenModule's `openSocket`, before the reader starts; `closed` forgets it), and `register` refuses
+  a socket that is not open (Swift test, Kotlin test, smoke test).
+- P3: the Swift error path detached even when the failing engine was no longer the attached one; it now checks identity, as
+  Kotlin did.
+
+Noted for the routing slice (README "Socket ingress"): Rust holds no lines from before the route, so with no run held it
+treats any run as the newest; a resubscribe routed before its replay leaves JavaScript's stale prefix (route only fresh
+subscription ids); an item left unrecorded while the ownership set was full can be taken after it drains; consumed frames
+do not count in `wire.inboundFrames`; routed structural frames are decoded in Rust and again in JavaScript.
+
+Noted for the owner: the 2 ms window reverts #5194's iOS-only 16 ms on the default `rn` path, where every frame still
+reaches JavaScript; neither value has a device measurement (the #5194 open gap's energy run should compare both).
