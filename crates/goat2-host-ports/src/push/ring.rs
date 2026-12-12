@@ -14,8 +14,8 @@ use super::{
     wake::Wake,
 };
 use goat2_contracts::{
-    LogEvent, LogLine, NotifyKind, RequestKind, RequestOpened, RunOutcome, ThreadCard, ThreadId,
-    ThreadKind,
+    InputId, LogEvent, LogLine, NotifyKind, RequestKind, RequestOpened, RunOutcome, ThreadCard,
+    ThreadId, ThreadKind,
 };
 
 /// A thread a person started and owns: no parent, not launched by another thread, not a bot's work.
@@ -31,6 +31,8 @@ pub fn is_top_level_user_thread(card: &ThreadCard) -> bool {
 /// never a usage limit), under the rules above. quiet_or_archived silences replies and turns. A
 /// child thread's request rings only when child_request_rings says the engine callback will not
 /// route it. Each alert carries the first line of its reply, failure or ask as its preview.
+/// recall gives the wake of a run's inputs this host did not see accepted (queued before it
+/// restarted; [super::wake::recall_wake]).
 pub fn ring_for_lines(
     doorbell: &Doorbell,
     id: &ThreadId,
@@ -38,6 +40,7 @@ pub fn ring_for_lines(
     lines: &[LogLine],
     quiet_or_archived: bool,
     child_request_rings: impl Fn(&RequestOpened) -> bool,
+    recall: impl Fn(&[InputId]) -> Wake,
 ) {
     let bot = card.kind == ThreadKind::Bot;
     let top_level = is_top_level_user_thread(card);
@@ -49,7 +52,12 @@ pub fn ring_for_lines(
             LogEvent::ItemCompleted(done) => doorbell.wakes().item_completed(done),
             LogEvent::RunStarted(started) => {
                 doorbell.note_run_started(id);
-                doorbell.wakes().run_started(started);
+                let (mut wake, unseen) = doorbell.wakes().take_inputs(&started.input_ids);
+                // Read outside the tracker's lock: only after a restart, for the inputs it lost.
+                if !unseen.is_empty() {
+                    wake = wake.max(recall(&unseen));
+                }
+                doorbell.wakes().run_started(&started.run_id, wake);
             }
             // A host notice outside any run (run_id absent) is the host's own word to the person.
             LogEvent::UserNotified(n)

@@ -6,7 +6,7 @@ import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attent
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { resolveMobileBotAttentionLink } from "./goatBotAttentionLink";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
 import { useContext, useEffect, useLayoutEffect, useRef } from "react";
@@ -42,6 +42,12 @@ const HIDDEN: Notifications.NotificationBehavior = {
 
 // A cold-start tap may come before the paired machines load; past this the doorbell opens its fallback screen.
 const DOORBELL_CATALOG_WAIT_MS = 5_000;
+
+// A tap routes once it knows the paired machines and which GOAT Bot conversation the bot chat shows.
+const doorbellTapReadyAtom = Atom.make(
+  (get) =>
+    get(environmentCatalog.catalogValueAtom).isReady && !AsyncResult.isInitial(get(mobilePreferencesAtom)),
+);
 
 // Loaded on first use so the Live Activity and Watch modules stay out of the startup graph.
 const loadLocalAgentActivity = () =>
@@ -217,7 +223,8 @@ export function useAgentNotificationNavigation(
     };
     const readCatalog = () => registry.get(environmentCatalog.catalogValueAtom);
     const doorbellTap = { current: 0 };
-    const tapRoute = (doorbell: Doorbell, catalog: ReturnType<typeof readCatalog>) => {
+    const tapRoute = (doorbell: Doorbell) => {
+      const catalog = readCatalog();
       const botRef = loadedMobileGoatBotSelection(registry.get(mobilePreferencesAtom))?.botRef ?? null;
       return doorbellTapRoute(doorbell, {
         isKnownEnvironment: (environmentId) =>
@@ -229,33 +236,31 @@ export function useAgentNotificationNavigation(
       doorbellTap.current += 1;
       const tap = doorbellTap.current;
       // A tap while the app is warm opens its conversation at once.
-      const warm = readCatalog();
-      if (warm.isReady) return tapRoute(doorbell, warm);
-      const catalog = await new Promise<ReturnType<typeof readCatalog>>((resolve) => {
-        const timer = setTimeout(() => finish(readCatalog()), DOORBELL_CATALOG_WAIT_MS);
+      if (registry.get(doorbellTapReadyAtom)) return tapRoute(doorbell);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => finish(), DOORBELL_CATALOG_WAIT_MS);
         let unsubscribe: (() => void) | undefined;
         let done = false;
-        function finish(value: ReturnType<typeof readCatalog>) {
+        function finish() {
           if (done) return;
           done = true;
           clearTimeout(timer);
           unsubscribe?.();
           lifetime.signal.removeEventListener("abort", onAbort);
-          resolve(value);
+          resolve();
         }
         function onAbort() {
-          finish(readCatalog());
+          finish();
         }
         lifetime.signal.addEventListener("abort", onAbort, { once: true });
-        unsubscribe = registry.subscribe(environmentCatalog.catalogValueAtom, (value) => {
-          if (value.isReady) finish(value);
+        unsubscribe = registry.subscribe(doorbellTapReadyAtom, (ready) => {
+          if (ready) finish();
         });
-        const now = readCatalog();
-        if (now.isReady) finish(now);
+        if (registry.get(doorbellTapReadyAtom)) finish();
       });
       // A newer tap or leaving the screen tree wins over this one.
       if (tap !== doorbellTap.current || lifetime.signal.aborted) return null;
-      return tapRoute(doorbell, catalog);
+      return tapRoute(doorbell);
     };
     const handleResponse = (response: Notifications.NotificationResponse) =>
       routeAgentNotificationResponseOnce({

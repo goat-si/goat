@@ -463,13 +463,23 @@ impl Host {
                     crate::thread_actions::rules::parse_ms(until)
                         .is_some_and(|ms| ms > crate::thread_actions::rules::now_ms())
                 });
-            ring_for_lines(doorbell, id, card, &appended.lines, quiet, |request| {
-                request.item_id.as_ref().is_some_and(|item| {
-                    item.as_str()
-                        .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
-                }) || crate::bot::decisions::human_required(&request.kind)
-                    || request.kind == goat2_contracts::RequestKind::Resend
-            });
+            ring_for_lines(
+                doorbell,
+                id,
+                card,
+                &appended.lines,
+                quiet,
+                |request| {
+                    request.item_id.as_ref().is_some_and(|item| {
+                        item.as_str()
+                            .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                    }) || crate::bot::decisions::human_required(&request.kind)
+                        || request.kind == goat2_contracts::RequestKind::Resend
+                },
+                |inputs| {
+                    goat2_host_ports::push::wake::recall_wake(self.inner.store.as_ref(), id, inputs)
+                },
+            );
         }
         if ring
             && appended.lines.iter().any(|line| match &line.event {

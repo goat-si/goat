@@ -40,3 +40,20 @@ banner, and a coordinator thread whose lanes, PR watches and reports kept ringin
 - `pnpm --filter @goat/mobile typecheck` exit 0; mobile `src/features/agent-awareness/`, `src/features/goat-bot/`,
   `reactCompilerCoverage` and `colorClassCoverage`: 166 files, 3307 tests passed.
 
+## Review (Codex gpt-6.1-terra, high) on 59a7cedd13: FAIL 3 P1, fixed or answered
+
+- P1 declined steer: `wake.rs` now joins a steer to a run only on `outcome: accepted`; a declined or unanswered
+  steer stays pending for the run that takes it, a refused one is dropped (`ring_tests.rs`
+  `a_declined_steer_waits_for_the_run_that_takes_it`).
+- P1 restart: every input is tracked (automated ones too), so a miss means the host did not see it live; those are
+  recalled from the thread's own `input.accepted` lines (`recall_wake`, at most 8 pages of 256 lines, read
+  outside the tracker lock and only on a miss). Tests: `a_queued_message_from_before_a_restart_is_recalled_only_when_unseen`,
+  `recall_reads_the_inputs_source_back_from_the_log` (real store, input two pages back).
+- P1 preview on the push path: answered as a limitation. A phone registered at the relay shows the relay's
+  content-free push in the background (the owner's privacy rule); the computer publishes the socket alert before it
+  sends the push, so a local replacement would lose the race and double the banner. Enriching pushes needs a native
+  notification service extension that reads the alert over the encrypted socket: follow-up, not this PR.
+- P2 fixed: a cold tap waits for preferences as well as the catalog (bot chat route); bot chat presence uses the
+  screen's own "on screen" test (foreground, not covered by a file or the Home sheet); tracker eviction drops the
+  oldest entry instead of clearing all.
+

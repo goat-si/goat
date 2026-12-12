@@ -25,6 +25,9 @@ it("marks the bot conversation in front while the chat is focused, and only then
     // The bot screen is covered by another screen.
     await view.rerender(<GoatBotScreen visible={false} />);
     expect(botChatOnScreen()).toBeNull();
+    // The app is in the background.
+    await view.rerender(<GoatBotScreen visible foreground={false} />);
+    expect(botChatOnScreen()).toBeNull();
     await view.rerender(<GoatBotScreen visible />);
     expect(botChatOnScreen()).toBe("/threads/env/bot-thread-2");
   } finally {
