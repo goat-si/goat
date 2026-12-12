@@ -1934,7 +1934,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
     // + promptSuggestions (composer next-prompt suggestions, agent writable).
-    assert_eq!(descriptors.len(), 51);
+    // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
+    assert_eq!(descriptors.len(), 53);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1958,12 +1959,14 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         );
     }
 
-    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections / direct_mode skip when None) to verify exact 1-to-1 parity.
+    // Populate optional fields (worktree_cleanup / cli_proxy_endpoint / lan_connections / direct_mode skip when None,
+    // memory_dream_authorized_providers when empty) to verify exact 1-to-1 parity.
     let populated = HostSettings {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
+        memory_dream_authorized_providers: vec!["codex".to_owned()],
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2005,7 +2008,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
-    assert_eq!(person_count, 30);
+    // memoryDreamAuthorizedProviders and memoryDreamModel made 32 person-only.
+    assert_eq!(person_count, 32);
 }
 
 #[test]
