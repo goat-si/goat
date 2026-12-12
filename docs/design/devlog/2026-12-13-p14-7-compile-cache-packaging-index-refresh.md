@@ -85,6 +85,11 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
 - Release tests on Linux (WSL2 Ubuntu 26.04 x64, Node 26.12.1): package-windows-stage, package-mac-release,
   verify-release-artifacts, verify-desktop-pen, plus both suites above: 65 passed, 0 failed. On Windows the same
   release files fail 13 tests on the baseline and on this branch alike (symlink EPERM, exec bits).
+- Desktop suite on Linux (`pnpm --filter @goat2/desktop test`, Node 26.12.1, scratch copy of the tree,
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1` as CI's PR Web & Desktop job): this branch 1751 tests, 1742 pass, 4 fail, 5
+  skipped; the base `7b0ec1c7307b` 1740 tests, 1731 pass, 4 fail, 5 skipped. The same 4 fail on both
+  (cuaSafetyBridge x3, updaterAsarFs needing Electron's system libraries); the 11 new tests pass. On Windows the
+  desktop suite stalls in the host supervisor tests on both trees (not compared further).
 - End to end, Windows 11 x64: Electron 45.5.0 staged with this branch's `dist` in `app.asar`, release fuses flipped
   and read back, folder name with spaces and Hangul. Prepare: 12 entries in 792 ms. A launch of the fused app
   (`GOAT2_WARM_COMPILE_CACHE=1`, scratch data dir): `prepared: 12 linked, 0 copied, 0 present`;
