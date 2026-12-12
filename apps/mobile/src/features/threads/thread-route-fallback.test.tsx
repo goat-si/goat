@@ -136,6 +136,7 @@ vi.mock("./ThreadScreenHost", () => ({
 import { SafeGTContext } from "../../i18n/safeGT";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  HOT_SHELL_SNAPSHOT_KEY,
   readHotShellSnapshotSync,
   resetHotShellStoreForTests,
   updateHotShellComposerDraftSync,
@@ -166,9 +167,11 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
 
   afterEach(() => {
     clearComposerDraft(DRAFT_KEY);
+    vi.useRealTimers();
   });
 
   it("persists typed text into the shared composer draft store and hot-shell so it survives handoff to ThreadDetailScreen", async () => {
+    vi.useFakeTimers();
     const container = document.createElement("div");
     const root = createRoot(container);
 
@@ -198,6 +201,10 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
 
       expect(textInputProps.latest?.value).toBe("Check the flaky migration test");
       expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Check the flaky migration test");
+      // The L1 snapshot write lands once typing pauses.
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
       expect(readHotShellSnapshotSync()?.composerDrafts[DRAFT_KEY]).toBe(
         "Check the flaky migration test",
       );
@@ -212,6 +219,64 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
       });
 
       expect(handedOffText).toBe("Check the flaky migration test");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  it("keeps keystrokes off the full hot-shell snapshot rewrite and writes it once typing pauses", async () => {
+    vi.useFakeTimers();
+    const backing = new Map<string, string>();
+    const snapshotWrites: string[] = [];
+    let snapshotReads = 0;
+    resetHotShellStoreForTests({
+      getStringSync: (key) => {
+        if (key === HOT_SHELL_SNAPSHOT_KEY) snapshotReads += 1;
+        return backing.get(key) ?? null;
+      },
+      setStringSync: (key, value) => {
+        if (key === HOT_SHELL_SNAPSHOT_KEY) snapshotWrites.push(value);
+        backing.set(key, value);
+      },
+      deleteKeySync: (key) => {
+        backing.delete(key);
+      },
+      clearAllSync: () => backing.clear(),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const typed = "Check the flaky migration test";
+
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <ThreadHydratingShell title="Fix CI" environmentId={ENV_ID} threadId={THREAD_ID} />
+          </RegistryContext.Provider>,
+        );
+      });
+      const readsBeforeTyping = snapshotReads;
+
+      for (let length = 1; length <= typed.length; length += 1) {
+        await act(async () => {
+          textInputProps.latest?.onChangeText?.(typed.slice(0, length));
+        });
+      }
+
+      // Every keystroke shows at once, with no synchronous snapshot read or rewrite on the way.
+      expect(textInputProps.latest?.value).toBe(typed);
+      expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe(typed);
+      expect(snapshotWrites).toHaveLength(0);
+      expect(snapshotReads).toBe(readsBeforeTyping);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+
+      expect(snapshotWrites).toHaveLength(1);
+      expect(readHotShellSnapshotSync()?.composerDrafts[DRAFT_KEY]).toBe(typed);
     } finally {
       await act(async () => {
         root.unmount();
