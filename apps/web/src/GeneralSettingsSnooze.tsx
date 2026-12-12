@@ -95,7 +95,9 @@ export function SnoozeSettingsSections({ host }: { readonly host: HostGeneralSet
   const webT = useWebT();
   // Host-backed (C5-32): local scope uses the global snooze store; remote and "All environments" scopes
   // read/write through the scoped host settings feed so edits apply only to the chosen machine(s).
-  const snoozeStore = useSnoozeSettingsStore();
+  const localSettings = useSnoozeSettingsStore((store) => store.settings);
+  const localStatus = useSnoozeSettingsStore((store) => store.status);
+  const localUnknownPresetCount = useSnoozeSettingsStore((store) => store.unknownPresetCount);
   const useScopedFeed = host.isRemoteScope || host.isAllEnvironments || host.unavailableReason !== null;
   const scopedNarrowed = narrowHostSnoozePresets(
     host.settings.snoozePresets === undefined ? DEFAULT_SNOOZE_PRESETS : host.settings.snoozePresets,
@@ -106,11 +108,11 @@ export function SnoozeSettingsSections({ host }: { readonly host: HostGeneralSet
         snoozeLimitedThreads: host.settings.snoozeLimitedThreads === true,
         autoResumeLimitedThreads: host.settings.autoResumeLimitedThreads === true,
       }
-    : snoozeStore.settings;
-  const effectiveStatus = useScopedFeed ? host.status : snoozeStore.status;
+    : localSettings;
+  const effectiveStatus = useScopedFeed ? host.status : localStatus;
   const unknownPresetCount = useScopedFeed
     ? scopedNarrowed.unknownCount
-    : snoozeStore.unknownPresetCount;
+    : localUnknownPresetCount;
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const hostStatus =
     effectiveStatus === "loading"

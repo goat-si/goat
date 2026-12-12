@@ -47,17 +47,17 @@ export function sanitizeDownloadFilename(rawName: string): string {
   const segments = normalized.split("/").filter((s) => s.length > 0 && s !== "." && s !== "..");
   const base = segments[segments.length - 1] ?? "download";
 
-  let safe = "";
+  const parts: string[] = [];
   for (const ch of base) {
     const cp = ch.codePointAt(0);
     if (cp === undefined || cp < 0x20 || cp === 0x7f) continue;
     if ('<>:"|?*'.includes(ch)) {
-      safe += "_";
+      parts.push("_");
     } else {
-      safe += ch;
+      parts.push(ch);
     }
   }
-  safe = safe.replace(/^\.+/u, "").trim();
+  const safe = parts.join("").replace(/^\.+/u, "").trim();
   if (safe.length === 0) {
     return "download";
   }

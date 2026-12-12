@@ -16,22 +16,22 @@ const LOWEST_PRINTABLE = 0x20;
 
 /** Include the a/ or b/ prefix in the quoted token, as Git does. */
 export function quoteGitPatchPath(path: string): string {
-  let body = "";
+  const parts: string[] = [];
   let quoting = false;
   for (const character of path) {
     const escape = ESCAPE_BY_CHARACTER.get(character);
     if (escape !== undefined) {
-      body += escape;
+      parts.push(escape);
       quoting = true;
       continue;
     }
     const code = character.codePointAt(0) ?? 0;
     if (code < LOWEST_PRINTABLE || code === DELETE_CHARACTER) {
-      body += `\\${code.toString(8).padStart(3, "0")}`;
+      parts.push(`\\${code.toString(8).padStart(3, "0")}`);
       quoting = true;
       continue;
     }
-    body += character;
+    parts.push(character);
   }
-  return quoting ? `${QUOTE}${body}${QUOTE}` : path;
+  return quoting ? `${QUOTE}${parts.join("")}${QUOTE}` : path;
 }

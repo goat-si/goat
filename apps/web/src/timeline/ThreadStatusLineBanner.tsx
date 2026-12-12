@@ -141,6 +141,12 @@ export function deriveHandoffTimelineRuns(
   });
 }
 
+/** The local visit-time key of the thread a status line shows (its shell's scoped thread key), or null without a shell. */
+function statusLineVisitedKey(card: ThreadCard): string | null {
+  const shell = cardShell(card, { [card.id]: card });
+  return shell ? scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)) : null;
+}
+
 /**
  * Computes GOAT 1 ThreadStatusLine (useThreadLifecycle.tsx:673-700, ChatView.tsx:3526):
  * - Snoozed ("Snoozed, ... left" + "Wake now")
@@ -163,7 +169,9 @@ export function useThreadStatusLineNode(input: {
     () => 0,
   );
   const hostNow = useOptionalHostNow();
-  const threadLastVisitedAtById = useUiStateStore((s) => s.threadLastVisitedAtById);
+  // Only this thread's local visit time: visiting other threads does not re-render the banner.
+  const visitedKey = input.card ? statusLineVisitedKey(input.card) : null;
+  const localVisited = useUiStateStore((s) => (visitedKey === null ? undefined : s.threadLastVisitedAtById[visitedKey]));
   const [busyAction, setBusyAction] = useState<"unsnooze" | "unsettle" | null>(null);
   const t = useWebT();
   const locale = useWebLocale();
@@ -181,9 +189,8 @@ export function useThreadStatusLineNode(input: {
   const canOperate = Boolean(input.onUnsnooze || input.onUnsettle || input.client);
   const snoozed = effectiveSnoozed(shell, { now: nowIso });
   const settled = shell.settledOverride === "settled";
-  const rawWokeAt = effectiveWokeAt(shell, nowIso, threadLastVisitedAtById);
-  const visitedKey = scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
-  const localVisited = threadLastVisitedAtById[visitedKey];
+  const shellVisitedKey = scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id));
+  const rawWokeAt = effectiveWokeAt(shell, nowIso, localVisited === undefined ? {} : { [shellVisitedKey]: localVisited });
   const effectiveVisited =
     localVisited && Number.isFinite(Date.parse(localVisited)) ? localVisited : shell.lastVisitedAt;
   const wokeVisible =
@@ -263,7 +270,7 @@ export function useThreadStatusLineNode(input: {
         icon={<AlarmClockIcon />}
         label={t("timeline.status.wokeFromSnooze")}
         actionLabel={t("thread.dismiss")}
-        onAction={() => useUiStateStore.getState().markThreadVisited(visitedKey, rawWokeAt)}
+        onAction={() => useUiStateStore.getState().markThreadVisited(shellVisitedKey, rawWokeAt)}
       />
     );
   }

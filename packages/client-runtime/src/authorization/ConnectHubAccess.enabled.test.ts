@@ -21,8 +21,8 @@ import {
   accessToken,
 } from "./remoteAuthorization.testkit.ts";
 
-vi.mock("@goat2/shared/goatConnect", async (original) => ({
-  ...(await original<typeof import("@goat2/shared/goatConnect")>()),
+vi.mock("@goat2/client/goat-connect", async (original) => ({
+  ...(await original<typeof import("@goat2/client/goat-connect")>()),
   isGoatConnectEnabled: () => true,
 }));
 

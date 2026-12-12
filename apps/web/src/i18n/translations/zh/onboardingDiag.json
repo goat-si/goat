@@ -26,6 +26,8 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "设置已中断或缺少必需的 CLI",
   "onboardingDiag.local_network_denied.guidance": "请在系统设置中允许 GOAT 访问本地网络，以发现并配对附近电脑。",
   "onboardingDiag.local_network_denied.title": "本地网络权限已关闭",
+  "onboardingDiag.machine_unlisted.guidance": "这台电脑不再列出此手机。请在 Settings › Machines › Devices 中重新配对。",
+  "onboardingDiag.machine_unlisted.title": "已从电脑移除",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "此设备已加入其他 GOAT 集群。请在“设置 > 机器”中退出当前网格后再加入新网格。",
   "onboardingDiag.non_solo_mesh_conflict.title": "设备已属于其他网格",
   "onboardingDiag.offline.guidance": "请重新连接 Wi-Fi 或以太网后重试。",

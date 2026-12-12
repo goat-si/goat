@@ -516,15 +516,15 @@ function sanitizeHelperDetailOrNull(raw: unknown): string | null {
   }
   // Fail closed to fallback if markup did not converge or left stray/unclosed angle brackets.
   if (!converged || stripped.includes("<") || stripped.includes(">")) return null;
-  let withoutControls = "";
+  const withoutControls: string[] = [];
   for (const ch of stripped.replace(INVISIBLE_FORMAT_RE, "")) {
     const code = ch.codePointAt(0) ?? 0;
     if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
       continue;
     }
-    withoutControls += ch;
+    withoutControls.push(ch);
   }
-  const trimmed = redactDiagnosticText(withoutControls).trim();
+  const trimmed = redactDiagnosticText(withoutControls.join("")).trim();
   if (trimmed.length === 0) return null;
   return Array.from(trimmed).slice(0, MAX_HELPER_DETAIL_CHARS).join("");
 }

@@ -173,15 +173,15 @@ function serializeList(list: Element, ordered: boolean, inTableCell: boolean): s
 }
 
 function serializeQuoteBody(quote: Element, inTableCell: boolean): string {
-  let content = "";
+  const parts: string[] = [];
   for (const child of quote.childNodes) {
     // A callout's rendered label stands for the marker its serializer writes.
     if (child.nodeType === Node.ELEMENT_NODE && (child as Element).hasAttribute(ALERT_LABEL)) {
       continue;
     }
-    content += serializeNode(child, inTableCell);
+    parts.push(serializeNode(child, inTableCell));
   }
-  return outsideCode(content, (prose) => prose.replace(/\n{3,}/g, "\n\n")).trim();
+  return outsideCode(parts.join(""), (prose) => prose.replace(/\n{3,}/g, "\n\n")).trim();
 }
 
 function serializeBlockquote(quote: Element, inTableCell: boolean, marker = ""): string {
@@ -350,11 +350,11 @@ function escapeTablePipes(text: string, inTableCell: boolean): string {
 }
 
 function serializeChildren(node: Node, inTableCell = false): string {
-  let out = "";
+  const parts: string[] = [];
   for (const child of node.childNodes) {
-    out += serializeNode(child, inTableCell);
+    parts.push(serializeNode(child, inTableCell));
   }
-  return out;
+  return parts.join("");
 }
 
 function serializeNode(node: Node, inTableCell = false): string {
@@ -648,12 +648,14 @@ function htmlCellContent(cell: Element): string {
     .join("")
     .replace(COLLAPSIBLE_WHITESPACE, " ")
     .split(/([\u0001\u0002])/);
-  let html = "";
+  const htmlParts: string[] = [];
+  let trailingSpaces = 0;
   let atLineStart = true;
   let pendingBlockEdge = false;
   for (const token of tokens) {
     if (token === CELL_LINE_BREAK) {
-      html = `${html.replace(/ +$/, "")}<br>`;
+      trailingSpaces = 0;
+      htmlParts.push("<br>");
       atLineStart = true;
       pendingBlockEdge = false;
     } else if (token === CELL_BLOCK_EDGE) {
@@ -661,13 +663,24 @@ function htmlCellContent(cell: Element): string {
     } else {
       const text = atLineStart || pendingBlockEdge ? token.replace(/^ +/, "") : token;
       if (!text) continue;
-      if (pendingBlockEdge && !atLineStart) html = `${html.replace(/ +$/, "")}<br>`;
-      html += escapeHtml(text).replaceAll("\u00a0", "&nbsp;");
+      if (pendingBlockEdge && !atLineStart) {
+        trailingSpaces = 0;
+        htmlParts.push("<br>");
+      }
+      const escaped = escapeHtml(text).replaceAll("\u00a0", "&nbsp;");
+      // Only ordinary spaces are trimmed by the original serializer.
+      const ordinaryEnd = escaped.replace(/ +$/, "").length;
+      if (ordinaryEnd > 0) {
+        htmlParts.push(" ".repeat(trailingSpaces), escaped.slice(0, ordinaryEnd));
+        trailingSpaces = escaped.length - ordinaryEnd;
+      } else {
+        trailingSpaces += escaped.length;
+      }
       atLineStart = false;
       pendingBlockEdge = false;
     }
   }
-  return html.replace(/ +$/, "");
+  return htmlParts.join("");
 }
 
 /** Physical alignment for a paste target; logical values follow the table direction. */

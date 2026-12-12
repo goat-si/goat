@@ -305,7 +305,7 @@ export function selectTabAgentCursorPhase(
 
 /** Subscribes to coordinate-free active cursor summaries across all threads. */
 export function useAgentCursorSummaries(): Readonly<Record<string, ThreadAgentCursorSummary>> {
-  return useAgentCursorStore((state) => state.summariesByThreadId);
+  return useAgentCursorStore(useShallow((state) => state.summariesByThreadId));
 }
 
 /** Subscribes to the coordinate-free active cursor summary for a single thread. */

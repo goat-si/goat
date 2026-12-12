@@ -1,7 +1,1 @@
-export function parseUrl(value: string, base?: string | URL): URL | null {
-  try {
-    return new URL(value, base);
-  } catch {
-    return null;
-  }
-}
+export * from "@goat2/client/runtime/shared/parseUrl";

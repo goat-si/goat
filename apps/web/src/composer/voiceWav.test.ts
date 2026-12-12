@@ -116,6 +116,10 @@ describe("encodeMonoPcm16Wav", () => {
 });
 
 describe("uint8ArrayToBase64", () => {
+  it("encodes 200000 bytes across chunk boundaries", () => {
+    const bytes = Uint8Array.from({ length: 200_000 }, (_, index) => index & 255);
+    expect(uint8ArrayToBase64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
+  });
   it.each([0, 1, 2, 3, 4, 0x7fff, 0x8000, 0x8001, 70_001])("matches GOAT 1 and Buffer for %i bytes", (length) => {
     const bytes = new Uint8Array(length);
     for (let index = 0; index < length; index += 1) bytes[index] = (index * 131 + 7) & 0xff;

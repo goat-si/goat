@@ -1,5 +1,6 @@
 // M6 TopBar Connection-Path Pill, Host Switcher, and Primary Hub Offline Fallback Banner (#364 §2).
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { consumeEscape, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -112,7 +113,7 @@ export function HostedUpdatePill({
   readonly onReload?: () => void;
 } = {}) {
   const tr = useWebT();
-  const version = useHostedVersionStore();
+  const version = useHostedVersionStore(useShallow((snapshot) => ({ updateAvailable: snapshot.updateAvailable, latest: snapshot.latest })));
   if (!version.updateAvailable || !version.latest) return null;
 
   return (
@@ -189,7 +190,7 @@ export function HostedConnectionPill({
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const version = useHostedVersionStore();
+  const running = useHostedVersionStore((snapshot) => snapshot.running);
   const deepLink = buildNativeAppDeepLink(activeNodeId);
   useHostedPopoverDismiss(open, setOpen, containerRef, triggerRef);
 
@@ -258,9 +259,9 @@ export function HostedConnectionPill({
             <span>
               {tr("hosted.pathLabel")}: {tr(pathLabelKey(path))}
             </span>
-            {version.running ? (
+            {running ? (
               <span data-hosted-build-stamp="" style={{ color: MUTED }}>
-                {tr("hosted.buildLabel")}: {version.running.channel} · {version.running.shortCommit}
+                {tr("hosted.buildLabel")}: {running.channel} · {running.shortCommit}
               </span>
             ) : null}
           </div>

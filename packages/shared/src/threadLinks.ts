@@ -332,7 +332,7 @@ export function relabelThreadLinks(
   title: (threadId: ThreadId) => string | undefined,
 ): string {
   if (!hasThreadLinks(markdown)) return markdown;
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const match of threadLinkMatches(markdown)) {
     const href = match.groups?.angleHref ?? match.groups?.href;
@@ -345,9 +345,11 @@ export function relabelThreadLinks(
         : written;
     const label = title(threadId)?.trim();
     if (!label) continue;
-    result += markdown.slice(cursor, match.index) + formatThreadLink(threadId, label);
+    parts.push(markdown.slice(cursor, match.index), formatThreadLink(threadId, label));
 
     cursor = match.index + match[0].length;
   }
-  return cursor === 0 ? markdown : result + markdown.slice(cursor);
+  if (cursor === 0) return markdown;
+  parts.push(markdown.slice(cursor));
+  return parts.join("");
 }

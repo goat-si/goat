@@ -1314,6 +1314,30 @@ async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict
 
     #[async_trait::async_trait]
     impl WsHost for DummyWsHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+
         fn ui_token(&self) -> String {
             "tok".into()
         }
@@ -1499,6 +1523,30 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
 
     #[async_trait::async_trait]
     impl WsHost for AccountWsHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+
         fn ui_token(&self) -> String {
             "tok".into()
         }

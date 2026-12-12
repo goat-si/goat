@@ -249,20 +249,35 @@ impl Actor {
     /// The inputs the next run would carry, as begin_run takes them (take_batch; a continuation
     /// runs alone).
     pub(super) fn next_batch_ids(&self, fold: &goat2_contracts::Fold) -> Vec<InputId> {
-        let mut batch = self.batch_from(&pending_in(fold));
-        if let Some(at) = batch
-            .iter()
-            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
-        {
-            batch.truncate(at.max(1));
-        }
-        batch.into_iter().map(|q| q.input_id).collect()
+        self.batch_after_continuation_rule(&pending_in(fold))
+            .into_iter()
+            .map(|q| q.input_id)
+            .collect()
     }
 
     /// The next run's inputs before the continuation rule: the input a queued start picked,
     /// alone, else [take_batch].
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
         alone_with_override(self.policy_batch(pending))
+    }
+
+    /// The inputs the next run would carry after the continuation-alone rule. Queue policy runs
+    /// first, so a person's fresher input ahead of a continuation in a bot thread is still fresh.
+    pub(super) fn batch_after_continuation_rule(
+        &self,
+        pending: &[QueuedInput],
+    ) -> Vec<QueuedInput> {
+        let mut batch = self.batch_from(pending);
+        // A continuation never shares a batch: start_continuation takes it alone, and inside a
+        // larger batch it would go out with start_turn as a prompt. First: it runs alone;
+        // later: the batch stops before it.
+        if let Some(at) = batch
+            .iter()
+            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
+        {
+            batch.truncate(at.max(1));
+        }
+        batch
     }
 
     pub(super) fn policy_batch(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {

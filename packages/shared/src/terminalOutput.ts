@@ -107,7 +107,7 @@ function sliceLine(line: Line, start: number, end: number): Array<Run> {
       col = runEnd;
       continue;
     }
-    let text = "";
+    const parts: string[] = [];
     for (const character of run.text) {
       const width = characterWidth(character);
       if (width > 0) {
@@ -115,17 +115,18 @@ function sliceLine(line: Line, start: number, end: number): Array<Run> {
         baseEnd = col + width;
       }
       if (width === 0) {
-        if (base >= start && base < end && baseEnd <= end) text += character;
+        if (base >= start && base < end && baseEnd <= end) parts.push(character);
       } else if (col < end && col + width > start) {
         // Overwriting either half of a wide glyph clears that glyph's other cell.
-        text +=
+        parts.push(
           col >= start && col + width <= end
             ? character
-            : " ".repeat(Math.min(end, col + width) - Math.max(start, col));
+            : " ".repeat(Math.min(end, col + width) - Math.max(start, col)),
+        );
       }
       col += width;
     }
-    pushRun(out, { pen: run.pen, text });
+    pushRun(out, { pen: run.pen, text: parts.join("") });
   }
   return out;
 }
@@ -204,16 +205,17 @@ function eraseLine(line: Line, col: number, mode: number): Line {
 }
 
 function serializeLine(line: Line): string {
-  let out = "";
+  const parts: string[] = [];
   let current = "";
   for (const run of line) {
     if (run.pen !== current) {
-      out += sgr(run.pen);
+      parts.push(sgr(run.pen));
       current = run.pen;
     }
-    out += run.text;
+    parts.push(run.text);
   }
-  return current === "" ? out : out + sgr("");
+  if (current !== "") parts.push(sgr(""));
+  return parts.join("");
 }
 
 interface Attributes {

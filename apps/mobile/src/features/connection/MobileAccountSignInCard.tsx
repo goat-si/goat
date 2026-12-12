@@ -766,7 +766,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             </Text>
           </Pressable>
           <Text className="text-xs leading-relaxed text-foreground-muted">
-            {gt("Opens your system browser with PKCE security. New phones require 1-click approval on Desktop. QR pairing below always works without an account.")}
+            {gt("Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.")}
           </Text>
           <MobileAppleSignInButton
             disabled={Boolean(props.disabled) || snap.status === "signing_in"}

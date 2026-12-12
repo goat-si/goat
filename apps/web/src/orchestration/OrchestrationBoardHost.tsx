@@ -9,8 +9,9 @@ import type { OrchestrationBoardProps } from "./OrchestrationBoard.tsx";
 import type { BoardClient } from "../features/orchestration/index.ts";
 import { useThreadGroups } from "../features/orchestration/index.ts";
 
-const DeferredBoard = deferredSurface<OrchestrationBoardProps>(() =>
-  import("./OrchestrationBoard.tsx").then((m) => m.OrchestrationBoard),
+const DeferredBoard = deferredSurface<OrchestrationBoardProps>(
+  () => import("./OrchestrationBoard.tsx").then((m) => m.OrchestrationBoard),
+  { reloadGuard: "orchestration-board" },
 );
 
 interface HostProps {

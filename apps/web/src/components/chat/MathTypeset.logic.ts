@@ -4,7 +4,7 @@
  * `\verb` like KaTeX's lexer, in one linear pass.
  */
 export function escapeLiteralPercents(tex: string): string {
-  let repaired = "";
+  const repaired: string[] = [];
   let copied = 0;
   let index = 0;
   while (index < tex.length) {
@@ -27,7 +27,7 @@ export function escapeLiteralPercents(tex: string): string {
       // A control symbol such as `\%` or `\\` is two characters.
       index += 2;
     } else if (char === "%" && index > 0 && !/\s/.test(tex.charAt(index - 1))) {
-      repaired += `${tex.slice(copied, index)}\\%`;
+      repaired.push(`${tex.slice(copied, index)}\\%`);
       copied = ++index;
     } else if (char === "%") {
       const newline = tex.indexOf("\n", index);
@@ -36,5 +36,5 @@ export function escapeLiteralPercents(tex: string): string {
       index++;
     }
   }
-  return copied === 0 ? tex : repaired + tex.slice(copied);
+  return copied === 0 ? tex : repaired.join("") + tex.slice(copied);
 }

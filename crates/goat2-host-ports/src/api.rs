@@ -9,7 +9,6 @@
 
 pub use goat2_host_api::*;
 
-use crate::unshipped::Unshipped;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -288,14 +287,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// this host serves no projects.
     fn watch_projects(
         &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Err(Unshipped::Feed.message().to_owned())
-    }
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String>;
     fn watch_project_clones(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
-        None
-    }
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>;
     fn start_project_clone(
         &self,
         _req: crate::projects::StartProjectCloneRequest,
@@ -314,20 +309,16 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<goat2_contracts::ProjectCloneActionResult> {
         None
     }
-    /// Host settings, current value and every change; None = this host serves no settings.
-    fn watch_settings(
-        &self,
-    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
-        None
-    }
+    /// Host settings, current value and every change.
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings>;
     /// What of this host's settings file was not read (#5720), sent on every `settings` frame; fixed until the host
-    /// starts again. None = the file read whole, or this host serves no settings.
+    /// starts again. None = the file read whole.
     fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
         None
     }
     /// This host's remote live access fence ([goat2_host_kit::live_access]): what people on other
-    /// machines and paired phones may watch and control live. None = this host serves no settings,
-    /// so it enforces nothing and never advertises `live_access/1`.
+    /// machines and paired phones may watch and control live. None means the fence is unavailable,
+    /// so the host never advertises `live_access/1`.
     fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
         None
     }
@@ -408,10 +399,8 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// The bot attention feed (`subscribe_attention`, docs/structure/71 I-2): wakes with the newest
-    /// event sequence on every new event; None = this host serves no attention feed.
-    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        None
-    }
+    /// event sequence on every new event.
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64>;
     /// One page of the attention feed after `sequence` ([AttentionPage]; empty when caught up).
     /// May block on disk (call it from spawn_blocking). Err = the event store cannot be read
     /// (fixed text, retried on the next call).
@@ -487,9 +476,7 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// Wakes whenever [WsHost::host_status] may have changed.
-    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        None
-    }
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64>;
     /// Acquires a RAII guard while a UI/phone client subscribes to fleet feeds (`subscribe_fleet`,
     /// `subscribe_fleet_summary`, `subscribe_fleet_usage`) so Client-Gated Star wakes immediately.
     fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {

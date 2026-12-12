@@ -71,6 +71,7 @@ import {
   type PenIdentityState,
 } from "./PairingViewCard";
 import { penPairingInviteKey, resolvePenPairingDeepLink } from "./penPairingLink";
+import { IncomingPenLinkCard } from "./IncomingPenLinkCard";
 import { useConnectionController } from "./useConnectionController";
 import {
   readClipboardTextSafely,
@@ -144,7 +145,7 @@ export function ConnectionsNewRouteScreen({
   // are allowed in production because they require interactive 6-digit SAS confirmation on both devices.
   const routePairingUrl = __DEV__ ? (params.pairingUrl?.trim() ?? "") : "";
   const routePenDeepLink = resolvePenPairingDeepLink(params.pen, currentPenChannel);
-  const penDeepLinkAttemptKey = JSON.stringify([routeIdentity, params.linkDelivery ?? null]);
+  const penDeepLinkDeliveryKey = JSON.stringify([routeIdentity, params.linkDelivery ?? null]);
   const shouldAutoConnect =
     __DEV__ &&
     routePairingUrl.length > 0 &&
@@ -171,7 +172,8 @@ export function ConnectionsNewRouteScreen({
   const [scanComplete, setScanComplete] = useState(false);
   const [pastingClipboard, setPastingClipboard] = useState(false);
   const attemptedAutoConnectRef = useRef<string | null>(null);
-  const attemptedPenDeepLinkRef = useRef<string | null>(null);
+  const [dismissedPenLink, setDismissedPenLink] = useState<string | null>(null);
+  const [confirmedPenMachine, setConfirmedPenMachine] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const scrollOffsetYRef = useRef<number | null>(null);
@@ -205,9 +207,12 @@ export function ConnectionsNewRouteScreen({
     mountedRef,
     gt,
   });
+  const pairedMachineRemoved = penPairingView?.tag === "paired" && penMachines.some(
+    (machine) => machine.nodeId === penPairingView.machineNodeId && machine.refusedAt !== undefined,
+  );
   const pendingPenNodeId = penPairingView?.tag === "pending-unresolved" ? penPairingView.nodeId : pendingPenNodeIds[0];
-  const displayedPenView =
-    penPairingView ?? (pendingPenNodeId && !penPairingError ? { tag: "pending-unresolved", nodeId: pendingPenNodeId } as const : null);
+  const displayedPenView = (pairedMachineRemoved ? null : penPairingView) ??
+    (pendingPenNodeId && !penPairingError ? { tag: "pending-unresolved", nodeId: pendingPenNodeId } as const : null);
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
   const cameraPermissionState = deriveCameraPermissionState(cameraPermission);
@@ -302,6 +307,8 @@ export function ConnectionsNewRouteScreen({
     setDiagnosis(null);
     setCompletionError(null);
     setPenPairingView(null);
+    setDismissedPenLink(null);
+    setConfirmedPenMachine(null);
     setPenPairingError(null);
     setPenIdentityState("idle");
     setPenCodeVerificationInput("");
@@ -348,7 +355,7 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollToEnd?.({ animated: true });
   };
 
-  const startPenPairing = async (input: string | { readonly resumeNodeId: string }, pastedText?: string) => {
+  const startPenPairing = async (input: string | { readonly resumeNodeId: string }, pastedText?: string, confirmedMachine: string | null = null) => {
     const resumeNodeId = typeof input === "string" ? undefined : input.resumeNodeId;
     const trimmed = typeof input === "string" ? input.trim() : "";
     if (!trimmed && !resumeNodeId) return;
@@ -381,6 +388,7 @@ export function ConnectionsNewRouteScreen({
     setLastPairingCode(null);
     setNetworkPathNotice(null);
     setPenIdentityState("idle");
+    setConfirmedPenMachine(confirmedMachine);
     setPenPairingView({ tag: "dialling", replacing: false });
     revealPairingCardAtTop();
 
@@ -797,25 +805,6 @@ export function ConnectionsNewRouteScreen({
     void connectAndClose(routePairingUrl);
   }, [connectAndClose, routeIdentity, routePairingUrl, shouldAutoConnect, pairingReady]);
 
-  useEffect(() => {
-    if (
-      !pairingReady ||
-      routePenDeepLink === null ||
-      attemptedPenDeepLinkRef.current === penDeepLinkAttemptKey
-    ) {
-      return;
-    }
-    attemptedPenDeepLinkRef.current = penDeepLinkAttemptKey;
-    if (routePenDeepLink.valid) {
-      void startPenPairing(routePenDeepLink.payload);
-    } else {
-      setPenPairingView(null);
-      setPenPairingError(gt("Invalid pairing link. Scan the QR code again."));
-      revealPairingCardAtTop();
-    }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Dial once per delivered goat2://pair?pen= deep link.
-  }, [pairingReady, penDeepLinkAttemptKey, routePenDeepLink]);
-
   return (
     <SettingsScreen
       formSheet={routeName === "ConnectionsNew" || routeName === "Pair"}
@@ -873,6 +862,16 @@ export function ConnectionsNewRouteScreen({
           }}
         >
           <View collapsable={false} className="gap-6.5">
+            {routePenDeepLink && dismissedPenLink !== penDeepLinkDeliveryKey ? (
+              <IncomingPenLinkCard key={penDeepLinkDeliveryKey} link={routePenDeepLink}
+                disabled={!pairingReady || !screenFocused || isSubmitting || penPairingActive}
+                onCancel={() => setDismissedPenLink(penDeepLinkDeliveryKey)}
+                onConfirm={(payload, machine) => {
+                  setDismissedPenLink(penDeepLinkDeliveryKey);
+                  void startPenPairing(payload, undefined, machine);
+                }}
+              />
+            ) : null}
             {displayedPenView !== null || penPairingError !== null ? (
               <PairingViewCard
                 view={displayedPenView}
@@ -880,6 +879,7 @@ export function ConnectionsNewRouteScreen({
                 identityState={penIdentityState}
                 codeInput={penCodeVerificationInput}
                 lastPairingCode={lastPairingCode}
+                confirmedMachine={confirmedPenMachine}
                 networkNotice={effectiveNetworkNotice}
                 isOffline={networkStatus === "offline"}
                 notificationStatus={notificationStatus}

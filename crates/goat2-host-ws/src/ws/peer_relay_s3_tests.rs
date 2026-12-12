@@ -4,6 +4,16 @@ struct RelayHost(Arc<Fake>);
 
 #[async_trait::async_trait]
 impl WsHost for RelayHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.0.as_ref()) }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.0.as_ref()) }
+
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.0.as_ref()) }
+
+    fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.0.as_ref()) }
+
+    fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.0.as_ref()) }
+
     fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
         Some(goat2_fleet::RelayTrafficCounters { bytes_in: 42, ..Default::default() })
     }

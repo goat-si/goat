@@ -1,6 +1,7 @@
 // P5-U: v1's find UI over GOAT 2's paged projection + host-side single-thread find.
 // Text extraction follows apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "@goat2/shared/threadFindText";
@@ -87,7 +88,12 @@ export function ThreadFind({
   onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, composedThreadId, connected, children, onContextChange,
 }: ThreadFindProps) {
   const tr = useWebT();
-  const stored = useThreadFindStore();
+  const stored = useThreadFindStore(useShallow((state) => ({
+    threadKey: state.threadKey,
+    query: state.query,
+    start: state.start,
+    focusRequestId: state.focusRequestId,
+  })));
   const open = enabled && stored.threadKey === threadKey;
   const query = open ? stored.query : "";
   const trimmed = query.trim();

@@ -836,7 +836,7 @@ async fn tabs_are_ready_only_while_a_desktop_is_attached() {
         serde_json::json!([{"kind":"tab","available":false,"reason":"helper_unavailable"}])
     );
     assert!(!host.host_status().unwrap().screen_relay_ready);
-    let mut status = host.watch_host_status().unwrap();
+    let mut status = host.watch_host_status();
     status.borrow_and_update();
     let relay = host.screen_state().screen_relay().clone();
     relay.serve_for_tests();

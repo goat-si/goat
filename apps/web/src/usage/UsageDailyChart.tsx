@@ -82,16 +82,16 @@ function hermitePath(xs: readonly number[], ys: readonly number[], tangents: rea
   const n = xs.length;
   if (n === 0) return "";
   const round = (value: number) => Math.round(value * 1000) / 1000;
-  let path = `M${round(xs[0] ?? 0)},${round(ys[0] ?? 0)}`;
+  const parts = [`M${round(xs[0] ?? 0)},${round(ys[0] ?? 0)}`];
   for (let i = 0; i < n - 1; i += 1) {
     const x0 = xs[i] ?? 0;
     const x1 = xs[i + 1] ?? 0;
     const third = (x1 - x0) / 3;
     const c1 = `${round(x0 + third)},${round((ys[i] ?? 0) + (tangents[i] ?? 0) * third)}`;
     const c2 = `${round(x1 - third)},${round((ys[i + 1] ?? 0) - (tangents[i + 1] ?? 0) * third)}`;
-    path += ` C${c1} ${c2} ${round(x1)},${round(ys[i + 1] ?? 0)}`;
+    parts.push(` C${c1} ${c2} ${round(x1)},${round(ys[i + 1] ?? 0)}`);
   }
-  return path;
+  return parts.join("");
 }
 
 /**

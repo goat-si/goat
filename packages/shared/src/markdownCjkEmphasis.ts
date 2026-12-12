@@ -182,11 +182,12 @@ export function markdownWithCommonMarkCjkEmphasis(markdown: string): string {
   visit(parser.parse(markdown));
   if (insertions.length === 0) return markdown;
   insertions.sort((a, b) => a - b);
-  let result = "";
+  const parts: string[] = [];
   let offset = 0;
   for (const insertion of insertions) {
-    result += markdown.slice(offset, insertion) + WORD_JOINER;
+    parts.push(markdown.slice(offset, insertion), WORD_JOINER);
     offset = insertion;
   }
-  return result + markdown.slice(offset);
+  parts.push(markdown.slice(offset));
+  return parts.join("");
 }

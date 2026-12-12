@@ -2946,7 +2946,7 @@ mod route_health_tests {
         let host = Host::open(opts, Arc::new(store), factory, stall).unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
-        let mut woke = WsHost::watch_host_status(&host).expect("host status watch");
+        let mut woke = WsHost::watch_host_status(&host);
         host.providers_ready(Duration::from_secs(10))
             .await
             .expect("first provider list");

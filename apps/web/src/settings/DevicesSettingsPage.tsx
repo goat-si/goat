@@ -4,6 +4,7 @@
 // in the scope selector gets a notice until device settings reach other machines.
 import { Suspense, useEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
+import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -154,9 +155,14 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
       {client && canSetUpPhone ? (
         <PhoneUseSetupDialog open={phoneSetupOpen} onClose={() => setPhoneSetupOpen(false)} client={client} />
       ) : null}
-      <Suspense fallback={null}>
-        <DeviceSettingsScreen target={target} projectTitles={projectTitles} afterDevicesSlot={pairedDevicesSlot} />
-      </Suspense>
+      {/* The screen is its own lazy chunk inside this lazy page: its own boundary and marker, so the page's marker
+          (committed before the screen's chunk) cannot re-arm a reload for a screen chunk that keeps failing. */}
+      <LazyRouteBoundary route="settings-devices-screen">
+        <Suspense fallback={null}>
+          <DeviceSettingsScreen target={target} projectTitles={projectTitles} afterDevicesSlot={pairedDevicesSlot} />
+          <LazyRouteLoaded route="settings-devices-screen" />
+        </Suspense>
+      </LazyRouteBoundary>
     </V1Boundary>
   );
 }

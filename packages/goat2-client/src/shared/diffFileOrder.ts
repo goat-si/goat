@@ -208,10 +208,11 @@ export function diffFileTreePositions(paths: ReadonlyArray<string>): ReadonlyMap
   const positions = new Map<string, number>();
   paths.forEach((path, index) => {
     positions.set(path, index);
-    let directory = "";
-    for (const segment of path.split("/").slice(0, -1)) {
-      directory += `${segment}/`;
+    let separator = path.indexOf("/");
+    while (separator !== -1) {
+      const directory = path.slice(0, separator + 1);
       if (!positions.has(directory)) positions.set(directory, index);
+      separator = path.indexOf("/", separator + 1);
     }
   });
   return positions;
@@ -222,10 +223,11 @@ function orderLikeTree<F>(files: ReadonlyArray<F>, pathOf: (file: F) => string):
   const positions = diffFileTreePositions(paths);
   const keys = paths.map((path) => {
     const key: number[] = [];
-    let directory = "";
-    for (const segment of path.split("/").slice(0, -1)) {
-      directory += `${segment}/`;
+    let separator = path.indexOf("/");
+    while (separator !== -1) {
+      const directory = path.slice(0, separator + 1);
       key.push(required(positions.get(directory)));
+      separator = path.indexOf("/", separator + 1);
     }
     key.push(required(positions.get(path)));
     return key;

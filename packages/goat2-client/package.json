@@ -643,6 +643,54 @@
     "./runtime/*": {
       "types": "./runtime/*.ts",
       "import": "./runtime/*.ts"
+    },
+    "./remote-thread-identity": {
+      "types": "./src/shared/remoteThreadIdentity.ts",
+      "import": "./src/shared/remoteThreadIdentity.ts"
+    },
+    "./queue-fold": {
+      "types": "./src/queueFold.ts",
+      "import": "./src/queueFold.ts"
+    },
+    "./queue-tracker": {
+      "types": "./src/queueTracker.ts",
+      "import": "./src/queueTracker.ts"
+    },
+    "./subagents": {
+      "types": "./src/subagents.ts",
+      "import": "./src/subagents.ts"
+    },
+    "./child-subagents": {
+      "types": "./src/childSubagents.ts",
+      "import": "./src/childSubagents.ts"
+    },
+    "./provider-sanitize": {
+      "types": "./src/providerSanitize.ts",
+      "import": "./src/providerSanitize.ts"
+    },
+    "./bot-notify-dedup": {
+      "types": "./src/botNotifyDedup.ts",
+      "import": "./src/botNotifyDedup.ts"
+    },
+    "./goat-bot-row-time": {
+      "types": "./src/shared/goatBotRowTime.ts",
+      "import": "./src/shared/goatBotRowTime.ts"
+    },
+    "./goat-tool-summary": {
+      "types": "./src/shared/goatToolSummary.ts",
+      "import": "./src/shared/goatToolSummary.ts"
+    },
+    "./markdown-images": {
+      "types": "./src/shared/markdownImages.ts",
+      "import": "./src/shared/markdownImages.ts"
+    },
+    "./media-actions": {
+      "types": "./src/shared/mediaActions.ts",
+      "import": "./src/shared/mediaActions.ts"
+    },
+    "./goat-mcp-tool-definition": {
+      "types": "./src/shared/goatMcpToolDefinition.ts",
+      "import": "./src/shared/goatMcpToolDefinition.ts"
     }
   },
   "scripts": {
@@ -651,7 +699,8 @@
   },
   "dependencies": {
     "@goat2/contracts": "workspace:*",
-    "@goat2/contracts-rs": "workspace:*"
+    "@goat2/contracts-rs": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "typescript": "catalog:",

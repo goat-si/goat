@@ -1,4 +1,5 @@
 import { act } from "react";
+import { penPaths } from "../src/connection/penPaths";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import type { PairingView } from "../src/connection/penPairing";
 import type { PenPairingScreenFixture } from "../src/features/connection/ConnectionsNewRouteScreen.test";
@@ -149,7 +150,7 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
 
     let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
-    const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
+    const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null; machineNodeId: string }>();
     const identifiedDeferred = Promise.withResolvers<"completed">();
     const pairFn = vi.fn(() => pairDeferred.promise);
     const identifiedFn = vi.fn(() => identifiedDeferred.promise);
@@ -197,7 +198,7 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     ]);
     await act(async () => {
       emitView?.({ tag: "paired", deviceId: null });
-      pairDeferred.resolve({ tag: "paired", deviceId: null });
+      pairDeferred.resolve({ tag: "paired", deviceId: null, machineNodeId: "node-paired-11111111111111" });
       await pairDeferred.promise;
       await Promise.resolve();
     });
@@ -205,17 +206,16 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     expect(screen.container.textContent).toContain("Machine paired");
     expect(screen.container.textContent).toContain("Finishing machine setup…");
 
-    harness.penMachinesList.mockResolvedValueOnce([
-      {
-        nodeId: "node-paired-11111111111111",
-        noisePub: "pub1",
-        relays: ["wss://relay.example"],
-        phoneKeyRef: "goat.pen.key.1",
-        pairedAt: 1_700_000_000_000,
-        environmentId: "env-1",
-        label: "Studio Mac",
-      },
-    ]);
+    const machine = {
+      nodeId: "node-paired-11111111111111",
+      noisePub: "pub1",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.1",
+      pairedAt: 1_700_000_000_000,
+      environmentId: "env-1",
+      label: "Studio Mac",
+    };
+    harness.penMachinesList.mockResolvedValueOnce([machine]);
     await act(async () => {
       identifiedDeferred.resolve("completed");
       await identifiedDeferred.promise;
@@ -225,6 +225,23 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     expect(identifiedFn).toHaveBeenCalledOnce();
     expect(screen.container.textContent).toContain("Ready to connect");
     expect(screen.container.textContent).toContain("Studio Mac");
+
+    try {
+      await act(async () => penPaths.failed(machine.nodeId, "unreachable"));
+      expect(harness.revalidateMachineIdentity).not.toHaveBeenCalled();
+      harness.revalidateMachineIdentity.mockResolvedValueOnce("refused");
+      harness.penMachinesList.mockResolvedValueOnce([{ ...machine, refusedAt: 1_700_000_100_000 }]);
+      await act(async () => {
+        penPaths.opened(machine.nodeId, "live", "direct");
+        penPaths.closed(machine.nodeId, "live", "not-admitted");
+      });
+      expect(harness.revalidateMachineIdentity).toHaveBeenCalledExactlyOnceWith(machine.nodeId, machine.phoneKeyRef);
+      expect(screen.container.textContent).toContain("Removed on machine · scan QR to pair again");
+      expect(screen.container.textContent).not.toContain("Ready to connect");
+      expect(screen.container.textContent).not.toContain("Machine paired");
+    } finally {
+      penPaths.forget(machine.nodeId);
+    }
   });
 
   it("displays a calm busy message when PenPairingBusyError is thrown", async () => {
@@ -479,13 +496,12 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     expect(harness.requestCameraPermission).toHaveBeenCalledOnce();
   });
 
-  it("honors params.pen from goat2://pair?pen=<payload> in production, dials into the 6-digit SAS code card, and avoids duplicate dials on re-render", async () => {
+  it("shows the invited machine before dialing and repeats it next to the SAS code", async () => {
     let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
     const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
     const pairFn = vi.fn(() => pairDeferred.promise);
     const identifiedFn = vi.fn(async () => "completed" as const);
 
-    // Set up createMobilePenPairing before setup() mounts with params.pen so the deep-link effect dials immediately.
     const screen = setup({ intent: "add-server" }, false);
     harness.createMobilePenPairing.mockImplementationOnce(
       async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
@@ -501,6 +517,9 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
       await Promise.resolve();
     });
 
+    expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+    expect(screen.container.textContent).toContain("Unverified machine · 192.168.1.10:47021");
+    await screen.press("Continue pairing");
     expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
     expect(pairFn).toHaveBeenCalledWith(`goat2://pair?pen=${penToken}`);
     expect(harness.connect).not.toHaveBeenCalled();
@@ -512,8 +531,8 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     });
     expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
 
-    // A duplicate OS delivery may carry a new delivery marker. While the first pairing is active,
-    // the invite guard ignores it instead of cancelling the in-flight verification.
+    // A duplicate OS delivery may carry a new delivery marker. It shows the confirmation card again,
+    // but the active pairing disables it instead of cancelling the in-flight verification.
     await act(async () => {
       screen.rerender({ intent: "add-server", pen: penToken, linkDelivery: "1" });
       await Promise.resolve();
@@ -524,13 +543,15 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(screen.container.textContent).toContain("Unverified machine · 192.168.1.10:47021");
     expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
 
     act(() => emitView?.({ tag: "code", code: "619402" }));
     expect(screen.container.textContent).toContain("619 402");
+    expect(screen.container.textContent).toContain("matches machine 192.168.1.10:47021");
   });
 
-  it("dials params.pen from goat2-dev://pair?pen=<payload> as a dev link in the development build", async () => {
+  it("dials a development link after confirmation and identifies a replacement link separately", async () => {
     const pairFn = vi.fn(() => Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>().promise);
     const screen = setup({ intent: "add-server" }, false, "development");
     harness.createMobilePenPairing.mockImplementationOnce(async () => ({ pair: pairFn, identified: vi.fn(async () => "completed" as const) }));
@@ -544,8 +565,14 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     });
 
     expect(screen.container.textContent).not.toContain("Pairing failed");
+    await screen.press("Cancel");
+    expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+    const replacement = penToken + "second";
+    await act(async () => screen.rerender({ intent: "add-server", pen: replacement }));
+    expect(screen.container.textContent).toContain("Unverified machine · 192.168.1.20:47021");
+    await screen.press("Continue pairing");
     expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
-    expect(pairFn).toHaveBeenCalledWith(`goat2-dev://pair?pen=${penToken}`);
+    expect(pairFn).toHaveBeenCalledWith(`goat2-dev://pair?pen=${replacement}`);
   });
 
   it("shows a calm error without dialing when params.pen is malformed", async () => {
@@ -569,11 +596,7 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
     });
     expect(screen.container.textContent).toContain("Invalid pairing link");
 
-    act(() => {
-      Array.from(screen.container.querySelectorAll("button"))
-        .find((el) => el.textContent === "Scan again")
-        ?.click();
-    });
+    await screen.press("Cancel");
     expect(screen.container.textContent).not.toContain("Invalid pairing link");
 
     await act(async () => {
@@ -711,6 +734,7 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
       await Promise.resolve();
       await Promise.resolve();
     });
+    await screen.press("Continue pairing");
     act(() => emitView?.({ tag: "code", code: "619402" }));
 
     const text = screen.container.textContent ?? "";

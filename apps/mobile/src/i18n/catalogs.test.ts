@@ -181,6 +181,17 @@ describe("mobile translation catalogs", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("keeps the Google sign-in hint free of PKCE jargon in every locale", () => {
+    const source =
+      "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.";
+    const key = hashSource({ source, dataFormat: "ICU" });
+    expect(readCatalog("en")[key]).toBe(source);
+    for (const locale of gtConfig.locales) {
+      expect(readCatalog(locale)[key]).toBeTruthy();
+      expect(readCatalog(locale)[key]).not.toContain("PKCE");
+    }
+  });
+
   it("covers every shared Fleet machine description and connection label in en.json", () => {
     const english = readCatalog("en");
     const observedSources = new Set<string>();

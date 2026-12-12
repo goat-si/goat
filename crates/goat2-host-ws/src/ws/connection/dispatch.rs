@@ -276,14 +276,11 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeAttention { sub_id, after_sequence } => {
             subs.remove(&sub_id);
-            match app.host.watch_attention() {
-                Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-            }
+            let rx = app.host.watch_attention(); let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeProjectClones { sub_id } => {
             subs.remove(&sub_id);
-            let Some(mut rx)=app.host.watch_project_clones() else { error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()); return; }; let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+            let mut rx=app.host.watch_project_clones(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
             let handle=tokio::spawn(async move { loop { let clones=rx.borrow_and_update().clone(); send(&tx.unbounded(), HostFrame::ProjectClones { sub_id:id.clone(), clones }); if rx.changed().await.is_err() { break; } } });
             subs.insert(sub_id, Sub::new(handle,None,live));
         }
@@ -314,10 +311,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeSettings { sub_id, .. } => {
             subs.remove(&sub_id);
-            match app.host.watch_settings() {
-                Some(rx) => { let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let issue=app.host.settings_read_issue(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id,issue).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-            }
+            let rx = app.host.watch_settings(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let issue=app.host.settings_read_issue(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id,issue).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeUsage { sub_id } => {
             subs.remove(&sub_id);

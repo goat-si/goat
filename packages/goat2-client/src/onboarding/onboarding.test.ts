@@ -110,6 +110,7 @@ describe("classifyOnboardingError", () => {
     { name: "port busy", input: "listen EADDRINUSE: address already in use 127.0.0.1:4312", expected: "port_busy" },
     { name: "mesh conflict", input: "This machine is already in a mesh with another home voter", expected: "non_solo_mesh_conflict" },
     { name: "wrong channel / outdated", input: "remote_outdated: client not supported, update GOAT 2", expected: "wrong_channel_or_version" },
+    { name: "machine no longer lists phone", input: "Studio no longer lists this phone (it was removed or replaced there). Pair this phone with Studio again.", expected: "machine_unlisted" },
     { name: "stale pairing link", input: "Pairing token expired or already used (4401 not_listed)", expected: "stale_or_expired_link" },
     { name: "clock skew wins over tls", input: "Error: CERT_NOT_YET_VALID x509 certificate is not yet valid", expected: "clock_skew" },
     { name: "captive portal HTML response", input: "SyntaxError: Unexpected token '<', \"<!doctype html>\" is not valid JSON", expected: "captive_portal" },

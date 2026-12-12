@@ -53,10 +53,16 @@ export function diffFileTreeModel(paths: ReadonlyArray<string>) {
   const byFileName: FileTreeIconConfig["byFileName"] = { ...GOAT_PIERRE_ICONS.byFileName };
   const modelPaths = paths.map((path) => {
     if (!directories.has(`${path}/`)) return path;
-    let modelPath = path;
-    do {
-      modelPath += "\u200b";
-    } while (occupiedNames.has(basenameOfPath(modelPath).toLowerCase()));
+    const baseName = basenameOfPath(path).toLowerCase();
+    const occupiedSuffixes = new Set<number>();
+    for (const name of occupiedNames) {
+      if (!name.startsWith(baseName)) continue;
+      const suffix = name.slice(baseName.length);
+      if (suffix.length > 0 && /^\u200b+$/.test(suffix)) occupiedSuffixes.add(suffix.length);
+    }
+    let suffixLength = 1;
+    while (occupiedSuffixes.has(suffixLength)) suffixLength++;
+    const modelPath = path + "\u200b".repeat(suffixLength);
     occupiedNames.add(basenameOfPath(modelPath).toLowerCase());
     selectionByModelPath.set(modelPath, path);
     modelBySelectionPath.set(path, modelPath);
@@ -76,11 +82,10 @@ export function diffFileTreeModel(paths: ReadonlyArray<string>) {
 export function collectDirectoryPaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
   const directories = new Set<string>();
   for (const path of paths) {
-    const segments = path.split("/");
-    let directory = "";
-    for (const segment of segments.slice(0, -1)) {
-      directory += `${segment}/`;
-      directories.add(directory);
+    let slash = path.indexOf("/");
+    while (slash !== -1) {
+      directories.add(path.slice(0, slash + 1));
+      slash = path.indexOf("/", slash + 1);
     }
   }
   return [...directories];

@@ -69,12 +69,11 @@ function findCapturableWebview(runtimeTabId: string): CapturableWebviewElement |
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i] ?? 0;
-    binary += String.fromCharCode(byte);
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    parts.push(String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000))));
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 async function renderBlurredThumbnailDataUrl(sourceDataUrl: string): Promise<string | null> {

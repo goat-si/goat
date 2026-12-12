@@ -477,9 +477,9 @@ export function buildObservationDraft(input: {
           while (ancestor > node) ancestor = parentOf(ancestor);
           if (ancestor !== node) break;
           if (selectedOptions.has(child)) {
-            let text = "";
-            for (let grand = child + 1; grand < count && parentOf(grand) === child; grand++) text += layoutText(grand);
-            selected.push(text.trim());
+            const parts: string[] = [];
+            for (let grand = child + 1; grand < count && parentOf(grand) === child; grand++) parts.push(layoutText(grand));
+            selected.push(parts.join("").trim());
           }
         }
       selectedOf.set(node, selected);

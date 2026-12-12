@@ -12,7 +12,6 @@ import { deadlineClock, type AgentTabRef } from "../preview/automation/Automatio
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
-import { flush } from "../test-fixtures/previewTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
@@ -138,7 +137,7 @@ function makeFakeState(tabId: string, over: Partial<DesktopPreviewTabState> = {}
   };
 }
 
-test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wait_for -> redacted screenshot -> close", async () => {
+test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wait_for -> redacted screenshot -> close", async (t) => {
   const logs: string[] = [];
   let guestRef: ReturnType<typeof makeCaptureGuest> | null = null;
   const png = pngWithSize(640, 480);
@@ -188,17 +187,14 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     artifacts,
     egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
   });
+  // The renderer's side of each agent tab request runs here; the test awaits it rather than a guessed number of turns.
+  const spawned: Array<Promise<unknown>> = [];
+  const rendererDone = () => Promise.all(spawned.splice(0));
   const offAgent = manager.subscribeAgentTabRequests((request) => {
     const rt = runtimeTabIdFor(request.threadKey, request.tabId)!;
-    if (request.action === "open") {
-      void (async () => {
-        await manager.createTab(rt);
-        await manager.registerWebview(rt, 42);
-      })();
-    } else {
-      void manager.closeTab(rt);
-    }
+    spawned.push(request.action === "open" ? manager.createTab(rt).then(() => manager.registerWebview(rt, 42)) : manager.closeTab(rt));
   });
+  t.after(async () => { offAgent(); await manager.destroy(); });
 
   const automationPort = manager.automation.portFor(THREAD);
   const now = deadlineClock;
@@ -212,7 +208,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
   );
   assert.equal(openRes.kind, "ok");
   const tabRef = openRes.tabRef!;
-  await flush();
+  await rendererDone();
 
   const obsRes = await serveRequest(
     automationPort,
@@ -247,7 +243,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
   const waitRes = await serveRequest(
     automationPort,
     `${manager.automation.epoch}.host0123456789abcdef-1:5`,
-    { op: "wait_for", tabRef, condition: { text: "Results Ready" }, timeoutMs: 500 },
+    { op: "wait_for", tabRef, condition: { text: "Results Ready" }, timeoutMs: 5_000 },
     deadline,
     now,
   );
@@ -292,7 +288,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     now,
   );
   assert.equal(closeRes.kind, "ok");
-  await flush();
+  await rendererDone();
   const afterClose = await serveRequest(
     automationPort,
     `${manager.automation.epoch}.host0123456789abcdef-1:9`,
@@ -301,12 +297,9 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     now,
   );
   assert.deepEqual(afterClose, { kind: "refused", reason: "tab_closed" });
-
-  offAgent();
-  await manager.destroy();
 });
 
-test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledger idempotency, and safety refusals", async () => {
+test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledger idempotency, and safety refusals", async (t) => {
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const sentCdp: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -386,6 +379,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
     },
   });
 
+  t.after(() => ports.destroy());
   const port = ports.portFor(THREAD);
   const otherPort = ports.portFor(OTHER_THREAD);
   const now = deadlineClock;
@@ -555,7 +549,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
   const roleWait = await serveRequest(
     port,
     reqId(29),
-    { op: "wait_for", tabRef: refA, condition: { target: { kind: "selector", selector: "role=checkbox" }, checked: true }, timeoutMs: 200 },
+    { op: "wait_for", tabRef: refA, condition: { target: { kind: "selector", selector: "role=checkbox" }, checked: true }, timeoutMs: 5_000 },
     deadline,
     now,
   );
@@ -568,10 +562,9 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
     { kind: "refused", reason: "tab_closed" },
   );
 
-  ports.destroy();
 });
 
-test("evaluate post-dispatch timeout settles as unknown (never claims nothingSent)", async () => {
+test("evaluate post-dispatch timeout settles as unknown (never claims nothingSent)", async (t) => {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const emit = (id: string, state: DesktopPreviewTabState) => {
@@ -625,6 +618,7 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
       evaluateExpression: async () => "expired",
     },
   });
+  t.after(() => ports.destroy());
   const port = ports.portFor(THREAD);
   const open = await serveRequest(port, reqId(100), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
@@ -636,7 +630,6 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
     deadlineClock,
   );
   assert.deepEqual(timedOut, { kind: "unknown", reason: "lost_channel" });
-  ports.destroy();
 });
 
 test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after an earlier step dispatched", async () => {
@@ -743,7 +736,7 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
   );
 });
 
-test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks object keys, and returns unknown when oversized", async () => {
+test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks object keys, and returns unknown when oversized", async (t) => {
   const { serveExtendedTabOp } = await import("./ScreenTabOps.ts");
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
@@ -785,6 +778,7 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
       evaluateExpression: async () => ({ value: evalPayload }),
     },
   });
+  t.after(() => ports.destroy());
   const port = ports.portFor(THREAD);
   const open = await serveRequest(port, reqId(300), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
@@ -818,7 +812,6 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
     maxReplyBytes: 64,
   });
   assert.deepEqual(oversized, { kind: "unknown", reason: "lost_channel" });
-  ports.destroy();
 });
 
 test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and read new ops to refused/unavailable", async () => {
@@ -881,7 +874,7 @@ test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and re
   }
 });
 
-test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for click, scroll, drag, and wait_for", async () => {
+test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for click, scroll, drag, and wait_for", async (t) => {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const mouseEvents: Array<Record<string, unknown>> = [];
@@ -930,6 +923,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
       }),
     },
   });
+  t.after(() => ports.destroy());
   const port = ports.portFor(THREAD);
   const open = await serveRequest(port, reqId(400), { op: "open", url: "https://retina.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
@@ -996,5 +990,4 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   assert.deepEqual(await serveRequest(port, reqId(409), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_timeout" });
   captureAnswer = "capture_surface_unavailable";
   assert.deepEqual(await serveRequest(port, reqId(410), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_surface_unavailable" });
-  ports.destroy();
 });

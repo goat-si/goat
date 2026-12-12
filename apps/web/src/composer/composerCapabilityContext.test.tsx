@@ -37,6 +37,11 @@ const T = "2026-12-02T12:00:00.000Z";
 const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
 
 describe("composerCapabilityContext — GOAT 1 <goat_context version=\"1\"> serialization, display extraction & round-trip", () => {
+  it("preserves large fenced and inline code including surrogate code units", () => {
+    const text = "😀\ud800" + "x".repeat(100_000) + " `[@Browser](capability:browser)`\n```\n[@Computer](capability:computer-use)\n```";
+    expect(expandCapabilityChipsForSend("")).toBe("");
+    expect(expandCapabilityChipsForSend(text)).toBe(text);
+  });
   it("matches exact GOAT 1 projectComposerContextForProvider output for @Browser, @Computer, both, and deduplicated repeats", () => {
     const browserRec = turnCapabilityContextRecord("browser");
     const computerRec = turnCapabilityContextRecord("computer-use");

@@ -74,10 +74,14 @@ import { useShownBrowserTabs } from "./shownBrowserTabs";
 
 export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 // The hosted-tab lookup lives in hostedBrowserTabs.ts so preview cards use it without loading this host (Perf-R6).
-import { hostedBrowserTabs, openBrowserTabIds } from "./hostedBrowserTabs";
+import { hostedBrowserTabs, openBrowserTabIds, openPreviewSurfaceKeys } from "./hostedBrowserTabs";
 export { useGoat2HostedBrowserTab, type Goat2HostedBrowserTab } from "./hostedBrowserTabs";
 
 const agentOwnedTabs = new Set<string>();
+/** The order in which the agent last opened or woke each of its tabs: a run's last one is handed over when it ends (#5708). */
+const agentTabTouches = new Map<string, number>();
+let agentTabTouchCount = 0;
+const touchAgentTab = (runtimeTabId: string) => agentTabTouches.set(runtimeTabId, ++agentTabTouchCount);
 const NO_CARDS = {};
 const NOOP_SUBSCRIBE = () => () => undefined;
 
@@ -119,6 +123,7 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   releasePersonHolds(runtimeTabIds);
   for (const tabId of runtimeTabIds) {
     agentOwnedTabs.delete(tabId);
+    agentTabTouches.delete(tabId);
     useAgentBrowserSessions.getState().close(tabId);
   }
   const { shown } = useShownBrowserTabs.getState();
@@ -180,12 +185,15 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
     // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
     // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
-    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) markShown([runtimeTabId]);
-    else void previewBridge?.closeTab(runtimeTabId);
+    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) {
+      if (agentOwnedTabs.has(runtimeTabId)) touchAgentTab(runtimeTabId);
+      markShown([runtimeTabId]);
+    } else void previewBridge?.closeTab(runtimeTabId);
     return;
   }
   if (request.action === "close") {
     agentOwnedTabs.delete(runtimeTabId);
+    agentTabTouches.delete(runtimeTabId);
     useAgentBrowserSessions.getState().close(runtimeTabId);
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
     if (surface) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surface.id));
@@ -199,6 +207,7 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId ?? existing?.profileId ?? getBrowserDefaults().profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
+  touchAgentTab(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();
   if (!getBrowserDefaults().autoShowFloatingPreview && stackState.shown[rawRef.threadId] === undefined) {
     stackState.setShown(rawRef.threadId, false);
@@ -232,7 +241,12 @@ interface HostCardLifecycle {
   readonly machine?: unknown;
 }
 
-/** Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. */
+/**
+ * Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. When a run ends
+ * (not an archive), the thread's agent tab the agent opened or woke last is handed to the person instead (#5708): the
+ * page an agent leaves "for you to test" stays a Browser tab of the right panel, no agent cleanup closes it again, and it
+ * lives like any tab the person opened (idle hibernation drops its guest; the person closes it).
+ */
 function closeFinishedAgentBrowserTabs(
   before: Readonly<Record<string, HostCardLifecycle>>,
   after: Readonly<Record<string, HostCardLifecycle>>,
@@ -243,20 +257,26 @@ function closeFinishedAgentBrowserTabs(
   if (tabs.length === 0) return;
   const surfaceState = useBrowserSurfaceStore.getState();
   const recordings = readActiveBrowserRecordingTabIds();
+  const lastAgentTabByThread = new Map<string, string>();
+  for (const entry of tabs) {
+    if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
+    const last = lastAgentTabByThread.get(entry.threadRef.threadId);
+    if (last === undefined || (agentTabTouches.get(entry.runtimeTabId) ?? 0) > (agentTabTouches.get(last) ?? 0)) {
+      lastAgentTabByThread.set(entry.threadRef.threadId, entry.runtimeTabId);
+    }
+  }
   for (const entry of tabs) {
     if (!agentOwnedTabs.has(entry.runtimeTabId)) continue;
     const old = before[entry.threadRef.threadId];
     const current = after[entry.threadRef.threadId];
-    const finished =
-      !!old &&
-      !!current &&
-      !old.machine &&
-      !current.machine &&
-      (((!!old.activeRunId || old.status === "running") &&
-        !current.activeRunId &&
-        (current.status === "idle" || current.status === "failed")) ||
-        (!old.archivedAt && !!current.archivedAt));
-    if (!finished) continue;
+    const local = !!old && !!current && !old.machine && !current.machine;
+    const archived = local && !old.archivedAt && !!current.archivedAt;
+    const runEnded =
+      local &&
+      (!!old.activeRunId || old.status === "running") &&
+      !current.activeRunId &&
+      (current.status === "idle" || current.status === "failed");
+    if (!archived && !runEnded) continue;
     const overlay = byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const knownIdle =
@@ -281,6 +301,13 @@ function closeFinishedAgentBrowserTabs(
       overlay.capturing ||
       overlay.controller !== "none";
     if (isProtected) continue;
+    if (!archived && lastAgentTabByThread.get(entry.threadRef.threadId) === entry.runtimeTabId) {
+      agentOwnedTabs.delete(entry.runtimeTabId);
+      agentTabTouches.delete(entry.runtimeTabId);
+      // No longer an agent browser of the thread (a later run's live views list only agent sessions); the tab stays.
+      useAgentBrowserSessions.getState().release(entry.runtimeTabId);
+      continue;
+    }
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, entry.threadRef);
     const surface = panel.surfaces.find(
       (item) => item.kind === "preview" && item.resourceId === entry.tab.tabId,
@@ -498,27 +525,29 @@ export function Goat2BrowserHost() {
 
 /** The fields of hosted tabs' thread cards that the warmth decision reads, as one string ("" when no tab has a card). */
 function hostedTabCardKey(cards: Readonly<Record<string, unknown>>, tabs: ReadonlyArray<{ readonly threadRef: { readonly environmentId: string; readonly threadId: string } }>): string {
-  let key = "";
+  const parts: string[] = [];
   for (const { threadRef } of tabs) {
     if (threadRef.environmentId !== GOAT2_ENVIRONMENT_ID || threadKeyParts(threadRef.threadId)) continue;
     const card = cards[threadRef.threadId] as { status: string; activeRunId?: unknown; machine?: unknown } | undefined;
-    if (card) key += threadRef.threadId + "\0" + card.status + "\0" + String(card.activeRunId ?? "") + "\0" + (card.machine ? "m" : "") + "\n";
+    if (card) parts.push(threadRef.threadId + "\0" + card.status + "\0" + String(card.activeRunId ?? "") + "\0" + (card.machine ? "m" : "") + "\n");
   }
-  return key;
+  return parts.join("");
 }
 
 function Goat2BrowserHostContent() {
   useBrowserHostLifetime();
   const client = useOptionalHostClient();
-  const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
+  // The host draws every thread's hosted tabs and reads their overlays, so it depends on every thread's browser state.
+  const byThreadKey = useGoat2BrowserTabsStore(useShallow((state) => state.byThreadKey));
   const { shown, requests, hibernated } = useShownBrowserTabs();
   const surfaces = useBrowserSurfaceStore(useShallow((state) => Object.fromEntries(
     Object.entries(state.byTabId).map(([tabId, presentation]) => [tabId, presentation?.visible === true]),
   )));
-  const activities = useBrowserSurfaceStore((state) => state.activityByTabId);
+  // Which tabs have activity, not the counts: a counter that stays above zero does not re-render the host.
+  const activeTabIds = useBrowserSurfaceStore(useShallow((state) => Object.keys(state.activityByTabId).filter((tabId) => (state.activityByTabId[tabId] ?? 0) > 0)));
   const [clockTick, setClockTick] = useState(0);
-  // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly.
-  useRightPanelStore((state) => state.byThreadKey);
+  // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly (not on other right-panel changes).
+  useRightPanelStore(useShallow((state) => openPreviewSurfaceKeys(state.byThreadKey)));
   const defaultProfileId = useBrowserDefaults().profileId;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
   // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
@@ -538,7 +567,7 @@ function Goat2BrowserHostContent() {
     const surface = surfaces[runtimeTabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
-    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
+    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, protected: surface === true || activeTabIds.includes(runtimeTabId) || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
   const warm = selectWarmBrowserTabIds({ now, candidates, ...limits });
   const overWarmCap = candidates.length > limits.softCap;

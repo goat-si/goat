@@ -192,36 +192,37 @@ function scanApprovalText(shown: string, namedRuns: number) {
   const starts: number[] = [];
   let stop = shown.length;
   let end = 0;
-  let names = "";
+  let names: string[] = [];
   let namesStart = 0;
   let runs = 0;
   for (const match of shown.matchAll(UNDRAWN)) {
     const [character] = match;
     const codePoint = character.codePointAt(0) ?? 0;
     if (isInsideEmoji(shown, match.index, codePoint)) continue;
-    if (match.index > end || names === "") {
+    if (match.index > end || names.length === 0) {
       if (runs === namedRuns) {
         stop = match.index;
         break;
       }
-      if (names !== "") {
-        parts.push({ text: names, named: true });
+      if (names.length > 0) {
+        parts.push({ text: names.join(""), named: true });
         starts.push(namesStart);
       }
       if (match.index > end) {
         parts.push({ text: shown.slice(end, match.index) });
         starts.push(end);
       }
-      names = "";
+      names = [];
       namesStart = match.index;
       runs += 1;
     }
-    names +=
-      UNDRAWN_NAMES[character] ?? `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+    names.push(
+      UNDRAWN_NAMES[character] ?? `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`,
+    );
     end = match.index + character.length;
   }
-  if (names !== "") {
-    parts.push({ text: names, named: true });
+  if (names.length > 0) {
+    parts.push({ text: names.join(""), named: true });
     starts.push(namesStart);
   }
   if (end < stop) {
