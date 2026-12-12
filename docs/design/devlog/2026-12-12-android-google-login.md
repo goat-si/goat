@@ -46,13 +46,17 @@ auth.trygoat.ai by the cloud lane, 2026-12-12) makes `GET /v1/oauth/{google,gith
 - Filter `<scheme>://oauth/callback` (and the Expo Go `/--/` form) in `shouldHandleAppLink`, warm and cold start
   (React Navigation applies `filter` to both).
 - Settings > Account and its mesh-join retry start sign-in through `startSignInFromTap`, like the gate.
-- Declare GOAT 1's viewport (`width=device-width, initial-scale=1.0, viewport-fit=cover,
-  interactive-widget=resizes-content`, GOAT 1 `apps/web/index.html:6-7`; the phone views already pad with
-  `env(safe-area-inset-*)`, and the gate shell now pads `max(24px, env(safe-area-inset-*))`). Its own commits: it turns
-  on the phone layouts (hosted M6 handoff banner, lite workspace) on real phones for the first time. The matrix now
-  checks layout width per cell and drops the 980px-only phone text.
-- A failed Settings start keeps the local-only preference (a `SignInStartReported` marker); the host's error shows
-  once, on the session.
+- Declare `width=device-width, initial-scale=1.0, interactive-widget=resizes-content`. GOAT 1 (`apps/web/index.html:6-7`)
+  also sets `viewport-fit=cover`, paid for with safe-area spacers under its composer (`ChatView.tsx`) and sidebar
+  that GOAT 2 does not have (it pads only the side gutters, `apps/web/src/index.css:147`), so GOAT 2 stays inside the safe
+  areas until those spacers land (insets stay 0, as before). Its own commits: it turns on the phone layouts (hosted M6
+  handoff banner, lite workspace) on real phones for the first time; `e2e/hosted-phone-handoff.spec.ts` covers that
+  path. The matrix checks layout width per cell, in the Playwright spec and in the goat_screen_run cell, and drops the
+  980px-only phone text.
+- Settings and its mesh-join retry share one start helper: a failed start keeps the local-only preference (a
+  `SignInStartReported` marker) and the host's error shows once, on the session; a blocked tab (phone popup blocker or
+  the desktop app's opener) shows the gate's copy on the code sheet. In the desktop app Settings now opens the system
+  browser on the first click through `goat2Desktop.openExternal`, as the gate does.
 - The brief asked to turn the `await import()` calls in `mobileOAuth.ts` and the sign-in card into static imports. Not
   done: PR #5513 (P13-1) moves these exact calls onto typed loaders (`apps/mobile/src/native/lazyNativeModules.ts`)
   and its devlog shows `import()` of these ESM Expo and app packages is safe in Release (the Release hazard is CommonJS
@@ -69,18 +73,23 @@ auth.trygoat.ai by the cloud lane, 2026-12-12) makes `GET /v1/oauth/{google,gith
 
 ## Verification Proofs
 
-On `d3dfe6a2cf` unless noted. Review round 1 on `cc8215197d`: Grok 4.7 xhigh, no P0/P1; its P2 (gate safe areas) and
-two P3 (GOAT 1's `interactive-widget`, local-only preference cleared on a failed start) fixed red-to-green in
-`6f6e177155` and `9cb22520f9`. Opus 5.5 (remote, via aside) reported no P0/P1; its full text could not be relayed back,
-so Opus 5.5 reviewed `9cb22520f9` locally.
+On `d3dfe6a2cf` unless noted. Review round 1 on `cc8215197d`: Grok 4.7 xhigh, no P0/P1; two P3 (GOAT 1's
+`interactive-widget`, local-only preference cleared on a failed start) fixed red-to-green in `6f6e177155` and
+`9cb22520f9`; its P2 (gate safe areas under `viewport-fit=cover`) became moot when `d57a80d351` dropped `cover`. Opus 5.5 (remote, via aside) reported no P0/P1; its full text could not be relayed back,
+so Opus 5.5 reviewed `9cb22520f9` locally (round 2): no P0/P1; its P2 items 3 and 4 and P3 items (mesh-join retry,
+matrix goat cell, GOAT 1 safe-area spacers) fixed in `d57a80d351`, `48555a7b5d` and `f722756d1d`. Blocked-notice and
+mesh-retry cases red on `9cb22520f9`, green after.
 
 - `apps/mobile`: `vp test run src/lib/appLinking.test.ts` -> 6 new cases red on `d85132c38a` + test
   ("expected true to be false"), 98/98 green with the fix (with `openExternalUrl.test.ts`).
 - `apps/web`: 4 new Settings > Account cases red before the fix (no tab reserved, opener never called), green after;
   `vitest run --project unit --project unit-compiled src/auth src/settings src/hosted src/app` -> 129 files, 843 tests.
 - `apps/web/e2e/auth-gate-google-tap.spec.ts`: both phone cases red without the viewport (innerWidth 980), 4/4 green
-  with it, and the gate shell's padding resolves to at least 24px; with `e2e/goat-browser-matrix.spec.ts` 20/20 green
-  on `9cb22520f9`.
+  with it. On `f722756d1d`: with `e2e/hosted-phone-handoff.spec.ts` (2) and `e2e/goat-browser-matrix.spec.ts` (16)
+  22/22 green; `node --test scripts/goat-browser-e2e.test.ts` 5/5 (the goat cell fails a phone laid out 980px wide).
+- On `f722756d1d`: web `src/auth src/settings src/hosted src/app` -> 129 files, 847 tests; `pnpm check:ratchets` caught
+  a React Compiler bailout in `AccountSettingsMain` (a ref read reachable from render), fixed in `488b69d145`
+  (0 bailouts, ratchets exit 0, Settings tests 20/20).
 - `AccountSettingsPage.test.tsx` failed-start case red on `cc8215197d` (local-only preference cleared), green on
   `6f6e177155`.
 - `apps/mobile`: `vp test run src/lib src/features/cloud src/features/connection src/startupModuleGraph.test.ts` ->
@@ -92,9 +101,18 @@ so Opus 5.5 reviewed `9cb22520f9` locally.
 
 ## Open Gaps
 
-1. goat-cloud error pages link to a bare `/device`, which drops the user code (cloud lane).
-2. Phones start device login as `host` (`deviceKind` never sent): C4 follow-up in `pen/internal/login` and `pen/mobile`.
-3. Real-phone check of the newly active phone web layouts (hosted handoff banner and lite workspace).
-4. Android process death while the Custom Tab is open: the relaunch drops the callback (no NotFound now, but nothing
-   redeems it); the person taps Continue again. Redeeming the initial URL needs the PKCE verifier to survive the process.
-5. The matrix's phone fleet-rows cell asserts no preset text; add one that shows with the sidebar folded.
+1. Phones start device login as `host` (`pen/internal/login/client.go` sends no `deviceKind`). goat-cloud grants the
+   onboarding relay only while the account has a free slot of that kind (`apps/goat-cloud/src/worker.ts` device token),
+   so on an account already at `maxHosts` a phone may get no relay and `fetchAccountRoomKeyOverPen` is refused quietly
+   (Opus 5.5, read from source). Check with a live account at its host limit; if it reproduces it is P1: send
+   `deviceKind: "phone"` from `pen/mobile` (C4: entitlement class and quota of every phone).
+2. goat-cloud error pages link to a bare `/device`, which drops the user code (cloud lane).
+3. Android end to end on a device or emulator (sign-in returns `success`, not `dismiss`; no Not Found), and a real
+   phone pass over the newly active web layouts with the Android keyboard (`resizes-content`).
+4. Android process death while the Custom Tab is open: the relaunch drops the callback (no Not Found now, but nothing
+   redeems it and `App.tsx` `getInitialURL` skips `launchWorkspaceURL` for the filtered URL); the person taps
+   Continue again.
+5. `viewport-fit=cover` with GOAT 1's composer and sidebar safe-area spacers.
+6. `apps/mobile/src/features/settings/mobileBotChannels.ts:22` hardcodes `goat2://oauth/callback`, so Dev and Preview
+   builds return bot-channel OAuth to the production app (predates this work).
+7. The matrix's phone fleet-rows cell asserts no preset text; add one that shows with the sidebar folded.
