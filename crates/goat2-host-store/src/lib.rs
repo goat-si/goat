@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod artifacts;
+pub mod goat1_import;
 mod store;
 
 pub use store::*;

@@ -2583,6 +2583,7 @@ dependencies = [
 name = "goat2-host-store"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "goat2-contracts",
  "goat2-thread-store",
  "libc",
