@@ -1726,9 +1726,13 @@ impl RowProjector {
                 base,
             } => {
                 self.counts.append_text += 1;
+                let mut pure_append_from = None;
                 if let Some(shown) = self.shown.get_mut(id) {
                     let held = shown.lane_mut(*lane).get_or_insert_with(Utf16Text::default);
                     debug_assert_eq!(held.end(), *offset);
+                    if held.base() == 0 && *base == 0 {
+                        pure_append_from = Some(held.as_str().len());
+                    }
                     held.push_str(text);
                     if *base > held.base() {
                         let keep = held.end() - base;
@@ -1736,7 +1740,11 @@ impl RowProjector {
                     }
                 }
                 if *lane == TextLaneName::Text {
-                    self.follow_markdown(id);
+                    // A pure append from base 0 feeds Markdown just the new text (no whole-text compare per token).
+                    match (pure_append_from, self.markdown.get_mut(id.as_str())) {
+                        (Some(before), Some(md)) if md.source().len() == before => md.push(text),
+                        _ => self.follow_markdown(id),
+                    }
                 }
             }
             RowOp::ReplaceText {
