@@ -19,7 +19,7 @@ import {
   useRemoteOpenState,
 } from "../../remoteOpen";
 import { useEnvironment } from "../../state/environments";
-import { useWebT } from "../../i18n";
+import { useWebT } from "../../i18n/index.ts";
 import {
   ChevronDownIcon,
   FolderClosedIcon,
