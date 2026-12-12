@@ -16,11 +16,12 @@ const mocks = vi.hoisted(() => ({
   dispatched: [] as Array<{ readonly type: string; readonly tab?: string }>,
   setParams: vi.fn(),
   backListeners: new Set<() => boolean>(),
+  startNewTask: vi.fn(),
+  dock: null as null | { onNewTask: () => void; onNewTerminal?: () => void; composer?: string },
 }));
 
 // MUX-4 children render nothing here.
 vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
-vi.mock("./NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
@@ -48,7 +49,7 @@ vi.mock("react-native-safe-area-context", async () => {
   };
 });
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false }, startNewTask: () => {} }),
+  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false }, startNewTask: mocks.startNewTask }),
 }));
 vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => (tab: string) => mocks.selected.push(tab),
@@ -75,7 +76,10 @@ vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({ WorkspaceTabPanes: () => null }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
 vi.mock("./WorkspaceMuseDock", () => ({
-  WorkspaceMuseDock: () => null,
+  WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
+    mocks.dock = props;
+    return null;
+  },
   museDockBottomClearance: () => 148,
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
@@ -91,6 +95,12 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 
+vi.mock("./deferred-workspace-parts.android", () => ({
+  DeferredWorkspaceExtraTab: () => null,
+  DeferredNewTerminalSheet: () => createElement("div", { "data-testid": "new-terminal-sheet" }),
+}));
+
+import { resetThreadsTabFilterForTests, setThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 
 function selected(tab: WorkspaceTab, search = false) {
@@ -115,7 +125,10 @@ async function renderRoot(
   mocks.setParams.mockReset();
   mocks.backListeners.clear();
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  const root = createRoot(document.createElement("div"));
+  mocks.startNewTask.mockReset();
+  mocks.dock = null;
+  const container = document.createElement("div");
+  const root = createRoot(container);
   await act(async () =>
     root.render(
       createElement(
@@ -124,7 +137,7 @@ async function renderRoot(
       ),
     ),
   );
-  return { [Symbol.dispose]: () => act(() => root.unmount()) };
+  return { container, [Symbol.dispose]: () => act(() => root.unmount()) };
 }
 
 it.each(["threads", "inbox", "library"] as const)(
@@ -161,4 +174,25 @@ it("falls back to the first enabled tab on Back when Bots is hidden", async () =
   using _root = await renderRoot(selected("threads"), undefined, ["threads", "inbox", "library"]);
   expect(pressBack()).toBe(false);
   expect(mocks.selected).toEqual([]);
+});
+
+// Owner request 2026-12-12: the Threads composer row starts a new chat at once (no Chat-or-Terminal picker); the
+// Terminals filter's composer row still opens the terminal launcher.
+it("starts a new chat at once from the Threads composer row", async () => {
+  using root = await renderRoot(selected("threads"));
+  await act(async () => mocks.dock!.onNewTask());
+  expect(mocks.startNewTask).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the Terminals filter's composer row on the terminal launcher", async () => {
+  setThreadsTabFilter("terminals");
+  try {
+    using root = await renderRoot(selected("threads"));
+    expect(mocks.dock?.composer).toBe("terminal");
+    await act(async () => mocks.dock!.onNewTerminal!());
+    expect(root.container.querySelector('[data-testid="new-terminal-sheet"]')).not.toBeNull();
+    expect(mocks.startNewTask).not.toHaveBeenCalled();
+  } finally {
+    resetThreadsTabFilterForTests();
+  }
 });

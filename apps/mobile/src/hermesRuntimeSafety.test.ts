@@ -349,10 +349,30 @@ function runtimeImports(ast: AstNode): ReadonlyArray<string> {
   return specifiers;
 }
 
+/**
+ * Lines that load react-native with a dynamic import(). Metro turns it into an interop wildcard that reads every
+ * react-native export, and the deprecated PushNotificationIOS getter throws (new NativeEventEmitter() without its
+ * native module) inside Metro's guarded module load, which reports it as a fatal error: composer Take Photo closed
+ * the Release app this way (TestFlight 29947809, 29950872). Import react-native statically.
+ */
+function dynamicReactNativeImports(ast: AstNode): ReadonlyArray<number> {
+  const lines: Array<number> = [];
+  babel.traverse(ast, {
+    CallExpression(path) {
+      const argument = children(path.node, "arguments")[0] ?? null;
+      if (child(path.node, "callee")?.type === "Import" && stringField(argument, "value") === "react-native") {
+        lines.push((path.node.loc as { start: { line: number } } | undefined)?.start.line ?? 0);
+      }
+    },
+  });
+  return lines;
+}
+
 interface ShippedModules {
   readonly files: ReadonlySet<string>;
   readonly unresolved: ReadonlyArray<string>;
   readonly offenders: ReadonlyArray<string>;
+  readonly dynamicReactNative: ReadonlyArray<string>;
 }
 
 function walkShippedModules(): ShippedModules {
@@ -360,6 +380,7 @@ function walkShippedModules(): ShippedModules {
   const files = new Set<string>();
   const unresolved = new Set<string>();
   const offenders = new Set<string>();
+  const dynamicReactNative = new Set<string>();
   const parsed = new Map<string, AstNode>();
   for (const extensions of Object.values(PLATFORM_EXTENSIONS)) {
     const seen = new Set<string>();
@@ -377,6 +398,9 @@ function walkShippedModules(): ShippedModules {
         for (const offender of scanHermesMissingApis(source, file)) {
           offenders.add(`${NodePath.relative(WORKSPACE_ROOT, file)}:${offender.line} ${offender.api}`);
         }
+        for (const line of dynamicReactNativeImports(ast)) {
+          dynamicReactNative.add(`${NodePath.relative(WORKSPACE_ROOT, file)}:${line}`);
+        }
       }
       for (const specifier of runtimeImports(ast)) {
         let target: string | null;
@@ -393,7 +417,12 @@ function walkShippedModules(): ShippedModules {
       }
     }
   }
-  return { files, unresolved: [...unresolved].sort(), offenders: [...offenders].sort() };
+  return {
+    files,
+    unresolved: [...unresolved].sort(),
+    offenders: [...offenders].sort(),
+    dynamicReactNative: [...dynamicReactNative].sort(),
+  };
 }
 
 describe("Hermes-missing API scanner", () => {
@@ -441,6 +470,13 @@ describe("Hermes-missing API scanner", () => {
 });
 
 describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
+  it("finds a dynamic import of react-native and ignores static and type-only uses", () => {
+    const lines = (source: string) => dynamicReactNativeImports(parse(source, "probe.ts"));
+    expect(lines('async function f() {\n  const { Platform } = await import("react-native");\n}')).toEqual([2]);
+    expect(lines('import { Platform } from "react-native"; type C = import("react-native").ColorValue;')).toEqual([]);
+    expect(lines('const m = await import("expo-device");')).toEqual([]);
+  });
+
   it("reach the app and the shared client packages it imports, and never use an API Hermes or React Native lacks", () => {
     const shipped = walkShippedModules();
     const relative = [...shipped.files].map((file) => NodePath.relative(WORKSPACE_ROOT, file));
@@ -450,6 +486,8 @@ describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
     expect(relative.some((file) => file.startsWith("packages/goat2-client/src/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/client-runtime/src/"))).toBe(true);
     expect(shipped.unresolved).toEqual([]);
+    // A dynamic import("react-native") closes the Release app; see dynamicReactNativeImports.
+    expect(shipped.dynamicReactNative).toEqual([]);
     const checked = (offender: string) => offender.replace(/:\d+ /, " ") in CHECKED_SAFE;
     expect(shipped.offenders.filter((offender) => !checked(offender))).toEqual([]);
     // A CHECKED_SAFE entry that no longer matches anything is stale and must be removed.

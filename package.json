@@ -11,7 +11,8 @@
     "audit:unwired-seams": "node scripts/audit-unwired-seams.ts",
     "check:i18n": "node scripts/check-web-i18n.ts",
     "cua:dev-helper": "bash scripts/build-computer-use-helper.sh --channel dev",
-    "cua:bench": "node scripts/bench-cua-dev.ts"
+    "cua:bench": "node scripts/bench-cua-dev.ts",
+    "mobile:dev-client": "node scripts/mobile-dev-client.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",

@@ -1,0 +1,267 @@
+# Dependabot version updates for goat-si/goat, landing on goat2 (docs/operations/dependabot.md).
+#
+# Budget: one weekly run (Monday 09:00 KST), grouped PRs only, at most 2 open PRs per ecosystem (3 for npm), and a
+# 7-day cooldown so a freshly published (possibly compromised) release is never proposed on day one. Cooldown does
+# not delay Dependabot security updates. Dependabot PRs get the fast CI subset only; full CI stays manual.
+#
+# Pause (instant, no commit): gh variable set DEPENDABOT_PAUSED -b true -R goat-si/goat
+#   .github/workflows/dependabot-policy.yml then closes each new or rebased Dependabot PR with a comment, and ci.yml,
+#   pr-evidence.yml, client-packages.yml and workflow-lint.yml skip their jobs for it.
+# Resume:                           gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat
+# Hard stop (commit):               set open-pull-requests-limit: 0 on the blocks below.
+#
+# Labels are left unset on purpose: Dependabot's defaults ("dependencies" plus the ecosystem label) are created
+# automatically when missing; a custom label list would be dropped silently for labels the repo does not have.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Patch and minor in separate PRs: a crate whose newest allowed release is a patch (every 0.x crate below, and
+      # any crate with no new minor) lands in cargo-patch even when cargo-minor is red. A crate with both a new minor
+      # and a new patch comes only in cargo-minor (Dependabot proposes the newest allowed version).
+      cargo-patch:
+        update-types: [patch]
+      cargo-minor:
+        update-types: [minor]
+    ignore:
+      # Major bumps are deliberate, owner-led migrations.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # uniffi (proc-macro, runtime and bindgen crates) is pinned =0.31.0 only by the vendored
+      # vendor/cua-driver-contract, which moves only with a cua::pin refresh (its README).
+      - dependency-name: "uniffi"
+      - dependency-name: "uniffi_*"
+      # Exact "=" pins are Cargo's overrides: openraft =0.10.1 backs measured raft timing (docs/PROVENANCE.md),
+      # agent-client-protocol =5.6.1 an unstable feature surface, rquickjs =0.15.0 the screen cell runtime. Move them by
+      # hand. Regenerate: cargo metadata --format-version 1 --no-deps | jq -r '.packages[].dependencies[] |
+      #   select(.path == null and (.req | test("^="))) | .name' | sort -u
+      - dependency-name: "agent-client-protocol"
+      - dependency-name: "openraft"
+      - dependency-name: "rquickjs"
+      # Direct dependencies required at 0.x: Dependabot calls 0.12 -> 0.13 a minor update, Cargo calls it breaking.
+      # Their patch releases still come in cargo-patch. A 0.x crate added later gets minor bumps until it is listed.
+      # Regenerate: cargo metadata --format-version 1 --no-deps | jq -r '.packages[].dependencies[] |
+      #   select(.path == null and (.req | test("^[=^~]?0\\."))) | .name' | sort -u
+      - dependency-name: "async-trait"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "axum"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "base64"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "bzip2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "chrono"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "futures"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "futures-util"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "hmac"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ignore"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "image"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "json5"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "jsonschema"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "libc"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "libloading"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ml-dsa"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "openraft"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "quinn"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rand"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "reqwest"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ring"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rquickjs"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rusqlite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rustls"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "schemars"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "serde_ignored"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "serde_yaml"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sha1"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "socket2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tar"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "time"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokenizers"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokio-tungstenite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokio-util"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tower-layer"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tower-service"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tracing"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tracing-subscriber"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tungstenite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "turmoil"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "unicode-normalization"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "windows"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "windows-sys"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "zstd"
+        update-types: ["version-update:semver-minor"]
+
+  - package-ecosystem: npm
+    directory: "/"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # First match wins, so the ABI-coupled mobile set is listed before the dependency-type groups.
+      expo-and-react-native:
+        patterns: ["expo", "expo-*", "@expo/*", "babel-preset-expo", "react-native", "react-native-*", "@react-native/*", "@react-native-*", "react", "react-dom"]
+      dev-tooling:
+        dependency-type: development
+        update-types: [minor, patch]
+      runtime-minor-patch:
+        dependency-type: production
+        update-types: [minor, patch]
+    ignore:
+      # Major bumps are deliberate, owner-led migrations.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Expo SDK 58 / React Native 0.88 / React 19.3 move only as one manual SDK bump: pnpm-workspace.yaml pins about 80
+      # of these in overrides and patches several (patchedDependencies keys are exact versions).
+      - dependency-name: "expo"
+      - dependency-name: "expo-*"
+      - dependency-name: "@expo/*"
+      - dependency-name: "babel-preset-expo"
+      - dependency-name: "react"
+      - dependency-name: "react-dom"
+      - dependency-name: "react-native"
+      - dependency-name: "@react-native/*"
+      - dependency-name: "react-native-*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Worklets moves with the patched react-native-reanimated 4.7.1.
+      - dependency-name: "react-native-worklets"
+      # Local tarballs (apps/mobile/deps/*.tgz, file: specifiers).
+      - dependency-name: "react-native-screens"
+      - dependency-name: "react-native-enriched-markdown"
+      # Packages pnpm-workspace.yaml forces (overrides) or patches (patchedDependencies) at an exact version: a bump
+      # would be overridden or would orphan the patch. Update them by hand together with their patch.
+      - dependency-name: "react-native-gesture-handler"
+      - dependency-name: "react-native-reanimated"
+      - dependency-name: "react-native-keyboard-controller"
+      - dependency-name: "react-native-pdf-jsi"
+      - dependency-name: "react-native-webview"
+      - dependency-name: "react-native-svg"
+      - dependency-name: "react-native-image-viewing"
+      - dependency-name: "@react-native-ai/apple"
+      - dependency-name: "@react-native-menu/menu"
+      # Families whose members require each other at exact or tight versions, with one member pinned above.
+      - dependency-name: "@react-navigation/*"
+      # effect follows goat-si/goat's catalog (pnpm-workspace.yaml) and @effect/* packages require matching versions.
+      - dependency-name: "effect"
+      - dependency-name: "@effect/*"
+      # Pinned by packageExtensions for @effect/vitest.
+      - dependency-name: "vite-plus"
+      - dependency-name: "@legendapp/list"
+      - dependency-name: "@pierre/diffs"
+      - dependency-name: "mdast-util-from-markdown"
+      - dependency-name: "mdast-util-math"
+      - dependency-name: "mdast-util-to-hast"
+      - dependency-name: "micromark"
+      - dependency-name: "micromark-extension-gfm-table"
+      - dependency-name: "micromark-extension-llm-math"
+
+  - package-ecosystem: gomod
+    directories:
+      - "/pen"
+      - "/apps/mobile/modules/goat-pen/go"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    # Indirect requirements too: goat-pen/go lists Pen's x/crypto, x/net, x/sys and flynn/noise as indirect, and they
+    # must keep up with /pen or a read-only go build of the mobile bridge fails.
+    allow:
+      - dependency-type: all
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # A Go major is a new module path; move it by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      # Every uses: stays a 40-char SHA with a "# vX.Y.Z" comment (scripts/check-workflow-pins.py); Dependabot
+      # updates both. Action majors are allowed and come in this same weekly PR.
+      github-actions-weekly:
+        patterns: ["*"]

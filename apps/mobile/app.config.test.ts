@@ -103,8 +103,8 @@ it("uses GOAT 2 in iOS permission strings and plugin permission descriptions", a
 
   const cameraOptions = getPluginOptions(config, "expo-camera");
   expect(cameraOptions?.cameraPermission).toContain("GOAT 2");
-  // Take Photo in the composers opens the camera through expo-image-picker; both plugins write
-  // NSCameraUsageDescription, so they must give iOS the same reason, and neither may block CAMERA.
+  // Take Photo needs NSCameraUsageDescription (iOS GoatCameraCapture refuses without it); both
+  // plugins write it, so they must give iOS the same reason, and neither may block CAMERA.
   expect(cameraOptions?.cameraPermission).toContain("take photos");
   expect(getPluginOptions(config, "expo-image-picker")?.cameraPermission).toBe(
     cameraOptions?.cameraPermission,

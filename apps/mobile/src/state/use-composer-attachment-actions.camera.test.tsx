@@ -126,6 +126,21 @@ it("a locked composer never opens the camera", async () => {
   await view.unmount();
 });
 
+it("a camera or draft failure is shown as an alert and never escapes Take Photo", async () => {
+  const view = await mount({ draftKey: "draft-1" });
+  native.capture.mockRejectedValueOnce(new Error("The camera stopped."));
+  await expect(view.take()).resolves.toBeUndefined();
+  expect(native.alert).toHaveBeenLastCalledWith("Could not take photo", "The camera stopped.");
+
+  native.capture.mockResolvedValueOnce({ attachments: [photo], error: null, refusal: null });
+  native.append.mockImplementationOnce(() => {
+    throw new Error("The draft could not be saved.");
+  });
+  await expect(view.take()).resolves.toBeUndefined();
+  expect(native.alert).toHaveBeenLastCalledWith("Could not take photo", "The draft could not be saved.");
+  await view.unmount();
+});
+
 it("a draft discarded while the camera was open takes nothing and shows no alert", async () => {
   const view = await mount({ draftKey: "draft-1" });
   let answer: (value: unknown) => void = () => {};
