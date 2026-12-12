@@ -7,6 +7,7 @@
 mod aliases;
 #[cfg(test)]
 mod tests;
+mod timers;
 mod tokenizer;
 
 use self::aliases::{
@@ -15,7 +16,9 @@ use self::aliases::{
     find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
     slice_mentions_sensitive_target, split_top_level_args, walk_host_chain,
 };
+use self::timers::{timer_callbacks, timer_runs_text};
 use self::tokenizer::{EvalTok, tokenize_js_for_cookie_guard};
+use std::collections::{HashMap, HashSet};
 
 const BLOCKED_GLOBALS: &[&str] = &[
     "cookieStore",
@@ -44,6 +47,20 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "getEntriesByType",
     "getEntriesByName",
 ];
+/// Code-running globals reached by name through a member or a constant key (`window['ev'+'al']`).
+const CODE_SINK_KEYS: &[&str] = &[
+    "eval",
+    "Function",
+    "setTimeout",
+    "setInterval",
+    "execScript",
+];
+/// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every
+/// string whatever it holds: text a tokenizer mistake swallowed into a string is judged too.
+const MAX_STRING_DEPTH: u8 = 2;
+/// How many levels of regular-expression bodies the guard reads as code (a body's own regular
+/// expressions are the second level); an expression nested deeper is refused.
+const MAX_REGEX_DEPTH: u8 = 2;
 
 /// Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest.
 fn build_str_prefix(tokens: &Toks, targets: &[&str]) -> Vec<u32> {
@@ -139,11 +156,337 @@ fn is_sensitive_host_member_blocked(tokens: &Toks, pos: usize, kind: HostKind) -
     }
 }
 
+/// The constant string a `[` at `open` indexes with (the tokenizer folds `'ev' + 'al'`).
+fn const_bracket_key(tokens: &Toks, open: usize) -> Option<&str> {
+    let end = find_matching_bracket_end(tokens, open)?;
+    match (end == open + 3, tokens.get(open + 1)) {
+        (true, Some(EvalTok::Str(key))) => Some(key.as_str()),
+        _ => None,
+    }
+}
+
+/// Stores read through a member or a constant key on any value the analysis cannot prove is a plain
+/// local object.
+const STORE_MEMBERS: &[&str] = &[
+    "cookie",
+    "cookieStore",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "caches",
+];
+/// Timers that run a string as code when they are given one.
+const TEXT_TIMERS: &[&str] = &["setTimeout", "setInterval", "execScript"];
+
+fn ident_at(tokens: &Toks, pos: usize) -> Option<&str> {
+    match tokens.get(pos) {
+        Some(EvalTok::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether the object literal opening at `open` holds data only: keys, strings, numbers, `true`,
+/// `false`, `null`, `undefined` and nested arrays or objects of those (no spread, no value
+/// that could be a window).
+fn is_data_literal(tokens: &Toks, open: usize) -> bool {
+    let Some(end) = find_matching_brace_end(tokens, open) else {
+        return false;
+    };
+    (open + 1..end.saturating_sub(1)).all(|p| match &tokens[p] {
+        EvalTok::Str(_)
+        | EvalTok::Num
+        | EvalTok::Colon
+        | EvalTok::Comma
+        | EvalTok::LBracket
+        | EvalTok::RBracket
+        | EvalTok::LBrace
+        | EvalTok::RBrace => true,
+        EvalTok::Ident(word) => {
+            tokens.get(p + 1) == Some(&EvalTok::Colon)
+                || matches!(word.as_str(), "true" | "false" | "null" | "undefined")
+        }
+        _ => false,
+    })
+}
+
+/// Whether the `{...}` group opening at `open` names a blocked store (or `getEntries*`) as a key,
+/// shorthand or `key:` or a constant computed key, at its own level (an object pattern or literal).
+fn names_store_key(tokens: &Toks, open: usize) -> bool {
+    let Some(end) = find_matching_brace_end(tokens, open) else {
+        return true;
+    };
+    let blocked = |key: &str| STORE_MEMBERS.contains(&key) || BLOCKED_PERF_METHODS.contains(&key);
+    let mut depth = 0usize;
+    for p in open + 1..end.saturating_sub(1) {
+        match &tokens[p] {
+            EvalTok::LBrace | EvalTok::LBracket | EvalTok::LParen | EvalTok::TmplStart => {
+                if depth == 0
+                    && tokens[p] == EvalTok::LBracket
+                    && const_bracket_key(tokens, p).is_some_and(blocked)
+                    && find_matching_bracket_end(tokens, p)
+                        .is_some_and(|after| tokens.get(after) == Some(&EvalTok::Colon))
+                {
+                    return true;
+                }
+                depth += 1;
+            }
+            EvalTok::RBrace | EvalTok::RBracket | EvalTok::RParen | EvalTok::TmplEnd => {
+                depth = depth.saturating_sub(1);
+            }
+            EvalTok::Ident(key) | EvalTok::Str(key) if depth == 0 && blocked(key) => {
+                let next = tokens.get(p + 1);
+                let prev = tokens.get(p - 1);
+                let as_key = next == Some(&EvalTok::Colon);
+                let shorthand = matches!(prev, Some(EvalTok::LBrace | EvalTok::Comma))
+                    && matches!(next, Some(EvalTok::Comma | EvalTok::RBrace | EvalTok::Eq));
+                if as_key || shorthand {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the `{` at `open` opens a block: after a `)` (a function, `if` or `catch` body), `=>`,
+/// `else`, `do`, `try` or `finally`. A pattern or object literal never follows those, and each
+/// `{` inside the block is judged on its own, so `if (x) { cookie = 'present' }` assigns a local.
+fn opens_block(tokens: &Toks, open: usize) -> bool {
+    let Some(before) = open.checked_sub(1) else {
+        return false;
+    };
+    match tokens.get(before) {
+        Some(EvalTok::RParen | EvalTok::Arrow) => true,
+        Some(EvalTok::Ident(word)) => {
+            matches!(word.as_str(), "else" | "do" | "try" | "finally")
+                && !(before > 0 && is_dot(tokens.get(before - 1)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a string is a `javascript:` URL as a URL parser reads it: leading C0 controls and
+/// spaces dropped, tabs and line breaks anywhere removed, the scheme in any case.
+fn is_javascript_url(text: &str) -> bool {
+    let scheme: String = text
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(11)
+        .collect();
+    scheme.eq_ignore_ascii_case("javascript:")
+}
+
+/// Identifiers bound once by `const NAME = {...}` to a data-only literal ([is_data_literal]) and
+/// never re-bound, assigned, passed, destructured or taken as a parameter: plain local objects, whose
+/// `cfg.localStorage` field reads nothing (R1 P2-1). An expression that touches a prototype
+/// (`__proto__`, `setPrototypeOf`) has none: a window as prototype makes any object one.
+fn plain_const_objects(tokens: &Toks) -> HashSet<&str> {
+    let touches_prototype = tokens.iter().any(|tok| {
+        matches!(tok, EvalTok::Ident(word) | EvalTok::Str(word)
+            if word == "__proto__" || word == "setPrototypeOf")
+    });
+    if touches_prototype {
+        return HashSet::new();
+    }
+    let mut declared: HashMap<&str, usize> = HashMap::new();
+    let mut tainted: HashSet<&str> = HashSet::new();
+    for i in 0..tokens.len() {
+        let Some(name) = ident_at(tokens, i) else {
+            continue;
+        };
+        let prev = i.checked_sub(1).and_then(|p| tokens.get(p));
+        if is_dot(prev) {
+            continue;
+        }
+        let prev_word = i.checked_sub(1).and_then(|p| ident_at(tokens, p));
+        if prev_word == Some("const")
+            && tokens.get(i + 1) == Some(&EvalTok::Eq)
+            && tokens.get(i + 2) == Some(&EvalTok::LBrace)
+            && is_data_literal(tokens, i + 2)
+        {
+            *declared.entry(name).or_default() += 1;
+            continue;
+        }
+        let rebinds = matches!(
+            prev,
+            Some(EvalTok::LParen | EvalTok::Comma | EvalTok::LBracket | EvalTok::LBrace)
+        ) || matches!(
+            prev_word,
+            Some("let" | "var" | "const" | "function" | "class" | "catch" | "of" | "in")
+        ) || matches!(
+            tokens.get(i + 1),
+            Some(EvalTok::Eq | EvalTok::Arrow | EvalTok::Colon)
+        );
+        if rebinds {
+            tainted.insert(name);
+        }
+    }
+    declared
+        .into_iter()
+        .filter(|(name, count)| *count == 1 && !tainted.contains(name))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Rules that need no alias analysis (P15-1 probe and review round 1, 2026-12-12). In code
+/// (`depth` 0):
+/// - a blocked store (`cookie`, `cookieStore`, `localStorage`, `sessionStorage`, `indexedDB`, `caches`)
+///   read through a member or a constant key on any value but a plain local object
+///   ([plain_const_objects]): `arguments[0].localStorage`, `o['d']['cookie']`, `getW().caches`; and
+///   `.navigator.credentials` / `.performance.getEntries*` on any value (`this` and `opener` are
+///   windows for the alias analysis, [aliases::GLOBAL_HOSTS]);
+/// - code run from a value the analysis cannot read: a bare `eval`, `Function` as a value or member,
+///   a code-running global by constant key (`window['ev'+'al']`), `import(...)`, a `javascript:` URL,
+///   and timers used as values or given anything but a function ([timer_runs_text]).
+///
+/// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with
+/// text, and every string literal that names a blocked API is read as code itself
+/// ([MAX_STRING_DEPTH] levels).
+fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
+    let in_string = depth > 0;
+    let plain = plain_const_objects(tokens);
+    let callbacks = timer_callbacks(tokens);
+    // The value a member access starting at `access` (a dot or a bracket) reads from is a plain local
+    // object named directly (not a member of something else).
+    let base_is_plain = |access: usize| {
+        access.checked_sub(1).is_some_and(|base| {
+            ident_at(tokens, base).is_some_and(|n| plain.contains(n))
+                && !(base > 0 && is_dot(tokens.get(base - 1)))
+        })
+    };
+    let member_of = |access: usize, host: &str| {
+        access >= 2 && ident_at(tokens, access - 1) == Some(host) && is_dot(tokens.get(access - 2))
+    };
+    let (mut lookup, mut reflect_name) = (false, false);
+    for i in 0..tokens.len() {
+        let preceded_by_dot = i > 0 && is_dot(tokens.get(i - 1));
+        match &tokens[i] {
+            EvalTok::Ident(id)
+                if !in_string
+                    && preceded_by_dot
+                    && ends_value(tokens, i - 1)
+                    && ((STORE_MEMBERS.contains(&id.as_str()) && !base_is_plain(i - 1))
+                        || (id == "credentials" && member_of(i - 1, "navigator"))
+                        || (BLOCKED_PERF_METHODS.contains(&id.as_str())
+                            && member_of(i - 1, "performance"))) =>
+            {
+                return true;
+            }
+            EvalTok::LBracket if !in_string => {
+                let access = if tokens.get(i.wrapping_sub(1)) == Some(&EvalTok::OptDot) {
+                    i - 1
+                } else {
+                    i
+                };
+                if !ends_value(tokens, access) {
+                    continue;
+                }
+                let blocked = const_bracket_key(tokens, i).is_some_and(|key| {
+                    CODE_SINK_KEYS.contains(&key)
+                        || (STORE_MEMBERS.contains(&key) && !base_is_plain(access))
+                        || (key == "credentials" && member_of(access, "navigator"))
+                        || (BLOCKED_PERF_METHODS.contains(&key) && member_of(access, "performance"))
+                });
+                if blocked {
+                    return true;
+                }
+            }
+            EvalTok::Ident(id)
+                if !in_string && id == "eval" && tokens.get(i + 1) != Some(&EvalTok::Colon) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !in_string
+                    && id == "Function"
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && (preceded_by_dot
+                        || (!is_dot(tokens.get(i + 1))
+                            && i.checked_sub(1).and_then(|p| ident_at(tokens, p))
+                                != Some("instanceof"))) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if !in_string
+                    && id == "import"
+                    && !preceded_by_dot
+                    && tokens.get(i + 1) == Some(&EvalTok::LParen) =>
+            {
+                return true;
+            }
+            // A PerformanceObserver hands back the entries `performance.getEntries*` is refused for.
+            EvalTok::Ident(id) if !in_string && id == "PerformanceObserver" => return true,
+            // Destructuring reads a store as surely as a member: `(({cookie}) => cookie)(document)`,
+            // `const [{cookie}] = [document]`, `catch ({cookie})`. A data-only object literal
+            // (`{ cookie: 'accepted' }`) holds no value to read from.
+            EvalTok::LBrace
+                if !in_string
+                    && !opens_block(tokens, i)
+                    && names_store_key(tokens, i)
+                    && !is_data_literal(tokens, i) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id)
+                if TEXT_TIMERS.contains(&id.as_str())
+                    && timer_runs_text(tokens, i, &callbacks, in_string) =>
+            {
+                return true;
+            }
+            EvalTok::Ident(id) if id == "__lookupGetter__" || id == "__lookupSetter__" => {
+                lookup = true;
+            }
+            EvalTok::Str(text) => {
+                if BLOCKED_REFLECT_PROPS.contains(&text.as_str()) {
+                    reflect_name = true;
+                }
+                if !in_string && is_javascript_url(text) {
+                    return true;
+                }
+                if depth < MAX_STRING_DEPTH && is_blocked_at_depth(text, depth + 1, regex_depth) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    lookup && reflect_name
+}
+
 pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
+    is_blocked_at_depth(expression, 0, 0)
+}
+
+/// [is_blocked_cookie_evaluate_expression] for code (`depth` 0) or a string literal's text read as
+/// code (`depth` 1 or more). In a string a bare blocked global counts only when it is used as a
+/// value (`localStorage.getItem`), so prose such as "No caches found" stays allowed.
+///
+/// `regex_depth` counts the regular-expression bodies the text sits in: each body the tokenizer
+/// reads is judged as code at the same `depth` too, because should V8 read a division where the
+/// tokenizer read a regular expression (a token it misreads), that body runs
+/// (`x++ /(c = document.cookie)/ 1`).
+fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
     if expression.is_empty() {
         return false;
     }
-    let tokens = Toks::new(tokenize_js_for_cookie_guard(expression));
+    let tokenized = tokenize_js_for_cookie_guard(expression);
+    // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
+    if tokenized.ambiguous_regex {
+        return true;
+    }
+    for body in &tokenized.regex_bodies {
+        if regex_depth >= MAX_REGEX_DEPTH || is_blocked_at_depth(body, depth, regex_depth + 1) {
+            return true;
+        }
+    }
+    let tokens = Toks::new(tokenized.tokens);
+    if blocks_without_aliases(&tokens, depth, regex_depth) {
+        return true;
+    }
+    let in_string = depth > 0;
     let aliases = collect_sensitive_aliases(&tokens);
     let sensitive = build_sensitive_target_prefix(&tokens, &aliases);
     let reflect_strs = build_str_prefix(&tokens, BLOCKED_REFLECT_PROPS);
@@ -177,7 +520,17 @@ pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
             EvalTok::Ident(id)
                 if BLOCKED_GLOBALS.contains(&id.as_str())
                     && !preceded_by_dot
-                    && tokens.get(i + 1) != Some(&EvalTok::Colon) =>
+                    && tokens.get(i + 1) != Some(&EvalTok::Colon)
+                    && (!in_string
+                        || matches!(
+                            tokens.get(i + 1),
+                            Some(
+                                EvalTok::Dot
+                                    | EvalTok::OptDot
+                                    | EvalTok::LBracket
+                                    | EvalTok::LParen
+                            )
+                        )) =>
             {
                 return true;
             }
