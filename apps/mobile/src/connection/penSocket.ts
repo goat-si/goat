@@ -15,7 +15,8 @@ import { penFailureOf, penPaths } from "./penPaths";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
 import { localOffer, readGrant, schemaBinaryNative, type SchemaBinaryNative } from "./transportNegotiation";
 
-type EventType = "open" | "message" | "close" | "error";
+/** "activity": frames native code kept from "message" (the Rust client core's heartbeat for this socket). */
+type EventType = "open" | "message" | "close" | "error" | "activity";
 type Listener = (event: Socket.WebSocketEvent) => void;
 type Subscription = { remove(): void };
 
@@ -471,6 +472,14 @@ export class PenSocket implements Socket.WebSocketLike {
         this.dispatch("message", { type: "message", data: event.text });
       });
       this.subscriptions.push(message);
+      // Frames the Rust client core keeps never arrive as "message" (PRD Part 12 P12-9): this socket's own heartbeat
+      // keeps its governor lease and the wire's silence watchdog counting it as alive. Another socket's never does.
+      const activity = Pen.onTransportActivity(socketId, (event) => {
+        if (event.socketId !== this.socketId || this.readyState !== 1) return;
+        this.touchGovernorLease();
+        this.dispatch("activity", { type: "activity" });
+      });
+      this.subscriptions.push(activity);
       if (this.readyState === 1) this.startNegotiation(Pen, socketId);
       const close = Pen.onSocketClose(socketId, (event) => this.finish(event.code, event.reason, event.clean, event.error));
       if (this.readyState === 3) close.remove(); else this.subscriptions.push(close);

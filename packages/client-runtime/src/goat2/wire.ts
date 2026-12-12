@@ -65,6 +65,15 @@ type ComputerUseStateWatcher = { receive: (frame: ComputerUseStateFrame) => void
 type LiveViewControlWatcher = { receive: (frame: LiveViewControlChangedFrame) => void; close: (error: Goat2WireClosedError) => void };
 type NotificationDismissedWatcher = { receive: (frame: NotificationDismissedFrame) => void; close: (error: Goat2WireClosedError) => void };
 type PhoneAlertWatcher = { receive: (frame: PhoneAlertFrame) => void; close: (error: Goat2WireClosedError) => void };
+/**
+ * A socket that also reports inbound frames native code kept from "message" (the phone's PenSocket with the Rust client
+ * core, PRD Part 12 P12-9): a coalesced "activity" event, only ever for that socket's own frames. Other sockets never
+ * emit it.
+ */
+type ActivityEvents = {
+  addEventListener(type: "activity", listener: () => void): void;
+  removeEventListener(type: "activity", listener: () => void): void;
+};
 const MAX_EARLY_NOTIFICATION_DISMISSALS = 32;
 const INBOUND_REJECTION: Record<InboundFrameRejection, string> = {
   not_text: "Expected text frame",
@@ -138,9 +147,15 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       socket.close(4000, "host stopped responding");
     },
   });
+  const activitySocket = socket as unknown as ActivityEvents;
+  // Frames kept natively are inbound traffic too: they keep this wire's host counted as alive, like a message.
+  const onActivity = () => {
+    if (!closedError) watchdog.touch();
+  };
   const finish = (error: Goat2WireClosedError) => {
     if (closedError) return;
     watchdog.stop();
+    activitySocket.removeEventListener("activity", onActivity);
     closedError = error;
     // Waiters hear the remote caps and methods gone before the other flags reset, as before the shared reading.
     flags = { ...flags, remoteCaps: null, pullRequestMethods: UNKNOWN_HOST_STATUS_FLAGS.pullRequestMethods };
@@ -252,6 +267,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const onClose = (event: Socket.WebSocketEvent) => finish(new Goat2WireClosedError({ code: event.code ?? 1006, reason: event.reason ?? "" }));
   const onError = () => finish(new Goat2WireClosedError({ code: 1006, reason: "Socket error" }));
   socket.addEventListener("message", onMessage); socket.addEventListener("close", onClose); socket.addEventListener("error", onError);
+  activitySocket.addEventListener("activity", onActivity);
   watchdog.start();
   if (socket.readyState >= 2) finish(new Goat2WireClosedError({ code: 1006, reason: "Socket already closed" }));
   const hello = Effect.callback<PhoneHello, Failure>(resume => {
@@ -583,7 +599,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   };
   const wireObject = { hello, closed, command, read, queryUsage, queryScopedUsage, liveViewInput, subscribe, probe, send, onComputerUseState, computerUseStates, appearanceUpdates, onAppearanceUpdate, appearanceReady, appearanceReview: () => appearanceReview, liveViewControlChanges, notificationDismissals, phoneAlerts, consumeNotificationDismissalsOverflow, get notificationDismissalsOverflowed() { return earlyNotificationDismissalsOverflowed; }, hostNodeId: options.hostNodeId, remoteMarkRead: () => flags.remoteCaps?.remoteMarkRead ?? null, remoteThreadCommands: () => flags.remoteCaps?.remoteThreadCommands ?? null, remoteThreadWorkspace: () => flags.remoteCaps?.remoteThreadWorkspace ?? null, remoteRemoveWorktree: () => flags.remoteCaps?.remoteRemoveWorktree ?? null, remoteMergeAndReceipts: () => flags.remoteCaps?.remoteMergeAndReceipts ?? null, remoteSecretAnswers: () => flags.remoteCaps?.remoteSecretAnswers ?? null, remoteAssets: () => flags.remoteCaps?.remoteAssets ?? null, remoteSkills: () => flags.remoteCaps?.remoteSkills ?? null, remotePreview: () => flags.remoteCaps?.remotePreview ?? null, remoteSideChatFork: () => flags.remoteCaps?.remoteSideChatFork ?? null, remoteMoreThreadCommands: () => flags.remoteCaps?.remoteMoreThreadCommands ?? null, remoteComputerUse: () => flags.remoteCaps?.remoteComputerUse ?? null, remoteMemory: () => flags.remoteCaps?.remoteMemory ?? null, remoteArtifacts: () => flags.remoteCaps?.remoteArtifacts ?? null, remoteWorktreeScripts: () => flags.remoteCaps?.remoteWorktreeScripts ?? null, botModelPolicy: () => flags.botModelPolicySupported, slackChannel: () => flags.slackChannelSupported, botChannels: () => botChannelsSupported, fleetUsage: () => flags.fleetUsageSupported, remoteDeleteArchive: () => flags.remoteCaps?.remoteDeleteArchive ?? null, remotePanels: () => flags.remoteCaps?.remotePanels ?? null, remoteCapabilities: () => flags.remoteCaps, softDeleteReceipts: () => flags.softDeleteReceipts, lanConnections: () => lanConnections, vcsLiveStatus: () => flags.vcsLiveStatusSupported, threadPrTracking: () => flags.threadPrTrackingSupported, supportsPullRequestMethod: (method: string) => flags.pullRequestMethods.has(method), awaitPullRequestMethod, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && watchdog.responsive(); }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
-    socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
+    socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError);
+    activitySocket.removeEventListener("activity", onActivity); socket.close(1000);
   } };
   self = wireObject;
   return wireObject;

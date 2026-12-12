@@ -6,7 +6,8 @@ import Foundation
 /// or `maxBytes`. Frames keep their order. Not thread-safe: call every method from one serial queue, the one
 /// `schedule` runs its work on.
 ///
-/// Coalesces inbound socket frames for goat-pen (tested by tests/swift/run.sh).
+/// Coalesces inbound socket frames for goat-pen (tested by tests/swift/run.sh). The default window is 2 ms, as in the
+/// Android twin (InboundBatcher.kt): a burst's second frame reaches JS at most 2 ms after it arrived.
 final class InboundBatcher<Key: Hashable, Frame> {
   typealias Cancel = () -> Void
 
@@ -23,7 +24,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   private var lastDeliveryNs: [Key: UInt64] = [:]
 
   init(
-    windowNs: UInt64 = 16_000_000,
+    windowNs: UInt64 = 2_000_000,
     maxFrames: Int = 64,
     maxBytes: Int = 256 * 1024,
     now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },

@@ -23,11 +23,43 @@ staticlib.
   that throws is counted and skipped, and its wake is sent again on the next change; a closed bridge throws, so its
   wake is re-armed for the next drainer.
 - `ios/GoatClientCoreBridge.swift` and `android/.../GoatClientCoreBridge.kt`: the bridges (with `onBatch` nil/null they take only
-  the heartbeat). `GoatPenRsModule` (Swift and Kotlin) are thin Expo modules that hold one engine and forward the heartbeat
-  as `onTransportActivity` events; the native feed P12-9 adds becomes the engine's one change listener.
+  the heartbeat; `finish()` hands over the heartbeat tail and the queued changes on the bridge's own queue, then closes).
+  `GoatPenRsModule` (Swift and Kotlin) are thin Expo modules over `GoatClientCoreSockets` (below).
 - Android: `android/build.gradle` adds JNA (the Kotlin bindings call the library through it) and R8 keep rules
   (`consumer-rules.pro`); the generated bindings target minSdk 24 (`java_8_compatible`, checked by the bindgen test).
-  P12-9 links the `.so` with 16 KB page alignment (NDK r28+, or `-Wl,-z,max-page-size=16384`), which Play requires.
+  The linking slice builds the `.so` with 16 KB page alignment (NDK r28+, or `-Wl,-z,max-page-size=16384`), which Play
+  requires.
+
+## Socket ingress (Part 12 P12-9)
+
+Each Pen socket's reader thread (modules/goat-pen, Go Pen bridge) hands every inbound frame, as the text it read, to the
+socket's native frame sink before queuing it for JavaScript. `GoatClientCoreSockets` (`ios/`, `android/`) is that sink: one
+`ClientCoreEngine` and bridge per socket id (`attach`, `route`, `unroute`, `detach`), and every heartbeat it forwards names
+its socket (`onTransportActivity { socketId, sequence, frames, bytes }`), so one host's stream never keeps another host's
+silence watchdog or governor lease alive. `ClientCoreEngine::classify_and_ingest_raw` decides per frame, with one JSON
+decode in Rust and none in Swift or Kotlin (rules in `crates/goat2-client-ffi/src/raw_ingress.rs`):
+
+- Nothing is taken before a subscription is routed and the engine's change drainer is subscribed.
+- Handshake, SchemaBinary negotiation, status, keepalive, command answers, errors and the host's pushes always pass to
+  JavaScript; only `text_append`, `thread_event`, `thread_event_batch`, `thread_reset` and `thread_caught_up` of a routed
+  subscription (its machine and thread) can be taken.
+- A routed `text_append` of an item Rust saw start is `Consumed` (a reducer gap also returns the `resync_item` frame, which
+  goat-pen sends on the socket's send queue). An item that was streaming when the route was added stays JavaScript's until
+  it ends. Log, reset and cursor frames are applied and still passed on.
+- A frame Rust cannot read, or that the core ignores, passes on; a failing engine detaches its socket, which then
+  delivers every frame to JavaScript.
+
+For the slice that routes subscriptions (`mobile.clientCore = "rust"`): route a fresh subscription id before its subscribe
+frame is written; attach with the surface that draws the routed items' live text (assistant, reasoning and plan text,
+command and file-change output) as the change drainer, because that text no longer reaches the JavaScript projection
+(`state.streaming`, `state.toolOutput`) for items Rust owns, persisted cursor baselines included. JavaScript keeps the
+thread's structure and gets each item's committed text with its `item.completed` line.
+
+Linking (not done here: this module still has no `expo-module.config.json`): a podspec that builds and vendors the
+`release-mobile` staticlib with `s.dependency 'GoatPenNative'` (`GoatClientCoreSockets` implements goat-pen's
+`NativeFrameSink`), the Gradle project dependency on goat-pen under its autolinked name and the per-ABI `.so`, the
+generated bindings in both builds, an iOS and an Android app build, and the freeze-guard entries already listed for these
+functions.
 
 Bindings are generated, never committed:
 

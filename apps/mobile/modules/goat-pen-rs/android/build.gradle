@@ -18,6 +18,8 @@ android {
 }
 dependencies {
   implementation project(':expo-modules-core')
+  // GoatClientCoreSockets implements goat-pen's NativeFrameSink (expo.modules.goatpen). The linking slice adds the
+  // project dependency on goat-pen under the Gradle project name Expo autolinking gives it, proven by an Android build.
   // The UniFFI Kotlin bindings call the Rust library through JNA.
   implementation 'net.java.dev.jna:jna:5.17.0@aar'
 }
