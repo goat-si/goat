@@ -34,7 +34,7 @@ row test `McpOAuthRow.browserOpen.test.tsx` (#5559 adds `McpOAuthRow.test.tsx`).
   `errLoginFlightForgotten` and never polls. A code this process did not start is refused once any fence ran in
   this process (it cannot be dated); before the first fence it is let through (Pen restarted mid sign-in).
 - Registry: entries expire with the code (`expiresIn`, default 600 s), capped at 64, oldest-expiring evicted.
-- The host already maps this refusal (`errLoginFlightForgotten` text) on every path, so no host change.
+- No host change: the host treats this refusal like a cancelled flight (`account_login_http.rs` reads `account.status` and answers the error when Pen is signed out; when a newer sign-in has bound an account meanwhile it answers that account, which is Pen's true state).
 
 ### #5578 Room-key freshness by a sync sequence, not the wall clock
 - `roomKeyBook` replaces `peerSyncAt map[string]time.Time` with a monotonic `syncSeq` and
@@ -146,6 +146,21 @@ All six findings adopted; the plan sections above are superseded where these dif
 - P1 #5560, a URL changed and back before the reconcile: kept by design (Open Gaps). The other ordering (a settings
   change between a URL check and a save) is closed: the reconcile re-reads settings and record under the server's
   lock, and marks the settings seen before each pass.
+
+## C-Gate (dual, xhigh, round 1 on `a39e3ff1b8`)
+- Codex `xai/grok-4.7`: APPROVE, no P0/P1. P2: a refresh saved an old-URL record after its token call without
+  re-checking the URL (left to the reconcile) -> fixed: `refresh` retires it itself (test now proves it without a
+  reconcile). P2: a superseded code exchange drops its tokens unrevoked -> kept (pre-existing, deliberate: revoking them
+  could end the newer sign-in's grant at providers that revoke per client and user). P3: a `none` room-key reply counts
+  as an exchange (pre-existing semantics); an unwritable and unremovable fence file -> reported to the sign-out.
+- Codex `anthropic/claude-opus-5-5`: APPROVE, no P0/P1. P2: an unreadable record blocked every new sign-in (the
+  retire before discovery propagated the store error; the base overwrote it) -> fixed: a configured server's unreadable
+  record is left for the sign-in to replace, any other is deleted locally. P3: fresh tokens were dropped unrevoked when
+  retiring failed in `complete_login` -> fixed (revoked first). P3: the devlog's host-mapping line was inaccurate ->
+  corrected above. P3: exact issuer match can refuse a server whose PRM and metadata differ by a slash -> noted in the PR.
+- Proofs for the fixes: the 3 new or changed tests in `oauth::tests::records` fail with `records.rs`/`flow.rs` at
+  `a39e3ff1b8` (sign-in blocked, record kept, refresh left its record) and pass now; `--lib oauth` 50 passed;
+  `cargo clippy -p goat2-host-mcp --all-targets -- -D warnings` clean.
 
 ## Verification Proofs
 Base `a99696f0cce6`; branch commits `a88a297d6c` (#5561), `4c1e0a750e` (#5578), `9957b3cf00` (#5558),

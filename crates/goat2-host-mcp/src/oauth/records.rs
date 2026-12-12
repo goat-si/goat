@@ -29,12 +29,31 @@ impl McpOAuthBroker {
             return Ok(false);
         }
         let settings = self.settings.get();
-        let Some(rec) = self
-            .store
-            .load(server)
-            .map_err(|_| McpOAuthErrorCode::Store)?
-        else {
-            return Ok(false);
+        let rec = match self.store.load(server) {
+            Ok(Some(rec)) => rec,
+            Ok(None) => return Ok(false),
+            // A record that cannot be opened (another seal key, a damaged file) holds nothing usable or revocable. A
+            // configured HTTP server's is left for its next sign-in to replace, as before; any other is deleted here.
+            Err(error) => {
+                if Self::http_url(&settings, server).is_some() {
+                    tracing::warn!(
+                        server,
+                        kind = error.kind(),
+                        "MCP OAuth record unreadable; a new sign-in replaces it"
+                    );
+                    return Ok(false);
+                }
+                self.store
+                    .remove(server)
+                    .map_err(|_| McpOAuthErrorCode::Store)?;
+                self.note_change();
+                tracing::info!(
+                    server,
+                    kind = error.kind(),
+                    "unreadable MCP OAuth record of a removed server deleted"
+                );
+                return Ok(true);
+            }
         };
         if !Self::record_is_stale(&settings, &rec) {
             return Ok(false);

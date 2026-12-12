@@ -140,11 +140,54 @@ async fn a_refresh_racing_a_url_change_leaves_no_record_behind() {
         .await
         .expect("the refresh reaches the token endpoint");
     set_server(&e, true, "https://elsewhere.example/mcp".into());
-    // Waits for the refresh's lock, then finds the record it saved for the old URL.
-    assert_eq!(e.broker.reconcile_records().await, 1);
-    assert!(refresh.await.unwrap().is_ok());
+    // The refresh finds the URL changed once its token call returns, and signs the fresh tokens out itself.
+    assert_eq!(
+        refresh.await.unwrap().unwrap_err(),
+        McpOAuthErrorCode::Refresh
+    );
     assert!(record_of(&e).is_none());
     assert_eq!(revocations(&e.fake), 2, "the refreshed tokens are revoked");
+    assert_eq!(e.broker.reconcile_records().await, 0, "nothing left behind");
+}
+
+/// Writes bytes no seal opens over the server's record (another seal key, a damaged file).
+fn damage_record(e: &Env) {
+    let file = e.dir.path().join("secrets").join(format!(
+        "{}.bin",
+        goat2_host_secrets::mcp_oauth_store::record_name("fake")
+    ));
+    std::fs::write(file, [1u8; 64]).unwrap();
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_opened_never_blocks_a_new_sign_in() {
+    let e = env().await;
+    signed_in(&e).await;
+    damage_record(&e);
+    assert_eq!(
+        e.broker.reconcile_records().await,
+        0,
+        "a configured server's record is left"
+    );
+    signed_in(&e).await;
+    assert_eq!(state_of(&e), McpOAuthState::Connected);
+    assert!(record_of(&e).is_some());
+}
+
+#[tokio::test]
+async fn an_unreadable_record_of_a_removed_server_is_deleted() {
+    let e = env().await;
+    signed_in(&e).await;
+    damage_record(&e);
+    remove_server(&e);
+    assert_eq!(e.broker.reconcile_records().await, 1);
+    assert!(record_of(&e).is_none());
+    assert_eq!(
+        revocations(&e.fake),
+        0,
+        "nothing it holds can be read, so nothing is revoked"
+    );
+    assert_eq!(e.broker.reconcile_records().await, 0);
 }
 
 #[tokio::test]

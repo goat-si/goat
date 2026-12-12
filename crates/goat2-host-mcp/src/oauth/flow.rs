@@ -433,7 +433,11 @@ impl McpOAuthBroker {
                 return Err(McpOAuthErrorCode::InvalidState);
             }
             // A record for another URL (the URL changed and back during this sign-in) is signed out first.
-            self.retire_stale_locked(&p.server).await?;
+            if let Err(code) = self.retire_stale_locked(&p.server).await {
+                // Not stored, so revoked: never left valid and unknown.
+                self.revoke_upstream(&record).await;
+                return Err(code);
+            }
             self.store
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
@@ -555,6 +559,11 @@ impl McpOAuthBroker {
         self.store
             .save(&rec)
             .map_err(|_| McpOAuthErrorCode::Store)?;
+        // The server was removed or its URL changed while the token call ran (#5560): the refreshed tokens are signed
+        // out now rather than at the next reconcile.
+        if self.retire_stale_locked(server).await? {
+            return Err(McpOAuthErrorCode::Refresh);
+        }
         Ok(rec.access_token)
     }
 
