@@ -12,7 +12,7 @@ Part 13 slice P13-1, on top of P13-0 (#5502, which added the `mobile-unsafe-dyna
 Out of scope (other lanes): `apps/mobile/modules/goat-pen*`, `apps/mobile/src/connection/penSocket.ts`,
 `packages/client-runtime/src/goat2/wire.ts` (P12-9); `apps/web/**`, `packages/contracts/**`, `packages/i18n/**`
 (P14-4b). Part 12 freeze: `ThreadFeed.tsx`, `GoatBotScreen.tsx`, `hot-shell-store.ts` get no change;
-`mobile-database.ts` gets only the one-line import fix its counted site needs.
+`mobile-database.ts` gets only what its one counted site needs (the loader import and that call).
 
 ## Baseline & Audit Evidence
 
@@ -73,10 +73,10 @@ catch) and every test's module graph stay as they were. What changes:
 - one reviewed place lists every native module the app loads on first use, with its reason;
 - `import()` lands on a small ES module, never on a package's export object, and no component or hook body holds one;
 - `export *` keeps partial `vi.mock` factories working (a named re-export list would fail any mock that lacks a name);
-- the ratchet closes the indirection: `mobile-unsafe-dynamic-imports` also counts an `import()` that lands in
-  `native/lazy/` from any file but `lazyNativeModules.ts`, and any bridge statement other than
-  `export * from "<native package>"` (`scripts/lib/ratchet-perf-safety.ts`, fixture test in
-  `ratchet-perf-safety.test.ts`).
+- the ratchet closes the indirection: `mobile-unsafe-dynamic-imports` also counts any value import, re-export,
+  `require()` or `import()` that reaches `native/lazy/` from a file other than `lazyNativeModules.ts`, and a bridge
+  that is anything but one `export * from` an Expo or `@goat/mobile` package (`scripts/lib/ratchet-perf-safety.ts`,
+  fixture test in `ratchet-perf-safety.test.ts`; final rule after code review round 1).
 
 The six reviewed sites in `scripts/mobile-lazy-import-allowlist.json` (expo-widgets, expo-sharing, expo-haptics x3,
 expo-clipboard) move to the same loaders with identical behavior, and the allowlist empties.
@@ -140,8 +140,68 @@ record stays on `secureStore`. `persistence/secureStoreImporters.test.ts` fails 
 - The keychain port lives in the existing wrapper file (the brief's canonical module), so a raw keychain call and a
   migrating one are one import apart and the importer test has one name to allow.
 
+
+## Code review round 1 (on b2270f0bec; Codex xai/grok-4.7 xhigh: PASS; Opus via aside exec: FAIL, one P1)
+
+- P1 (Opus): this devlog had no verification record. Answered below.
+- P2 (both): a bridge could `export * from "react-native"` (Metro compiles `export *` into a read of every export,
+  getters included: the Release crash `hermesRuntimeSafety.test.ts` guards), a bridge could re-export a second
+  package, and a static import, re-export or `require()` of `native/lazy/` was not counted (grok). Fixed in
+  `7f69291bd9`: a bridge is exactly one `export * from` an `expo`, `expo-*`, `@expo/*` or `@goat/mobile*` package;
+  any value import, re-export, `require()` or `import()` from another file that lands in `native/lazy/` counts, and so
+  does a computed specifier whose fixed head could still land there; the loader's comment now says a bridge reads its
+  package's exports. Fixture cases for each in `scripts/lib/ratchet-perf-safety.test.ts`; the new test failed on the
+  P13-0 scanner and passes on this one.
+- P3 taken: the secure-store importer guard matches subpaths and template specifiers (it fails with a temporary
+  `expo-secure-store/build/SecureStore` importer); the pull-refresh and secret-copy tests, which run on fake timers,
+  wait with `vi.dynamicImportSettled()` (no fake-clock movement) and keep their exact assertions. The artifacts test
+  runs on real timers and keeps `vi.waitFor`.
+- P3 not taken (fix forward): a module outside `native/lazy/` made only of native re-exports and loaded with
+  `import()` is still not counted. Counting such modules today also flags `lib/reactNativeRuntime.ts` and
+  `components/ui/NativeSwitch.tsx`, and the gap predates this slice.
+
+## Verification Proofs
+
+Code head `7f69291bd9` (later commits on the branch change this devlog only). All observed on mac-studio.
+
+- `pnpm install --frozen-lockfile` -> exit 0 (the lockfile changes only by the two importer entries).
+- `pnpm check:ratchets` -> exit 0; `mobile-unsafe-dynamic-imports 1 / 1` (the one finding is
+  `apps/mobile/src/connection/penSocket.ts:428`), `frontend-layer-violations 0 / 0`, `frontend-layer-allowlist 1947 / 1947`;
+  the five lowerable ratchets are Rust host counters of other lanes.
+- `pnpm check:frontend --changed origin/goat2` -> ok, 0 new, 0 stale, 0 config loosenings, 0 exemption list additions.
+- `pnpm -r typecheck` -> exit 0 (includes `@goat/mobile`, `@goat2/provider-icons`, `@goat2/client`).
+- `node --test scripts/lib/ratchet-perf-safety.test.ts` -> 11 pass, 0 fail.
+- `pnpm --filter @goat/mobile test` (projects `unit` and `react`) -> 1044 files passed, 9629 tests passed, 1 skipped
+  (existing). The named guards alone (`hermesRuntimeSafety`, `startupModuleGraph`, `reactCompilerCoverage`,
+  `colorClassCoverage`, `freezeGuard`, `secureStoreImporters`) -> 6 files, 1983 tests passed. Earlier full runs on
+  the way: `plugins/withAndroidReleasePerf.test.mjs` failed once under full-suite load inside Jimp's image read and
+  passed 8/8 alone and in the final run; `use-environment-pull-refresh` and `useSecretReveal` each failed once before
+  their waits were fixed (the first `import()` of a bridge is a module fetch in Vitest), then passed 5 runs in a row.
+- Startup guards bite: a temporary static `import "expo-image-picker"` and `import "../native/lazy/penNative"` in
+  `lib/composerImages.ts` failed 6 `startupModuleGraph` cases (iOS and Android); removed after.
+- `expo export --platform ios --no-bytecode --no-minify --source-maps` + `scripts/measure-startup-modules.mts --root
+  apps/mobile/src/App.tsx`, base `86f767ced8` -> head: bundle modules 6433 -> 6450 (the loader and 16 bridges), startup
+  modules 4632 -> 4633 (the one added is `src/native/lazyNativeModules.ts`), startup bytes 33,582,457 -> 33,588,676,
+  deferred 1801 -> 1817; `--why native/lazy/` -> not loaded at startup.
+- `expo export --platform android` (Hermes bytecode) at the head -> exit 0, 6591 modules, one `.hbc`.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+
+NOT RUN: a Release Hermes build on the iOS Simulator or an Android emulator with a cold start and the changed paths
+exercised (file attach, share sheet, secret copy, Pen pairing); the origin Mac thread captures the iOS Simulator
+proof on the PR head. NOT RUN: `expo export` with bytecode for iOS (the Android export compiled the same sources to
+Hermes bytecode).
+
+## Open Gaps
+
+1. `connection/penSocket.ts:428` keeps `import("@goat/mobile-pen-native")` (P12-9 owns the file). Routing it through
+   `loadPenNative` takes the ratchet to 0.
+2. Static imports for packages that already start with the app need Node tests that do not load real Expo packages
+   (a test-wide resolver stub, as jest-expo provides); then the lazy sites of `expo-file-system`, `expo-crypto`,
+   `expo-clipboard`, `expo-haptics`, `expo`, `expo-image` and `expo-device` can become top-level imports.
+3. Count modules outside `native/lazy/` that only re-export native packages (see round 1, P3 not taken).
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/53a18a6a` | P13-1 lane | this slice | in progress (2026-12-12) |
+| `p13-1-mobile-native-imports` | P13-1 lane | this slice | PR head (2026-12-12) |
