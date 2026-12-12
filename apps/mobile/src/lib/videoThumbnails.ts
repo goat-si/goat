@@ -1,6 +1,7 @@
 import type { VideoThumbnail } from "expo-video";
 
 import type { AttachmentPreviewFile } from "./attachmentDownload";
+import { loadVideo } from "../native/lazyNativeModules";
 
 const thumbnails = new Map<string, VideoThumbnail>();
 const MAX_CACHED_THUMBNAILS = 32;
@@ -18,7 +19,7 @@ export function clearCachedVideoThumbnails(): number {
 }
 
 async function extractFrame(uri: string, signal: AbortSignal) {
-  const { createVideoPlayer } = await import("expo-video");
+  const { createVideoPlayer } = await loadVideo();
   if (signal.aborted) return null;
   const player = createVideoPlayer(null);
   let disposed = false;

@@ -23,8 +23,11 @@ export interface AppWindowLoaderOptions<W extends LoaderWindow> {
 }
 
 export interface AppWindowLoader<W extends LoaderWindow> {
-  /** Loads `win` now (with the waiting app link, if any), whatever the host is doing. Loads each window once. */
-  load(win: W): void;
+  /**
+   * Loads `win` now (with the waiting app link, if any), whatever the host is doing. Loads each window once. A window
+   * with its own page (a thread popout's url) loads that page and leaves the waiting app link to the next window.
+   */
+  load(win: W, url?: string): void;
   /** Loads every open window that has not loaded yet. */
   loadAll(): void;
   /** Whether `win` has started loading the app. */
@@ -46,11 +49,11 @@ export function createAppWindowLoader<W extends LoaderWindow>(options: AppWindow
   let pendingUrl: string | null = null;
   let current: HostEndpoint = NO_HOST_ENDPOINT;
 
-  const load = (win: W): void => {
+  const load = (win: W, url?: string): void => {
     if (win.isDestroyed() || loaded.has(win)) return;
     loaded.add(win);
-    const target = pendingUrl ?? options.applicationUrl;
-    pendingUrl = null;
+    const target = url ?? pendingUrl ?? options.applicationUrl;
+    if (url === undefined) pendingUrl = null;
     // v1: load failures surface through did-fail-load; the promise rejection carries nothing more.
     void win.loadURL(target).catch(() => undefined);
   };

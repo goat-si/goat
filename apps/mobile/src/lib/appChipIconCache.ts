@@ -1,3 +1,5 @@
+import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
+
 const ICON_DIRECTORY = "app-chip-icons";
 
 const downloads = new Map<string, Promise<string | null>>();
@@ -6,8 +8,8 @@ let tempSequence = 0;
 
 async function iconFile(cacheKey: string) {
   const [{ Directory, File, Paths }, Crypto] = await Promise.all([
-    import("expo-file-system"),
-    import("expo-crypto"),
+    loadFileSystem(),
+    loadCrypto(),
   ]);
   const name = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, cacheKey);
   const directory = new Directory(Paths.cache, ICON_DIRECTORY);

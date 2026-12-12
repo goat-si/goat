@@ -15,6 +15,36 @@ fn sandbox_exec_bin() -> &'static str {
     env!("CARGO_BIN_EXE_goat2-sandbox-exec")
 }
 
+/// The current user's home from the passwd database (`getpwuid_r`): the home the launcher still protects once
+/// `HOME` is gone. It can differ from `$HOME` (the lidge CI slots set `HOME` to a per-slot folder).
+fn passwd_home() -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut buf = vec![0 as libc::c_char; 64 * 1024];
+    // SAFETY: a zeroed `passwd` is a valid out-parameter for `getpwuid_r`.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `pwd`, `buf` (of `buf.len()` bytes) and `result` are valid and writable for the whole call.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    assert!(
+        rc == 0 && !result.is_null() && !pwd.pw_dir.is_null(),
+        "the current uid needs a passwd entry with a home (rc={rc})"
+    );
+    // SAFETY: `pw_dir` points at a NUL-terminated string inside `buf`, which is still alive.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
+    let home = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
+    assert!(home.is_absolute(), "passwd home must be absolute: {home:?}");
+    home
+}
+
 /// Spawn `goat2-sandbox-exec` with `payload` delivered on inherited fd `policy_fd`
 /// using a rewound anonymous temp file (so arbitrarily large payloads never deadlock
 /// a pipe buffer).
@@ -728,10 +758,12 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && p.exists())
         .expect("HOME env var must be set to an existing absolute directory in test environment");
+    // With HOME unset the launcher only knows the passwd home, so the HOME-unset cases target that one.
+    let pw_home = passwd_home();
 
     let temp = tempfile::tempdir().expect("tempdir");
     let link_to_home = temp.path().join("link_to_home");
-    symlink(&home_dir, &link_to_home).expect("create symlink to HOME");
+    symlink(&pw_home, &link_to_home).expect("create symlink to the passwd home");
 
     let custom_home = temp.path().join("custom_home");
     std::fs::create_dir(&custom_home).expect("create custom_home");
@@ -790,8 +822,8 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
         "expected InvalidPath for write_paths in stderr, got: {stderr_direct:?}"
     );
 
-    // 2. Direct $HOME in write_paths with HOME removed from launcher env (tests getpwuid_r fallback).
-    let out_no_home = run_exec(home_dir.clone(), None, true);
+    // 2. The passwd home in write_paths with HOME removed from launcher env (tests getpwuid_r fallback).
+    let out_no_home = run_exec(pw_home.clone(), None, true);
     let stderr_no_home = String::from_utf8_lossy(&out_no_home.stderr);
     assert!(
         !out_no_home.status.success(),
@@ -803,12 +835,12 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
         "expected InvalidPath for write_paths in stderr, got: {stderr_no_home:?}"
     );
 
-    // 3. Symlink pointing to $HOME with HOME removed from launcher env.
+    // 3. Symlink pointing to the passwd home with HOME removed from launcher env.
     let out_symlink = run_exec(link_to_home, None, true);
     let stderr_symlink = String::from_utf8_lossy(&out_symlink.stderr);
     assert!(
         !out_symlink.status.success(),
-        "goat2-sandbox-exec must reject symlink-to-HOME even with HOME unset (stdout={:?}, stderr={stderr_symlink:?})",
+        "goat2-sandbox-exec must reject a symlink to the passwd home even with HOME unset (stdout={:?}, stderr={stderr_symlink:?})",
         String::from_utf8_lossy(&out_symlink.stdout)
     );
     assert!(
@@ -830,7 +862,21 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
         "expected InvalidPath for write_paths in stderr, got: {stderr_custom:?}"
     );
 
-    // 5. A subdirectory inside $HOME remains writable as intended.
+    // 5. The passwd home stays protected while HOME names another folder (as on the lidge CI slots).
+    let out_pw_other_home = run_exec(pw_home, Some(&custom_home_str), false);
+    let stderr_pw_other_home = String::from_utf8_lossy(&out_pw_other_home.stderr);
+    assert!(
+        !out_pw_other_home.status.success(),
+        "goat2-sandbox-exec must reject the passwd home while HOME points elsewhere (stdout={:?}, stderr={stderr_pw_other_home:?})",
+        String::from_utf8_lossy(&out_pw_other_home.stdout)
+    );
+    assert!(
+        stderr_pw_other_home.contains("invalid path")
+            && stderr_pw_other_home.contains("write_paths"),
+        "expected InvalidPath for write_paths in stderr, got: {stderr_pw_other_home:?}"
+    );
+
+    // 6. A subdirectory inside $HOME remains writable as intended.
     let home_subdir = temp.path().join("allowed_subdir");
     std::fs::create_dir(&home_subdir).expect("create allowed_subdir");
     let out_ok = run_exec(home_subdir, None, true);

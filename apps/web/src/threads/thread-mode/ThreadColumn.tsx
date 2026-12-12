@@ -19,6 +19,7 @@ import { botChatRows } from "../../bot-home/botChatRows.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, NewThreadHero, NewThreadToolbar, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, sideChat, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
+import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../../providers/context.tsx";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -700,7 +701,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
-            cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null} awaitingRequestId={dock.activeRequestId}
+            cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null} awaitingRequestId={dock.activeRequestId}
             history={timelineHistory}
             foldedTurns={view.foldedTurns} foldPages={view.foldPages} onExpandFoldedTurn={expandFoldedTurn}
             pending={pending}
@@ -777,7 +778,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
-                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.some((request) => request.kind !== "usage_limit")}
+                parentAwaitingUser={hasBlockingOpenRequest(thread.openRequests) || dock.active === "approval"}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent}
                 runStop={activeRunStop}

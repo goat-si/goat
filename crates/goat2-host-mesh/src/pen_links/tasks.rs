@@ -536,6 +536,7 @@ pub(super) async fn member(
                     match decision {
                         Decision::Link(_) => {
                             links.notify_change();
+                            links.probe_new_member(&info.node_id);
                             return;
                         }
                         Decision::Refused(_) => {

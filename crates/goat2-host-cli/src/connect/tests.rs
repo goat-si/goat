@@ -443,7 +443,8 @@ async fn join_extracts_uri_token_and_never_echoes_secret_on_error() {
     let (pen, seen) = MockPen::new(|req| {
         assert_eq!(req["op"], "join");
         assert_eq!(req["token"], "tok_canary_123");
-        assert_eq!(req["name"], "Build Mac");
+        // Pen 2 names are 1-32 of a-z 0-9 - _ . (pen/internal/ident ValidName): "Build Mac" joins as build-mac.
+        assert_eq!(req["name"], "build-mac");
         Ok(json!({
             "self": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
             "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
@@ -1716,4 +1717,61 @@ async fn execute_redeem_validates_and_maps_daemon_reply() {
     assert!(umsg.contains("up to 100 hosts, unlimited phones"), "{umsg}");
     assert!(umsg.contains("unlimited relay"), "{umsg}");
     assert!(!umsg.contains("proxy unlocked"), "{umsg}");
+}
+
+/// #5517: `goat2 connect join <code> --name "Mac mini"` ended in Pen's bare `invalid name "Mac mini"`. The machine
+/// joins under the Pen 2 name made from it (`mac-mini`), and a name with nothing usable says what Pen accepts.
+#[tokio::test]
+async fn join_names_the_pen_node_from_any_machine_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for (given, sent) in [
+        ("Mac mini", "mac-mini"),
+        ("Jun's MacBook Pro (2024)", "jun-s-macbook-pro-2024"),
+        ("  --studio__1  ", "studio__1"),
+        ("build.lab-7", "build.lab-7"),
+        (
+            "A very long machine name that goes past the limit",
+            "a-very-long-machine-name-that-go",
+        ),
+    ] {
+        let expected = sent.to_owned();
+        let (pen, _) = MockPen::new(move |req| {
+            assert_eq!(req["name"], expected.as_str());
+            Ok(json!({"self": "bbbbbbbbbbbbbbbbbbbbbbbbbb", "members": 2}))
+        });
+        let out = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Join {
+                token: "tok_canary_123".into(),
+                name: Some(given.into()),
+            },
+            &pen,
+        )
+        .await;
+        let CliOutcome::Applied(val) = out else {
+            panic!("{given}: expected Applied, got {out:?}");
+        };
+        let joined: ConnectJoinResult = serde_json::from_value(val).unwrap();
+        assert_eq!(joined.name.as_deref(), Some(sent), "{given}");
+    }
+
+    let (pen, seen) = MockPen::new(|_| panic!("nothing reaches Pen"));
+    let out = execute_with_transport(
+        dir.path(),
+        &ConnectCommand::Join {
+            token: "tok_canary_123".into(),
+            name: Some("맥미니".into()),
+        },
+        &pen,
+    )
+    .await;
+    match out {
+        CliOutcome::Error { code, message } => {
+            assert_eq!(code, "invalid_arguments");
+            assert!(message.contains("a-z 0-9 - _ ."), "{message}");
+            assert!(message.contains("--name mac-mini"), "{message}");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+    assert!(seen.lock().unwrap().is_empty());
 }

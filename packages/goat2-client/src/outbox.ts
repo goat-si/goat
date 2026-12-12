@@ -236,6 +236,26 @@ export class Outbox {
     this.persist();
   }
 
+  /**
+   * Takes over the entries another client on this device kept in its own store (a desktop thread popout that closed):
+   * an id this outbox does not hold joins at the end with its clientRequestId (the host dedupes a resend), one that was
+   * sending becomes unconfirmed (its result went to the other client), and a confirmed one stays with the host's log.
+   * Returns how many joined.
+   */
+  adopt(entries: ReadonlyArray<OutboxEntry>): number {
+    const known = new Set(this.entries.map((e) => e.clientRequestId));
+    const joined: OutboxEntry[] = [];
+    for (const e of entries) {
+      if (known.has(e.clientRequestId) || e.status === "confirmed") continue;
+      known.add(e.clientRequestId);
+      joined.push(e.status === "sending" ? { ...e, status: "unconfirmed" } : { ...e });
+    }
+    if (joined.length === 0) return 0;
+    this.entries = [...this.entries, ...joined];
+    this.persist();
+    return joined.length;
+  }
+
   /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
   resend(
     id: string,

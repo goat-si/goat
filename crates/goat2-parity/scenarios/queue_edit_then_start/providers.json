@@ -5,12 +5,13 @@
     "provenance": {
       "source": "crates/goat2-parity/scenarios/queue_edit_then_start/transcripts/claude.ndjson",
       "commit": "none",
-      "sourceSha256": "73bc495545371218b8a536ff27eadb46c7ebbad17d3e170bf20c30d2625d70b7",
-      "sha256": "73bc495545371218b8a536ff27eadb46c7ebbad17d3e170bf20c30d2625d70b7",
+      "sourceSha256": "bfa630c573d6b6448785682b246b4dccc2655a12056f2a95720b6cb630879f55",
+      "sha256": "bfa630c573d6b6448785682b246b4dccc2655a12056f2a95720b6cb630879f55",
       "authored": {
         "date": "2026-12-12",
         "follows": [
           "crates/goat2-engine-claude/src/launch/build.rs:214",
+          "crates/goat2-engine-claude/src/engine/inner_process.rs:416",
           "crates/goat2-engine-claude/src/engine/inner_messages.rs:6",
           "crates/goat2-engine-claude/src/engine/results.rs:6",
           "crates/goat2-engine-claude/src/engine/session.rs:426"

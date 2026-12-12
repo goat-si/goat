@@ -2413,7 +2413,8 @@
       "anyOf": [
         {
           "enum": [
-            "message"
+            "message",
+            "async"
           ],
           "type": "string"
         },

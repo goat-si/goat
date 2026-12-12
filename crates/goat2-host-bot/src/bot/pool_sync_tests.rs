@@ -197,6 +197,9 @@ async fn desk(machine: &'static str, shared: &Arc<Shared>) -> Desk {
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    // Host start with the switch off (no join or keeper task runs beside this test's own ticks),
+    // then on.
+    host.bot_services().pool_switch.set(false).unwrap();
     host.start(&[]).await.unwrap();
     assert_eq!(
         host.bot(&BotId::new("goat")).is_some(),
@@ -411,3 +414,6 @@ fn notes_text(desk: &Desk, bot: &str) -> String {
 
 #[path = "pool_sync_tests/replication_and_failback.rs"]
 mod replication_and_failback;
+
+#[path = "pool_sync_tests/default_on.rs"]
+mod default_on;

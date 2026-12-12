@@ -267,6 +267,7 @@ impl AcpSession {
                 steered_inputs: Vec::new(),
                 permission_decline: None,
                 last_message_id: None,
+                steps: SteerSteps::for_flavor(shared.flavor.as_ref()),
             });
             let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {

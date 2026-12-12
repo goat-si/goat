@@ -393,7 +393,33 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
     };
     let mut title = None;
     let body = match item {
-        ThreadItem::AgentMessage { text, phase, .. } if completed => {
+        ThreadItem::AgentMessage {
+            text,
+            phase,
+            delivery,
+            questions,
+            ..
+        } if completed => {
+            let delivery = match delivery.as_deref() {
+                Some("async") => Some(goat2_contracts::AssistantDelivery::Async),
+                _ => None,
+            };
+            let rendered_text = if !text.trim().is_empty() {
+                text.clone()
+            } else if let Some(qs) = questions.as_deref().filter(|q| !q.is_empty()) {
+                qs.iter()
+                    .map(|q| {
+                        let mut lines = vec![q.title.clone()];
+                        if let Some(opts) = &q.options {
+                            lines.extend(opts.iter().map(|opt| format!("- {opt}")));
+                        }
+                        lines.join("\n")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            } else {
+                text.clone()
+            };
             TurnItemBody::AssistantMessage {
                 phase: match phase.as_deref() {
                     None | Some("final_answer") => Some(AssistantMessagePhase::FinalAnswer),
@@ -401,9 +427,9 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                     Some("partial_answer") => Some(AssistantMessagePhase::PartialAnswer),
                     _ => None,
                 },
-                delivery: None,
+                delivery,
                 message_id: MessageId::from(id),
-                text: text.clone(),
+                text: rendered_text,
                 attachments: None,
                 streaming: false,
             }
@@ -672,4 +698,47 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
         updated_at: timestamp,
         body,
     })
+}
+
+#[cfg(test)]
+mod async_delivery_tests {
+    use super::*;
+    use crate::protocol::server::CodexAsyncQuestion;
+
+    fn test_ctx<'a>(thread_id: &'a ThreadId) -> ItemContext<'a> {
+        ItemContext {
+            thread_id,
+            codex_thread_id: "codex-thr-1",
+            turn_id: "turn-1",
+            ordinal: 1,
+            started_at_ms: Some(1_700_000_000_000),
+            completed_at_ms: 1_700_000_001_000,
+            root: None,
+        }
+    }
+
+    #[test]
+    fn projects_async_delivery_and_questions_on_agent_message() {
+        let tid = ThreadId::new("thr_async");
+        let item = ThreadItem::AgentMessage {
+            id: "msg-async-1".into(),
+            text: String::new(),
+            phase: Some("final_answer".into()),
+            delivery: Some("async".into()),
+            questions: Some(vec![CodexAsyncQuestion {
+                title: "Target environment?".into(),
+                options: Some(vec!["Staging".into(), "Production".into()]),
+            }]),
+        };
+        let projected = completed_item(&item, &test_ctx(&tid)).expect("projected");
+        match projected.body {
+            TurnItemBody::AssistantMessage { delivery, text, .. } => {
+                assert_eq!(delivery, Some(goat2_contracts::AssistantDelivery::Async));
+                assert!(text.contains("Target environment?"));
+                assert!(text.contains("- Staging"));
+                assert!(text.contains("- Production"));
+            }
+            other => panic!("expected AssistantMessage, got {other:?}"),
+        }
+    }
 }
