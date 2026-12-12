@@ -248,6 +248,7 @@ type PushService struct {
 	// Optional test hooks (nil in production).
 	writeAtomicHook func(path string, b []byte) error
 	openSeenHook    func(path string) (*os.File, error)
+	syncHook        func(f *os.File) error
 
 	mu        sync.Mutex
 	closed    bool
@@ -1122,7 +1123,7 @@ func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 		p.rollbackJournalIOLocked()
 		return errPushStore
 	}
-	if err := p.journal.Sync(); err != nil {
+	if err := p.syncIOLocked(p.journal); err != nil {
 		p.rollbackJournalIOLocked()
 		return errPushStore
 	}
@@ -1135,16 +1136,24 @@ func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 // so a partial record can never swallow a later one. If that fails too, the store refuses changes.
 func (p *PushService) rollbackJournalIOLocked() {
 	p.saveFailures.Add(1)
-	if p.journal.Truncate(p.journalSize) != nil || p.journal.Sync() != nil {
+	if p.journal.Truncate(p.journalSize) != nil || p.syncIOLocked(p.journal) != nil {
 		p.journalBroken = true
 	}
 }
 
 func (p *PushService) rollbackSeenIOLocked() {
 	p.saveFailures.Add(1)
-	if p.seenFile.Truncate(p.seenSize) != nil || p.seenFile.Sync() != nil {
+	if p.seenFile.Truncate(p.seenSize) != nil || p.syncIOLocked(p.seenFile) != nil {
 		p.seenBroken = true
 	}
+}
+
+// syncIOLocked flushes the journal or the dedupe file to disk; the caller holds that file's mutex.
+func (p *PushService) syncIOLocked(f *os.File) error {
+	if p.syncHook != nil {
+		return p.syncHook(f)
+	}
+	return f.Sync()
 }
 
 // maybeCompactStoreIOLocked rewrites the snapshot once the journal is long. It runs outside p.mu
@@ -1195,7 +1204,7 @@ func (p *PushService) compactStoreIOLocked() error {
 		if err := p.journal.Truncate(0); err != nil {
 			return err
 		}
-		if err := p.journal.Sync(); err != nil {
+		if err := p.syncIOLocked(p.journal); err != nil {
 			return err
 		}
 		p.journalSize = 0
@@ -1261,7 +1270,7 @@ func (p *PushService) appendSeenIOLocked(keys [][16]byte, exp time.Time) error {
 		p.rollbackSeenIOLocked()
 		return errPushStore
 	}
-	if err := p.seenFile.Sync(); err != nil {
+	if err := p.syncIOLocked(p.seenFile); err != nil {
 		p.rollbackSeenIOLocked()
 		return errPushStore
 	}
