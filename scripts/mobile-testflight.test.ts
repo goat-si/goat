@@ -18,7 +18,6 @@ import {
   formatDryRunDistributionSummary,
   formatNoCredentialsFallbackNotice,
   parseOptions,
-  planGoatPenRs,
   readMachOSection,
   resolveExternalDistributionPlan,
   resolvePenChannel,
@@ -27,6 +26,7 @@ import {
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
 import { loadAscEnvOverlay, resolveAscCredentials } from "./lib/asc-testflight.ts";
+import { planGoatPenRs } from "./lib/mobile-goat-pen-rs.ts";
 import {
   apiKeyArgs,
   archiveSigningArgs,

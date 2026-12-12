@@ -125,3 +125,36 @@ the owner's `rustup target add` commands).
 NOT RUN expected (owner-only toolchains): iOS target builds, `pod install` and the Xcode Release build with the
 xcframework; Android target builds, Gradle build and `readelf` on a real APK; Release Hermes simulator run (coordinator's
 simulator lane).
+
+## Audit (A gate)
+
+Grok 4.7 (codex, xhigh), plan review at `acae4ae5a3`: **GO-with-fixes**, no P0, four P1. All taken:
+
+| finding | resolution |
+|---|---|
+| P1 the generated module map is not a framework module; inside `Modules/` its header would not resolve, so `canImport(GoatClientCoreFFI)` fails; a `-fmodule-map-file` proof is not how CocoaPods imports | the framework carries its own `framework module GoatClientCoreFFI` map (header in `Headers/`, the generated `use` lines); `check-host` packages the host slice the same way and compiles the Swift 6 smoke test with `-F` only |
+| P1 a source fingerprint does not pin the bindings to the library (UniFFI checksum `fatalError` at the first call) | the stamp records the sha256 of every generated file the platform compiles (Swift, header, module map; Kotlin), and the iOS slices' headers must equal the generated header; ready requires all of them |
+| P1 auto mode must not swallow a failed Rust build | only the preflight (exit 3: no Rust targets, Xcode or NDK) may leave the module out; a build that starts and fails fails TestFlight and `android-build.sh` in every mode; the plugin lets the strict error out |
+| P1 the plan did not name `expo-module.config.json` and the plugin registration; `armv7a` clang name; pin the NDK | both added (`apple.modules` both classes, `podspecPath`, `android.modules`; `plugins/withGoatPenRs.cjs` in `app.config.ts`); the build uses `armv7a-linux-androideabi24-clang` and only the app's NDK (`ndkVersion` from React Native, 27.1.12297006) |
+| P2 the host control must fail unless the raw link fails with the duplicates | taken: `check-host` fails when the raw staticlib links |
+| P2 `CARGO_ENCODED_RUSTFLAGS` outranks per-target flags | already unset with `RUSTFLAGS`; the ELF check is the backstop |
+| P2 prove a Rust panic still unwinds after the personality routine became local | taken: `check-host` panic probe (an empty `EngineConfig` buffer makes the argument lift panic; it comes back as status 2) |
+| P2 both `OnCreate`s must stop building sockets | taken (Swift and Kotlin), guarded by `linking.test.ts` |
+| P3 swift_version 6.0 to match ExpoModulesCore | kept `5.9` like GoatPenNative and GoatTerminalNative: the Expo glue has never been compiled, and Swift 5 mode accepts Swift 6-valid code while the bridges stay proven in Swift 6 by the smoke test |
+
+## Build
+
+| commit | layer |
+|---|---|
+| `a887bbdffa` | `expo-module.config.json`, `GoatPenRs.podspec`, Gradle wiring with `verifyGoatPenRsNativeLibs`, `scripts/build-goat-pen-rs.sh` (ios, android, check-host, preflight), `scripts/link-state.cjs`, `scripts/elf-page-align.cjs`, `plugins/withGoatPenRs.cjs`, release scripts, lazy socket table in both `GoatPenRsModule`s, tests |
+| next | README "Linking", TestFlight runbook, this entry |
+
+Decisions made while building:
+
+- `ld -r -all_load` lost `MH_SUBSECTIONS_VIA_SYMBOLS` (100 compiler-builtins assembly members lack it) and ld-prime refuses
+  `-u`, so the prelink is rooted by a generated C object holding a hidden array of the 197 header functions: 6.5 MB per
+  host slice with the flag kept, against 6.9 MB without it.
+- `release-mobile` members embed LLVM 22 bitcode that Apple's `nm` cannot read, so the build only inspects the prelinked
+  output (no bitcode) and takes the roots from the generated header, never from `nm` of the staticlib.
+- The panic probe first used a non-UTF-8 `String`; UniFFI lifts `String` without a UTF-8 check, so it returned 0. An empty
+  record buffer is a real lift failure.
