@@ -14,11 +14,50 @@ export class NotificationNavigationError extends Schema.TaggedError<Notification
   }
 }
 
-export async function consumeLastAgentNotificationResponse(input: {
+interface LastAgentNotificationResponseOptions {
   readonly getLastResponse: () => Promise<NotificationResponse | null>;
   readonly clearLastResponse: () => Promise<void>;
   readonly handleResponse: (response: NotificationResponse) => void | Promise<void>;
-}): Promise<void> {
+}
+
+export function subscribeToAgentNotificationResponses(
+  input: LastAgentNotificationResponseOptions & {
+    readonly subscribeToResponses: (
+      listener: (response: NotificationResponse) => void,
+    ) => { remove(): void };
+    readonly subscribeToFocus?: (listener: () => void) => { remove(): void };
+  },
+): () => void {
+  let stopped = false;
+  const handleResponse = (response: NotificationResponse) => {
+    if (!stopped) return input.handleResponse(response);
+  };
+  const readPendingResponse = () => {
+    void consumeLastAgentNotificationResponse({
+      getLastResponse: input.getLastResponse,
+      clearLastResponse: async () => {
+        if (!stopped) await input.clearLastResponse();
+      },
+      handleResponse,
+    });
+  };
+  const live = input.subscribeToResponses((response) => {
+    void Promise.resolve()
+      .then(() => handleResponse(response))
+      .catch((cause) => console.warn("GOAT Bot could not open the alert", cause));
+  });
+  const focus = input.subscribeToFocus?.(readPendingResponse);
+  readPendingResponse();
+  return () => {
+    stopped = true;
+    live.remove();
+    focus?.remove();
+  };
+}
+
+export async function consumeLastAgentNotificationResponse(
+  input: LastAgentNotificationResponseOptions,
+): Promise<void> {
   let response: NotificationResponse | null;
   try {
     response = await input.getLastResponse();
@@ -45,7 +84,14 @@ export async function consumeLastAgentNotificationResponse(input: {
   }
 
   try {
-    await input.clearLastResponse();
+    // Another tap can replace Expo's cached response while a route waits for the catalog.
+    const current = await input.getLastResponse();
+    if (
+      current?.notification.request.identifier === response.notification.request.identifier &&
+      current?.actionIdentifier === response.actionIdentifier
+    ) {
+      await input.clearLastResponse();
+    }
   } catch (cause) {
     console.error(
       new NotificationNavigationError({
