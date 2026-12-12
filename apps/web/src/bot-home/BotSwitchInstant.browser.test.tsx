@@ -11,7 +11,7 @@ import "../index.css";
 import "../lift-entry.css";
 import { mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 import { DeferredMount } from "./deferredMount.tsx";
-import { BotInspector } from "./BotInspector.tsx";
+import { BotInspector } from "../features/bot-inspector/BotInspector.tsx";
 import { botRow, connectedClient, makeBotCard } from "./botChatTestHarness.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";

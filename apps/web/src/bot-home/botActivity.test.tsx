@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
+import { BotActivityBuckets } from "../features/bot-inspector/BotActivityBuckets.tsx";
 import { botActivityCounts, isSlackConversation, splitBotActivity } from "./botActivity.ts";
 import { makeBotCard } from "./botChatTestHarness.tsx";
 

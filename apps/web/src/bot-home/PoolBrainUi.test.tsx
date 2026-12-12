@@ -9,7 +9,7 @@ import type { HostFrame } from "../host/wire.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { BotChatTestTransport, mountWithHost } from "./botChatTestHarness.tsx";
-import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
+import { HostPoolPrimaryCard } from "../features/bot-inspector/PoolPrimaryCard.tsx";
 import { HostPoolFailoverBanner } from "./PoolFailoverBanner.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

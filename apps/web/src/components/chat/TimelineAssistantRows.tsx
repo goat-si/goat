@@ -29,7 +29,9 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
-import { McpAppFrame } from "./McpAppFrame";
+import { FeatureSlot } from "../../feature-slots/FeatureSlot.tsx";
+import { MCP_APP_DEFAULT_HEIGHT } from "@goat2/client/mcp-app";
+import { useWebT } from "../../i18n/index.ts";
 import { ChangedFilesCard, useTurnDiffFromHost } from "./ChangedFilesTree";
 import { useFileContextMenuHandler } from "../../fileContextMenu";
 import {
@@ -545,23 +547,46 @@ export function HtmlRenderTimelineRow({
   );
 }
 
+const MCP_APP_ITEM = { item: "mcp-app" };
+
+/** The MCP app frame's own loading look (frame, header, skeleton at its default height) while its chunk loads. */
+function McpAppRowPending() {
+  const t = useWebT();
+  return (
+    <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card/50 text-foreground shadow-xs">
+      <header className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2">
+        <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+      </header>
+      <div className="relative w-full bg-background" style={{ height: MCP_APP_DEFAULT_HEIGHT }}>
+        <div role="status" aria-label={t("mcpApp.loadingAria")} className="flex size-full flex-col justify-center gap-2.5 p-4">
+          <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+          <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
+          <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** An MCP app row renders through the timeline.itemRenderer slot (features/mcp-app). */
 export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mcp-app" }> }) {
   const ctx = use(TimelineRowCtx);
   const { awaitingUser } = use(TimelineRowActivityCtx);
 
   return (
     <div className="min-w-0 px-1">
-      <McpAppFrame
-        key={row.mcpApp.attachmentId}
-        environmentId={ctx.activeThreadEnvironmentId}
-        threadId={row.sourceThreadId}
-        conversationThreadId={ctx.threadRef?.threadId ?? row.sourceThreadId}
-        itemId={row.itemId}
-        revision={row.revision}
-        app={row.mcpApp}
-        onSendMessage={ctx.onSendAppMessage}
-        awaitingUser={awaitingUser}
-        onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
+      <FeatureSlot
+        slot="timeline.itemRenderer"
+        context={MCP_APP_ITEM}
+        pending={<McpAppRowPending />}
+        props={{
+          row,
+          environmentId: ctx.activeThreadEnvironmentId,
+          conversationThreadId: ctx.threadRef?.threadId,
+          awaitingUser,
+          onSendAppMessage: ctx.onSendAppMessage,
+          onFullscreenChange: (fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen),
+        }}
       />
     </div>
   );

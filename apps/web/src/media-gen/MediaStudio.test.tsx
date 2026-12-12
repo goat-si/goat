@@ -6,6 +6,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaGenCardData, MediaLibraryItem } from "@goat2/client";
 
+/** The frame insets the workspace hands its thread.stage slot. */
+const STAGE_LAYOUT = { railWidth: 44, titlebarInsetLeft: 0 };
+
 vi.mock("../surfaces.ts", () => ({
   useThreadSidebarWidth: () => ({ width: 236, minWidth: 168, maxWidth: 480, setWidth: () => undefined, resetWidth: () => undefined }),
   SidebarResizeHandle: () => null,
@@ -96,7 +99,7 @@ async function settle() {
 }
 
 async function loadStudio() {
-  const { MediaStudioMode } = await import("./MediaStudioMode.tsx");
+  const { MediaStudioMode } = await import("../features/media-studio/MediaStudioMode.tsx");
   return MediaStudioMode;
 }
 
@@ -116,8 +119,8 @@ describe("Media Studio page", () => {
   it("shows the library filters, one tile per item, the prompt bar, and opens the lightbox with arrow navigation", async () => {
     const calls = stubHost({ items: [item("ml_a", { saved: true }), item("ml_b", { kind: "video", aspectRatio: "16:9", durationMs: 6000 })] });
     const MediaStudioMode = await loadStudio();
-    const onConnectKey = vi.fn();
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    const openSettings = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings }));
     await settle();
 
     const filters = [...view.container.querySelectorAll("[data-media-filter]")].map((b) => b.textContent?.replace(/\d+$/, "").trim());
@@ -155,7 +158,7 @@ describe("Media Studio page", () => {
   it("generates without a thread: the request has no threadId and a pending tile with Cancel appears", async () => {
     const calls = stubHost({ items: [item("ml_a")] });
     const MediaStudioMode = await loadStudio();
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: () => undefined }));
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: () => undefined }));
     await settle();
     const input = view.container.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement;
     await act(async () => {
@@ -188,7 +191,7 @@ describe("Media Studio page", () => {
   it("empty library shows one line and starter prompts that fill the prompt bar", async () => {
     stubHost({ items: [] });
     const MediaStudioMode = await loadStudio();
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: () => undefined }));
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: () => undefined }));
     await settle();
     const empty = view.container.querySelector("[data-media-empty]");
     expect(empty?.querySelector(".ms-empty-title")?.textContent).toBe("Your creations show up here");
@@ -204,15 +207,15 @@ describe("Media Studio page", () => {
   it("without a key the prompt bar offers one Connect API key action", async () => {
     stubHost({ configured: false, items: [] });
     const MediaStudioMode = await loadStudio();
-    const onConnectKey = vi.fn();
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    const openSettings = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings }));
     await settle();
     const pill = view.container.querySelector("[data-media-connect-key]") as HTMLElement | null;
     expect(pill?.textContent).toContain("Connect API key");
     expect(view.container.querySelector('[data-media-chip="model"]')).toBeNull();
     expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
     await act(async () => pill?.click());
-    expect(onConnectKey).toHaveBeenCalledTimes(1);
+    expect(openSettings.mock.calls).toEqual([["/settings/secrets"]]);
     await view.unmount();
   });
 
@@ -278,8 +281,8 @@ describe("Media Studio page", () => {
     });
 
     const MediaStudioMode = await loadStudio();
-    const onConnectKey = vi.fn();
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey }));
+    const openSettings = vi.fn();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings }));
     await settle();
 
     // Unconfigured models (antigravity_cli, openai) are hidden from picker; configured BYOS CLIs are visible.
@@ -353,7 +356,7 @@ describe("Media Studio page", () => {
     });
     expect(view.container.querySelector('[data-media-model="grok-cli-video"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Grok CLI Video");
-    expect(onConnectKey).not.toHaveBeenCalled();
+    expect(openSettings).not.toHaveBeenCalled();
 
     await view.unmount();
   });
@@ -380,7 +383,7 @@ describe("Media Studio page", () => {
 
     const MediaStudioMode = await loadStudio();
     const { ensureMediaCapabilitiesLoaded } = await import("./capabilitiesStore.ts");
-    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, onConnectKey: vi.fn() }));
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: vi.fn() }));
     await settle();
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
 

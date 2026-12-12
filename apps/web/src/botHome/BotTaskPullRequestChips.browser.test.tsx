@@ -5,7 +5,7 @@ import { act } from "react";
 import { expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type { ThreadCard } from "../host/wire.ts";
-import { BotOverviewTasks } from "../bot-home/BotOverviewTasks.tsx";
+import { BotOverviewTasks } from "../features/bot-inspector/BotOverviewTasks.tsx";
 import "../app.css";
 
 const at = "2026-12-05T02:00:00Z";
