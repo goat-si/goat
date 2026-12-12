@@ -1,0 +1,40 @@
+# 2026-12-12 Theme boot cache: no default-colour flash before the host connects
+
+Lane: `fix/desktop-web-theme-boot-cache` from `origin/goat2` @ `fb8783cac0773671b07170190d73156f72151cd7`. Class C3 (web + desktop
+boot path, localStorage format, Electron window). Owner report: Desktop and Web paint black/default first, then the kept
+environment theme 1-2 s later once the host WebSocket answers.
+
+## Root causes (observed on base)
+
+1. `apps/web/src/appearanceHostSync.ts:123` starts every boot with `environmentTheme: null` and nothing ever stores it.
+   `goat2:theme-palette` already holds the environment theme's id (written by `applyHostAppearanceSnapshot`), so
+   `resolvePaletteColors` (`appearanceThemeImport.ts:776`) finds no match and paints the default look until the host frame.
+2. `apps/web/public/theme-boot.js` sets only `html.dark` / `data-theme` / safe mode. Nothing restores palette surfaces
+   before the stylesheet paints `html, body { background-color: var(--goat2-bg) }` (`app.css:263`).
+3. `apps/desktop/src/window/DesktopWindowAppearance.ts:20` paints the Electron window `#171717` (dark) / `#ffffff` (light),
+   which matches neither `--goat2-bg` (`#0E1117` / `#F5F5F5`) nor a kept theme.
+
+## Plan (vertical wiring)
+
+| Layer | Change |
+|---|---|
+| storage (appearanceThemeImport.ts) | `goat2:environment-theme`: read/write the validated environment theme, parsed by the same checks as `goat2:custom-themes` (safe colours, canvas+text). No review, no history. |
+| storage (appearanceThemeImport.ts) | `goat2:theme-boot`: `{palette, light?, dark?}`, each half a map of a fixed allowlist of shell properties (`THEME_BOOT_CSS_PROPERTIES`) taken from the same declarations `applyThemePaletteToDom` sets (extracted into a pure `paletteDeclarations(colors, appearance)`). Removed when the palette is Default or has no colours. |
+| applier (appearanceThemeImport.ts) | `applyThemePaletteToDom` also removes the boot's inline `background-color`, and keeps `<meta name="theme-color">` equal to the painted `--goat2-bg` of a palette (removed for Default / safe mode). |
+| store (appearanceHostSync.ts) | `ensureInitialized` hydrates `environmentTheme` from storage. `setState` stores the environment theme when it changes and refreshes the boot cache when palette, custom themes or environment theme change. Only a host frame changes `environmentTheme`, so disconnects keep it; an explicit host frame without one clears it and its storage. |
+| boot (public/theme-boot.js) | After the safe-mode decision and only when `data-safe-appearance` is not set: read `goat2:theme-boot`, require `palette === goat2:theme-palette`, pick the resolved half, set only allowlisted properties whose value passes a strict colour pattern (hex or rgb/hsl/oklch/... without nested parens, <= 64 chars), and set `root.style.backgroundColor` to `--goat2-bg`. Everything inside try/catch. |
+| desktop (DesktopWindowAppearance.ts) | Defaults `#0E1117` / `#F5F5F5` (the `--goat2-bg` values). `window-background.json` in userData holds the last `#rrggbb` the page reported through `did-change-theme-color`; `getInitialWindowBackgroundColor(dark, saved)` uses it only when it is valid and its lightness matches the window's dark/light, and `--safe-mode` launches ignore it. |
+| desktop (main.ts) | Read the file in `createWindow` (sync, tiny, same as window-state.json) and attach the theme-color listener. No new IPC or preload change. |
+
+Safe mode is unchanged: the strike counter and `data-safe-appearance` decision run before the cache step, which skips
+entirely in safe mode; the applier still paints Default in safe mode and drops the theme-color meta.
+
+## Verification
+
+- RED -> GREEN: `apps/web/src/appearanceHostSync.bootCache.test.ts` (cold boot hydrates the environment theme on frame 0,
+  disconnect keeps it, explicit host clear removes it), `apps/web/src/appearance/themeBoot.test.ts` (cache applied before
+  React; skipped in requested and crash-loop safe mode; malformed, unsafe, unknown-property and stale-palette entries fail
+  closed), `apps/desktop/src/window/DesktopWindowAppearance.test.ts`.
+- `pnpm --filter @goat2/web typecheck`, affected web Vitest files, `pnpm --filter @goat2/desktop typecheck` + affected
+  desktop tests, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`, boot screenshot.
+

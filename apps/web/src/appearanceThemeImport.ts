@@ -2,7 +2,8 @@
 // localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
-import { semanticShellTokens, syncPaletteScope } from "./appearancePaletteScope.ts";
+import { syncPaletteScope } from "./appearancePaletteScope.ts";
+import { paletteDeclarations, syncThemeColorMeta } from "./appearancePaletteTokens.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -697,6 +698,33 @@ function readStoredThemeVariants(
   return Object.keys(variants).length > 0 ? variants : null;
 }
 
+/** One cached theme (goat2:custom-themes, goat2:environment-theme): safe colours with canvas and text, or null. */
+export function parseStoredTheme(item: unknown): ImportedThemePalette | null {
+  if (!isRecord(item)) return null;
+  const id = typeof item["id"] === "string" ? item["id"].trim() : "";
+  const label = typeof item["label"] === "string" ? item["label"].trim() : "";
+  const appearance = item["appearance"] === "light" ? "light" : item["appearance"] === "dark" ? "dark" : null;
+  const safeColors = sanitizeThemeColorMap(item["colors"]);
+  if (!id || !label || !appearance || !safeColors) return null;
+  if (!safeColors["canvas"] || !safeColors["text"]) return null;
+  const variants = readStoredThemeVariants(item["variants"]);
+  const css = readThemeCss(item["css"]);
+  return {
+    id,
+    label,
+    appearance,
+    colors: safeColors,
+    ...(variants ? { variants } : {}),
+    ...(css ? { css } : {}),
+    source:
+      item["source"] === "native-json"
+        ? "native-json"
+        : item["source"] === "host-environment"
+          ? "host-environment"
+          : "editor-json",
+  };
+}
+
 export function readStoredCustomThemes(): ReadonlyArray<ImportedThemePalette> {
   if (typeof window === "undefined") return [];
   try {
@@ -706,30 +734,8 @@ export function readStoredCustomThemes(): ReadonlyArray<ImportedThemePalette> {
     if (!Array.isArray(parsed)) return [];
     const valid: ImportedThemePalette[] = [];
     for (const item of parsed) {
-      if (!isRecord(item)) continue;
-      const id = typeof item["id"] === "string" ? item["id"].trim() : "";
-      const label = typeof item["label"] === "string" ? item["label"].trim() : "";
-      const appearance =
-        item["appearance"] === "light" ? "light" : item["appearance"] === "dark" ? "dark" : null;
-      const safeColors = sanitizeThemeColorMap(item["colors"]);
-      if (!id || !label || !appearance || !safeColors) continue;
-      if (!safeColors["canvas"] || !safeColors["text"]) continue;
-      const variants = readStoredThemeVariants(item["variants"]);
-      const css = readThemeCss(item["css"]);
-      valid.push({
-        id,
-        label,
-        appearance,
-        colors: safeColors,
-        ...(variants ? { variants } : {}),
-        ...(css ? { css } : {}),
-        source:
-          item["source"] === "native-json"
-            ? "native-json"
-            : item["source"] === "host-environment"
-              ? "host-environment"
-              : "editor-json",
-      });
+      const theme = parseStoredTheme(item);
+      if (theme) valid.push(theme);
     }
     return valid;
   } catch {
@@ -773,7 +779,7 @@ export function getThemeSwatchColors(
   };
 }
 
-function resolvePaletteColors(
+export function resolvePaletteColors(
   paletteId: string,
   appearance: ThemeAppearance,
   customThemes: ReadonlyArray<ImportedThemePalette>,
@@ -828,10 +834,12 @@ export function applyThemePaletteToDom(
   // Appearance safe mode paints the default look: no palette, no theme CSS.
   const paletteId = isSafeAppearance() ? DEFAULT_THEME_PALETTE_ID : requestedPaletteId;
 
-  // Always clear previously applied tokens first so switching palettes never leaves stale overrides behind.
+  // Always clear previously applied tokens first so switching palettes never leaves stale overrides behind, along with
+  // the background theme-boot.js painted from the boot cache before the stylesheet loaded.
   for (const prop of APPLIED_CSS_PROPERTIES) {
     root.style.removeProperty(prop);
   }
+  root.style.removeProperty("background-color");
 
   const colors = resolvePaletteColors(paletteId, appearance, customThemes, environmentTheme);
   // The theme's own CSS shows with its colors, and goes with them (GOAT 1 useTheme.ts:426-428).
@@ -839,111 +847,21 @@ export function applyThemePaletteToDom(
   if (!colors) {
     root.removeAttribute("data-theme-palette");
     syncPaletteScope([]);
+    syncThemeColorMeta(null);
     return;
   }
 
   root.setAttribute("data-theme-palette", paletteId);
   // Every applied token, also written once for the [data-v1] boundaries below (appearancePaletteScope.ts).
   const scoped: Array<readonly [string, string]> = [];
-  const setIf = (prop: string, value: string | undefined) => {
+  for (const [prop, value] of paletteDeclarations(colors, appearance)) {
     if (value && isSafeCssColor(value)) {
       root.style.setProperty(prop, value);
       scoped.push([prop, value]);
     }
-  };
-
-  const canvas = colors["canvas"];
-  const surface = colors["surface"] ?? canvas;
-  const surfaceRaised = colors["surfaceRaised"] ?? colors["muted"] ?? surface;
-  const surfaceOverlay = colors["surfaceOverlay"] ?? surface;
-  const text = colors["text"];
-  const textMuted = colors["mutedForeground"] ?? colors["textMuted"];
-  const accent = colors["accent"];
-  const accentForeground = colors["accentForeground"];
-  const secondary = colors["secondary"] ?? surfaceRaised;
-  const secondaryForeground = colors["secondaryForeground"] ?? text;
-  const muted = colors["muted"] ?? surfaceRaised;
-  const accentSurface = colors["accentSurface"] ?? secondary;
-  const accentSurfaceForeground = colors["accentSurfaceForeground"] ?? text;
-  const border = colors["border"];
-  const input = colors["input"] ?? border;
-  const focus = colors["focus"] ?? accent;
-  const sidebar = colors["sidebar"] ?? canvas;
-  const sidebarForeground = colors["sidebarForeground"] ?? text;
-  const sidebarBorder = colors["sidebarBorder"] ?? border;
-  const sidebarMuted = colors["sidebarControlSurface"] ?? muted ?? sidebar;
-  const rowSelected = colors["sidebarRowSelected"] ?? accentSurface ?? secondary;
-  const messageBot = colors["messageSurface"] ?? surfaceRaised ?? muted;
-
-  // Lifted [data-v1] semantic tokens
-  setIf("--background", canvas);
-  setIf("--foreground", text);
-  setIf("--card", surface);
-  setIf("--card-foreground", text);
-  setIf("--popover", surfaceOverlay);
-  setIf("--popover-foreground", text);
-  setIf("--primary", accent);
-  setIf("--primary-foreground", accentForeground);
-  setIf("--secondary", secondary);
-  setIf("--secondary-foreground", secondaryForeground);
-  setIf("--muted", muted);
-  setIf("--muted-foreground", textMuted);
-  setIf("--accent", accentSurface);
-  setIf("--accent-foreground", accentSurfaceForeground);
-  setIf("--border", border);
-  setIf("--input", input);
-  setIf("--ring", focus);
-  setIf("--sidebar", sidebar);
-  setIf("--sidebar-foreground", sidebarForeground);
-  setIf("--sidebar-border", sidebarBorder);
-
-  // GOAT 2 shell chrome variables (apps/web/src/app.css)
-  setIf("--goat2-bg", appearance === "dark" ? sidebar : canvas);
-  setIf("--goat2-canvas", canvas);
-  setIf("--goat2-surface", surface);
-  setIf("--goat2-surface-subtle", surfaceRaised);
-  setIf("--goat2-surface-muted", muted);
-  setIf("--goat2-popover", surfaceOverlay);
-  setIf("--goat2-composer", surface);
-  setIf("--goat2-rail", colors["chrome"] ?? sidebar);
-  setIf("--goat2-sidebar", sidebar);
-  setIf("--goat2-sidebar-muted", sidebarMuted);
-  setIf("--goat2-input-bg", colors["input"] ?? surfaceRaised);
-  setIf("--goat2-row-selected", rowSelected);
-  setIf("--goat2-popover-selected", rowSelected);
-  setIf("--goat2-selected-strong", rowSelected);
-  setIf("--goat2-seg-track", muted);
-  setIf("--goat2-seg-active", surface);
-  setIf("--goat2-ink", text);
-  setIf("--goat2-ink-soft", text);
-  setIf("--goat2-ink-body", text);
-  setIf("--goat2-ink-secondary", secondaryForeground);
-  setIf("--goat2-muted", textMuted);
-  setIf("--goat2-muted-soft", textMuted);
-  setIf("--goat2-faint", textMuted);
-  setIf("--goat2-border", border);
-  setIf("--goat2-border-soft", border);
-  setIf("--goat2-border-strong", sidebarBorder);
-  setIf("--goat2-input-border", border);
-  setIf("--goat2-line", border);
-  setIf("--goat2-card-border", border);
-  setIf("--goat2-accent-blue", accent);
-  setIf("--goat2-focus-ring", focus);
-  setIf("--goat2-primary-ink", accentForeground);
-  setIf("--goat2-message-bot", messageBot);
-  setIf("--goat2-message-user", accent);
-  setIf("--goat2-message-user-ink", accentForeground);
-  setIf("--goat2-analysis-bg", canvas);
-
-  // Legacy palette mirror tokens
-  setIf("--goat2-palette-canvas", canvas);
-  setIf("--goat2-palette-surface", surface);
-  setIf("--goat2-palette-text", text);
-  setIf("--goat2-palette-accent", accent);
-  setIf("--goat2-palette-sidebar", sidebar);
-
-  for (const [prop, value] of semanticShellTokens(colors)) setIf(prop, value);
+  }
   syncPaletteScope(scoped);
+  syncThemeColorMeta(root.style.getPropertyValue("--goat2-bg") || null);
 }
 
 /** Reads persisted active palette + imported themes and applies them to documentElement (or clears if default). */

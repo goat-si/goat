@@ -1,0 +1,106 @@
+// The window's first colour, painted before the page loads: GOAT 2's own background, or the kept theme's when the
+// page reported one (did-change-theme-color) in an earlier run and it fits the window's light or dark look.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it } from "node:test";
+
+import {
+  DEFAULT_DARK_WINDOW_BACKGROUND,
+  DEFAULT_LIGHT_WINDOW_BACKGROUND,
+  getInitialWindowBackgroundColor,
+  normalizeWindowBackground,
+  readWindowBackground,
+  rememberWindowBackground,
+  writeWindowBackground,
+} from "./DesktopWindowAppearance.ts";
+
+const folders: string[] = [];
+function scratchFile(): string {
+  const folder = mkdtempSync(join(tmpdir(), "goat2-window-background-"));
+  folders.push(folder);
+  return join(folder, "window-background.json");
+}
+
+afterEach(() => {
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
+
+describe("getInitialWindowBackgroundColor", () => {
+  it("paints GOAT 2's shell background (--goat2-bg) by default", () => {
+    assert.equal(DEFAULT_DARK_WINDOW_BACKGROUND, "#0E1117");
+    assert.equal(DEFAULT_LIGHT_WINDOW_BACKGROUND, "#F5F5F5");
+    assert.equal(getInitialWindowBackgroundColor(true), "#0E1117");
+    assert.equal(getInitialWindowBackgroundColor(false), "#F5F5F5");
+    assert.equal(getInitialWindowBackgroundColor(true, null), "#0E1117");
+  });
+
+  it("paints the kept palette background while the OS look is the one it was kept under", () => {
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "#202631", dark: true }), "#202631");
+    assert.equal(getInitialWindowBackgroundColor(false, { color: "#fdf6e3", dark: false }), "#fdf6e3");
+  });
+
+  it("falls back to the default when the OS look changed or the kept colour is malformed", () => {
+    assert.equal(getInitialWindowBackgroundColor(false, { color: "#202631", dark: true }), "#F5F5F5");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "#fdf6e3", dark: false }), "#0E1117");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "red", dark: true }), "#0E1117");
+    assert.equal(getInitialWindowBackgroundColor(true, { color: "#20263", dark: true }), "#0E1117");
+  });
+});
+
+describe("normalizeWindowBackground", () => {
+  it("keeps #rrggbb only", () => {
+    assert.equal(normalizeWindowBackground("#AABBCC"), "#aabbcc");
+    assert.equal(normalizeWindowBackground(" #202631 "), "#202631");
+    for (const raw of [null, undefined, 42, "", "#abc", "#aabbccdd", "rgb(1, 2, 3)", "url(x)", "#gggggg"]) {
+      assert.equal(normalizeWindowBackground(raw), null, String(raw));
+    }
+  });
+});
+
+describe("window-background.json", () => {
+  it("round-trips the kept background and forgets it on null", () => {
+    const file = scratchFile();
+    assert.equal(readWindowBackground(file), null);
+    writeWindowBackground(file, { color: "#202631", dark: true });
+    assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: true });
+    writeWindowBackground(file, null);
+    assert.equal(readWindowBackground(file), null);
+  });
+
+  it("reads a malformed or hostile file as nothing kept", () => {
+    const file = scratchFile();
+    for (const body of [
+      "{not json",
+      "[]",
+      "null",
+      JSON.stringify({ backgroundColor: "url(x)", dark: true }),
+      JSON.stringify({ backgroundColor: 7, dark: true }),
+      JSON.stringify({ backgroundColor: "#202631" }),
+    ]) {
+      writeFileSync(file, body);
+      assert.equal(readWindowBackground(file), null, body);
+    }
+  });
+
+  it("follows the page's theme colour and writes only when it changes", () => {
+    const file = scratchFile();
+    const contents = new EventEmitter();
+    let dark = true;
+    rememberWindowBackground(contents, file, () => dark);
+    contents.emit("did-change-theme-color", {}, "#202631");
+    assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: true });
+    writeFileSync(file, JSON.stringify({ backgroundColor: "#202631", dark: true, marker: 1 }));
+    contents.emit("did-change-theme-color", {}, "#202631");
+    assert.equal((JSON.parse(readFileSync(file, "utf8")) as { marker?: number }).marker, 1);
+    dark = false;
+    contents.emit("did-change-theme-color", {}, "#202631");
+    assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: false });
+    contents.emit("did-change-theme-color", {}, null);
+    assert.equal(readWindowBackground(file), null);
+    contents.emit("did-change-theme-color", {}, "not a colour");
+    assert.equal(readWindowBackground(file), null);
+  });
+});

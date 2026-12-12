@@ -48,6 +48,11 @@ import {
   writeStoredCustomThemes,
   type ImportedThemePalette,
 } from "./appearanceThemeImport.ts";
+import {
+  readStoredEnvironmentTheme,
+  writeStoredEnvironmentTheme,
+  writeThemeBootCache,
+} from "./appearanceBootCache.ts";
 
 export type HostAppearanceSyncStatus = "local" | "syncing" | "synced" | "unsupported";
 
@@ -120,7 +125,9 @@ function ensureInitialized(): void {
   state = {
     activePaletteId: readStoredActivePaletteId(),
     customThemes: readStoredCustomThemes(),
-    environmentTheme: null,
+    // The host's environment theme as last received: a palette id that points at it paints on the first frame, before
+    // the host answers. Only a host frame changes it (applyHostAppearanceSnapshot), so a disconnect never clears it.
+    environmentTheme: readStoredEnvironmentTheme(),
     machineColor: null,
     hostSyncStatus: activePort ? (hostUnsupported ? "unsupported" : "syncing") : "local",
     layout: null,
@@ -128,6 +135,7 @@ function ensureInitialized(): void {
     themeHistory: [],
     reviewSupported: false,
   };
+  writeThemeBootCache(state.activePaletteId, state.customThemes, state.environmentTheme);
 }
 
 function triggerDomSync(): void {
@@ -145,7 +153,17 @@ function triggerDomSync(): void {
 }
 
 function setState(next: AppearancePaletteSnapshot): void {
+  const previous = state;
   state = next;
+  // Keep the boot cache (appearanceBootCache.ts) in step with what the next cold boot should paint first.
+  if (previous.environmentTheme !== next.environmentTheme) writeStoredEnvironmentTheme(next.environmentTheme);
+  if (
+    previous.activePaletteId !== next.activePaletteId ||
+    previous.customThemes !== next.customThemes ||
+    previous.environmentTheme !== next.environmentTheme
+  ) {
+    writeThemeBootCache(next.activePaletteId, next.customThemes, next.environmentTheme);
+  }
   triggerDomSync();
   emit();
 }
