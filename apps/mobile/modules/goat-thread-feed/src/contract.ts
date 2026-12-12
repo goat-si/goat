@@ -298,6 +298,10 @@ export interface FeedEvents {
   readonly onWebViewMessage: { readonly rowId: string; readonly data: string };
   /** Sent only when the pin state or the near-bottom state changes, never per frame. */
   readonly onScrollPositionChange: { readonly pinned: boolean; readonly nearBottom: boolean };
+  /** First and last rows at least partly visible; sent when scrolling settles or a batch lands, only on change. */
+  readonly onVisibleRangeChange: { readonly firstRowId?: string | null; readonly lastRowId?: string | null };
+  /** A tap on empty feed space (no row under it). */
+  readonly onBackgroundTap: Record<string, never>;
 }
 
 export const FEED_EVENT_NAMES = [
@@ -314,7 +318,12 @@ export const FEED_EVENT_NAMES = [
   "onToggleRow",
   "onWebViewMessage",
   "onScrollPositionChange",
+  "onVisibleRangeChange",
+  "onBackgroundTap",
 ] as const satisfies ReadonlyArray<keyof FeedEvents>;
+
+/** Where `scrollToRow` places the row in the viewport. */
+export type RowScrollPosition = "top" | "center" | "bottom";
 
 export type KeyboardDismissMode = "none" | "interactive" | "onDrag";
 /** `persistent` while sending; otherwise `whenAtEnd` (the current feed's keyboard lift). */

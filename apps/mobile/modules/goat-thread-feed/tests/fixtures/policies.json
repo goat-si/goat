@@ -455,6 +455,23 @@
     "nearBottom": true,
     "target": 1300,
     "emit": null
+   },
+   {
+    "op": "unpin",
+    "pinned": false,
+    "nearBottom": true,
+    "emit": {
+     "pinned": false,
+     "nearBottom": true
+    }
+   },
+   {
+    "op": "content",
+    "contentHeight": 2000,
+    "viewport": 500,
+    "pinned": false,
+    "nearBottom": true,
+    "target": null
    }
   ]
  }

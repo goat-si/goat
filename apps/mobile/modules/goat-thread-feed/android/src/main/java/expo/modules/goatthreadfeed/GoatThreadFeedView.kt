@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -37,6 +39,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val onToggleRow by EventDispatcher()
   private val onWebViewMessage by EventDispatcher()
   private val onScrollPositionChange by EventDispatcher()
+  private val onVisibleRangeChange by EventDispatcher()
+  private val onBackgroundTap by EventDispatcher()
 
   private val model = FeedModel()
   private val decoder = Executors.newSingleThreadExecutor()
@@ -51,6 +55,10 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private var nextStableId = 1L
   private var userScrolling = false
   private var keyboardDismissMode = "none"
+  /** Total side padding of the content column in px; each holder keeps its own 16 dp gutter inside it. */
+  private var paddingLeftPx = 0
+  private var paddingRightPx = 0
+  private var lastVisibleRange: Pair<String?, String?>? = null
 
   private val layout = LinearLayoutManager(context).apply { stackFromEnd = true }
   private val adapter = FeedAdapter()
@@ -82,6 +90,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
           if (keyboardDismissMode != "none") hideKeyboard()
         } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
           userScrolling = false
+          emitVisibleRange()
         }
       }
 
@@ -97,6 +106,19 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     })
     // Items measure themselves after binding; a pinned feed follows every layout that grows the list.
     list.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> followTailIfPinned() }
+    // A tap on no row (empty space) is reported, e.g. to dismiss the keyboard; rows keep their own touches.
+    val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+      override fun onSingleTapUp(event: MotionEvent): Boolean {
+        if (list.findChildViewUnder(event.x, event.y) == null) onBackgroundTap(emptyMap())
+        return false
+      }
+    })
+    list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+      override fun onInterceptTouchEvent(recyclerView: RecyclerView, event: MotionEvent): Boolean {
+        taps.onTouchEvent(event)
+        return false
+      }
+    })
     webViews.onEvicted = { rowId -> holderFor(rowId)?.let { (it as? WebViewHolder)?.showRestore() } }
     webViews.onMessage = { rowId, data -> emit("onWebViewMessage", mapOf("rowId" to rowId, "data" to data)) }
     webViews.onOpenLink = { rowId, url -> emit("onOpenLink", mapOf("rowId" to rowId, "url" to url)) }
@@ -131,11 +153,20 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun setContentInsets(top: Int? = null, bottom: Int? = null) {
-    list.setPadding(0, top ?: list.paddingTop, 0, bottom ?: list.paddingBottom)
+    list.setPadding(sidePadding(paddingLeftPx), top ?: list.paddingTop, sidePadding(paddingRightPx), bottom ?: list.paddingBottom)
     val result = anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
     if (result.target != null) scrollToEnd()
     result.emit?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
   }
+
+  /** Total side padding in px (the default is the holders' own 16 dp gutter). */
+  fun setContentPadding(left: Int? = null, right: Int? = null) {
+    paddingLeftPx = left ?: paddingLeftPx
+    paddingRightPx = right ?: paddingRightPx
+    list.setPadding(sidePadding(paddingLeftPx), list.paddingTop, sidePadding(paddingRightPx), list.paddingBottom)
+  }
+
+  private fun sidePadding(total: Int): Int = maxOf(0, total - (16 * resources.displayMetrics.density).toInt())
 
   fun setKeyboardDismissMode(mode: String) { keyboardDismissMode = mode }
 
@@ -200,6 +231,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       // Rebound rows are measured in the next layout pass; follow again once their height is known.
       list.post { followTailIfPinned() }
     }
+    list.post { emitVisibleRange() }
   }
 
   private fun forget(id: String) {
@@ -226,6 +258,31 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     val result = anchor.repin(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
     scrollToEnd()
     result.emit?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
+  }
+
+  /** Jump to a row: the pin releases so streaming leaves the reader there. False for an unknown row. */
+  fun scrollToRow(rowId: String, position: String): Boolean {
+    val index = model.position(rowId) ?: return false
+    anchor.unpin()?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
+    val visible = list.height - list.paddingTop - list.paddingBottom
+    val offset = when (position) {
+      "center" -> visible / 3
+      "bottom" -> visible * 2 / 3
+      else -> 0
+    }
+    layout.scrollToPositionWithOffset(index, offset)
+    list.post { emitVisibleRange() }
+    return true
+  }
+
+  /** First and last rows at least partly visible; sent only when they change. */
+  private fun emitVisibleRange() {
+    val first = layout.findFirstVisibleItemPosition()
+    val last = layout.findLastVisibleItemPosition()
+    val range = Pair(model.rows.getOrNull(first)?.id, model.rows.getOrNull(last)?.id)
+    if (range == lastVisibleRange) return
+    lastVisibleRange = range
+    onVisibleRangeChange(listOfNotNull(range.first?.let { "firstRowId" to it }, range.second?.let { "lastRowId" to it }).toMap())
   }
 
   private fun hideKeyboard() {

@@ -102,6 +102,8 @@ func testPolicies() {
     case "repin":
       let result = anchor.repin(contentHeight: step["contentHeight"]!.number!, viewport: step["viewport"]!.number!)
       check(targetJSON(result.target) == step["target"]! && emitJSON(result.emit) == step["emit"]!, label)
+    case "unpin":
+      check(emitJSON(anchor.unpin()) == step["emit"]!, label)
     default:
       anchor.liftMode = KeyboardLiftMode(rawValue: step["mode"]!.string!)!
     }

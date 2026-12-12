@@ -3,7 +3,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMarkdownFontSizes } from "../../src/lib/appearancePreferences.ts";
-import { FEED_ROW_KINDS, TEXT_LANES_BY_KIND, WEBVIEW_ROW_KINDS, type RowBatch } from "./src/contract.ts";
+import {
+  FEED_EVENT_NAMES,
+  FEED_ROW_KINDS,
+  TEXT_LANES_BY_KIND,
+  WEBVIEW_ROW_KINDS,
+  type RowBatch,
+} from "./src/contract.ts";
 import {
   PinnedTailAnchor,
   WebViewLru,
@@ -126,6 +132,8 @@ describe("pinned-tail anchor (shared fixture)", () => {
         const result = anchor.repin(step.contentHeight, step.viewport);
         expect(result.target, label).toBe(step.target);
         expect(result.emit, label).toEqual(step.emit);
+      } else if (step.op === "unpin") {
+        expect(anchor.unpin(), label).toEqual(step.emit);
       } else {
         anchor.setLiftMode(step.mode);
       }

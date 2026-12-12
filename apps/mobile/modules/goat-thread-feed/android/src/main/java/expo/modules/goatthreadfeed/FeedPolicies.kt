@@ -192,6 +192,12 @@ class PinnedTailAnchor(private val threshold: Double = 24.0) {
     return Inset(maxOf(0.0, contentHeight - viewport), emit())
   }
 
+  /** A jump to a row: stop following the tail until the user returns to it or the caller re-pins. */
+  fun unpin(): ScrollPositionEvent? {
+    pinned = false
+    return emit()
+  }
+
   private fun emit(): ScrollPositionEvent? {
     val current = ScrollPositionEvent(pinned, nearBottom)
     if (current == emitted) return null

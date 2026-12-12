@@ -6,6 +6,7 @@ import type {
   FeedEvents,
   KeyboardDismissMode,
   KeyboardLiftMode,
+  RowScrollPosition,
   RowBatch,
   RowBatchRejection,
 } from "./contract.ts";
@@ -24,7 +25,10 @@ export type NativeRowBatchResult =
 export interface GoatThreadFeedHandle {
   /** Applies one batch; a rejection leaves the feed unchanged and the caller resends a `resetWindow`. */
   applyRowBatch(batch: RowBatch): Promise<NativeRowBatchResult>;
+  /** Re-pins the tail (following streamed rows again) and scrolls to it. */
   scrollToBottom(animated: boolean): Promise<void>;
+  /** Brings a row into view and releases the pin; false when the feed does not hold the row. */
+  scrollToRow(rowId: string, position: RowScrollPosition, animated: boolean): Promise<boolean>;
   /** Runs a script in a live WebView row (theme updates, MCP host messages); false when not live. */
   evaluateInWebView(rowId: string, script: string): Promise<boolean>;
 }
@@ -38,6 +42,9 @@ export interface GoatThreadFeedViewProps extends EventProps {
   readonly contentInsetTop?: number;
   /** Composer plus keyboard height; the feed keeps the tail visible while pinned. */
   readonly contentInsetBottom?: number;
+  /** Total side padding of the content column in points (default 16, the cells' own gutter). */
+  readonly contentPaddingLeft?: number;
+  readonly contentPaddingRight?: number;
   readonly keyboardDismissMode?: KeyboardDismissMode;
   readonly keyboardLiftMode?: KeyboardLiftMode;
   readonly style?: StyleProp<ViewStyle>;
@@ -46,6 +53,7 @@ export interface GoatThreadFeedViewProps extends EventProps {
 interface NativeHandle {
   applyRowBatch(batchJson: string): Promise<NativeRowBatchResult>;
   scrollToBottom(animated: boolean): Promise<void>;
+  scrollToRow(rowId: string, position: string, animated: boolean): Promise<boolean>;
   evaluateInWebView(rowId: string, script: string): Promise<boolean>;
 }
 
@@ -74,6 +82,8 @@ export const GoatThreadFeedView = forwardRef<GoatThreadFeedHandle, GoatThreadFee
           return view.applyRowBatch(JSON.stringify(batch));
         },
         scrollToBottom: async (animated) => native.current?.scrollToBottom(animated),
+        scrollToRow: async (rowId, position, animated) =>
+          native.current === null ? false : native.current.scrollToRow(rowId, position, animated),
         evaluateInWebView: async (rowId, script) =>
           native.current === null ? false : native.current.evaluateInWebView(rowId, script),
       }),

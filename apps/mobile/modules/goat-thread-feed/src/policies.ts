@@ -159,6 +159,12 @@ export class PinnedTailAnchor {
     return { target: Math.max(0, contentHeight - viewport), emit: this.#emit() };
   }
 
+  /** A jump to a row: stop following the tail until the user returns to it or the caller re-pins. */
+  unpin(): ScrollPositionEvent | null {
+    this.pinned = false;
+    return this.#emit();
+  }
+
   #emit(): ScrollPositionEvent | null {
     if (this.#emitted.pinned === this.pinned && this.#emitted.nearBottom === this.nearBottom) return null;
     this.#emitted = { pinned: this.pinned, nearBottom: this.nearBottom };
