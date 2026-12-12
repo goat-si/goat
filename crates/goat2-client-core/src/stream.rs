@@ -376,6 +376,15 @@ impl ThreadStreams {
         self.lines.is_empty() && self.streaming.is_empty() && self.outputs.is_empty()
     }
 
+    /// True while `item_id` streams live text or an unfinished tool output here.
+    pub(crate) fn holds_live(&self, item_id: &str) -> bool {
+        self.streaming.get(item_id).is_some()
+            || self
+                .outputs
+                .get(item_id)
+                .is_some_and(|output| output.finished_run_id.is_none())
+    }
+
     pub(crate) fn set_line_window(&mut self, line_window: u64) {
         self.line_window = line_window.max(1);
         self.trim_lines();

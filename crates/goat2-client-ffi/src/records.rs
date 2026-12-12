@@ -242,6 +242,8 @@ pub struct EngineStats {
     pub listener_failures: u64,
     /// Subscriptions routed to a scope (`route_subscription`).
     pub routes: u64,
+    /// Items of routed subscriptions whose text stays with JavaScript (they started before the route).
+    pub js_items: u64,
     /// Raw frames `classify_and_ingest_raw` kept from JavaScript (`Consumed`).
     pub raw_consumed: u64,
     /// Raw frames of a routed subscription that were malformed (passed on to JavaScript untouched).

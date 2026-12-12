@@ -21,7 +21,7 @@ fn engine() -> (Arc<ClientCoreEngine>, ManualClock) {
     (Arc::new(engine), clock)
 }
 
-/// An engine routing subscription `sub-1` to thread `t`.
+/// An engine routing subscription `sub-1` to thread `t`, with its change drainer subscribed.
 fn routed() -> (Arc<ClientCoreEngine>, ManualClock) {
     let (engine, clock) = engine();
     assert!(
@@ -29,6 +29,7 @@ fn routed() -> (Arc<ClientCoreEngine>, ManualClock) {
             .route_subscription("sub-1".into(), scope("t"))
             .unwrap()
     );
+    engine.subscribe(Arc::new(Recorder::default())).unwrap();
     (engine, clock)
 }
 
@@ -262,7 +263,11 @@ fn frames_rust_does_not_take_reach_javascript() {
 #[test]
 fn a_consumed_gap_returns_the_resync_frame_to_send() {
     let (engine, _) = routed();
-    let decision = ingest(&engine, &text_append("sub-1", "t", "a\"b", 5, "late"));
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "a\"b", 0, "first")),
+        Consumed
+    );
+    let decision = ingest(&engine, &text_append("sub-1", "t", "a\"b", 50, "late"));
     assert_eq!(
         decision.action, Consumed,
         "JavaScript never sees it, so Rust asks for the item"
@@ -353,6 +358,22 @@ fn structural_lines_apply_in_rust_and_still_reach_javascript() {
     );
     assert!(drained(&engine).iter().any(|change| matches!(change,
         Change::ItemCleared { item, .. } if item.item_id == "cmd3")));
+    // A null blob is no blob (threadSync's `line.blob != null`): the output is finished, not dropped.
+    let mut output4 = text_append("sub-1", "t", "cmd4", 0, "y");
+    output4["streamKind"] = json!("command_output");
+    assert_eq!(action(&engine, &output4), Consumed);
+    let mut null_blob = item_completed(
+        5,
+        "r1",
+        json!({ "id": "cmd4", "type": "command_execution" }),
+    );
+    null_blob["blob"] = Value::Null;
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", null_blob)),
+        ConsumedAndPassthrough
+    );
+    assert!(drained(&engine).iter().any(|change| matches!(change,
+        Change::ToolOutputFinished { item, .. } if item.item_id == "cmd4")));
 
     // run.finished clears every live stream of the newest run; any other line type only advances the window.
     assert_eq!(
@@ -626,12 +647,18 @@ fn raw_ingress_matches_ingest_batch() {
     ];
     let words = ["안녕", " 😀", "abc", "\n", "é", "🙂🙂", " ", "end"];
     let mut offsets = std::collections::BTreeMap::<String, u64>::new();
+    // A completed item's id is not streamed again: the slot's next generation gets a new id.
+    let mut generation = [0u32; 7];
     for step in 0..400u64 {
-        let item = format!("i{}", step % 7);
+        let slot = (step % 7) as usize;
+        let item = format!("i{slot}-{}", generation[slot]);
         let word = words[(step as usize * 5) % words.len()];
         let offset = offsets.get(&item).copied().unwrap_or(0);
-        // Every 37th frame repeats an old offset, every 53rd skips ahead: no-ops and resyncs on both sides.
-        let sent = if step % 37 == 0 && offset > 0 {
+        // On a held item, every 37th frame repeats an old offset and every 53rd skips ahead: no-ops and resyncs on
+        // both sides. An item's first frame starts it.
+        let sent = if offset == 0 {
+            0
+        } else if step % 37 == 0 {
             offset - 1
         } else if step % 53 == 0 {
             offset + 3
@@ -661,6 +688,7 @@ fn raw_ingress_matches_ingest_batch() {
                 },
             ));
             offsets.remove(&item);
+            generation[slot] += 1;
         }
     }
     let mut output = text_append("sub-1", "t", "cmd", 0, "out");
@@ -713,4 +741,135 @@ fn raw_ingress_runs_beside_unrouting_and_draining_without_deadlock() {
         }
         reader.join().unwrap();
     });
+}
+
+/// A routed subscription with no change drainer: nothing draws what Rust would keep, so every frame goes to JavaScript
+/// and the engine stays untouched; the drainer subscribing turns the route on.
+#[test]
+fn nothing_is_taken_without_the_change_drainer() {
+    let (engine, _) = engine();
+    engine
+        .route_subscription("sub-1".into(), scope("t"))
+        .unwrap();
+    let heartbeat = Arc::new(Recorder::default());
+    engine.subscribe_activity(heartbeat.clone()).unwrap();
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_started(1, "r1"))),
+        Passthrough
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "a", 0, "hi")),
+        Passthrough
+    );
+    let stats = engine.stats().unwrap();
+    assert_eq!((stats.revision, stats.raw_consumed), (0, 0));
+    assert!(heartbeat.beats().is_empty());
+
+    let drainer = engine.subscribe(Arc::new(Recorder::default())).unwrap();
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "b", 0, "hi")),
+        Consumed
+    );
+    engine.unsubscribe(drainer).unwrap();
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "b", 2, "!")),
+        Passthrough
+    );
+}
+
+/// An item that was streaming when its subscription was routed stays JavaScript's until it ends: Rust neither takes
+/// nor resyncs it, so JavaScript's prefix and the host's later frames (a replace included) stay in one store.
+#[test]
+fn an_item_that_started_before_the_route_stays_with_javascript() {
+    let (engine, _) = routed();
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_started(1, "r1"))),
+        ConsumedAndPassthrough
+    );
+    // "old" streamed before the route: its first frame here is mid-stream.
+    let first = ingest(&engine, &text_append("sub-1", "t", "old", 12, "more"));
+    assert_eq!(
+        first,
+        RawIngestDecision::passthrough(),
+        "not taken and no resync asked"
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "old", 16, " text")),
+        Passthrough
+    );
+    let mut answer = text_append("sub-1", "t", "old", 0, "the host's whole text");
+    answer["replace"] = json!(true);
+    assert_eq!(
+        action(&engine, &answer),
+        Passthrough,
+        "JavaScript's own resync answer stays JavaScript's"
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "old", 0, "restart")),
+        Passthrough
+    );
+    let mut old_output = text_append("sub-1", "t", "cmd", 30, "tail");
+    old_output["streamKind"] = json!("command_output");
+    assert_eq!(action(&engine, &old_output), Passthrough);
+    // A stream that starts after the route is Rust's.
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "new", 0, "fresh")),
+        Consumed
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "new", 5, " more")),
+        Consumed
+    );
+    assert_eq!(
+        texts(&engine, scope("t")),
+        vec![("new".to_owned(), 0, "fresh more".to_owned())]
+    );
+    assert_eq!(engine.stats().unwrap().js_items, 2);
+
+    // The item ends: its id is free again.
+    let done = item_completed(
+        2,
+        "r1",
+        json!({ "id": "old", "type": "assistant_message", "text": "x" }),
+    );
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", done)),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(engine.stats().unwrap().js_items, 1);
+    // The run ends: every item of the thread is free.
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_finished(3, "r1"))),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(engine.stats().unwrap().js_items, 0);
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_started(4, "r2"))),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "cmd", 0, "r2 output")),
+        Consumed
+    );
+
+    // A reset frees the thread's items; so does the route going away.
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "mid", 3, "x")),
+        Passthrough
+    );
+    assert_eq!(engine.stats().unwrap().js_items, 1);
+    let reset = json!({ "type": "thread_reset", "subId": "sub-1", "threadId": "t", "reason": "invalid_cursor", "epoch": "e1" });
+    assert_eq!(action(&engine, &reset), ConsumedAndPassthrough);
+    assert_eq!(engine.stats().unwrap().js_items, 0);
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "mid", 3, "x")),
+        Passthrough
+    );
+    assert_eq!(engine.stats().unwrap().js_items, 1);
+    engine.unroute_subscription("sub-1".into()).unwrap();
+    assert_eq!(
+        engine.stats().unwrap().js_items,
+        0,
+        "the route opened the scope, so its items went with it"
+    );
 }

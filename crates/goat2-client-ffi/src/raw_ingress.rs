@@ -12,9 +12,15 @@
 //! 5. A routed frame decodes its spans. A field missing or of the wrong type: `Passthrough`, counted as rejected.
 //! 6. The frame applies to the routed scope only when its `machine.nodeId` (absent for the connected host) is the
 //!    scope's machine and the scope takes its `threadId`; anything the core ignores is `Passthrough`, so no frame is
-//!    lost. Taken `text_append` frames are `Consumed` (a reducer resync also returns the `resync_item` frame to send);
-//!    taken log, reset and cursor frames are `ConsumedAndPassthrough`, because JavaScript still builds the thread's
-//!    structure from them.
+//!    lost. Taken log, reset and cursor frames are `ConsumedAndPassthrough`, because JavaScript still builds the
+//!    thread's structure from them.
+//! 7. Item text has one owner (see [ItemOwners]). A `text_append` of an item Rust saw start (offset 0 or a replace,
+//!    after the route) is Rust's: `Consumed`, and a reducer resync also returns the `resync_item` frame to send. An
+//!    item whose first frame after the route lands mid-stream started before the route, so JavaScript holds its
+//!    beginning: it stays JavaScript's (`Passthrough`, not applied) until it ends, and JavaScript repairs its own gaps.
+//!
+//! The engine applies these rules only while its change drainer is subscribed (`ClientCoreEngine::subscribe`): the
+//! drainer is the surface that draws the text Rust keeps from JavaScript.
 
 use crate::records::{RawIngestAction, RawIngestDecision, ResyncRequest};
 use goat2_client_core::{
@@ -24,6 +30,52 @@ use goat2_client_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+
+/// Items JavaScript owns (they started before their subscription was routed) are held at most this many at once;
+/// past it a mid-stream item passes without being remembered.
+pub const MAX_JS_ITEMS: usize = 4096;
+
+/// Items whose text stays with JavaScript, by (scope, source thread, item id). An entry goes when its item ends
+/// (`item.completed`), when its thread's run finishes or the thread resets, and with its scope.
+#[derive(Debug, Default)]
+pub(crate) struct ItemOwners {
+    js: BTreeSet<(StreamScope, String, String)>,
+}
+
+impl ItemOwners {
+    fn is_js(&self, scope: &StreamScope, thread: &str, item: &str) -> bool {
+        // Tuple keys of owned strings: build the probe once per lookup.
+        self.js
+            .contains(&(scope.clone(), thread.to_owned(), item.to_owned()))
+    }
+
+    fn give_js(&mut self, scope: &StreamScope, thread: &str, item: &str) {
+        if self.js.len() < MAX_JS_ITEMS {
+            self.js
+                .insert((scope.clone(), thread.to_owned(), item.to_owned()));
+        }
+    }
+
+    fn item_ended(&mut self, scope: &StreamScope, thread: &str, item: &str) {
+        self.js
+            .remove(&(scope.clone(), thread.to_owned(), item.to_owned()));
+    }
+
+    fn thread_ended(&mut self, scope: &StreamScope, thread: &str) {
+        self.js
+            .retain(|(held, source, _)| !(held == scope && source == thread));
+    }
+
+    /// Forget the items of scopes no longer held.
+    pub(crate) fn retain_scopes(&mut self, held: impl Fn(&StreamScope) -> bool) {
+        self.js.retain(|(scope, _, _)| held(scope));
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.js.len()
+    }
+}
 
 /// Frame types never taken, checked before any route lookup: the handshake and the SchemaBinary grant
 /// (`transport_negotiated`, and every other `transport_*` name, `transport_grant` included), host status and
@@ -309,6 +361,7 @@ impl Applied {
 /// Apply a routed frame to `scope`.
 pub(crate) fn apply(
     core: &mut ClientCore,
+    owners: &mut ItemOwners,
     scope: &StreamScope,
     sub_id: &str,
     frame: RoutedFrame,
@@ -319,6 +372,15 @@ pub(crate) fn apply(
     let thread = frame.thread_id.as_str();
     match frame.body {
         Body::Append(input) => {
+            if !scope.accepts(thread) || owners.is_js(scope, thread, &input.item_id) {
+                return Applied::pass();
+            }
+            let starts = input.offset == 0 || input.replace;
+            if !starts && !core.holds_live_item(scope, thread, &input.item_id) {
+                // Rust never saw this item start: it streamed before the route, so JavaScript holds its beginning.
+                owners.give_js(scope, thread, &input.item_id);
+                return Applied::pass();
+            }
             let text_bytes = input.text.len() as u64;
             let resync_needed = match core.apply_text_append(scope, &input) {
                 AppendOutcome::Ignored => return Applied::pass(),
@@ -344,6 +406,13 @@ pub(crate) fn apply(
                 if !core.apply_log_event(scope, thread, event) {
                     return Applied::pass();
                 }
+                match event {
+                    LogEvent::ItemCompleted { item_id, .. } => {
+                        owners.item_ended(scope, thread, item_id)
+                    }
+                    LogEvent::RunFinished { .. } => owners.thread_ended(scope, thread),
+                    LogEvent::RunStarted { .. } | LogEvent::Other { .. } => {}
+                }
             }
             Applied::taken(RawIngestAction::ConsumedAndPassthrough)
         }
@@ -357,11 +426,17 @@ pub(crate) fn apply(
                     core.reset_source(scope, thread);
                 }
             }
+            owners.thread_ended(scope, thread);
             Applied::taken(RawIngestAction::ConsumedAndPassthrough)
         }
         Body::CaughtUp(cursor) => match core.observe_cursor(scope, thread, cursor) {
             CursorOutcome::Ignored => Applied::pass(),
-            _ => Applied::taken(RawIngestAction::ConsumedAndPassthrough),
+            outcome => {
+                if outcome == CursorOutcome::EpochChanged {
+                    owners.thread_ended(scope, thread);
+                }
+                Applied::taken(RawIngestAction::ConsumedAndPassthrough)
+            }
         },
     }
 }

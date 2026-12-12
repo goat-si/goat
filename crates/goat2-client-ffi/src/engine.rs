@@ -15,7 +15,7 @@
 use crate::activity::{ActivityState, MonotonicClock, SystemClock};
 use crate::error::ClientCoreError;
 use crate::listener::{ActivityListener, ChangeListener, ListenerError};
-use crate::raw_ingress::{self, Applied, Head};
+use crate::raw_ingress::{self, Applied, Head, ItemOwners};
 use crate::records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ROUTES,
     RawIngestAction, RawIngestDecision, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
@@ -39,6 +39,8 @@ struct CoreState {
     routes: BTreeMap<String, StreamScope>,
     /// Scopes a route opened: the last route to such a scope removes it.
     route_opened: BTreeSet<StreamScope>,
+    /// Items of routed subscriptions whose text stays with JavaScript (`raw_ingress` rule 7).
+    owners: ItemOwners,
 }
 
 impl CoreState {
@@ -60,6 +62,7 @@ impl CoreState {
         if self.route_opened.contains(scope) && !self.routes.values().any(|held| held == scope) {
             self.route_opened.remove(scope);
             self.core.remove_scope(scope);
+            self.owners.retain_scopes(|held| held != scope);
         }
     }
 
@@ -68,6 +71,7 @@ impl CoreState {
         let held: BTreeSet<StreamScope> = self.core.scopes().into_iter().collect();
         self.routes.retain(|_, scope| held.contains(scope));
         self.route_opened.retain(|scope| held.contains(scope));
+        self.owners.retain_scopes(|scope| held.contains(scope));
     }
 }
 
@@ -128,6 +132,7 @@ impl ClientCoreEngine {
                 wake_armed: true,
                 routes: BTreeMap::new(),
                 route_opened: BTreeSet::new(),
+                owners: ItemOwners::default(),
             }),
             config,
             listeners: Mutex::new(Listeners::default()),
@@ -468,14 +473,18 @@ impl ClientCoreEngine {
 
     /// Decide what happens to one raw host frame, as the socket read it, and apply it when Rust takes it (see
     /// `raw_ingress` for the rules). Call it from the socket's reader thread, in frame order, before the frame is
-    /// queued for JavaScript. `Consumed` frames count as transport activity; the others reach JavaScript, which
-    /// counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and every later one
-    /// to JavaScript.
+    /// queued for JavaScript. Nothing is taken while no change listener is subscribed: the drainer is the surface that
+    /// draws what Rust keeps from JavaScript. `Consumed` frames count as transport activity; the others reach
+    /// JavaScript, which counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and
+    /// every later one to JavaScript.
     pub fn classify_and_ingest_raw(
         &self,
         raw_utf8: String,
     ) -> Result<RawIngestDecision, ClientCoreError> {
         if self.route_count.load(Ordering::Relaxed) == 0 {
+            return Ok(RawIngestDecision::passthrough());
+        }
+        if plain(&self.listeners).change.is_none() {
             return Ok(RawIngestDecision::passthrough());
         }
         let Some(head) = Head::parse(&raw_utf8) else {
@@ -496,7 +505,7 @@ impl ClientCoreEngine {
             if state.routes.get(sub_id) != Some(&scope) {
                 return Applied::pass();
             }
-            raw_ingress::apply(&mut state.core, &scope, sub_id, frame)
+            raw_ingress::apply(&mut state.core, &mut state.owners, &scope, sub_id, frame)
         })?;
         if applied.decision.action == RawIngestAction::Consumed {
             self.raw_consumed.fetch_add(1, Ordering::Relaxed);
@@ -624,13 +633,14 @@ impl ClientCoreEngine {
 
     /// Counters for diagnostics.
     pub fn stats(&self) -> Result<EngineStats, ClientCoreError> {
-        let (revision, pending_changes, scopes, routes) = {
+        let (revision, pending_changes, scopes, routes, js_items) = {
             let state = locked(&self.state)?;
             (
                 state.core.revision(),
                 state.core.pending_changes(),
                 state.core.scopes().len() as u64,
                 state.routes.len() as u64,
+                state.owners.len() as u64,
             )
         };
         let listeners = plain(&self.listeners);
@@ -642,6 +652,7 @@ impl ClientCoreEngine {
             activity_listeners: listeners.activity.len() as u64,
             listener_failures: self.listener_failures.load(Ordering::Relaxed),
             routes,
+            js_items,
             raw_consumed: self.raw_consumed.load(Ordering::Relaxed),
             raw_rejected: self.raw_rejected.load(Ordering::Relaxed),
         })
