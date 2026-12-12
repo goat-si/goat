@@ -8,6 +8,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
+import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
+import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
@@ -15,6 +17,7 @@ import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { readWelcomeOpen, subscribeEditor } from "./identityEditorStore.ts";
 import { OnboardingJoinPeer, type DiscoveredPeer, type UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
+import { cardSurfaceStyle, eyebrowStyle, headingStyle, headerStackStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
 
 export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
 
@@ -67,7 +70,8 @@ function useCapability(client: HostClient | null, field: "codeJoin" | "tailnetPe
 type Phase =
   | { readonly kind: "list" }
   | { readonly kind: "code"; readonly joinId: string; readonly code: string; readonly peerName: string }
-  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string };
+  | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string }
+  | { readonly kind: "joined"; readonly peerName: string };
 
 export function CodeJoinGate() {
   const webT = useWebT();
@@ -81,6 +85,7 @@ export function CodeJoinGate() {
   const [dismissed, setDismissed] = useState(readDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [round, setRound] = useState(0);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "list" });
@@ -93,13 +98,16 @@ export function CodeJoinGate() {
     state.identity.account === "anonymous" &&
     state.identity.machines <= 1 &&
     state.identity.machineName != null;
-  const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined && !welcomeOpen;
+  const activeFlow = phase.kind !== "list";
+  const eligible = client !== null && (activeFlow || (codeJoin && tailnet && alone && !dismissed && !joined && !welcomeOpen));
   // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).
   useEffect(() => {
     if (!eligible || client === null) return;
     let live = true;
+    setScanning(true);
     void client.tailnetPeersList().then((answer) => {
       if (!live) return;
+      setScanning(false);
       setPeers(answer.ok ? answer.value.peers.filter(offerable) : []);
     });
     return () => {
@@ -168,6 +176,7 @@ export function CodeJoinGate() {
     activeJoinIdRef.current = null;
     if (done.ok && done.value.outcome === "joined") {
       setJoined(true);
+      setPhase({ kind: "joined", peerName });
       void refresh();
       return;
     }
@@ -226,6 +235,7 @@ export function CodeJoinGate() {
         <OnboardingJoinPeer
           peers={discovered}
           unreachable={unreachable}
+          scanning={scanning}
           connectingPeerId={connecting}
           onRescan={() => setRound((n) => n + 1)}
           onSshPeer={addMachine.sshAvailable ? (peer) => addMachine.openWithTarget(peer.id) : undefined}
@@ -235,7 +245,55 @@ export function CodeJoinGate() {
           onConnectPeer={(peer) => void connect(peer)}
           onBack={dismiss}
         />
-      ) : (
+      ) : phase.kind === "joined" ? (() => {
+        const joinedPeer = phase.peerName;
+        const needle = joinedPeer.trim().toLowerCase();
+        const fleetMatch =
+          onlineFleetRemoteMachines().find(
+            (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
+          ) ?? null;
+        return (
+          <section data-code-join-joined="" style={cardSurfaceStyle}>
+            <header style={headerStackStyle}>
+              <p style={eyebrowStyle}>{webT("onboarding.eyebrow")}</p>
+              <h2 style={headingStyle}>{webT("fleet.add.joined", { name: joinedPeer })}</h2>
+              <p style={subtitleStyle}>{webT("fleet.add.pen.joinedSubtitle")}</p>
+            </header>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              {fleetMatch ? (
+                <>
+                  <button
+                    type="button"
+                    style={secondaryButtonStyle}
+                    onClick={() => setPhase({ kind: "list" })}
+                  >
+                    {webT("fleet.add.done")}
+                  </button>
+                  <button
+                    type="button"
+                    data-code-join-dispatch={fleetMatch.nodeId}
+                    style={primaryButtonStyle}
+                    onClick={() => {
+                      setPhase({ kind: "list" });
+                      dispatchToMachine(fleetMatch, { client });
+                    }}
+                  >
+                    {webT("fleet.add.startThreadOn", { name: fleetMatch.name || joinedPeer })}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  style={primaryButtonStyle}
+                  onClick={() => setPhase({ kind: "list" })}
+                >
+                  {webT("fleet.add.done")}
+                </button>
+              )}
+            </div>
+          </section>
+        );
+      })() : (
         <OnboardingSasVerify
           peerName={phase.peerName}
           sasCode={phase.code}

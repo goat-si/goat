@@ -1,15 +1,29 @@
-// GOAT 2 seam (lane RP, owner P0 2026-12-07): the machine Add project works on.
-// GOAT 1 lets a person pick the machine for a new project in the palette (CommandPalette.tsx:1045-1161 @ 916b5ccc1b2,
-// action:add-project:<environmentId>:local/new/<source>). GOAT 2's New chat names that machine already in Run on, so
-// every Add project entry point (the hero picker row and button, the sidebar, the palette command) works on the machine
-// the New chat targets while New chat is showing: the palette opens that machine's sources, and browsing, opening and
-// creating a folder go to it (`machine` on browse_directory / open_project_folder / create_project, host capability
-// ui_remote_panels.add_project/1). A machine that cannot take it says so in place.
+// GOAT 2 seam (lane RP + Track 2 multi-machine Add Project parity): the machine Add project works on.
+// Supports both (1) New chat's Run on machine fast path and (2) picking ANY online fleet machine from
+// Sidebar +, Command Palette, Empty state, or NewThreadMachinePicker, browsing/creating folders on that
+// machine, and landing directly in New Chat targeted to that machine + project.
 import { EnvironmentId } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { readLatestFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { webT } from "../i18n/index.ts";
 import { readNewThreadDraft } from "../newThreadDraft";
+import { newThreadMachineRows, readMachineProjects, setMachineProjects, projectTitles } from "../newThreadMachines";
+import type { HostClient } from "../host/client.ts";
 import { currentPalettePort } from "./palettePort";
+
+/** Explicit machine requested via openCommandPalette({ open: "add-project", machine }). */
+let pendingAddProjectMachine: MachineRef | null = null;
+
+export function setPendingAddProjectMachine(machine: MachineRef | null): void {
+  pendingAddProjectMachine = machine;
+}
+
+export function consumePendingAddProjectMachine(): MachineRef | null {
+  const next = pendingAddProjectMachine;
+  pendingAddProjectMachine = null;
+  return next;
+}
 
 /** The other machine the showing New chat runs on, or null (This machine, or New chat is not showing). */
 export function addProjectTargetMachine(): MachineRef | null {
@@ -19,30 +33,131 @@ export function addProjectTargetMachine(): MachineRef | null {
 
 export const machineLabel = (machine: MachineRef): string => machine.name.trim() || machine.nodeId;
 
+/** Returns the cached `addProject` capability for a remote machine, or null if not yet queried. */
+export function cachedRemoteAddProjectCapability(nodeId: string): boolean | null {
+  const draft = readNewThreadDraft();
+  if (draft.machine?.nodeId === nodeId && draft.remoteAddProject !== null) {
+    return draft.remoteAddProject;
+  }
+  const entry = readMachineProjects().get(nodeId);
+  if (entry?.status === "ready" && typeof entry.addProject === "boolean") {
+    return entry.addProject;
+  }
+  return null;
+}
+
 /** Whether Add project can run on that machine from here: its environment, or what to say in place. */
 export function remoteAddProjectTarget(
   machine: MachineRef,
 ): { readonly ok: true; readonly environmentId: EnvironmentId } | { readonly ok: false; readonly notice: string } {
-  const draft = readNewThreadDraft();
   const name = machineLabel(machine);
-  if (draft.machine?.nodeId !== machine.nodeId || draft.remoteAddProject === null) {
+  const capability = cachedRemoteAddProjectCapability(machine.nodeId);
+  if (capability === null) {
     return { ok: false, notice: webT("newThread.addProject.remoteUnknown", { name }) };
   }
-  if (!draft.remoteAddProject) return { ok: false, notice: webT("newThread.addProject.remoteOutdated", { name }) };
+  if (!capability) {
+    return { ok: false, notice: webT("newThread.addProject.remoteOutdated", { name }) };
+  }
   return { ok: true, environmentId: EnvironmentId.make(machine.nodeId) };
 }
 
-/** The machine an environment of the palette's Add project stands for: the New chat's other machine when it takes Add
- * project from here, else null (this machine, or any other environment). */
+/** Queries `get_machine_new_thread_options` on demand when a user picks a remote machine in Add Project
+ * whose capability has not been cached yet (and dials an idle peer first for #5517 Bug 3). */
+export async function resolveRemoteAddProjectTarget(
+  client: Pick<HostClient, "command" | "openMachine"> | null,
+  machine: MachineRef,
+): Promise<{ readonly ok: true; readonly environmentId: EnvironmentId } | { readonly ok: false; readonly notice: string }> {
+  const cached = cachedRemoteAddProjectCapability(machine.nodeId);
+  if (cached !== null) return remoteAddProjectTarget(machine);
+  if (!client) return remoteAddProjectTarget(machine);
+  void client.openMachine?.(machine);
+  try {
+    const result = await client.command({ type: "get_machine_new_thread_options", machine });
+    const options = result.ok ? result.value?.machineNewThreadOptions : undefined;
+    if (!options) {
+      return { ok: false, notice: webT("newThread.addProject.remoteUnknown", { name: machineLabel(machine) }) };
+    }
+    const addProject = options.addProject === true;
+    setMachineProjects(machine.nodeId, {
+      status: "ready",
+      at: Date.now(),
+      titles: projectTitles(options.projects),
+      projects: options.projects.filter((p) => !p.archivedAt && !p.deletedAt),
+      addProject,
+    });
+    if (!addProject) {
+      return { ok: false, notice: webT("newThread.addProject.remoteOutdated", { name: machineLabel(machine) }) };
+    }
+    return { ok: true, environmentId: EnvironmentId.make(machine.nodeId) };
+  } catch {
+    return { ok: false, notice: webT("newThread.addProject.remoteUnknown", { name: machineLabel(machine) }) };
+  }
+}
+
+/** All online fleet remote machines that can be offered in the palette's Add Project machine picker. */
+export function onlineFleetRemoteMachines(): ReadonlyArray<MachineRef> {
+  const { snapshot, live } = readLatestFleetFeed();
+  if (!snapshot || !live) return [];
+  const localNodeId = findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null;
+  const rows = newThreadMachineRows(snapshot, live, localNodeId, "");
+  return rows.flatMap((row) => (row.available && row.machine ? [row.machine] : []));
+}
+
+/** The machine an environment of the palette's Add project stands for: either the New chat's remote machine
+ * (when it accepts Add project) or any online fleet remote machine that accepts Add project (not known-outdated). */
 export function addProjectMachineFor(environmentId: EnvironmentId | string | null): MachineRef | null {
   if (environmentId === null) return null;
-  const machine = addProjectTargetMachine();
-  if (machine === null || machine.nodeId !== environmentId) return null;
-  return readNewThreadDraft().remoteAddProject === true ? machine : null;
+  const draftMachine = addProjectTargetMachine();
+  if (draftMachine !== null && draftMachine.nodeId === environmentId) {
+    return readNewThreadDraft().remoteAddProject === true ? draftMachine : null;
+  }
+  const fleetMatch = onlineFleetRemoteMachines().find((m) => m.nodeId === environmentId) ?? null;
+  if (fleetMatch === null) return null;
+  const cap = cachedRemoteAddProjectCapability(fleetMatch.nodeId);
+  return cap === false ? null : fleetMatch;
 }
 
 /** The palette's Sources heading for another machine ("Add project on cc-07"); null on this machine. */
 export function addProjectSourcesLabel(environmentId: EnvironmentId | string): string | null {
   const machine = addProjectMachineFor(environmentId);
   return machine === null ? null : webT("newThread.addProject.sourcesOn", { name: machineLabel(machine) });
+}
+
+/** Human status line matching NewThreadMachinePicker so "Choose a machine" and "Run on" never disagree. */
+export function fleetMachineStatusSummary(environmentId: string, isPrimary: boolean): string | null {
+  const { snapshot, live } = readLatestFleetFeed();
+  if (!snapshot) return null;
+  const localNodeId = findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null;
+  const rows = newThreadMachineRows(snapshot, live, localNodeId, webT("newThread.thisMachine"));
+  const row = isPrimary ? rows[0] : rows.find((candidate) => candidate.machine?.nodeId === environmentId);
+  if (!row) return null;
+  if (row.reconnecting) return webT("fleet.status.reconnecting");
+  if (row.linkConnecting) return webT("fleet.add.connectingShort");
+  if (row.lastKnown && row.state === "online") return webT("fleet.status.lastKnown");
+  switch (row.state) {
+    case "online": {
+      const parts = [
+        row.health === "critical"
+          ? webT("newThread.machine.overloaded")
+          : row.health === "elevated"
+            ? webT("newThread.machine.underLoad")
+            : webT("settings.machines.status.online"),
+      ];
+      if (row.attention > 0) parts.push(webT("newThread.machine.needsYouCount", { count: row.attention }));
+      if (row.running > 0) parts.push(webT("fleet.status.runningCount", { count: row.running }));
+      if (row.held > 0) parts.push(webT("newThread.machine.heldCount", { count: row.held }));
+      return parts.join(" · ");
+    }
+    case "offline":
+      return webT("fleet.status.offline");
+    case "goat_off":
+    case "switched_off":
+      return webT("fleet.status.switchedOff");
+    case "update_needed":
+      return webT("fleet.status.updateAvailable");
+    case "blocked":
+      return webT("fleet.status.needsAttention");
+    default:
+      return webT("fleet.status.unknown");
+  }
 }

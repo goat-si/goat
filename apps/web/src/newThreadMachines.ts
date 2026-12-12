@@ -27,8 +27,12 @@ export interface NewThreadMachineRow {
   readonly state: FleetMachineState;
   /** The fleet feed is down: every other machine is last known. */
   readonly reconnecting: boolean;
-  /** The host keeps only a last-known record of it. */
+  /** The host keeps only a last-known record of it (offline/stale, not an online on-demand idle peer). */
   readonly lastKnown: boolean;
+  /** Online peer whose on-demand Pen 2 link is currently idle and can be dialed seamlessly (#5517). */
+  readonly needsConnect: boolean;
+  /** Online peer whose on-demand Pen 2 link is currently dialing (#5517). */
+  readonly linkConnecting: boolean;
   /** A new thread can start there now. */
   readonly available: boolean;
   readonly running: number;
@@ -47,8 +51,14 @@ function healthOf(machine: FleetMachine | null): NewThreadMachineHealth {
 
 function rowOf(key: string, machine: FleetMachine | null, ref: MachineRef | null, name: string, live: boolean): NewThreadMachineRow {
   const local = ref === null;
-  const lastKnown = !local && machine?.cached === true;
   const state: FleetMachineState = machine === null ? "online" : fleetMachineState(machine.status);
+  const linkPhase = machine?.status.link?.phase;
+  const needsConnect = !local && live && state === "online" && linkPhase === "idle";
+  const linkConnecting = !local && live && state === "online" && linkPhase === "connecting";
+  // #5517 Bug 3: a newly joined online Pen 2 peer starts with link.phase="idle" and cached=true until
+  // open_machine / set_machine_interest dials it. Treat online idle/connecting peers as live-on-demand
+  // instead of grayed-out stale "Last known" rows.
+  const lastKnown = !local && machine?.cached === true && !needsConnect && !linkConnecting;
   return {
     key,
     machine: ref,
@@ -56,7 +66,9 @@ function rowOf(key: string, machine: FleetMachine | null, ref: MachineRef | null
     state,
     reconnecting: !local && !live,
     lastKnown,
-    // This machine always takes a new thread (its own host answers); another one only while the feed is live and it is online.
+    needsConnect,
+    linkConnecting,
+    // This machine always takes a new thread (its own host answers); another one while the feed is live and it is online.
     available: local || (live && !lastKnown && state === "online"),
     running: machine?.work?.running ?? machine?.sample?.admission.running ?? 0,
     attention: machine?.work?.attention ?? 0,
@@ -157,7 +169,7 @@ export type MachineProjectSummary = Pick<WireProject, "id" | "title" | "workspac
 /** A machine's projects as the picker shows them (from get_machine_new_thread_options, this machine from its own feed). */
 export type MachineProjectsEntry =
   | { readonly status: "loading"; readonly at: number }
-  | { readonly status: "ready"; readonly at: number; readonly titles: ReadonlyArray<string>; readonly projects?: ReadonlyArray<MachineProjectSummary> }
+  | { readonly status: "ready"; readonly at: number; readonly titles: ReadonlyArray<string>; readonly projects?: ReadonlyArray<MachineProjectSummary>; readonly addProject?: boolean }
   | { readonly status: "error"; readonly at: number };
 
 /** A machine's list is asked again after this long (the host answers live; a project added there shows on the next open). */
@@ -188,7 +200,10 @@ export function projectTitles(projects: ReadonlyArray<{ readonly title: string; 
   return projects.filter((p) => !p.archivedAt && !p.deletedAt).map((p) => p.title);
 }
 
-type ProjectsAnswer = ReadonlyArray<MachineProjectSummary> | null;
+type ProjectsAnswer =
+  | ReadonlyArray<MachineProjectSummary>
+  | { readonly projects: ReadonlyArray<MachineProjectSummary>; readonly addProject?: boolean }
+  | null;
 interface ProjectsRequest {
   readonly machine: MachineRef;
   readonly loading: MachineProjectsEntry;
@@ -213,7 +228,21 @@ function pumpProjectsQueue(): void {
       pumpProjectsQueue();
     };
     request.fetchProjects(request.machine).then(
-      (projects) => finish(projects === null ? { status: "error", at: request.now() } : { status: "ready", at: request.now(), titles: projectTitles(projects), projects: projects.filter((p) => !p.archivedAt && !p.deletedAt) }),
+      (answer) => {
+        if (answer === null) {
+          finish({ status: "error", at: request.now() });
+          return;
+        }
+        const projects: ReadonlyArray<MachineProjectSummary> = "projects" in answer ? answer.projects : answer;
+        const addProject = "projects" in answer ? answer.addProject : undefined;
+        finish({
+          status: "ready",
+          at: request.now(),
+          titles: projectTitles(projects),
+          projects: projects.filter((p) => !p.archivedAt && !p.deletedAt),
+          ...(addProject === undefined ? {} : { addProject }),
+        });
+      },
       () => finish({ status: "error", at: request.now() }),
     );
   }

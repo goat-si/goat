@@ -50,7 +50,9 @@ export function HomeAdmissionCard({
         ? webT("onboarding.j2.peerTailnetTag")
         : webT("onboarding.j2.peerAccountTag");
   const formattedCode =
-    request.source === "account" ? request.sasCode : formatSasCode(request.sasCode);
+    request.source === "account" && !/^\d{6}$/.test(request.sasCode.replace(/\s+/g, ""))
+      ? request.sasCode
+      : formatSasCode(request.sasCode);
 
   return (
     <section
@@ -152,9 +154,9 @@ export function HomeAdmissionCard({
         <span
           id={codeLabelId}
           style={{
-            fontSize: 11.5,
+            fontSize: 12,
             lineHeight: "16px",
-            fontWeight: 550,
+            fontWeight: 500,
             color: "var(--goat2-muted)",
           }}
         >
@@ -171,8 +173,8 @@ export function HomeAdmissionCard({
             data-admission-fingerprint="true"
             style={{
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-              fontSize: 11,
-              lineHeight: "15px",
+              fontSize: 12,
+              lineHeight: "16px",
               color: "var(--goat2-faint)",
               overflowWrap: "anywhere",
               textAlign: "center",

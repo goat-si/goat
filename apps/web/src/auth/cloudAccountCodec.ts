@@ -105,6 +105,8 @@ export interface CloudAccountStoreSnapshot {
   readonly nowMs: number;
   readonly fakeMode: AuthGateFakeScene | null;
   readonly skippedLocal?: boolean;
+  /** True right after an automatic device join completes so CloudAuthGate shows a Ready handoff instead of vanishing silently (P1-1). */
+  readonly meshJoinCompleted?: boolean | undefined;
 }
 
 export type AuthGateFakeScene =

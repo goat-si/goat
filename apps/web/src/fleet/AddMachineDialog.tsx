@@ -6,12 +6,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import type {
   LanConnectionsStatus,
   MachineInvite,
+  MachineRef,
   SshConnectResult,
   SshHostList,
   TailnetPeer,
   TailscaleState,
 } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
+import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { isValidPenMachineName } from "../onboarding/machineSlug.ts";
 import { Button } from "../providers/ui.tsx";
@@ -66,6 +68,7 @@ export function AddMachineDialog({
   tailscaleOff = null,
   initialTarget = "",
   onJoined,
+  onDispatchMachine,
   fleet,
   identity,
 }: {
@@ -77,6 +80,8 @@ export function AddMachineDialog({
   readonly initialTarget?: string;
   /** Called once a machine joined this fleet (before the person closes the dialog). */
   readonly onJoined?: (result?: SshConnectResult) => void;
+  /** Optional 1-click dispatch CTA after a machine joins or on a linked online peer. */
+  readonly onDispatchMachine?: ((machine: MachineRef) => void) | undefined;
   /** This fleet's machines: a tailnet device already in it opens that machine instead of connecting again. */
   readonly fleet?: AddMachineFleet | undefined;
   /** This machine's identity (fleet count + anonymous/account mode) to choose legal Pen 2 flows. */
@@ -113,10 +118,12 @@ export function AddMachineDialog({
   const [codeJoin, setCodeJoin] = useState<CodeJoinPhase>({ kind: "idle" });
   const activeCodeJoinRef = useRef<string | null>(null);
 
-  // LAN lease state
+  // LAN lease & mount-once code-join canceler (P0-1: never cancel an active code join when `busy` changes).
   const [lease] = useState(() => port.lease);
+  const [finishCodeJoin] = useState(() => port.codeJoinFinish);
   const [leased, setLeased] = useState(false);
   const [lanStatus, setLanStatus] = useState<LanConnectionsStatus | null>(null);
+  const [joinedPeerName, setJoinedPeerName] = useState<string | null>(null);
 
   // Single-flight guard for SSH connect so double-clicks cannot overlap.
   const sshInFlight = useRef(false);
@@ -124,7 +131,7 @@ export function AddMachineDialog({
   const hasTailscaleTab = Boolean(port.listTailnetPeers);
   const canCodeJoin = canUseCodeJoin(port, identity);
   const sshBusy = sshPhase.kind === "connecting";
-  const busy = sshBusy || joinBusy || codeJoin.kind === "starting";
+  const busy = sshBusy || joinBusy || codeJoin.kind === "starting" || codeJoin.kind === "waiting";
 
   const tabs: ReadonlyArray<AddMachineTab> = [
     ...(hasPenTab ? (["pen"] as const) : []),
@@ -135,32 +142,43 @@ export function AddMachineDialog({
   const linkedByAddress = resolveLinkedMembers(tailnetPeers, fleet, Boolean(port.createInvite));
   const unlinkedTailnetCount = tailnetPeers.filter((p) => !linkedByAddress.has(p.address)).length;
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease) and cancel any pending code join only on unmount (P0-1).
   useEffect(() => {
-    if (!lease) return;
-    const id = newLeaseId();
     let live = true;
-    let chain: Promise<unknown> = Promise.resolve();
-    const send = (release: boolean) => {
-      const next = chain.then(() => lease(id, release));
-      chain = next.catch(() => undefined);
-      return next;
-    };
-    const take = () => {
-      void send(false).then((answer) => {
-        if (!live) return;
-        setLeased(answer.ok);
-        if (answer.ok) setLanStatus(answer.value);
-      }, () => undefined);
-    };
-    take();
-    const timer = setInterval(take, LAN_LEASE_RENEW_MS);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let releaseLease: (() => void) | null = null;
+    if (lease) {
+      const id = newLeaseId();
+      let chain: Promise<unknown> = Promise.resolve();
+      const send = (release: boolean) => {
+        const next = chain.then(() => lease(id, release));
+        chain = next.catch(() => undefined);
+        return next;
+      };
+      const take = () => {
+        void send(false).then((answer) => {
+          if (!live) return;
+          setLeased(answer.ok);
+          if (answer.ok) setLanStatus(answer.value);
+        }, () => undefined);
+      };
+      take();
+      timer = setInterval(take, LAN_LEASE_RENEW_MS);
+      releaseLease = () => {
+        void send(true).catch(() => undefined);
+      };
+    }
     return () => {
       live = false;
-      clearInterval(timer);
-      void send(true).catch(() => undefined);
+      if (timer !== null) clearInterval(timer);
+      releaseLease?.();
+      const pendingJoinId = activeCodeJoinRef.current;
+      if (pendingJoinId !== null && finishCodeJoin) {
+        activeCodeJoinRef.current = null;
+        void finishCodeJoin(pendingJoinId, false);
+      }
     };
-  }, [lease]);
+  }, [lease, finishCodeJoin]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load the host's SSH host list and tailnet peers on open and rescan; cancel any pending code join on unmount.
   useEffect(() => {
@@ -203,13 +221,8 @@ export function AddMachineDialog({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       detach?.();
-      const pendingJoinId = activeCodeJoinRef.current;
-      if (pendingJoinId !== null && port.codeJoinFinish) {
-        activeCodeJoinRef.current = null;
-        void port.codeJoinFinish(pendingJoinId, false);
-      }
     };
-  }, [busy, onClose, port]);
+  }, [busy, onClose]);
 
   const runSsh = async (trustToken?: string, targetOverride?: string) => {
     if (sshInFlight.current) return;
@@ -284,6 +297,7 @@ export function AddMachineDialog({
     if (activeCodeJoinRef.current !== joinId) return;
     activeCodeJoinRef.current = null;
     if (done.ok && done.value.outcome === "joined") {
+      setJoinedPeerName(peerName);
       setCodeJoin({ kind: "joined", machines: done.value.machines ?? null });
       onJoined?.();
       return;
@@ -434,11 +448,25 @@ export function AddMachineDialog({
         );
       }
       if (sshPhase.kind === "connected") {
+        const connectedMachine = sshPhase.result.machine ?? null;
         return (
           <div className="add-machine-footer">
-            <Button primary onClick={onClose}>
-              {webT("fleet.add.done")}
-            </Button>
+            {connectedMachine && onDispatchMachine ? (
+              <>
+                <Button onClick={onClose}>{webT("fleet.add.done")}</Button>
+                <Button
+                  primary
+                  actionId={`dispatch:${connectedMachine.nodeId}`}
+                  onClick={() => onDispatchMachine(connectedMachine)}
+                >
+                  {webT("fleet.add.startThreadOn", { name: connectedMachine.name || connectedMachine.nodeId })}
+                </Button>
+              </>
+            ) : (
+              <Button primary onClick={onClose}>
+                {webT("fleet.add.done")}
+              </Button>
+            )}
           </div>
         );
       }
@@ -572,6 +600,23 @@ export function AddMachineDialog({
               onResetCodeJoin={() => setCodeJoin({ kind: "idle" })}
               onSwitchToSsh={switchToSsh}
               onClose={onClose}
+              joinedPeerName={joinedPeerName}
+              dispatchTarget={
+                onDispatchMachine && joinedPeerName
+                  ? (() => {
+                      const needle = joinedPeerName.trim().toLowerCase();
+                      const fromLive = onlineFleetRemoteMachines().find(
+                        (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
+                      );
+                      if (fromLive) return { nodeId: fromLive.nodeId, name: fromLive.name, online: true };
+                      const fromProp = fleet?.machines.find(
+                        (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
+                      );
+                      return fromProp ?? null;
+                    })()
+                  : null
+              }
+              onDispatchMachine={onDispatchMachine}
             />
           ) : null}
 
@@ -597,6 +642,7 @@ export function AddMachineDialog({
               onGenerateInvite={() => void generateInvite()}
               onConnectOverSsh={connectOverSshFromPeer}
               onSwitchToPen={switchToPen}
+              onDispatchMachine={onDispatchMachine}
               onClose={onClose}
             />
           ) : null}

@@ -9,6 +9,11 @@ import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAcc
 import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
+import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
+import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
+import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
+import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   ALERT_BOX,
   BORDER,
@@ -39,6 +44,7 @@ import { HostedQrLoginPanel } from "../hosted/HostedQrLoginPanel.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon, SmartphoneIcon } from "../solarEntry.ts";
 import {
+  acknowledgeCloudMeshJoinCompleted,
   cancelCloudMeshJoin,
   cancelCloudSignIn,
   isBlockingMeshJoinState,
@@ -147,6 +153,7 @@ export function shouldShowCloudAuthGate(
 ): boolean {
   if (forceVisible) return true;
   if (snap.skippedLocal === true) return false;
+  if (snap.meshJoinCompleted === true) return true;
   if (snap.data === null) return snap.phase === "error";
   if (isBlockingMeshJoinState(snap.data.meshJoin?.state)) return true;
   if (!snap.data.authGateRequired) return false;
@@ -166,6 +173,8 @@ export function CloudAuthGate({
   snapshotOverride,
 }: CloudAuthGateProps) {
   const tr = useWebT();
+  const hostClient = useOptionalHostClient();
+  useOptionalFleetFeed();
   const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
   const hostedQrSnap = useHostedQrLoginStore();
@@ -283,6 +292,23 @@ export function CloudAuthGate({
     snap.pendingLogin === null && !isWaitlistState && data?.meshJoin && isBlockingMeshJoinState(data.meshJoin.state)
       ? data.meshJoin
       : null;
+  const isMeshJoinReady =
+    snap.pendingLogin === null && !isWaitlistState && activeMeshJoin === null && snap.meshJoinCompleted === true;
+  const railStep = isMeshJoinReady || inviteSuccess ? 3 : activeMeshJoin !== null || isWaitlistState ? 2 : 1;
+  const preferredRetryProvider: CloudAuthProvider =
+    data?.account?.provider === "github" && githubEnabled ? "github" : "google";
+  const readyRemoteMachine = (() => {
+    if (!isMeshJoinReady) return null;
+    const remotes = onlineFleetRemoteMachines();
+    const approver = data?.meshJoin?.queuedBy?.trim().toLowerCase();
+    if (approver) {
+      const exact = remotes.find(
+        (m) => m.name.trim().toLowerCase() === approver || m.nodeId.trim().toLowerCase() === approver,
+      );
+      if (exact) return exact;
+    }
+    return remotes.length === 1 ? (remotes[0] ?? null) : null;
+  })();
   const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
   const hostedQrActive = hostedQrEligible && hostedQrSnap.phase !== "idle";
 
@@ -295,6 +321,10 @@ export function CloudAuthGate({
     if (initialFocusAppliedRef.current) return;
     initialFocusAppliedRef.current = true;
     if (typeof document === "undefined" || node.contains(document.activeElement)) return;
+    if (activeMeshJoin !== null) {
+      node.focus();
+      return;
+    }
     const first = node.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     if (first) first.focus();
     else node.focus();
@@ -336,12 +366,13 @@ export function CloudAuthGate({
       tabIndex={-1}
       data-cloud-auth-gate=""
       onKeyDown={handleDialogKeyDown}
-      style={SHELL_STYLE}
+      style={{ ...SHELL_STYLE, outline: "none" }}
     >
       <div style={COLUMN_STYLE}>
         <section className="goat2-onb-card" style={CARD_STYLE}>
           <header style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <GoatEmblem size={28} />
+            <ConnectProgressRail step={railStep} />
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <h1
                 id="cloud-auth-gate-title"
@@ -356,7 +387,13 @@ export function CloudAuthGate({
                   color: INK,
                 }}
               >
-                {isWaitlistState ? tr("authGate.waitlistTitle") : tr("authGate.title")}
+                {isWaitlistState
+                  ? tr("authGate.waitlistTitle")
+                  : isMeshJoinReady
+                    ? tr("authGate.readyTitle")
+                    : activeMeshJoin !== null
+                      ? tr("authGate.connectTitle")
+                      : tr("authGate.title")}
               </h1>
               <p
                 className="goat2-onb-copy"
@@ -369,7 +406,13 @@ export function CloudAuthGate({
                   color: MUTED,
                 }}
               >
-                {isWaitlistState ? tr("authGate.waitlistSubtitle") : tr("authGate.subtitle")}
+                {isWaitlistState
+                  ? tr("authGate.waitlistSubtitle")
+                  : isMeshJoinReady
+                    ? tr("authGate.readySubtitle")
+                    : activeMeshJoin !== null
+                      ? tr("authGate.connectSubtitle")
+                      : tr("authGate.subtitle")}
               </p>
             </div>
           </header>
@@ -775,10 +818,31 @@ export function CloudAuthGate({
               meshJoin={activeMeshJoin}
               busy={snap.busyAction !== null}
               nowMs={snap.nowMs}
+              preferredProvider={preferredRetryProvider}
+              qrError={snap.error}
               onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
               onRefreshQr={() => void refreshCloudMeshJoinQr()}
               onRetrySignIn={(provider) => handleStart(provider)}
+              onUseLocalWhileWaiting={!hideLocalSkip ? handleSkipLocal : undefined}
               onCancel={() => void cancelCloudMeshJoin()}
+            />
+          ) : null}
+
+          {/* State: Connected & Ready Handoff (after automatic device join completes, P1-1 + Track 3) */}
+          {isMeshJoinReady ? (
+            <MeshJoinReadyCard
+              remoteMachine={readyRemoteMachine}
+              onDispatch={(machine) => {
+                acknowledgeCloudMeshJoinCompleted();
+                setDismissedAfterUnlock(true);
+                onUnlocked?.();
+                dispatchToMachine(machine, { client: hostClient });
+              }}
+              onContinue={() => {
+                acknowledgeCloudMeshJoinCompleted();
+                setDismissedAfterUnlock(true);
+                onUnlocked?.();
+              }}
             />
           ) : null}
 
@@ -850,7 +914,7 @@ export function CloudAuthGate({
           ) : null}
 
           {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, hidden on hosted web) */}
-          {!isWaitlistState && !(snap.phase === "loading" && data === null) ? (
+          {!isWaitlistState && !isMeshJoinReady && !(snap.phase === "loading" && data === null) ? (
             <footer
               data-auth-gate-local-footer=""
               style={{
@@ -864,15 +928,19 @@ export function CloudAuthGate({
             >
               {!hideLocalSkip ? (
                 <>
-                  <button
-                    type="button"
-                    className="goat2-onb-btn-quiet"
-                    data-auth-gate-skip-local=""
-                    onClick={handleSkipLocal}
-                    style={QUIET_BTN}
-                  >
-                    {tr("authGate.continueWithoutSignIn")}
-                  </button>
+                  {activeMeshJoin?.state !== "waiting_for_online_member" ? (
+                    <button
+                      type="button"
+                      className="goat2-onb-btn-quiet"
+                      data-auth-gate-skip-local=""
+                      onClick={handleSkipLocal}
+                      style={QUIET_BTN}
+                    >
+                      {activeMeshJoin !== null
+                        ? tr("authGate.useWhileWaiting")
+                        : tr("authGate.continueWithoutSignIn")}
+                    </button>
+                  ) : null}
                   <p
                     data-auth-gate-skip-caption=""
                     className="goat2-onb-copy"
@@ -884,13 +952,16 @@ export function CloudAuthGate({
                       lineHeight: "17px",
                       color: MUTED,
                       textAlign: "center",
+                      textWrap: "pretty",
                     }}
                   >
-                    {tr("authGate.continueWithoutSignInCaption")}
+                    {activeMeshJoin !== null
+                      ? tr("authGate.useWhileWaitingCaption")
+                      : tr("authGate.continueWithoutSignInCaption")}
                   </p>
                 </>
               ) : null}
-              {snap.pendingLogin === null && data !== null && !data.authenticated ? (
+              {snap.pendingLogin === null && activeMeshJoin === null && data !== null && !data.authenticated ? (
                 <div
                   style={{
                     fontFamily: MONO,

@@ -29,9 +29,12 @@ export interface AccountMeshJoinPanelProps {
   readonly meshJoin: CloudAccountMeshJoinInfo;
   readonly busy?: boolean;
   readonly nowMs?: number;
+  readonly preferredProvider?: CloudAuthProvider;
+  readonly qrError?: string | null;
   readonly onRetryStatus: () => void;
   readonly onRefreshQr?: () => void;
   readonly onRetrySignIn: (provider: CloudAuthProvider) => void;
+  readonly onUseLocalWhileWaiting?: (() => void) | undefined;
   readonly onCancel: () => void;
 }
 
@@ -148,9 +151,12 @@ export function AccountMeshJoinPanel({
   meshJoin,
   busy = false,
   nowMs,
+  preferredProvider = "google",
+  qrError = null,
   onRetryStatus,
   onRefreshQr,
   onRetrySignIn,
+  onUseLocalWhileWaiting,
   onCancel,
 }: AccountMeshJoinPanelProps) {
   const tr = useWebT();
@@ -189,10 +195,10 @@ export function AccountMeshJoinPanel({
         style={SUBTLE_BOX}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span style={{ fontFamily: FONT, fontSize: 13, fontWeight: 550, color: INK }}>
+          <span style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
             {tr("authGate.meshJoinJoiningTitle")}
           </span>
-          <StatusPill label={tr("authGate.meshJoinStatusConnecting")} tone="warn" dot />
+          <StatusPill label={tr("authGate.meshJoinStatusConnecting")} tone="info" dot />
         </div>
         <p style={{ margin: 0, fontFamily: FONT, fontSize: 12, lineHeight: "18px", color: MUTED }}>
           {tr("authGate.meshJoinJoiningHint")}
@@ -343,6 +349,11 @@ export function AccountMeshJoinPanel({
                 </button>
               ) : null}
             </div>
+            {qrError ? (
+              <div role="alert" data-mesh-join-qr-error="" style={{ ...ALERT_BOX, width: "100%", boxSizing: "border-box" }}>
+                {qrError}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -400,8 +411,8 @@ export function AccountMeshJoinPanel({
                 type="button"
                 className="goat2-onb-btn-secondary"
                 data-mesh-join-copy=""
-                onClick={() => void handleCopyCode(meshJoin.fingerprint ?? shortCode)}
-                style={{ ...COMPACT_BTN, minHeight: 28, padding: "4px 8px" }}
+                onClick={() => void handleCopyCode(shortCode)}
+                style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
               >
                 {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                 <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyCodeAction")}</span>
@@ -421,20 +432,43 @@ export function AccountMeshJoinPanel({
             >
               {shortCode}
             </output>
-            {meshJoin.fingerprint ? (
-              <div
-                data-mesh-join-fingerprint=""
-                style={{
-                  fontFamily: MONO,
-                  fontSize: 12,
-                  lineHeight: "16px",
-                  color: MUTED,
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {meshJoin.fingerprint}
-              </div>
-            ) : null}
+            {meshJoin.fingerprint ? (() => {
+              const groups = meshJoin.fingerprint.trim().split(/\s+/);
+              const isTenGroups = groups.length === 10;
+              return (
+                <div
+                  data-mesh-join-fingerprint=""
+                  style={
+                    isTenGroups
+                      ? {
+                          display: "grid",
+                          gridTemplateColumns: "repeat(5, max-content)",
+                          gap: "2px 10px",
+                          fontFamily: MONO,
+                          fontSize: 12,
+                          lineHeight: "16px",
+                          color: MUTED,
+                        }
+                      : {
+                          fontFamily: MONO,
+                          fontSize: 12,
+                          lineHeight: "16px",
+                          color: MUTED,
+                          overflowWrap: "anywhere",
+                        }
+                  }
+                >
+                  {isTenGroups
+                    ? groups.map((group, idx) => (
+                        <span key={`${idx}-${group}`}>
+                          {group}
+                          {idx < groups.length - 1 ? " " : ""}
+                        </span>
+                      ))
+                    : meshJoin.fingerprint}
+                </div>
+              );
+            })() : null}
           </div>
         ) : null}
 
@@ -481,6 +515,18 @@ export function AccountMeshJoinPanel({
         <p style={{ margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED }}>
           {tr("authGate.meshJoinWaitingHint")}
         </p>
+        {onUseLocalWhileWaiting ? (
+          <button
+            type="button"
+            className="goat2-onb-btn-primary"
+            data-mesh-join-use-local=""
+            disabled={busy}
+            onClick={onUseLocalWhileWaiting}
+            style={PRIMARY_BTN}
+          >
+            {tr("authGate.startOnThisComputer")}
+          </button>
+        ) : null}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
@@ -560,7 +606,7 @@ export function AccountMeshJoinPanel({
             className="goat2-onb-btn-primary"
             data-mesh-join-retry-signin=""
             disabled={busy}
-            onClick={() => onRetrySignIn("google")}
+            onClick={() => onRetrySignIn(preferredProvider)}
             style={PRIMARY_BTN}
           >
             {tr("authGate.meshJoinSignInAgain")}

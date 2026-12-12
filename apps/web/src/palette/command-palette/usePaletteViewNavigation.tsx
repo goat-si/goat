@@ -1,4 +1,5 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
+import { useRef } from "react";
 import { resolvePastedPath } from "@goat2/client/path";
 import {
   addProjectRemoteSourceLabel,
@@ -9,16 +10,25 @@ import {
 } from "@goat2/client-runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { type EnvironmentId } from "@goat2/contracts";
-import { FolderGitIcon as FolderGit2Icon, FolderPlusIcon } from "../../components/solar";
+import { FolderGitIcon as FolderGit2Icon, FolderPlusIcon, MonitorIcon } from "../../components/solar";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
+import { useWebT } from "../../i18n/index.ts";
+import { currentPalettePort } from "../palettePort";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   projectCloneSupportedIn,
   REMOTE_PROJECT_CLONE_SUPPORTED,
 } from "../../state/sourceControl";
 import {
+  addProjectMachineFor,
   addProjectSourcesLabel,
   addProjectTargetMachine,
+  cachedRemoteAddProjectCapability,
+  consumePendingAddProjectMachine,
+  fleetMachineStatusSummary,
+  onlineFleetRemoteMachines,
   remoteAddProjectTarget,
+  resolveRemoteAddProjectTarget,
 } from "../../state/environments";
 import { getBrowseDirectoryPath } from "../../lib/projectPaths";
 import {
@@ -111,6 +121,9 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     sourceControlDiscovery,
     viewStack,
   } = ctx;
+  const webT = useWebT();
+  const hostClient = useOptionalHostClient();
+  const remoteResolveGenRef = useRef(0);
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
     browseNavigation.invalidate();
     dispatchSearch({ type: "push", view });
@@ -118,6 +131,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     setHighlightedItemValue(null);
   });
   const popView = useStableCallback((): void => {
+    remoteResolveGenRef.current += 1;
     browseNavigation.invalidate();
     cloneLookupGenerationRef.current += 1;
     setIsRemoteProjectLookingUp(false);
@@ -205,6 +219,8 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     environmentId: EnvironmentId,
     readinessBySource: AddProjectRemoteSourceReadiness,
   ): CommandPaletteView["groups"] => {
+    const remoteMachine = addProjectMachineFor(environmentId);
+    const remoteName = remoteMachine ? remoteMachine.name.trim() || remoteMachine.nodeId : null;
     const sourceItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
       {
         kind: "action",
@@ -212,7 +228,9 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
         searchTerms: ["Local folder", "local", "folder", "directory", "browse"],
         searchNameCount: 1,
         title: gt("Local folder"),
-        description: gt("Browse a folder on disk"),
+        description: remoteName
+          ? webT("newThread.addProject.browseRemoteFolder", { name: remoteName })
+          : gt("Browse a folder on disk"),
         icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
         keepOpen: true,
         run: async () => {
@@ -272,6 +290,31 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       }
     }
 
+    const connectedMachineCount = addProjectEnvironmentOptions.filter((option) => option.isConnected).length;
+    if (connectedMachineCount > 1) {
+      sourceItems.push({
+        kind: "action",
+        value: `action:add-project:${environmentId}:switch-machine`,
+        searchTerms: ["another machine", "remote machine", "switch machine", "other computer", "machine", "다른 머신"],
+        searchNameCount: 1,
+        title: webT("newThread.addProject.anotherMachine"),
+        description: webT("newThread.addProject.anotherMachineHint"),
+        icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        run: async () => {
+          // If the previous view is already "Choose a machine", pop back instead of stacking duplicate views.
+          if (viewStack.length >= 2 && viewStack[viewStack.length - 2]?.groups[0]?.value === "environments") {
+            popView();
+            return;
+          }
+          pushPaletteView({
+            addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+            groups: addProjectEnvironmentGroups,
+          });
+        },
+      });
+    }
+
     return [
       {
         value: `sources:${environmentId}`,
@@ -280,6 +323,32 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
         items: sourceItems,
       },
     ];
+  };
+  const openRemoteMachineSources = async (machine: { readonly nodeId: string; readonly name: string }): Promise<void> => {
+    const gen = remoteResolveGenRef.current + 1;
+    remoteResolveGenRef.current = gen;
+    const needsFetch = cachedRemoteAddProjectCapability(machine.nodeId) === null;
+    if (needsFetch) {
+      const connectingView: NoticePaletteView = {
+        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+        groups: [],
+        notice: webT("newThread.addProject.connectingMachine", { name: machine.name.trim() || machine.nodeId }),
+      };
+      pushPaletteView(connectingView);
+    }
+    const target = await resolveRemoteAddProjectTarget(hostClient, machine);
+    if (remoteResolveGenRef.current !== gen) return;
+    if (needsFetch) dispatchSearch({ type: "back" });
+    if (target.ok) {
+      startAddProjectSourceSelection(target.environmentId);
+      return;
+    }
+    const noticeView: NoticePaletteView = {
+      addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+      groups: [],
+      notice: target.notice,
+    };
+    pushPaletteView(noticeView);
   };
   const startAddProjectSourceSelection = (environmentId: EnvironmentId): void => {
     const environment = environments.find((candidate) => candidate.environmentId === environmentId);
@@ -305,32 +374,42 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       ),
     });
   };
+  const selectAddProjectEnvironment = async (option: AddProjectEnvironmentOption): Promise<void> => {
+    if (option.isPrimary) {
+      startAddProjectSourceSelection(option.environmentId);
+      return;
+    }
+    const remote = onlineFleetRemoteMachines().find((m) => m.nodeId === option.environmentId) ?? {
+      nodeId: option.environmentId,
+      name: option.label,
+    };
+    await openRemoteMachineSources(remote);
+  };
   const buildEnvironmentItem = (
     option: AddProjectEnvironmentOption,
     value: string,
-    run: (environmentId: EnvironmentId) => void,
+    run: (environmentId: EnvironmentId) => void | Promise<void>,
   ): CommandPaletteActionItem => ({
     kind: "action",
     value,
-    searchTerms: [option.label, option.environmentId, option.isPrimary ? "this device" : ""],
+    searchTerms: [option.label, option.environmentId, option.isPrimary ? "this device" : "remote"],
     title: option.label,
     description: option.isConnected
-      ? option.isPrimary
-        ? "This device"
-        : option.environmentId
+      ? (fleetMachineStatusSummary(option.environmentId, option.isPrimary) ??
+          webT("settings.machines.status.online"))
       : option.status,
     disabled: !option.isConnected,
     icon: <EnvironmentMachineIcon kind={option.machine} className={ITEM_ICON_CLASS} />,
     keepOpen: true,
     run: async () => {
-      run(option.environmentId);
+      await run(option.environmentId);
     },
   });
   const addProjectEnvironmentItems = addProjectEnvironmentOptions.map((option) =>
     buildEnvironmentItem(
       option,
       `action:add-project:environment:${option.environmentId}`,
-      startAddProjectSourceSelection,
+      () => selectAddProjectEnvironment(option),
     ),
   );
   const newProjectEnvironmentOptions = addProjectEnvironmentOptions.filter(
@@ -339,12 +418,18 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
   const addProjectEnvironmentGroups = [
     {
       value: "environments",
-      label: "Environments",
+      label: webT("newThread.addProject.chooseMachine"),
       items: addProjectEnvironmentItems,
     },
   ];
   const openAddProjectFlow = () => {
-    // GOAT 2 (lane RP, owner P0 2026-12-07): New chat on another machine adds the project there (its sources, its
+    // 1. Explicit machine passed via openCommandPalette({ open: "add-project", machine }) (e.g. machine picker + button).
+    const explicitMachine = consumePendingAddProjectMachine();
+    if (explicitMachine !== null) {
+      void openRemoteMachineSources(explicitMachine);
+      return;
+    }
+    // 2. GOAT 2 (lane RP, owner P0 2026-12-07): New chat on another machine adds the project there (its sources, its
     // folders). A machine that cannot take it from here says so in place; never fall back to this machine's sources.
     const remoteTarget = addProjectTargetMachine();
     if (remoteTarget !== null) {
@@ -366,7 +451,12 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       void navigate({ to: "/settings/connections" });
       return;
     }
-
+    // 3. When New chat is open on This machine, open its sources directly (with "Choose another machine…" right inside)
+    // so New chat stays 1-click fast; from Sidebar +, Command Palette, or any thread, show the GOAT 1 machine picker!
+    if (currentPalettePort()?.isNewChatOpen?.() === true && defaultAddProjectEnvironmentId !== null) {
+      startAddProjectSourceSelection(defaultAddProjectEnvironmentId);
+      return;
+    }
     if (addProjectEnvironmentOptions.length > 1 || defaultAddProjectEnvironmentId === null) {
       pushPaletteView({
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,

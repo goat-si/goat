@@ -24,6 +24,7 @@ import {
   buildFakeAccountSnapshot,
   DEFAULT_LOGIN_URL,
   isActiveMeshJoinState,
+  isBlockingMeshJoinState,
   type AuthGateFakeScene,
   type CloudAccountMeshJoinInfo,
   type CloudAccountStatusPayload,
@@ -261,6 +262,24 @@ export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null):
   emit(buildFakeAccountSnapshot(scene));
 }
 
+function emitAuthenticatedStatus(data: CloudAccountStatusPayload): void {
+  stopLoginTimers();
+  const wasSkippedLocal = state.skippedLocal === true;
+  const completedJoin =
+    !wasSkippedLocal &&
+    isBlockingMeshJoinState(state.data?.meshJoin?.state) &&
+    !isBlockingMeshJoinState(data.meshJoin?.state);
+  if (isBlockingMeshJoinState(data.meshJoin?.state)) syncMeshJoinPolling(data.meshJoin);
+  else clearMeshJoinPollTimer();
+  writeSkippedLocalFlag(false);
+  emit({ ...state, phase: "ready", data, error: null, pendingLogin: null, loginExpired: false, loginError: null, skippedLocal: false, meshJoinCompleted: completedJoin ? true : state.meshJoinCompleted, busyAction: null, nowMs: Date.now() });
+}
+
+export function acknowledgeCloudMeshJoinCompleted(): void {
+  if (!state.meshJoinCompleted) return;
+  emit({ ...state, meshJoinCompleted: false });
+}
+
 export async function refreshCloudAccountStatus(opts?: {
   readonly silent?: boolean;
 }): Promise<CloudAccountStatusPayload | null> {
@@ -310,21 +329,7 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     } else if (data.authenticated) {
-      stopLoginTimers();
-      clearMeshJoinPollTimer();
-      writeSkippedLocalFlag(false);
-      emit({
-        ...state,
-        phase: "ready",
-        data,
-        error: null,
-        pendingLogin: null,
-        loginExpired: false,
-        loginError: null,
-        skippedLocal: false,
-        busyAction: null,
-        nowMs: Date.now(),
-      });
+      emitAuthenticatedStatus(data);
     } else if (data.meshJoin) {
       if (state.pendingLogin !== null) {
         stopLoginTimers();
@@ -456,21 +461,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
         if (gen !== loginGeneration || controller.signal.aborted) return;
         if (updated.authenticated) {
           accountEpoch += 1;
-          stopLoginTimers();
-          clearMeshJoinPollTimer();
-          writeSkippedLocalFlag(false);
-          emit({
-            ...state,
-            phase: "ready",
-            data: updated,
-            error: null,
-            pendingLogin: null,
-            loginExpired: false,
-            loginError: null,
-            skippedLocal: false,
-            busyAction: null,
-            nowMs: Date.now(),
-          });
+          emitAuthenticatedStatus(updated);
           refreshActiveMachineIdentity();
         } else if (updated.meshJoin) {
           accountEpoch += 1;

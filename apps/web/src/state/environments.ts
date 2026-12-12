@@ -11,6 +11,8 @@ import * as Option from "effect/Option";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { findLocalFleetMachine } from "../fleet/localMachine.ts";
+import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../timeline/assetUrl.ts";
@@ -18,7 +20,8 @@ import { usePalettePort } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
 import { InNewThreadHero } from "../inNewThreadHero";
 import { readNewThreadDraft, subscribeNewThreadDraft } from "../newThreadDraft";
-import { addProjectMachineFor, machineLabel } from "../palette/addProjectTarget";
+import { newThreadMachineRows, readMachineProjects, subscribeMachineProjects } from "../newThreadMachines";
+import { addProjectMachineFor, cachedRemoteAddProjectCapability, machineLabel } from "../palette/addProjectTarget";
 
 export interface EnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -105,10 +108,17 @@ export function useEnvironments() {
   );
   const client = useOptionalHostClient();
   const palettePort = usePalettePort();
+  const fleet = useOptionalFleetFeed();
   const hostCards = useSyncExternalStore(
     inPalette && client ? client.subscribe : NO_SUBSCRIBE,
     inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
+  );
+  // Subscribe to cached machine add-project capabilities while palette is open so outdated machines update live.
+  useSyncExternalStore(
+    inPalette ? subscribeMachineProjects : NO_SUBSCRIBE,
+    inPalette ? readMachineProjects : () => null,
+    () => null,
   );
   if (!inPalette) {
     if (inNewThreadHero && draftMachine) {
@@ -128,6 +138,7 @@ export function useEnvironments() {
     };
   }
   const remoteLabels = new Map<string, string>();
+  const connectedRemoteIds = new Set<string>();
   const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
   for (const card of Object.values(cards)) {
     const nodeId = card.machine?.nodeId.trim();
@@ -137,14 +148,27 @@ export function useEnvironments() {
       remoteLabels.set(nodeId, name || nodeId);
     }
   }
+  // Track 2 parity: include every fleet machine in the palette's environment list (online/idle-online -> connected).
+  if (fleet.snapshot) {
+    const localNodeId = findLocalFleetMachine(fleet.snapshot)?.status.machine.nodeId ?? null;
+    const fleetRows = newThreadMachineRows(fleet.snapshot, fleet.live, localNodeId, "");
+    for (const row of fleetRows) {
+      if (!row.machine || row.machine.nodeId === GOAT2_ENVIRONMENT_ID) continue;
+      remoteLabels.set(row.machine.nodeId, machineLabel(row.machine));
+      if (row.available && cachedRemoteAddProjectCapability(row.machine.nodeId) !== false) {
+        connectedRemoteIds.add(row.machine.nodeId);
+      }
+    }
+  }
   const environments: EnvironmentPresentation[] = [local];
   const presentationById = new Map<EnvironmentId, EnvironmentPresentation>([[local.environmentId, local]]);
-  // Lane RP: the machine New chat runs on is connected for Add project when it takes it from here; the others stay
-  // offline, so the palette never offers another machine's sources by itself.
   const addProjectMachine = paletteDraft?.machine ? addProjectMachineFor(paletteDraft.machine.nodeId) : null;
-  if (addProjectMachine) remoteLabels.set(addProjectMachine.nodeId, machineLabel(addProjectMachine));
+  if (addProjectMachine) {
+    remoteLabels.set(addProjectMachine.nodeId, machineLabel(addProjectMachine));
+    connectedRemoteIds.add(addProjectMachine.nodeId);
+  }
   for (const [nodeId, label] of remoteLabels) {
-    const remote = remotePresentation(nodeId, label, nodeId === addProjectMachine?.nodeId ? "connected" : "offline");
+    const remote = remotePresentation(nodeId, label, connectedRemoteIds.has(nodeId) ? "connected" : "offline");
     environments.push(remote);
     presentationById.set(remote.environmentId, remote);
   }
@@ -196,5 +220,15 @@ export function useEnvironmentIdentities() {
   return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: GOAT2_ENVIRONMENT_LABEL }];
 }
 
-// Lane RP: the machine Add project works on (the New chat's Run on machine), for the lifted CommandPalette.
-export { addProjectSourcesLabel, addProjectTargetMachine, remoteAddProjectTarget } from "../palette/addProjectTarget";
+// Lane RP + Track 2: the machine Add project works on (fleet-backed + New chat fast path), for CommandPalette.
+export {
+  addProjectMachineFor,
+  addProjectSourcesLabel,
+  addProjectTargetMachine,
+  cachedRemoteAddProjectCapability,
+  consumePendingAddProjectMachine,
+  fleetMachineStatusSummary,
+  onlineFleetRemoteMachines,
+  remoteAddProjectTarget,
+  resolveRemoteAddProjectTarget,
+} from "../palette/addProjectTarget";
