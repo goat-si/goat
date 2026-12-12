@@ -28,9 +28,10 @@ function renderPicker(props: { readonly onClose: () => void; readonly remote?: b
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(createElement(ProvidersProvider, { port }, createElement(ModelPicker, {
+  const picker = createElement(ModelPicker, {
     entries: disabled, selection: { instanceId: "codex", model: "gpt-6.1-sol" }, width: 406, onPick: vi.fn(), onClose: props.onClose, remote: props.remote ?? false,
-  }))));
+  });
+  act(() => root.render(createElement(ProvidersProvider, { port, children: picker })));
   cleanup = () => { act(() => root.unmount()); host.remove(); };
   return host;
 }
