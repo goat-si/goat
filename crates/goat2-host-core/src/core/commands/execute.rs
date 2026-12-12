@@ -336,6 +336,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
+        | Command::ImportGoat1Threads { .. }
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }

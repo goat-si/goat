@@ -31,6 +31,7 @@ pub mod host_files;
 pub mod host_forge;
 pub mod host_lifecycle;
 mod host_maintenance;
+pub mod goat1_import;
 pub mod host_mcp;
 pub mod host_mesh;
 pub use host_mesh::PenServiceTask;

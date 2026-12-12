@@ -17,6 +17,7 @@ use super::service_cmd::{ServicePlatform, validate_label};
 mod access;
 mod connect;
 mod domains;
+mod history;
 mod provider;
 mod repl;
 mod service;
@@ -25,6 +26,7 @@ mod slot;
 use access::*;
 use connect::*;
 use domains::*;
+use history::*;
 use provider::*;
 use repl::*;
 use service::*;
@@ -100,6 +102,8 @@ Commands:
   ssh forget <alias>
   channel list
   channel status
+  doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
+  import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
@@ -261,6 +265,20 @@ pub enum ChannelCommand {
     Status,
 }
 
+/// Subcommands for `goat2 doctor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoctorCommand {
+    /// Rebuild `cards.sqlite` from the thread folders (#5518).
+    ReindexThreads,
+}
+
+/// Subcommands for `goat2 import` (alias `goat2 migrate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportCommand {
+    /// GOAT 1 thread history from a GOAT 1 `userdata` folder (#5518).
+    Goat1 { from: Option<PathBuf>, dry_run: bool },
+}
+
 /// Subcommands for `goat2 auth client`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthClientCommand {
@@ -406,6 +424,8 @@ pub enum CliCommand {
     Channel(ChannelCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
+    Doctor(DoctorCommand),
+    Import(ImportCommand),
 }
 
 /// Structured parse failure (never echoes secret-bearing values).
@@ -603,6 +623,8 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "doctor" => parse_doctor(tail, json),
+        "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",
             format!("unknown option: {}", flag_name_only(other)),

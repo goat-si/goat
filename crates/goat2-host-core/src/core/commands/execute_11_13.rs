@@ -648,6 +648,21 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                 Err(Refused::passing(Reason::Internal, msg))
             }
         },
+        Command::ImportGoat1Threads { from, dry_run, .. } => {
+            use crate::core::goat1_import::Goat1ImportFailure;
+            match host.import_goat1_threads(from, dry_run).await {
+                Ok(report) => Ok(CommandValue {
+                    goat1_import: Some(Box::new(report)),
+                    ..CommandValue::default()
+                }),
+                Err(Goat1ImportFailure::Invalid(msg)) => {
+                    Err(Refused::passing(Reason::InvalidRequest, msg))
+                }
+                Err(Goat1ImportFailure::NotFound(msg) | Goat1ImportFailure::Unavailable(msg)) => {
+                    Err(Refused::passing(Reason::NotAvailable, msg))
+                }
+            }
+        }
         Command::DismissDevImportOffer { .. } => {
             let host_clone = host.clone();
             let result = tokio::task::spawn_blocking(move || host_clone.dismiss_dev_import_offer())

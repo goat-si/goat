@@ -292,6 +292,9 @@
       "client:import_from_dev": {
         "mobile": "tracked:baseline"
       },
+      "client:import_goat1_threads": {
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): it reads a GOAT 1 data folder on this computer; the desktop and `goat2 import goat1` start it"
+      },
       "client:keybindings_get": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
       },

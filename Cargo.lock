@@ -1785,6 +1785,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-mesh",
+ "goat2-thread-store",
  "libc",
  "reqwest",
  "serde",

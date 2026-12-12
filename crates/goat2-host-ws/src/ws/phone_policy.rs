@@ -425,6 +425,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             thread_id: None,
             ..
         } => PhoneFramePolicy::LocalUiOnly,
+        // The GOAT 1 import reads a GOAT 1 data folder on this computer (#5518): desktop only.
+        ClientFrame::ImportGoat1Threads { .. } => PhoneFramePolicy::LocalUiOnly,
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. }
