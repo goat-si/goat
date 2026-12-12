@@ -4,6 +4,10 @@ import { XIcon } from "../solarEntry.ts";
 import { useWebT } from "../i18n/index.ts";
 import "./onboarding.css";
 
+// A layer that holds focus on its own: a dialog, a menu or a listbox. One opened while the welcome flow is up (the
+// Add a machine dialog, a picker) sits above it and keeps its focus; one already on the page belongs to the background.
+const FOCUS_LAYER = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
+
 export function WelcomeShell({ children, stage, machineName, onClose }: { readonly children: ReactNode; readonly stage: number; readonly machineName?: string | null | undefined; readonly onClose?: () => void }) {
   const t = useWebT();
   const dialog = useRef<HTMLDivElement>(null);
@@ -15,10 +19,34 @@ export function WelcomeShell({ children, stage, machineName, onClose }: { readon
     const timer = window.setTimeout(() => setWaking(false), 800);
     return () => window.clearTimeout(timer);
   }, [waking]);
-  // oxlint-disable-next-line goat/react-effect-budget -- Move DOM focus into the modal and restore it when the modal closes.
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep DOM focus inside the modal while it is open (a step change removes the focused control, #5616) and restore it when the modal closes.
   useEffect(() => {
-    dialog.current?.focus();
-    return () => previousFocus.current?.focus();
+    const node = dialog.current;
+    node?.focus();
+    if (!node) return () => previousFocus.current?.focus();
+    const background = new Set(document.querySelectorAll(FOCUS_LAYER));
+    background.delete(node);
+    // Focus is lost when it sits on nothing (body after its control was removed) or on the background.
+    const lost = (element: Element | null): boolean => {
+      if (element === null || element === document.body || element === document.documentElement) return true;
+      if (node.contains(element)) return false;
+      const layer = element.closest(FOCUS_LAYER);
+      return layer === null || background.has(layer);
+    };
+    const reclaim = () => node.focus({ preventScroll: true });
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element && lost(event.target)) reclaim();
+    };
+    const observer = new MutationObserver(() => {
+      if (lost(document.activeElement)) reclaim();
+    });
+    document.addEventListener("focusin", onFocusIn, true);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("focusin", onFocusIn, true);
+      previousFocus.current?.focus();
+    };
   }, []);
   return <div className="welcome-backdrop">
     <div className="welcome-shell" role="dialog" aria-modal="true" aria-label={t("welcome.flow.dialog")} tabIndex={-1} ref={dialog}
