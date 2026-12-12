@@ -62,6 +62,25 @@ fn structured_credit_error_identifies_billing_without_forwarding_provider_text()
 }
 
 #[test]
+fn gateway_payment_required_points_to_the_configured_provider() {
+    let (failure, _) = api_retry(&json!({"error_status": 402, "error": "payment_required"}));
+    let result = json!({
+        "is_error": true, "api_error_status": 402, "subtype": "success",
+        "result": "Gateway fixture billing detail"
+    });
+    let outcome = result_outcome(&result, false, false, is_billing_failure(&result, false));
+    let TurnOutcome::Failed { reason } = outcome else {
+        panic!("expected the turn to fail")
+    };
+    assert_eq!(failure.code.as_deref(), Some("billing_error"));
+    assert_eq!(failure.retryable, Some(false));
+    assert_eq!(reason, failure.message);
+    assert!(reason.contains("configured provider's balance and billing settings"));
+    assert!(reason.contains("If you connect directly to Anthropic"));
+    assert!(!reason.contains("Gateway fixture"));
+}
+
+#[test]
 fn claude_credit_exhaustion_finishes_with_billing_guidance() {
     let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
     let mut state = inner.state.lock().unwrap();

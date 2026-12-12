@@ -2,7 +2,7 @@
 
 use super::*;
 
-const BILLING_GUIDANCE: &str = "Claude API credits are too low. Add credits in the Anthropic Console under Plans & Billing, then try again.";
+const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check your configured provider's balance and billing settings, then try again. If you connect directly to Anthropic, check your API credits in the Anthropic Console under Plans & Billing.";
 
 fn is_credit_balance_error(text: &str) -> bool {
     text.starts_with("Your credit balance is too low to access the Anthropic API.")
