@@ -69,6 +69,12 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);
         expect(source.split(ROLLBACK_ADAPTED).length - 1).toBe(1);
         source = source.replace(ROLLBACK_IMPORT, () => "").replace(ROLLBACK_ADAPTED, () => ROLLBACK_ORIGINAL);
+        // P14-6 idle reclaim (docs/PROVENANCE.md): the syntax tokens hold the shared highlighter while mounted.
+        undo(
+          'import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";',
+          'import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";',
+        );
+        undo("  useSyntaxHighlighterLease();\n", "");
       }
       expect(createHash("sha256").update(undoPackageRename(source)).digest("hex")).toBe(f.v1);
     });
