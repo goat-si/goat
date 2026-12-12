@@ -32,7 +32,7 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
   "ime-enter-guard-missing":
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
   "mobile-unsafe-dynamic-imports":
-    "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json",
+    "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; import() of a apps/mobile/src/native/lazy/ bridge outside lazyNativeModules.ts, and bridges that hold anything but export * from a native package",
 };
 
 export interface MobileLazyImportEntry {
@@ -370,6 +370,9 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
 
 // mobile-unsafe-dynamic-imports -------------------------------------------------------------------------------------
 const NATIVE_SPECIFIER = /^(?:react-native(?:$|[/-])|expo(?:$|[/-])|@expo(?:$|\/)|@react-native(?:$|[/-])|@goat\/mobile(?:$|[/-]))/u;
+/** The one module that may import() the bridges, and the bridges: each re-exports one native package (export * only). */
+export const LAZY_NATIVE_LOADER = "apps/mobile/src/native/lazyNativeModules.ts";
+export const LAZY_NATIVE_BRIDGES = "apps/mobile/src/native/lazy/";
 
 /** The native module an import() loads (a template literal's leading text for import(`expo-${x}`)), or null. */
 function nativeImportSpecifier(node: ts.Node): string | null {
@@ -387,6 +390,31 @@ function nativeImports(source: ts.SourceFile): ts.CallExpression[] {
   };
   visit(source);
   return out;
+}
+
+/** A relative import() in `file` that lands in the lazy bridge folder (a bridge would let any file load a native module). */
+function lazyBridgeImport(file: string, node: ts.Node): string | null {
+  if (!ts.isCallExpression(node) || node.expression.kind !== ts.SyntaxKind.ImportKeyword) return null;
+  const arg = node.arguments[0];
+  const text = !arg ? null : ts.isStringLiteralLike(arg) ? arg.text : ts.isTemplateExpression(arg) ? arg.head.text : null;
+  if (text === null || !text.startsWith(".")) return null;
+  const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), text));
+  return `${target}/`.startsWith(LAZY_NATIVE_BRIDGES) ? text : null;
+}
+
+/** Statements of a bridge other than `export * from "<native package>"`. */
+function bridgeStrayStatements(source: ts.SourceFile): ts.Statement[] {
+  return source.statements.filter(
+    (statement) =>
+      !(
+        ts.isExportDeclaration(statement) &&
+        !statement.isTypeOnly &&
+        statement.exportClause === undefined &&
+        statement.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        NATIVE_SPECIFIER.test(statement.moduleSpecifier.text)
+      ),
+  );
 }
 
 function parse(file: string, text: string): ts.SourceFile {
@@ -421,7 +449,8 @@ export function perfSafetyFindings(
   const wantStores = /\buse[A-Z]\w*Store\s*\(/u.test(text);
   const wantConcat = text.includes("+=") || /\b([A-Za-z_$][\w$]*)\s*=\s*\1\s*(?:\+|\.concat\()/u.test(text);
   const wantEnter = !isMobile(file) && (/Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text));
-  const wantNative = (isMobile(file) || file.startsWith("packages/")) && /\bimport\s*\(/u.test(text);
+  const isBridge = file.startsWith(LAZY_NATIVE_BRIDGES);
+  const wantNative = isBridge || ((isMobile(file) || file.startsWith("packages/")) && /\bimport\s*\(/u.test(text));
   if (!wantStores && !wantConcat && !wantEnter && !wantNative) return [];
   const source = parse(file, text);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -449,6 +478,19 @@ export function perfSafetyFindings(
         continue;
       }
       findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `import("${specifier}")` });
+    }
+    if (file !== LAZY_NATIVE_LOADER) {
+      const visit = (node: ts.Node): void => {
+        const bridge = lazyBridgeImport(file, node);
+        if (bridge !== null) findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `import("${bridge}") of a native bridge outside ${LAZY_NATIVE_LOADER}` });
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+    if (isBridge) {
+      for (const statement of bridgeStrayStatements(source)) {
+        findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(statement), detail: "a native bridge holds only export * from one native package" });
+      }
     }
   }
   return findings;
