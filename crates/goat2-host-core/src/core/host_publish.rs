@@ -32,15 +32,10 @@ impl Host {
         }
     }
 
-    /// Tells the doorbell who wrote the inputs a run starts with or a steer carries, read from the durable queue
-    /// just before run.started or input.steering is written. Live input.accepted lines teach it too, but a queue
-    /// can outlive a host restart; this keeps a person's queued message a person's (push/wake.rs).
+    /// The durable queue's input sources for the doorbell, before run.started or input.steering (push/wake.rs).
     pub(crate) fn note_run_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
         if let Some(doorbell) = self.inner.doorbell.get() {
-            let mut wakes = doorbell.wakes();
-            for input in inputs {
-                wakes.note_input(&input.input_id, &input.source);
-            }
+            doorbell.note_inputs(inputs);
         }
     }
 

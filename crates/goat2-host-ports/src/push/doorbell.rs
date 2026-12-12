@@ -236,6 +236,15 @@ impl Doorbell {
     pub fn wakes(&self) -> std::sync::MutexGuard<'_, RunWakes> {
         lock(&self.wakes)
     }
+    /// Who wrote the inputs a run starts with or a steer carries, read from the durable queue just before
+    /// run.started or input.steering is written. Live input.accepted lines teach it too, but a queue can outlive a
+    /// host restart; this keeps a person's queued message a person's ([super::wake]).
+    pub fn note_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
+        let mut wakes = self.wakes();
+        for input in inputs {
+            wakes.note_input(&input.input_id, &input.source);
+        }
+    }
     /// Starts the push worker. Fails when the HTTP client cannot be built (the TLS backend could
     /// not load), so the caller decides what a host without push does.
     pub fn spawn(
