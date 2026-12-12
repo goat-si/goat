@@ -75,6 +75,14 @@ test("a start route that is a chunk or an entry module is found; one in neither 
   assert.deepEqual(missingStartRoutes(BUNDLE, ["apps/web/src/threads/ThreadMode.tsx"]), ["apps/web/src/threads/ThreadMode.tsx"]);
 });
 
+test("a route module in a shared chunk without a facade is found in that chunk, with its static imports", () => {
+  const route = "apps/web/src/components/PersistentThreadTerminals.tsx";
+  const shared = { ...BUNDLE, "assets/shared.js": { ...BUNDLE["assets/shared.js"], modules: { [ROOT + route]: { renderedLength: 10 } } } };
+  assert.deepEqual(missingStartRoutes(shared, [route]), []);
+  assert.deepEqual(firstFrameChunkNames(shared, [route]), ["assets/index.js", "assets/runtime.js", "assets/shared.js"]);
+  assert.deepEqual(missingStartRoutes(BUNDLE, [route]), [route]);
+});
+
 test("over budget names the measure that is over, raw or gzip", () => {
   assert.deepEqual(budgetProblems("entry JS", { raw: 10, gzip: 5 }, { raw: 10, gzip: 5 }), []);
   assert.deepEqual(budgetProblems("entry JS", { raw: 11, gzip: 5 }, { raw: 10, gzip: 5 }), ["entry JS is 11 B raw, over the 10 B budget"]);

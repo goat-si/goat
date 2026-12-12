@@ -58,4 +58,29 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]KeyboardShortcutsDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
   /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
+  // P14-4b (devlog 2026-12-12-p14-4b-web-entry-bundle-diet). The terminal drawer and the panel and Space terminal view with
+  // the Ghostty surface (components/deferredThreadTerminals.tsx; main.tsx loads them before the first render only when the
+  // persisted state has a drawer open).
+  /[\\/]src[\\/]components[\\/](PersistentThreadTerminals|ThreadTerminalDrawer)\.tsx$/,
+  /[\\/]src[\\/]terminal[\\/]ghostty[\\/]/,
+  // What only the threads screen draws (surfaces.threads.ts, in the threads route chunk): the thread sidebar, the started
+  // thread's canvas and details card with its Git, branch, pull request, open-in and project script controls, the new
+  // thread's canvas, hero and toolbar, the agents details and the side chat.
+  /[\\/]src[\\/]surfaces\.threads\.ts$/,
+  /[\\/]src[\\/]sidebar[\\/](ThreadSidebarList|ThreadSidebarHeader|SidebarOrganizePopover)\.tsx$/,
+  /[\\/]src[\\/]details[\\/]V1ThreadDetailsPopover\.tsx$/,
+  /[\\/]src[\\/]components[\\/](GitActionsControl|BranchToolbar|BranchToolbarBranchSelector|ProjectScriptsControl|projectScriptEditor)\.tsx$/,
+  /[\\/]src[\\/]forge[\\/](V1GitActionsControl|V1GitActionControlsParts|V1ThreadPrChip)\.tsx$/,
+  /[\\/]src[\\/]components[\\/]chat[\\/](OpenInPicker|ThreadDetailsPanel)\.tsx$/,
+  /[\\/]src[\\/](NewThreadCanvas|NewThreadDetailsToggle|NewThreadHero|NewThreadToolbar)\.tsx$/,
+  /[\\/]src[\\/]agents[\\/]V1AgentsDetailsSection\.tsx$/,
+  /[\\/]src[\\/]sideChat[\\/]V1SideChatSurface\.tsx$/,
+  /[\\/]src[\\/]terminal[\\/]ThreadProjectScriptsControl\.tsx$/,
+  // Settings: the router and each page (its own chunk), and the device view with three.js.
+  /[\\/]src[\\/]settings[\\/](SettingsRouteContent|[A-Za-z]+SettingsPage)\.tsx$/,
+  /[\\/]src[\\/]device[\\/](V1DeviceTab|DeviceSettingsScreen)\.tsx$/,
+  /[\\/]node_modules[\\/]three[\\/]/,
+  // English the first frame never names (i18n/coreCatalog.ts): the lazy catalog groups and the whole-catalog module.
+  /[\\/]src[\\/]i18n[\\/]groups[\\/]/,
+  /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
 ];

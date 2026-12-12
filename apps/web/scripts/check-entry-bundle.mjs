@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Web entry bundle guard (P14-4a). Builds apps/web with its own vite.config.ts plus a reporter plugin and checks what the
-// page fetches and parses before its first frame:
+// Web entry bundle guard (P14-4a, tightened by P14-4b). Builds apps/web with its own vite.config.ts plus a reporter plugin
+// and checks what the page fetches and parses before its first frame:
 //   - the entry closure (the entry chunk and every chunk it imports statically) holds no module ENTRY_FORBIDDEN_MODULES
 //     (apps/web/entryIsolation.ts) names; a leak prints the static import chain that brought it in;
 //   - the entry closure stays within ENTRY_BUDGET;
@@ -12,7 +12,7 @@
 //   node apps/web/scripts/check-entry-bundle.mjs --report <file> also write the report (chunks, modules, graph) as JSON
 //   node apps/web/scripts/check-entry-bundle.mjs --why <regex>   print the static import chain to the first matching module
 //
-// Manual for now: CI runs vite build (whose entry-isolation plugin enforces ENTRY_FORBIDDEN_MODULES), not this script.
+// Fast CI runs this script (.github/workflows/ci.yml "Fast TypeScript checks", step "Check the web entry bundle").
 import { gzipSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,11 +25,12 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-4a's AFTER measurement (entry 9,505,863 / 2,885,028 B; largest first frame, threads, 9,914,614 /
- * 3,027,252 B) plus about 1% headroom. Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from P14-4b's AFTER measurement (entry 7,990,464 / 2,422,507 B; largest first frame, threads with a terminal
+ * drawer open, 9,497,930 / 2,918,838 B) plus about 1% headroom (P14-4a's were 9,600,000 / 2,915,000 and 10,015,000 /
+ * 3,058,000 B). Lower them as later slices cut more; raise them only with a reason in the devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 9_600_000, gzip: 2_915_000 });
-export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 10_015_000, gzip: 3_058_000 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 8_070_000, gzip: 2_447_000 });
+export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 9_593_000, gzip: 2_948_000 });
 
 /** Where the entry diet series (P14-4) is heading; printed, not enforced. */
 export const SERIES_TARGET = Object.freeze({ raw: 6_500_000, gzip: 2_000_000 });
@@ -40,6 +41,8 @@ export const START_MODE_ROUTES = Object.freeze({
   "bots with a split thread": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/SplitThreadPane.tsx"],
   "bots with a worker panel": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/WorkerPanel.tsx"],
   threads: ["apps/web/src/threads/ThreadMode.tsx"],
+  // P14-4b: a terminal drawer the persisted state has open loads with the route (components/deferredThreadTerminals.tsx).
+  "threads with a terminal drawer": ["apps/web/src/threads/ThreadMode.tsx", "apps/web/src/components/PersistentThreadTerminals.tsx"],
 });
 
 /**
@@ -68,11 +71,24 @@ export function initialChunkNames(bundle) {
   return staticClosure(bundle, Object.keys(bundle).filter((fileName) => bundle[fileName].type === "chunk" && bundle[fileName].isEntry));
 }
 
-/** The entry closure plus the closures of the chunks whose facade module ids end with `routes` (null when one is missing). */
+/**
+ * The chunk a start route's import() loads: the chunk whose facade is the route, else the chunk that holds the route's
+ * module (a module another chunk also imports statically lands in a shared chunk without a facade), else null.
+ */
+export function routeChunkName(bundle, route) {
+  const chunks = Object.keys(bundle).filter((fileName) => bundle[fileName].type === "chunk");
+  return (
+    chunks.find((fileName) => normalize(bundle[fileName].facadeModuleId ?? "").endsWith(route)) ??
+    chunks.find((fileName) => Object.keys(bundle[fileName].modules ?? {}).some((id) => normalize(id).endsWith(route))) ??
+    null
+  );
+}
+
+/** The entry closure plus the closures of the chunks `routes` load (null when one is missing). */
 export function firstFrameChunkNames(bundle, routes) {
   const routeChunks = [];
   for (const route of routes) {
-    const routeChunk = Object.keys(bundle).find((fileName) => bundle[fileName].type === "chunk" && normalize(bundle[fileName].facadeModuleId ?? "").endsWith(route));
+    const routeChunk = routeChunkName(bundle, route);
     if (!routeChunk) return null;
     routeChunks.push(routeChunk);
   }
@@ -80,14 +96,11 @@ export function firstFrameChunkNames(bundle, routes) {
 }
 
 /**
- * Start routes that are neither a chunk's facade nor a module of the entry closure: gone from the build, so
- * START_MODE_ROUTES no longer names what main.tsx awaits. (A route inside the entry is the forbidden-module check's.)
+ * Start routes no chunk holds: gone from the build, so START_MODE_ROUTES no longer names what main.tsx awaits. (A route
+ * inside the entry is the forbidden-module check's.)
  */
 export function missingStartRoutes(bundle, routes) {
-  const initial = initialChunkNames(bundle);
-  const facades = Object.values(bundle).map((chunk) => (chunk.type === "chunk" ? normalize(chunk.facadeModuleId ?? "") : ""));
-  const entryModules = initial.flatMap((fileName) => Object.keys(bundle[fileName].modules ?? {}).map(normalize));
-  return routes.filter((route) => !facades.some((id) => id.endsWith(route)) && !entryModules.some((id) => id.endsWith(route)));
+  return routes.filter((route) => routeChunkName(bundle, route) === null);
 }
 
 function normalize(id) {
