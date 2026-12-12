@@ -104,3 +104,40 @@ row test `McpOAuthRow.browserOpen.test.tsx` (#5559 adds `McpOAuthRow.test.tsx`).
 
 ## Open Gaps
 (filled in during C)
+
+## A-Gate round 1 (codex gpt-6.1-terra xhigh, CHANGES REQUIRED) and resolutions
+All six findings adopted; the plan sections above are superseded where these differ.
+
+1. **P1 #5578, a mark after the request can certify an exchange begun before it.** Resolution: the sequence is
+   taken when an outbound exchange *starts* (`beginRoomKeyExchange`, before the dial) and recorded with the scope's
+   account generation; a peer counts only with `gen == sc.gen && seq > since`. Inbound `serveAccountRoomKey` no longer
+   marks a peer (the peer's frame may have been sent before the request). The post-mint re-sync snapshots again.
+   Tests: a paused outbound exchange that started before the request and finishes after it does not count; an inbound
+   sync does not count; the frozen-clock pre-request sync does not count.
+2. **P1 #5560, a quick sign-in at the new URL overwrites the old record before reconcile.** Resolution: under the
+   server's refresh lock, `begin_login` retires (revokes upstream, deletes) a stored record whose URL is not the
+   current one before it reads the previous registration, and `complete_login` does the same for any record with
+   another URL before it saves; it also refuses (and revokes the fresh tokens) when the configured URL is no longer
+   its own. Tests: URL change then immediate sign-in at the new URL with reconcile delayed, refresh racing a URL
+   change, A to B to A.
+3. **P1 #5560, an unreadable index could delete live records.** Resolution: fail closed. An index read error
+   (I/O or unseal) skips the removed-server pass and the orphan sweep; `save`/`remove` leave an unreadable index
+   untouched (the sign-in still saves). The orphan sweep runs only with a readable index, under the store's index
+   lock, only on names matching `mcp-oauth-record-<64 hex>` exactly, and never on a configured server's name.
+   Reconcile does nothing while `settings.json` is unreadable or newer (`SettingsStore` would serve defaults with no
+   MCP servers): new read-only `SettingsStore::is_authoritative()`. Known configured records are migrated into the
+   index. Tests: corrupt index, unreadable settings, an unrelated secret and a configured server's record survive.
+4. **P1 #5558, a Pen restart forgets the fence.** Resolution: the started-code registry (sha256 of each device code
+   started in the current fence, with its expiry) is persisted in `login-starts.json` (0600) on each start and
+   removed by `forget()`; it is loaded at `New`. A code not in the registry is always refused (every caller gets its
+   code from this Pen's `account.login`). A start whose fence changed during `StartWithProvider` is not registered.
+   Tests: delayed completion after sign-out, unknown code, restart after sign-out, restart mid sign-in (allowed),
+   `wait=true`, all three `forget` callers, sign-in after sign-out.
+5. **P2 #5572, opening the tab after an await loses user activation.** Resolution: a two-phase opener prepared
+   synchronously at the top of `signIn` (before any await): a plain browser reserves a blank tab in the click, then
+   navigates it or closes it; the desktop app uses its bridge at any time. The validated URL is kept on opener
+   exceptions and status read failures.
+6. **P2 #5561, exact match breaks pre-RFC 9728 servers whose metadata says `https://origin/`.** Resolution: with a
+   protected-resource document the issuer must equal the declared identifier exactly. Without one, the derived
+   origin's two spellings (`origin`, `origin/`) are both candidates and the metadata's issuer, which must be one of
+   them exactly, becomes the bound issuer; the callback `iss` must equal it exactly. Tests for both.
