@@ -1,5 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { Pressable } from "react-native";
+import { Platform, Pressable } from "react-native";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -17,7 +17,7 @@ export function ComposerAttachmentButton(props: {
 }) {
   const gt = useSafeGT();
   const { scale } = useAndroidControlSizing();
-  const actions: MenuAction[] = [
+  const listed: MenuAction[] = [
     { id: "photos", title: gt("Photo Library"), image: "photo" },
     { id: "camera", title: gt("Take Photo"), image: "camera" },
     ...(props.supportsFiles
@@ -27,6 +27,9 @@ export function ComposerAttachmentButton(props: {
       ? [{ id: "media-studio", title: gt("Media Studio"), image: "photo.on.rectangle" } satisfies MenuAction]
       : []),
   ];
+  // UIMenu opens upward from the composer's + and then lists its actions bottom-up, so iOS gets them reversed to
+  // read Photo Library first from the top, as the Android menu does dropping down.
+  const actions = Platform.OS === "ios" ? [...listed].reverse() : listed;
   const button = (
     <Pressable
       accessibilityLabel="Add attachment"
