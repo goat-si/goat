@@ -135,8 +135,9 @@ impl NativeRustIosBackend {
         }
     }
 
-    /// Answers the no-daemon listing gate from `probe` instead of the real usbmuxd.
-    #[cfg(test)]
+    /// Answers the no-daemon listing gate from `probe` instead of the real usbmuxd. Unix only, like
+    /// `native_daemon_tests`, its one caller (unused on Windows, which Windows cross-lint refuses).
+    #[cfg(all(test, unix))]
     pub(super) fn with_usbmuxd_probe(mut self, probe: UsbmuxdProbe) -> Self {
         self.usbmuxd_probe = probe;
         self

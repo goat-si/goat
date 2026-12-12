@@ -839,7 +839,9 @@ async fn fleet_feed_reports_local_pen_relay_usage_for_bound_device() {
         5_000_000_000u64
     );
     assert!(!updated.to_string().contains("private.example"));
-    assert!(!updated.to_string().contains(REMOTE));
+    // Relay usage is credited to the bound device, never to its Pen node. The frame itself may name REMOTE: fleet rows
+    // carry the Pen node a remote machine is bound to (FleetMachine.penNodeId, #5676).
+    assert!(!updated["snapshot"]["relay"].to_string().contains(REMOTE));
     links.stop();
     ui_server.abort();
     pen_server.await.unwrap();
