@@ -75,6 +75,7 @@ impl ClaudeSession {
                 Some(prompt_uuid.clone()),
                 settings.run_id.clone(),
             ));
+            state.auto_memory.begin_turn(&prompt_uuid);
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
             // They are this turn's first events, so the turn is announced before them.
@@ -119,6 +120,7 @@ impl ClaudeSession {
             Delivery::NotRunning => {
                 if ours {
                     state.turn = None;
+                    state.auto_memory.cancel_turn(&prompt_uuid);
                 }
                 TurnStartResult::Declined {
                     reason: "Claude is not running".into(),
@@ -128,6 +130,7 @@ impl ClaudeSession {
             Delivery::Refused => {
                 if ours {
                     state.turn = None;
+                    state.auto_memory.cancel_turn(&prompt_uuid);
                 }
                 TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),

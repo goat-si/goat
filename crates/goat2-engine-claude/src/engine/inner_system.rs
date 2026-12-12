@@ -15,6 +15,10 @@ impl Inner {
             turn.absorbed_result = false;
             turn.held_result = None;
         }
+        // Every init names Claude's auto-memory folder (`memory_paths.auto`).
+        if subtype == "init" {
+            state.auto_memory.on_init(message);
+        }
         self.track_background_commands(state, subtype, message);
         match subtype {
             "task_started" | "task_progress" | "task_updated" | "task_notification" => {
@@ -401,6 +405,17 @@ impl Inner {
         else {
             return;
         };
+        // A subagent's Write/Edit to auto memory belongs to the turn too: its structured result
+        // names the file (only a frame with one result can be attributed).
+        let results: Vec<&Value> = blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .collect();
+        if let ([result], Some(structured)) = (results.as_slice(), message.get("tool_use_result"))
+            && result.get("is_error").and_then(Value::as_bool) != Some(true)
+        {
+            state.auto_memory.record_result(structured);
+        }
         let now = util::now_ms();
         let trace = Self::ensure_subagent_trace(state, parent_id, None, None);
         for block in blocks {

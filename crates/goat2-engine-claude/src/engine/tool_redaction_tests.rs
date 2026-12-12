@@ -79,6 +79,7 @@ pub(super) fn test_inner_with_events(
             launch_settings: Map::new(),
             prompt_effort: None,
             reported_windows: HashMap::new(),
+            auto_memory: crate::auto_memory::Journal::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),
