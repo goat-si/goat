@@ -4,17 +4,22 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { FeedRow, RowBatch } from "../../../modules/goat-thread-feed/src/contract.ts";
 import { applyRowBatch, emptyFeedState, type FeedState } from "../../../modules/goat-thread-feed/src/reducer.ts";
-import { goatBotFileRouteParams } from "./goatBotMarkdownLinks";
+import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
+import { themeColorWithAlpha } from "../../lib/mobileTheme";
+import { goatBotFileRouteParams, goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import {
   dispatchGoatBotNativeEvent,
   goatBotFeedOps,
   GoatBotFeedBatcher,
   goatBotNativeAnswerId,
   goatBotNativeFeedFallback,
+  goatBotNativeFeedTheme,
   goatBotNativeFeedViewAvailable,
   goatBotNativeFilesId,
+  goatBotNativeRowsValid,
   goatBotTaskStatus,
   mapGoatBotNativeRows,
+  type GoatBotNativeRowCache,
   type GoatBotNativeHandlers,
   type GoatBotNativeMapInput,
 } from "./goatBotNativeRowMapper";
@@ -39,7 +44,7 @@ const labels = {
   botSessionReset: "Bot session reset",
   accept: "Accept",
   dismiss: "Dismiss",
-  artifactVersion: (version: number) => "Version " + version,
+  artifact: "Artifact",
   formatTime: () => "12:00",
 };
 
@@ -95,15 +100,15 @@ describe("mapGoatBotNativeRows", () => {
     const mapped = mapGoatBotNativeRows(input(items, { captions: new Map([["b1", "Opus 5.5 · mac-studio"]]) }));
     expect(mapped.rows).toEqual([
       { kind: "separator", id: "day-1", label: "Today 12:00" },
-      { kind: "user", id: "u1", text: { base: 0, value: "Hi there" }, timestamp: at },
+      { kind: "user", id: "u1", text: { base: 0, value: "Hi there" }, timestamp: "12:00" },
       { kind: "media", id: goatBotNativeFilesId("u1"), items: [{ id: "f1", kind: "file", label: "notes.pdf" }] },
-      { kind: "user", id: "u2", text: { base: 0, value: "Still sending" }, pending: true, timestamp: at },
+      { kind: "user", id: "u2", text: { base: 0, value: "Still sending" }, pending: true, timestamp: "12:00" },
       { kind: "separator", id: "unread-divider", label: "New" },
       { kind: "assistant", id: "b1", text: { base: 0, value: "> Hi there\n\nHere is **the** plan" }, model: "Opus 5.5 · mac-studio" },
       { kind: "assistant", id: "b2", text: { base: 0, value: "Pick one" } },
-      { kind: "user", id: goatBotNativeAnswerId("b2"), text: { base: 0, value: "A" }, timestamp: at },
+      { kind: "user", id: goatBotNativeAnswerId("b2"), text: { base: 0, value: "A" }, timestamp: "12:00" },
       { kind: "status", id: "b3", tone: "danger", text: { base: 0, value: "It failed" } },
-      { kind: "artifact", id: "a1", artifactId: "art_1", title: "Report", subtitle: "Version 3" },
+      { kind: "artifact", id: "a1", artifactId: "art_1", title: "Report" },
       { kind: "separator", id: "session_cleared:bot_session_reset:1", label: "Bot session reset" },
       {
         kind: "approval",
@@ -123,7 +128,25 @@ describe("mapGoatBotNativeRows", () => {
       ["e2", { kind: "event", subject: routine }],
     ]);
     // Every row passes the native schema: one resetWindow of them is accepted.
+    expect(goatBotNativeRowsValid(mapped.rows)).toBe(true);
     expect(replay(emptyFeedState(), new GoatBotFeedBatcher().next(mapped.rows)).rows).toEqual(mapped.rows);
+  });
+
+  it("reuses the row objects of items that did not change, so a token touches one row", () => {
+    const cache: GoatBotNativeRowCache = new WeakMap();
+    const history = [user("u1", "Hello"), event("e1", "p", { botProposal: proposal("pending") }), bot("b9", "", { renderKey: "run-reply:r:0" })];
+    const first = mapGoatBotNativeRows(input(history, { liveText: new Map([["b9", "Hel"]]), streaming: new Set(["b9"]) }), cache);
+    const second = mapGoatBotNativeRows(input(history, { liveText: new Map([["b9", "Hello"]]), streaming: new Set(["b9"]) }), cache);
+    expect(second.rows[0]).toBe(first.rows[0]);
+    expect(second.rows[1]).toBe(first.rows[1]);
+    expect(second.rows[2]).not.toBe(first.rows[2]);
+    // A proposal settled on this screen maps again.
+    const settled = mapGoatBotNativeRows(
+      input(history, { liveText: new Map([["b9", "Hello"]]), streaming: new Set(["b9"]), settledProposals: new Set(["prop_1"]) }),
+      cache,
+    );
+    expect(settled.rows[1]).toMatchObject({ resolved: true });
+    expect(goatBotFeedOps(second.rows, settled.rows)).toEqual([{ op: "updateItem", row: settled.rows[1] }]);
   });
 
   it("keeps a reply's live text, streaming state and list key", () => {
@@ -165,7 +188,7 @@ describe("goatBotNativeFeedFallback", () => {
   it("keeps the RN feed for rows only it draws", () => {
     const task = { kind: "task", id: "t1", createdAt: at, card: {}, ...group } as unknown as GoatBotRow;
     const html = { kind: "html-render", id: "h1", createdAt: at, render: {}, ...group } as unknown as GoatBotRow;
-    expect(goatBotNativeFeedFallback([])).toBe("empty");
+    expect(goatBotNativeFeedFallback([])).toBeNull();
     expect(goatBotNativeFeedFallback([bot("b", "x"), task])).toBe("task");
     expect(goatBotNativeFeedFallback([html])).toBe("html-render");
     expect(goatBotNativeFeedFallback([bot("b", "Look:\n\n```live-html\n<p>hi</p>\n```\n")])).toBe("live-visual");
@@ -175,6 +198,11 @@ describe("goatBotNativeFeedFallback", () => {
     expect(goatBotNativeFeedFallback([user("u", "clip", { attachments: [{ id: "v", type: "file", name: "clip.mov" }] })])).toBe(
       "media-attachment",
     );
+    expect(goatBotNativeFeedFallback([bot("b", "| a | b |\n| - | - |\n| 1 | 2 |")])).toBe("table");
+    // A visual still streaming is caught from its live text, before the row is committed.
+    const streaming = bot("b", "");
+    expect(goatBotNativeFeedFallback([streaming])).toBeNull();
+    expect(goatBotNativeFeedFallback([streaming], new Map([["b", "Chart:\n\n```chart-json\n{\"a\": 1"]]))).toBe("live-visual");
   });
 
   it("draws plain chats natively, open questions and failed sends included (their controls dock below)", () => {
@@ -290,6 +318,67 @@ describe("GoatBotFeedBatcher", () => {
     expect(replay(emptyFeedState(), retry).rows).toEqual(rows);
     expect(state.revision).toBe(1);
   });
+
+  it("gives up after whole windows are refused twice in a row, instead of looping", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const rows = rowsOf([user("u1", "one")]);
+    expect(batcher.next(rows)).not.toBeNull();
+    batcher.refused(0);
+    expect(batcher.gaveUp).toBe(false);
+    expect(batcher.next(rows)!.ops[0]!.op).toBe("resetWindow");
+    batcher.refused(0);
+    expect(batcher.gaveUp).toBe(true);
+    expect(batcher.next(rows)).toBeNull();
+  });
+
+  it("forgets refusals once a window is taken", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const rows = rowsOf([user("u1", "one")]);
+    batcher.next(rows);
+    batcher.refused(0);
+    batcher.next(rows);
+    batcher.accepted();
+    batcher.next(rowsOf([user("u1", "one"), bot("b1", "two")]));
+    // An incremental batch refused does not count; the two whole windows after it do.
+    batcher.refused(1);
+    batcher.next(rows);
+    batcher.refused(1);
+    expect(batcher.gaveUp).toBe(false);
+    batcher.next(rows);
+    batcher.refused(1);
+    expect(batcher.gaveUp).toBe(true);
+  });
+});
+
+describe("goatBotNativeFeedTheme", () => {
+  const variables = defaultThemeVariables as Record<"light" | "dark", Record<string, string>>;
+
+  for (const scheme of ["light", "dark"] as const) {
+    it("draws the " + scheme + " bot chat with its own surfaces", () => {
+      const vars = variables[scheme];
+      const result = goatBotNativeFeedTheme(vars, 16);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      const { theme } = result;
+      expect(theme.scheme).toBe(scheme);
+      expect(theme.colors.canvas).toBe(vars["--color-screen"]);
+      expect(theme.colors.userBubble).toBe(vars["--color-goat-person-message"]);
+      expect(theme.colors.userBubbleForeground).toBe(vars["--color-goat-person-message-foreground"]);
+      // Pending (dimmed) words are the person bubble's own ink, dimmed, never the thread bubble's (dark on dark in light).
+      expect(theme.colors.userBubbleForegroundMuted).toBe(themeColorWithAlpha(vars["--color-goat-person-message-foreground"]!, 0.78));
+      expect([theme.colors.statusRunning, theme.colors.statusDone, theme.colors.statusFailed]).toEqual([
+        vars["--color-foreground"],
+        vars["--color-foreground-muted"],
+        vars["--color-danger-foreground"],
+      ]);
+      expect(theme.colors.mdLink).toBe(vars["--color-md-link"]);
+      expect(theme.typography.body.fontSize).toBe(16);
+    });
+  }
+
+  it("refuses a palette it would have to guess at", () => {
+    const { "--color-screen": _screen, ...rest } = variables.light;
+    expect(goatBotNativeFeedTheme(rest, 16)).toMatchObject({ ok: false, missing: ["--color-thread-canvas"] });
+  });
 });
 
 describe("dispatchGoatBotNativeEvent", () => {
@@ -326,10 +415,11 @@ describe("dispatchGoatBotNativeEvent", () => {
     expect(calls).toHaveLength(1);
     const [name, target] = calls[0]!;
     expect(name).toBe("openFile");
-    expect(goatBotFileRouteParams(target as Parameters<typeof goatBotFileRouteParams>[0])).toEqual({
+    // The same target the RN row's link opens (GoatBotMarkdown.openLink), so the same ThreadFile route.
+    expect(target).toEqual(goatBotMarkdownLinkTarget("/repo/src/app.ts#L12", environmentId, [], "thr_bot"));
+    expect(goatBotFileRouteParams(target as Parameters<typeof goatBotFileRouteParams>[0])).toMatchObject({
       environmentId: "env-1",
       threadId: "thr_bot",
-      path: ["repo", "src", "app.ts"],
       line: "12",
     });
   });
@@ -350,11 +440,11 @@ describe("dispatchGoatBotNativeEvent", () => {
     dispatchGoatBotNativeEvent({ name: "onSteer", payload: { rowId: "t1", threadId: "thr_forged" } }, context, handlers);
     dispatchGoatBotNativeEvent({ name: "onOpenThread", payload: { rowId: "unknown", threadId: "thr_work" } }, context, handlers);
     dispatchGoatBotNativeEvent({ name: "onOpenArtifact", payload: { rowId: "t1", artifactId: "art_1" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenThread", payload: { rowId: "a1", threadId: "thr_work" } }, context, handlers);
     expect(calls).toEqual([
       ["openArtifact", { artifactId: "art_1", version: 3 }],
       ["openThread", { environmentId, id: work }],
       ["openEvent", routine],
-      ["openThread", { environmentId, id: work }],
     ]);
   });
 

@@ -117,6 +117,8 @@ vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
   useReduceMotionEnabled: () => false,
 }));
+// The shipped Part 12 flags (mobile.feedBot = rn): the chat on its LegendList feed.
+vi.mock("../../perf/part12Flags", () => ({ part12Flags: () => ({ "mobile.feedBot": "rn" }) }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   StyleSheet: { hairlineWidth: 1 },

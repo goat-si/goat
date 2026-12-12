@@ -1,0 +1,601 @@
+import {
+  goatBotEventSubjectSpan,
+  goatBotStampParts,
+  type GoatBotRow,
+  type GoatBotTaskCard,
+} from "@goat2/client-runtime/goatBot";
+import type { BotProposalCard, EnvironmentId, GoatBotEventSubject, ScopedThreadRef, ThreadId } from "@goat2/contracts";
+import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
+
+import {
+  TEXT_LANES_BY_KIND,
+  type ApprovalDecision,
+  type FeedEvents,
+  type FeedRow,
+  type RowBatch,
+  type RowOp,
+  type TextLaneName,
+  type WorkStatus,
+} from "../../../modules/goat-thread-feed/src/contract.ts";
+import { validateRow } from "../../../modules/goat-thread-feed/src/reducer.ts";
+import {
+  feedTypographyFromMarkdownSizes,
+  threadFeedThemeFromVariables,
+  type FeedThemeResult,
+} from "../../../modules/goat-thread-feed/src/theme.ts";
+import { resolveMarkdownFontSizes } from "../../lib/appearancePreferences";
+import { themeColorToNativeColor, themeColorWithAlpha } from "../../lib/mobileTheme";
+import { goatBotRenderKey } from "./goatBotChatRows";
+import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
+import { goatBotMarkdownLinkTarget, type GoatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
+import { splitGoatBotReply } from "./goatBotReplyParts";
+import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
+
+/**
+ * GOAT Bot's chat on the native thread feed (PRD Part 12, mobile.feedBot = native). Pure: GoatBotNativeFeed gives it
+ * the chat's rows and live reply text, sends the batches it makes and routes the feed's taps through its action
+ * table. Rows the native cells cannot draw keep the chat on the RN feed (goatBotNativeFeedFallback); the answer
+ * buttons of an open question and the Retry / Discard of a failed send sit in an RN strip under the native list.
+ */
+
+/** The Expo view the module registers (modules/goat-thread-feed: GoatThreadFeedModule Name). */
+export const GOAT_THREAD_FEED_VIEW = "GoatThreadFeed";
+
+interface ExpoGlobalWithViewConfig {
+  readonly expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown };
+}
+
+/** The native feed view is linked into this build (never in Jest/Vitest or a build without the module). */
+export function goatBotNativeFeedViewAvailable(): boolean {
+  return (globalThis as typeof globalThis & ExpoGlobalWithViewConfig).expo?.getViewConfig?.(GOAT_THREAD_FEED_VIEW) != null;
+}
+
+/** Why a chat keeps (or goes back to) the React Native feed. */
+export type GoatBotNativeFallback =
+  | "task"
+  | "html-render"
+  | "live-visual"
+  | "table"
+  | "media-attachment"
+  | "invalid-row"
+  | "refused";
+
+function hasMediaAttachment(row: Extract<GoatBotRow, { kind: "user" }>): boolean {
+  return (row.attachments ?? []).some((file) => {
+    if (file.type === "image") return true;
+    const dot = file.name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const mime = mediaMimeTypeFromExtension(file.name.slice(dot));
+    return mime !== null && (mime.startsWith("image/") || mime.startsWith("video/"));
+  });
+}
+
+/** Text the RN reply draws with a viewer the native cells lack: a live visual or a table card. */
+function replyFallback(text: string): GoatBotNativeFallback | null {
+  if (hasGoatBotLiveVisual(text)) return "live-visual";
+  if (splitGoatBotReply(text).some((part) => part.kind === "table")) return "table";
+  return null;
+}
+
+/**
+ * Null when the native feed can draw every row of this chat; otherwise the first reason it cannot. Work cards (kept
+ * in the chat only by servers without task threads) carry links, disclosures and reachability the native card lacks;
+ * html renders keep their bridge-secret WebView; live visuals, tables and a person's photos keep their RN viewers.
+ * Live text counts too, so a visual still arriving is caught before its row is committed.
+ */
+export function goatBotNativeFeedFallback(
+  items: ReadonlyArray<GoatBotChatItem>,
+  liveText: ReadonlyMap<string, string> = new Map(),
+): GoatBotNativeFallback | null {
+  for (const item of items) {
+    if (item.kind === "task") return "task";
+    if (item.kind === "html-render") return "html-render";
+    if (item.kind === "user" && hasMediaAttachment(item)) return "media-attachment";
+    if (item.kind === "bot") {
+      const reason = replyFallback(liveText.get(item.id) ?? item.text);
+      if (reason !== null) return reason;
+    }
+  }
+  return null;
+}
+
+/** Where a tap on a native row goes, kept by row id so the feed's event payloads never pick the target. */
+export type GoatBotNativeAction =
+  | { readonly kind: "artifact"; readonly artifactId: string; readonly version: number | null }
+  | { readonly kind: "proposal"; readonly proposalId: BotProposalCard["proposalId"] }
+  | { readonly kind: "event"; readonly subject: GoatBotEventSubject }
+  | { readonly kind: "thread"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+
+/** Words the native side draws (it has no strings of its own), as the RN rows spell them. */
+export interface GoatBotNativeLabels {
+  readonly newMessages: string;
+  readonly contextCleared: string;
+  readonly botSessionReset: string;
+  readonly accept: string;
+  readonly dismiss: string;
+  /** An artifact chip without a title. */
+  readonly artifact: string;
+  readonly formatTime: (iso: string) => string;
+}
+
+export interface GoatBotNativeMapInput {
+  readonly items: ReadonlyArray<GoatBotChatItem>;
+  /** Live text of replies still arriving, by row id (useGoatBotReplyText). */
+  readonly liveText: ReadonlyMap<string, string>;
+  readonly streaming: ReadonlySet<string>;
+  /** What each reply ran on (useGoatBotScreenModelPolicy captions), by row id. */
+  readonly captions: ReadonlyMap<string, string>;
+  /** Proposals resolved, or being resolved, on this screen. */
+  readonly settledProposals: ReadonlySet<string>;
+  /** Whether an event line's routine or task opens from this screen (GoatBotScreen onOpenEvent). */
+  readonly opensEvent: (subject: GoatBotEventSubject) => boolean;
+  readonly nowMs: number;
+  readonly labels: GoatBotNativeLabels;
+}
+
+export interface GoatBotNativeMapped {
+  readonly rows: ReadonlyArray<FeedRow>;
+  readonly actions: ReadonlyMap<string, GoatBotNativeAction>;
+  /** Every row passes the native schema; checked once per mapped item, so a token re-checks one row. */
+  readonly valid: boolean;
+}
+
+/** Ids of rows the mapper adds beside a chat row; "/" appears in no render key prefix. */
+export const goatBotNativeAnswerId = (key: string) => "goat-bot-native/answer/" + key;
+export const goatBotNativeFilesId = (key: string) => "goat-bot-native/files/" + key;
+
+const lane = (value: string) => ({ base: 0, value });
+
+/** The ids SessionClearedDividerRow draws (spelled here so this file needs no React Native). */
+const SESSION_CLEARED = "session_cleared:";
+const BOT_SESSION_RESET = "session_cleared:bot_session_reset:";
+
+/** A quoted reply reads as a Markdown quote above the reply, where GoatBotReplyQuote draws it. */
+function quoted(quote: string): string {
+  return (
+    quote
+      .split("\n")
+      .map((line) => "> " + line)
+      .join("\n") + "\n\n"
+  );
+}
+
+export function goatBotTaskStatus(card: Pick<GoatBotTaskCard, "tone">): WorkStatus {
+  switch (card.tone) {
+    case "active":
+      return "running";
+    case "attention":
+      return "waiting";
+    case "danger":
+      return "failed";
+    default:
+      return "done";
+  }
+}
+
+interface MappedItem {
+  readonly rows: ReadonlyArray<FeedRow>;
+  readonly actions: ReadonlyArray<readonly [string, GoatBotNativeAction]>;
+}
+
+interface CheckedItem extends MappedItem {
+  readonly valid: boolean;
+}
+
+/** What an item's rows depend on beyond the item itself; equal inputs give the same row objects. */
+interface ItemInputs {
+  readonly live: string | undefined;
+  readonly streaming: boolean;
+  readonly caption: string | undefined;
+  readonly settled: boolean;
+  readonly opens: boolean;
+}
+
+/**
+ * Mapped rows by source item, so a token re-maps only the streaming reply and the batcher skips every other row by
+ * identity. One cache per feed (its labels and clock stay fixed while it is mounted).
+ */
+export type GoatBotNativeRowCache = WeakMap<object, { readonly inputs: ItemInputs; readonly mapped: CheckedItem }>;
+
+function itemInputs(item: GoatBotChatItem, input: GoatBotNativeMapInput): ItemInputs {
+  return {
+    live: input.liveText.get(item.id),
+    streaming: input.streaming.has(item.id),
+    caption: input.captions.get(item.id),
+    settled: item.kind === "event" && item.botProposal !== undefined && input.settledProposals.has(item.botProposal.proposalId),
+    opens: item.kind === "event" && item.subject !== undefined && input.opensEvent(item.subject),
+  };
+}
+
+const sameInputs = (a: ItemInputs, b: ItemInputs) =>
+  a.live === b.live && a.streaming === b.streaming && a.caption === b.caption && a.settled === b.settled && a.opens === b.opens;
+
+function mapItem(item: GoatBotChatItem, inputs: ItemInputs, input: GoatBotNativeMapInput): MappedItem {
+  const { labels } = input;
+  if (item.kind === "unread") return { rows: [{ kind: "separator", id: item.id, label: labels.newMessages }], actions: [] };
+  const id = goatBotRenderKey(item);
+  switch (item.kind) {
+    case "day": {
+      const { lead, time } = goatBotStampParts(item.at, input.nowMs, labels.formatTime);
+      return { rows: [{ kind: "separator", id, label: lead && time ? lead + " " + time : lead + time }], actions: [] };
+    }
+    case "user": {
+      const pending = item.delivery.state === "queued" || item.delivery.state === "sending";
+      const time = labels.formatTime(item.createdAt);
+      const rows: FeedRow[] = [
+        { kind: "user", id, text: lane(item.text), ...(pending ? { pending: true } : {}), ...(time ? { timestamp: time } : {}) },
+      ];
+      if (item.attachments !== undefined && item.attachments.length > 0) {
+        rows.push({
+          kind: "media",
+          id: goatBotNativeFilesId(id),
+          items: item.attachments.map((file) => ({ id: file.id, kind: "file" as const, label: file.name })),
+        });
+      }
+      return { rows, actions: [] };
+    }
+    case "bot": {
+      const text = inputs.live ?? item.text;
+      if (item.tone === "failure") return { rows: [{ kind: "status", id, tone: "danger", text: lane(text) }], actions: [] };
+      const rows: FeedRow[] = [
+        {
+          kind: "assistant",
+          id,
+          text: lane((item.replyTo ? quoted(item.replyTo) : "") + text),
+          ...(inputs.streaming ? { streaming: true } : {}),
+          ...(inputs.caption ? { model: inputs.caption } : {}),
+        },
+      ];
+      if (item.answer !== undefined) {
+        const time = item.answeredAt === undefined ? "" : labels.formatTime(item.answeredAt);
+        rows.push({
+          kind: "user",
+          id: goatBotNativeAnswerId(id),
+          text: lane(item.answer),
+          ...(item.answerSending ? { pending: true } : {}),
+          ...(time ? { timestamp: time } : {}),
+        });
+      }
+      return { rows, actions: [] };
+    }
+    case "artifact": {
+      const { artifact } = item;
+      return {
+        rows: [{ kind: "artifact", id, artifactId: artifact.artifactId, title: artifact.title ?? labels.artifact }],
+        actions: [[id, { kind: "artifact", artifactId: artifact.artifactId, version: artifact.version }]],
+      };
+    }
+    case "event": {
+      if (item.id.startsWith(SESSION_CLEARED)) {
+        const label = item.id.startsWith(BOT_SESSION_RESET) ? labels.botSessionReset : labels.contextCleared;
+        return { rows: [{ kind: "separator", id, label }], actions: [] };
+      }
+      const proposal = item.botProposal;
+      if (proposal !== undefined) {
+        const { fields } = proposal;
+        const open = proposal.status === "pending" && Date.parse(proposal.expiresAt) > input.nowMs && !inputs.settled;
+        return {
+          rows: [
+            {
+              kind: "approval",
+              id,
+              requestId: proposal.proposalId,
+              title: (fields.avatar ? fields.avatar + " " : "") + fields.name,
+              detail: [fields.purpose, fields.why, fields.instructions].filter(Boolean).join("\n\n"),
+              decisions: ["accept", "decline"],
+              labels: [labels.accept, labels.dismiss],
+              ...(open ? {} : { resolved: true }),
+            },
+          ],
+          actions: [[id, { kind: "proposal", proposalId: proposal.proposalId }]],
+        };
+      }
+      const subject = item.subject;
+      if (subject !== undefined && inputs.opens && goatBotEventSubjectSpan(item) !== undefined) {
+        return {
+          rows: [{ kind: "botActivity", id, threadId: subject.id, title: item.text, status: "done" }],
+          actions: [[id, { kind: "event", subject }]],
+        };
+      }
+      return { rows: [{ kind: "status", id, tone: "info", text: lane(item.text) }], actions: [] };
+    }
+    case "task": {
+      // goatBotNativeFeedFallback keeps chats with work cards on the RN feed; the card is mapped for completeness.
+      const { card } = item;
+      const target = card.target;
+      return {
+        rows: [
+          {
+            kind: "botActivity",
+            id,
+            threadId: target.kind === "thread" ? target.threadId : "",
+            title: card.title,
+            status: goatBotTaskStatus(card),
+            ...(target.kind === "thread" && target.host ? { machine: target.host } : {}),
+            detail: [card.statusLabel, card.attemptLabel, card.attentionLabel].filter(Boolean).join(" · "),
+          },
+        ],
+        actions:
+          target.kind === "thread"
+            ? [[id, { kind: "thread", environmentId: target.environmentId, threadId: target.threadId }]]
+            : [],
+      };
+    }
+    case "html-render":
+      // goatBotNativeFeedFallback keeps these chats on the RN feed.
+      return { rows: [], actions: [] };
+  }
+}
+
+export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatBotNativeRowCache): GoatBotNativeMapped {
+  const rows: FeedRow[] = [];
+  const actions = new Map<string, GoatBotNativeAction>();
+  const seen = new Set<string>();
+  let valid = true;
+  for (const item of input.items) {
+    const inputs = itemInputs(item, input);
+    const cached = cache?.get(item);
+    const mapped = cached !== undefined && sameInputs(cached.inputs, inputs) ? cached.mapped : checked(mapItem(item, inputs, input));
+    if (cache !== undefined && mapped !== cached?.mapped) cache.set(item, { inputs, mapped });
+    valid &&= mapped.valid;
+    for (const row of mapped.rows) {
+      // The feed refuses a batch with a repeated id; a repeated key keeps its first row, as the RN list does.
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      rows.push(row);
+    }
+    for (const [id, action] of mapped.actions) if (!actions.has(id)) actions.set(id, action);
+  }
+  return { rows, actions, valid };
+}
+
+const checked = (mapped: MappedItem): CheckedItem => ({ ...mapped, valid: goatBotNativeRowsValid(mapped.rows) });
+
+/** True when every row passes the native schema (the reference reducer's validateRow, which Swift and Kotlin share). */
+export function goatBotNativeRowsValid(rows: ReadonlyArray<FeedRow>): boolean {
+  return rows.every((row) => validateRow(row) !== null);
+}
+
+/** An approval decision a proposal takes: accept or dismiss, nothing else the feed might send. */
+export function goatBotProposalAccept(decision: ApprovalDecision): boolean | null {
+  if (decision === "accept") return true;
+  if (decision === "decline") return false;
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Theme
+
+/** Theme variables are `--color-*` names (generated-uniwind-themes.css) to CSS colors. */
+export type GoatBotThemeVariables = Readonly<Record<string, string | undefined>>;
+
+/**
+ * The native feed's theme from the active palette, with the bot chat's own surfaces: the canvas is the screen
+ * (`bg-screen`) and the person's messages use the GOAT Bot person bubble, as GoatBotPersonPill draws them. The status
+ * dots follow GoatBotTaskRow's STATUS_DOT (running = foreground, done = muted, failed = danger; waiting is the feed's
+ * warning). Type sizes follow the person's base font size.
+ */
+export function goatBotNativeFeedTheme(variables: GoatBotThemeVariables, baseFontSize: number): FeedThemeResult {
+  const native: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(variables)) native[name] = value === undefined ? undefined : themeColorToNativeColor(value);
+  const personForeground = native["--color-goat-person-message-foreground"];
+  const surfaces = {
+    ...native,
+    "--color-thread-canvas": native["--color-screen"],
+    "--color-user-bubble": native["--color-goat-person-message"],
+    "--color-user-bubble-foreground": personForeground,
+    "--color-user-bubble-foreground-muted": personForeground === undefined ? undefined : themeColorWithAlpha(personForeground, 0.78),
+  };
+  const status = {
+    running: native["--color-foreground"] ?? "",
+    done: native["--color-foreground-muted"] ?? "",
+    failed: native["--color-danger-foreground"] ?? "",
+  };
+  return threadFeedThemeFromVariables(surfaces, status, feedTypographyFromMarkdownSizes(resolveMarkdownFontSizes(baseFontSize)));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Incremental batches
+
+const lanesOf = (row: FeedRow): ReadonlyArray<TextLaneName> => TEXT_LANES_BY_KIND[row.kind];
+
+function withoutLanes(row: FeedRow): FeedRow {
+  const { text: _text, output: _output, ...fields } = row;
+  return fields as FeedRow;
+}
+
+const fieldsKey = (row: FeedRow) => JSON.stringify(withoutLanes(row));
+
+function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
+  const ops: RowOp[] = [];
+  for (const name of lanesOf(next)) {
+    const held = previous[name]?.value ?? "";
+    const value = next[name]?.value ?? "";
+    if (held === value) continue;
+    // Every lane the mapper makes starts at stream offset 0 and is never trimmed, so the held end is its length.
+    if (value.startsWith(held)) {
+      ops.push({ op: "appendText", id: next.id, lane: name, offset: held.length, text: value.slice(held.length), base: 0 });
+    } else {
+      ops.push({ op: "replaceText", id: next.id, lane: name, base: 0, text: value });
+    }
+  }
+  return ops;
+}
+
+/**
+ * The ops that turn `previous` into `next`, or null when only a whole new window can: rows kept by both must keep
+ * their order. Removals come first, then field and lane changes of kept rows, then inserts anchored on the row before
+ * them in `next` (kept, or inserted earlier in the same batch). Rows that are the same object are skipped unread.
+ */
+export function goatBotFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyArray<FeedRow>): RowOp[] | null {
+  const before = new Map(previous.map((row) => [row.id, row]));
+  const kept = new Set<string>();
+  for (const row of next) {
+    const old = before.get(row.id);
+    if (old !== undefined && old.kind === row.kind) kept.add(row.id);
+  }
+  const keptBefore = previous.filter((row) => kept.has(row.id)).map((row) => row.id);
+  const keptAfter = next.filter((row) => kept.has(row.id)).map((row) => row.id);
+  if (keptBefore.some((id, index) => keptAfter[index] !== id)) return null;
+  const ops: RowOp[] = [];
+  const removed = previous.filter((row) => !kept.has(row.id)).map((row) => row.id);
+  if (removed.length > 0) ops.push({ op: "remove", ids: removed });
+  for (const row of next) {
+    const old = before.get(row.id);
+    if (!kept.has(row.id) || old === row || old === undefined) continue;
+    if (fieldsKey(old) !== fieldsKey(row)) ops.push({ op: "updateItem", row: withoutLanes(row) });
+    ops.push(...laneOps(old, row));
+  }
+  let run: FeedRow[] = [];
+  let anchor: string | null = null;
+  const flush = () => {
+    if (run.length > 0) ops.push({ op: "insert", afterId: anchor, rows: run });
+    run = [];
+  };
+  next.forEach((row, index) => {
+    if (kept.has(row.id)) {
+      flush();
+      return;
+    }
+    if (run.length === 0) anchor = index === 0 ? null : next[index - 1]!.id;
+    run.push(row);
+  });
+  flush();
+  return ops;
+}
+
+/** Whole windows refused in a row after which the chat goes back to the RN feed for good. */
+export const GOAT_BOT_NATIVE_REFUSAL_LIMIT = 2;
+
+/**
+ * The rows the native feed holds and its revision, as far as this side knows. `next` assumes each batch it returns
+ * is applied; after a refusal (or a send that never reached the view) the following batch is a whole window on top
+ * of the revision the feed kept. `gaveUp` turns true once GOAT_BOT_NATIVE_REFUSAL_LIMIT whole windows in a row were
+ * refused, so a row the native side will not take cannot loop.
+ */
+export class GoatBotFeedBatcher {
+  #rows: ReadonlyArray<FeedRow> = [];
+  #revision = 0;
+  #needsWindow = true;
+  #lastWasWindow = false;
+  #windowRefusals = 0;
+
+  get revision(): number {
+    return this.#revision;
+  }
+
+  get gaveUp(): boolean {
+    return this.#windowRefusals >= GOAT_BOT_NATIVE_REFUSAL_LIMIT;
+  }
+
+  next(rows: ReadonlyArray<FeedRow>): RowBatch | null {
+    if (this.gaveUp) return null;
+    const ops = this.#needsWindow ? null : goatBotFeedOps(this.#rows, rows);
+    if (ops !== null && ops.length === 0) return null;
+    const batch: RowBatch = {
+      fromRevision: this.#revision,
+      revision: this.#revision + 1,
+      ops: ops ?? [{ op: "resetWindow", rows }],
+      hasMore: false,
+    };
+    this.#rows = rows;
+    this.#revision = batch.revision;
+    this.#needsWindow = false;
+    this.#lastWasWindow = ops === null;
+    return batch;
+  }
+
+  /** The feed took the last batch. */
+  accepted(): void {
+    if (this.#lastWasWindow) this.#windowRefusals = 0;
+  }
+
+  /** The feed refused the last batch and still holds `revision` (0 for a view that never took one). */
+  refused(revision: number): void {
+    if (this.#lastWasWindow) this.#windowRefusals += 1;
+    this.#revision = revision;
+    this.#needsWindow = true;
+  }
+
+  /**
+   * The last batch never reached the view (not mounted yet, or the call threw). It still holds what it held before,
+   * as far as this side knows; the next batch is a whole window on top of that, and nothing counts as refused.
+   */
+  notDelivered(fromRevision: number): void {
+    this.#revision = fromRevision;
+    this.#needsWindow = true;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Events
+
+export interface GoatBotNativeEventContext {
+  readonly environmentId: EnvironmentId | null;
+  /** The shown conversation, whose workspace a file link's path belongs to. */
+  readonly threadId: string | null;
+  readonly threadRefs: () => ReadonlyArray<ScopedThreadRef>;
+  readonly actions: ReadonlyMap<string, GoatBotNativeAction>;
+}
+
+/** What the RN chat does for each target: the same handlers its rows call. */
+export interface GoatBotNativeHandlers {
+  readonly openThread: (thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId }) => void;
+  readonly openExternal: (href: string) => void;
+  readonly openFile: (target: Extract<GoatBotMarkdownLinkTarget, { readonly kind: "file" }>) => void;
+  readonly openArtifact: (artifact: { readonly artifactId: string; readonly version: number | null }) => void;
+  readonly openEvent: (subject: GoatBotEventSubject) => void;
+  readonly resolveProposal: (proposalId: string, accept: boolean) => void;
+  readonly copyCode: (code: string) => void;
+}
+
+export type GoatBotNativeEvent = {
+  readonly [Name in keyof FeedEvents]: { readonly name: Name; readonly payload: FeedEvents[Name] };
+}[keyof FeedEvents];
+
+/** A link in bot text, opened as GoatBotMarkdown.openLink opens it; anything else opens nothing. */
+function openLink(href: string, context: GoatBotNativeEventContext, handlers: GoatBotNativeHandlers): void {
+  const target = goatBotMarkdownLinkTarget(href, context.environmentId, context.threadRefs(), context.threadId);
+  if (target?.kind === "thread") handlers.openThread({ environmentId: target.thread.environmentId, id: target.thread.threadId });
+  else if (target?.kind === "external") handlers.openExternal(target.href);
+  else if (target?.kind === "file") handlers.openFile(target);
+}
+
+/**
+ * Routes one native feed event. Row targets come from the action table by row id, and each kind of tap answers only
+ * its own kind of action; the ids a payload carries (thread, artifact, request) never pick where a tap goes.
+ */
+export function dispatchGoatBotNativeEvent(
+  event: GoatBotNativeEvent,
+  context: GoatBotNativeEventContext,
+  handlers: GoatBotNativeHandlers,
+): void {
+  switch (event.name) {
+    case "onOpenFileLink":
+      return openLink(event.payload.path, context, handlers);
+    case "onOpenLink":
+      return openLink(event.payload.url, context, handlers);
+    case "onCopyCode":
+      return handlers.copyCode(event.payload.code);
+    case "onOpenThread": {
+      const action = context.actions.get(event.payload.rowId);
+      if (action?.kind === "thread") handlers.openThread({ environmentId: action.environmentId, id: action.threadId });
+      else if (action?.kind === "event") handlers.openEvent(action.subject);
+      return;
+    }
+    case "onOpenArtifact": {
+      const action = context.actions.get(event.payload.rowId);
+      if (action?.kind === "artifact") handlers.openArtifact({ artifactId: action.artifactId, version: action.version });
+      return;
+    }
+    case "onApprovalDecision": {
+      const action = context.actions.get(event.payload.rowId);
+      const accept = goatBotProposalAccept(event.payload.decision);
+      if (action?.kind === "proposal" && accept !== null) handlers.resolveProposal(action.proposalId, accept);
+      return;
+    }
+    default:
+      // GOAT Bot rows have no Steer, media, turn diffs, templates, toggles or WebViews; scroll is the screen's.
+      return;
+  }
+}

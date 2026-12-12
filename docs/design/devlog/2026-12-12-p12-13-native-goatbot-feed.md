@@ -76,9 +76,72 @@ out one at a time through `GoatThreadFeedHandle.applyRowBatch`. A streaming toke
 ### Verification plan
 RED->GREEN `goatBotNativeRowMapper.test.ts`: every row kind maps (table above); batches replayed through the module's
 reference reducer `applyRowBatch` rebuild the mapped rows; 200 streaming tokens = 200 batches of exactly one
-`appendText` (0 `resetWindow`/insert/update); renderKey swap at a run's end = lane op only; reorder -> one reset;
+`appendText` (0 `resetWindow`/insert/update); renderKey swap at a run's end = one `updateItem` + one lane op; reorder -> one reset;
 rejection -> reset; event routing equals the RN handlers (file -> `ThreadFile` params, thread, external, artifact,
 proposal, task, event); gate false for flag `rn`, missing view, and each RN-only row; theme from shipped light/dark
 variables. Then `pnpm --filter @goat/mobile typecheck`, `vp test` (`goat-bot`, `reactCompilerCoverage`,
 `colorClassCoverage`, `startupModuleGraph`), `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
 Simulator proof: the origin thread (Hermes build of this head).
+
+## A-gate round 1: FAIL, plan revised
+
+Two independent reviews of the plan before any code: Codex `gpt-6.1-terra` xhigh (thr_fe454bdbc05f36bff88dd5b7a4bfe400) and an
+Opus 5.5 advisor (`aside exec`, read the files on disk). Both FAIL; every finding below was checked against source and
+accepted unless it says otherwise.
+
+1. P1, unreachable native path. The module is not autolinked, so `mobile.feedBot = native` cannot show the native feed
+   in this head. **Coordinator decision (B):** this PR stays inside its owned paths; P12-12 links
+   `@goat/mobile-thread-feed-native` in `apps/mobile/package.json` and compiles the Expo module DSL in Xcode. Until
+   then `expo.getViewConfig("GoatThreadFeed")` is null and every chat keeps the RN feed.
+2. P1, flipping renderers. Part 12 flags never flip a rendering path mid-session (`part12Flags.ts`), and switching
+   lists loses scroll position and row state. **Revised:** each conversation (component keyed by environment, thread
+   and task) chooses once, when its first rows arrive (an empty chat shows the RN empty state), and afterwards only
+   ever goes native -> RN. Open questions and failed sends no longer force RN: their controls dock under the list.
+3. P1, live text. The plan named `liveText` without a source. **Revised:** one `LiveReplyText` child per streaming
+   reply with a source thread calls `useGoatBotReplyText` (as the RN row does) and reports into a map; the fallback
+   check reads that live text, so a live visual still streaming is caught before its row commits.
+4. P1, actions and data the native cells cannot show. **Revised:** chats with work cards (servers without task
+   threads only), html renders, live visuals, tables or a person's photos/videos stay on (or go back to) RN. The rest
+   are known limits below, all module API work in P12-12's paths.
+5. P1, refusal loop (advisor). **Revised:** every mapped row is checked with the module's `validateRow` once when it is
+   mapped (an invalid row keeps RN), and two whole windows refused in a row make the batcher give up and the chat go
+   back to RN. A batch that never reached the view (not mounted, call threw) is resent as a window without counting.
+6. P2, pending text invisible in light mode (advisor). The person bubble is `--color-goat-person-message`
+   (near-black in light), so the thread's muted bubble ink would be dark on dark. **Revised:** muted = the person
+   bubble's own foreground at 0.78 alpha.
+7. P2, per-token cost (advisor). **Revised:** mapped rows are cached per source item (WeakMap, keyed by the inputs
+   each row depends on) and the diff skips identical row objects, so a token maps and compares one row.
+8. P2, `newBelow` follows `pinned` (the native auto-follow rule), not `nearBottom`. Approvals: only accept/decline
+   reach `resolveProposal`, buttons close while the decision is on its way and reopen with the RN card's alert on
+   failure. Steer does nothing (no GOAT Bot row has one). Each tap kind answers only its own action kind. The unread
+   pill is hidden while the native feed shows (it jumps to the "New" line, which needs `scrollToRow`).
+9. Rejected: the plan's claim that the end-of-run bubble swap is "lane op only"; it is one `updateItem` (`streaming`
+   off) plus at most one lane op, and the test says so.
+
+### Known limits of the native GOAT Bot feed (flag-gated, default `rn`)
+
+Each needs native module API that belongs to P12-12 (`apps/mobile/modules/goat-thread-feed/**`):
+- No long-press message menu (Copy / Select text / Share) and no link long-press menu; no native text selection.
+- No `scrollToRow` or viewability: the unread pill is hidden, Find in chat and alert attention cannot scroll to their
+  row, and the "New" line never reports itself seen. Pull to refresh is not offered. Earlier history loads from the
+  Load earlier control above the list (no drag-to-top paging).
+- Bare URLs are not linked (the native Markdown links `[label](url)` only); a reply's memory report link, Library file
+  cards, the proactive update label, time captions and read receipts are not drawn; a proposal shows Accept/Dismiss
+  or nothing, without its outcome label; an openable event line is drawn as a done activity card.
+
+## Build (B)
+
+- `goatBotNativeRowMapper.ts` (pure, unit project): row mapping with per-item cache and validity, fallback reasons,
+  `GoatBotFeedBatcher` (incremental ops, windows after refusals, circuit breaker), theme, event dispatcher.
+- `GoatBotNativeFeed.tsx` (lazy chunk): per-conversation latch, live text children, one-at-a-time sender, handlers
+  (same functions as the RN rows: `goatBotMarkdownLinkTarget`, `openGoatBotFileLink`, `tryOpenExternalUrl`,
+  `ArtifactViewer`, `resolveProposal`, `tryCopyTextWithHaptic`), docked answers and Retry/Discard, header and
+  progress footer.
+- `GoatBotScreen.tsx`: `nativeBotFeed(<LegendList ... />)` returns the same element when the launch flag is `rn`;
+  with `native` it renders the lazy feed with that element as its fallback. Plus a handle ref for scroll-to-newest
+  and show-sent, a `nativeFeedShown` flag for the unread pill, and the Load earlier header moved to a const.
+- The two screen suites with hand-written React Native mocks (`GoatBotScreen.events`, `.notes`) mock
+  `part12Flags` to the shipped `rn`; the app resolves the launch at start (`installMobilePerfHarness`).
+
+RED: `03202eccf7` (mapper suite, module missing). Mutation checks: lane updates forced to `replaceText` and a latch
+that flips back to native each fail 6 tests across the mapper and component suites.
