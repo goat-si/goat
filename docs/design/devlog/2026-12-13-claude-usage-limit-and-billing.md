@@ -4,7 +4,8 @@
 
 #5692 and #5693 cover Claude recovery from 429 and HTTP 400 billing failures. The
 reports used nightly `41e5670357fa`. The Linux fix branch started at
-`8829770dfd43` and the first implementation commit is `0173eabfd3`.
+`8829770dfd43`. The implementation and expected-run validation are in
+`0173eabfd3` and `be226606c0`.
 
 ## Audit and decisions
 
@@ -25,6 +26,12 @@ reports used nightly `41e5670357fa`. The Linux fix branch started at
 - Chromium on Linux with an isolated fake host showed Retry disabled while the
   429 run was active and enabled after that same run failed. One click then
   sent exactly one retry command with the original run ID.
-- The PR records the remaining Linux check results.
+- The Claude engine library passed 137 tests, the host library passed 107,
+  and the host core-behaviour target passed all 334 tests, including the
+  active and idle usage-limit retry regression. Clippy and the ratchets passed.
+- The parallel host-core library run reported 12 worktree cleanup failures
+  where process checks kept the fixture worktrees. The full web run reported
+  failures in appearance review, palette scale, and project settings. Those
+  web files passed on a focused rerun.
 - NOT RUN: macOS desktop and a live Anthropic billing account. The Linux
   checks use loopback, fake-engine, and fake-host fixtures.
