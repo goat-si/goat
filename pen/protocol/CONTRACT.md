@@ -686,6 +686,13 @@ Proofs are Ed25519 signatures by the node's signing key, b64:
 
 The **token** answer is `{"assertion":<assertion>,"account":{"sub","email"},"loginKey":{kid,pub},"mesh":{"meshId","members":[{"nodeId","signPub","noisePub","name"}...]}}`, with `mesh` `null` when no mesh is registered for the account. The client verifies the assertion under `loginKey` and checks that it names its own keys, that `iss` is the service URL it called, and that `sub` is `account.sub`.
 
+**Verification page.** The person finishes a device flow in a browser at `verificationUri` (`/device`), where the service turns the user code into a provider sign-in with `POST /v1/oauth/<provider>/start` `{"code"}`. The node never calls these, but its sign-in is only as safe as they are (RFC 8628 sections 3.3, 5.1 and 5.4), so the service must:
+
+- Before any provider redirect, once a valid code is entered, show the requesting machine's `name` from `/v1/device/start` (as text, never as a trusted identifier), repeat the user code with a warning to continue only if this exact code is on the computer the person is signing in right now, and offer a one-click deny; a denied flow answers `/v1/device/token` with 403. A wrong or expired code reveals no device detail. (#5670)
+- Throttle wrong user codes per source: after a small number of failures (for example 5 in 10 minutes) `/v1/oauth/<provider>/start` answers 429 with `Retry-After`, and the page says when to try again in words; before that a wrong code gets the same generic 404 (`device_code_not_found`) as any unknown code. This bucket is separate from the `/v1/device/start` and `/v1/device/token` limits. (#5659)
+
+Both are open in the goat-cloud login service as of 2026-12-13.
+
 **Assertion.** Wire form `{"body":"<b64>","sig":"<b64>"}` with exactly these members; the body is at most 2048 bytes and decodes strictly (exactly these members, none repeated): `v` (1), `iss` (the service URL), `kid`, `sub`, `email`, `signPub`, `noisePub`, `iat`, `exp` (Unix seconds). `sig = Ed25519(loginKey, "pen-login/1 assertion" || SHA-256(body))`. A valid assertion has `exp - iat = 600`, a non-empty `sub`, an `email` of at most 254 bytes, no C0 control or DEL in `sub` or `email`, and valid keys.
 
 A **member's check** against its binding: `kid` is the binding key's and the signature verifies under it; `iss` equals the binding's `loginUrl`; `sub` equals the binding's `sub`; and `iat - 60 s ≤ now < exp + 60 s`. `login.json` has proofs, an assertion and check cases at the edges of the skew.
