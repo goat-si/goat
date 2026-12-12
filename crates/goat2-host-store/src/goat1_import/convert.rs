@@ -7,6 +7,11 @@
 //! message in GOAT 2 starts a fresh engine session. Item shapes follow GOAT 1's
 //! `OrchestrationV2TurnItem` (`packages/contracts/src/orchestrationV2.ts:1455-1697` @ 916b5ccc1b2), which
 //! GOAT 2's `TurnItem` ports; fields GOAT 2 has no place for are left out.
+//!
+//! Rows GOAT 1 never shows stay out, as in its timeline (`isOrchestrationV2TurnItemVisible`,
+//! `packages/shared/src/orchestrationV2Timeline.ts`, and `isShownUserMessageItem`,
+//! `apps/server/src/orchestration-v2/modelSwitch.ts` @ 916b5ccc1b2): runs undone by a rollback,
+//! queued messages that never ran, answers folded into their question, and `/compact` commands.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,8 +19,8 @@ use std::path::Path;
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
     ChatAttachment, EngineConfig, FollowUpMode, InputAccepted, InputId, InputMode, InputSource,
-    ItemId, ModelSelection, ParentRef, ProjectId, ProviderInstanceId, RunId, RunOutcome,
-    RuntimeMode, ThreadCreated, ThreadId, ThreadKind, TurnItem, TurnItemBody,
+    ModelSelection, ParentRef, ProjectId, ProviderInstanceId, RunId, RunOutcome, RuntimeMode,
+    ThreadCreated, ThreadId, ThreadKind, TurnItem, TurnItemBody,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -132,8 +137,6 @@ pub(super) struct ThreadPlan {
     /// GOAT 1 archived the thread at this time.
     pub archive_at: Option<String>,
     pub items_skipped: u32,
-    /// Subagent threads this one started: GOAT 1 child thread id -> the item that started it.
-    pub children: Vec<(String, ItemId)>,
     /// What the import could not carry over, without message text.
     pub notes: Vec<String>,
 }
@@ -211,7 +214,11 @@ pub(super) fn thread(
         title,
         project_id: placement.project_id,
         bot_id: None,
-        side_chat_of: None,
+        // A GOAT 1 side chat stays beside its main thread (v1 `sideChatOf`).
+        side_chat_of: str_of(&source.payload, "sideChatOf")
+            .and_then(|main| ctx.ids.get(main))
+            .filter(|main| **main != id)
+            .cloned(),
         forked_from: None,
         engine_ref: None,
         workspace: None,
@@ -235,18 +242,11 @@ pub(super) fn thread(
         runs: Vec::new(),
         archive_at: None,
         items_skipped: 0,
-        children: Vec::new(),
         notes: Vec::new(),
     };
 
     let mut by_run: HashMap<&str, Vec<&V1Item>> = HashMap::new();
     for item in items {
-        if item.kind == "subagent"
-            && let Some(child) = str_of(&item.payload, "childThreadId")
-        {
-            plan.children
-                .push((child.to_owned(), ItemId::new(item.id.clone())));
-        }
         match item.run_id.as_deref() {
             Some(run) if runs.iter().any(|r| r.id == run) => {
                 by_run.entry(run).or_default().push(item)
@@ -268,10 +268,23 @@ pub(super) fn thread(
 
     let mut failed_items = 0u32;
     for run in runs {
-        let run_items = by_run.remove(run.id.as_str()).unwrap_or_default();
-        // A run GOAT 1 never started has nothing to show.
+        let mut run_items = by_run.remove(run.id.as_str()).unwrap_or_default();
+        // A run a rollback undid is gone from GOAT 1's timeline, with all its rows.
+        if run.status == "rolled_back" {
+            plan.items_skipped = plan.items_skipped.saturating_add(count(run_items.len()));
+            continue;
+        }
+        let shown = run_items.len();
+        run_items.retain(|item| !hidden_row(item, &run.status));
+        plan.items_skipped = plan
+            .items_skipped
+            .saturating_add(count(shown - run_items.len()));
+        // A run GOAT 1 never started, or a queued one it dropped, has nothing to show.
         if run_items.is_empty()
-            && matches!(run.status.as_str(), "preparing" | "queued" | "starting")
+            && matches!(
+                run.status.as_str(),
+                "preparing" | "queued" | "starting" | "cancelled"
+            )
         {
             continue;
         }
@@ -286,7 +299,14 @@ pub(super) fn thread(
                 .and_then(|message_id| {
                     messages
                         .message(message_id)
-                        .filter(|m| str_of(m, "role") == Some("user"))
+                        .filter(|m| {
+                            str_of(m, "role") == Some("user")
+                                && !hidden_message(
+                                    message_id,
+                                    str_of(m, "text"),
+                                    m.get("attachments"),
+                                )
+                        })
                         .map(|m| input_from_message(&m, message_id, messages))
                 })
                 .unwrap_or((None, false)),
@@ -357,6 +377,39 @@ fn is_left_out_kind(kind: &str) -> bool {
     )
 }
 
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// A user message GOAT 1 never shows as one: an answer it folds into its question, or a
+/// `/compact` command it shows as the compaction (`isShownUserMessageItem`,
+/// `isCompactionCommandMessage` @ 916b5ccc1b2).
+fn hidden_message(message_id: &str, text: Option<&str>, attachments: Option<&Value>) -> bool {
+    message_id.starts_with("async-answer:")
+        || (text.is_some_and(|t| t.trim().eq_ignore_ascii_case("/compact"))
+            && attachments
+                .and_then(Value::as_array)
+                .is_none_or(|list| list.is_empty()))
+}
+
+/// A row of a run whose status is `run_status` that GOAT 1's timeline hides: a queued message
+/// that is still pending or whose run was dropped, or a [hidden_message].
+fn hidden_row(item: &V1Item, run_status: &str) -> bool {
+    if item.kind != "user_message" {
+        return false;
+    }
+    let row = &item.payload;
+    let never_ran = str_of(row, "inputIntent") == Some("queued_turn")
+        && (str_of(row, "status") == Some("pending")
+            || matches!(run_status, "queued" | "cancelled"));
+    never_ran
+        || hidden_message(
+            str_of(row, "messageId").unwrap_or(&item.id),
+            str_of(row, "text"),
+            row.get("attachments"),
+        )
+}
+
 fn engine(payload: &Value, project_root: Option<&str>, ctx: &Context<'_>) -> EngineConfig {
     let selection = payload.get("modelSelection");
     let instance = str_of(payload, "providerInstanceId")
@@ -391,6 +444,8 @@ fn engine(payload: &Value, project_root: Option<&str>, ctx: &Context<'_>) -> Eng
         _ => RuntimeMode::FullAccess,
     };
     let worktree = str_of(payload, "worktreePath").filter(|p| Path::new(p).is_dir());
+    // A folder that is gone is no working folder.
+    let project_root = project_root.filter(|p| Path::new(p).is_dir());
     let cwd = worktree
         .or(project_root)
         .unwrap_or(ctx.default_cwd)

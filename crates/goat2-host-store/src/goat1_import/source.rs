@@ -2,9 +2,10 @@
 //!
 //! A database without a WAL file is opened `immutable`: SQLite then takes no lock and creates no
 //! `-wal`/`-shm` file next to it. With a WAL (GOAT 1 running, or quit without a checkpoint) the
-//! database and its WAL are copied into a private temporary folder first and the copy is opened, so
-//! rows still in the WAL are read and GOAT 1's files are only ever read. A database that changes
-//! while it is read is refused, never half-imported. Schema: `055_OrchestrationV2.ts`,
+//! database and its WAL are copied into a private folder inside GOAT 2's own data folder first and
+//! the copy is opened, so rows still in the WAL are read and GOAT 1's files are only ever read. The
+//! copy goes when the import ends (or at GOAT 2's next start, after a crash). A database that
+//! changes while it is read is refused, never half-imported. Schema: `055_OrchestrationV2.ts`,
 //! `005_Projections.ts` and `attachmentStore.ts` @ 916b5ccc1b2.
 
 use std::collections::HashMap;
@@ -37,6 +38,9 @@ const REQUIRED_TABLES: [&str; 3] = [
     "orchestration_v2_projection_turn_items",
 ];
 const BUSY: &str = "GOAT 1 is writing its database; quit GOAT 1 and run the import again";
+/// Folder name prefix of the private copy inside GOAT 2's `threads/`: the thread store removes
+/// every `.restore-staging-*` folder left there when it next starts.
+const SNAPSHOT_PREFIX: &str = ".restore-staging-goat1-source-";
 
 /// GOAT 1 data folders the import looks at when none is named, in order: Desktop, then Nightly
 /// (`apps/server/src/otherGoatHomes.test.ts:109-110` @ 916b5ccc1b2).
@@ -207,7 +211,9 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn open(dir: &Path) -> Result<Self, Goat1ImportError> {
+    /// Open the database of the GOAT 1 `userdata` folder `dir`. A private copy, when one is
+    /// needed, is made in `scratch` (GOAT 2's `threads/` folder).
+    pub(super) fn open(dir: &Path, scratch: &Path) -> Result<Self, Goat1ImportError> {
         let db = dir.join(DATABASE_FILE);
         match fs::symlink_metadata(&db) {
             Ok(meta) if meta.file_type().is_file() => {}
@@ -227,7 +233,7 @@ impl Source {
             let (conn, snapshot) = match uri {
                 Some(uri) => (open_immutable(&uri)?, None),
                 None => {
-                    let (conn, snapshot) = open_copy(&db)?;
+                    let (conn, snapshot) = open_copy(&db, scratch)?;
                     (conn, Some(snapshot))
                 }
             };
@@ -309,6 +315,29 @@ impl Source {
             })
             .map_err(sql_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(sql_error)
+    }
+
+    /// The `subagent` item that started each child thread, by GOAT 1 child thread id (the first
+    /// one), so a child imported after its parent still names the parent's real item.
+    pub(super) fn subagent_items(&self) -> Result<HashMap<String, String>, Goat1ImportError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT turn_item_id, payload_json FROM orchestration_v2_projection_turn_items \
+                 WHERE type = 'subagent' ORDER BY thread_id, ordinal, turn_item_id",
+            )
+            .map_err(sql_error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(sql_error)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (item, payload) = row.map_err(sql_error)?;
+            if let Some(child) = json(payload).get("childThreadId").and_then(Value::as_str) {
+                out.entry(child.to_owned()).or_insert(item);
+            }
+        }
+        Ok(out)
     }
 
     /// Threads not deleted in GOAT 1, oldest first.
@@ -434,6 +463,10 @@ impl Source {
     /// One listing of the attachments folder. A missing folder has no attachments.
     pub(super) fn attachment_files(&self) -> AttachmentFiles {
         let mut out = AttachmentFiles::default();
+        // The folder itself must be a real folder: a link or junction would list another one.
+        if !fs::symlink_metadata(&self.attachments_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            return out;
+        }
         let Ok(entries) = fs::read_dir(&self.attachments_dir) else {
             return out;
         };
@@ -478,10 +511,12 @@ fn open_immutable(uri: &str) -> Result<Connection, Goat1ImportError> {
     Ok(conn)
 }
 
-/// Copy the database and its WAL into a private folder and open the copy (SQLite folds the WAL in).
-fn open_copy(db: &Path) -> Result<(Connection, SnapshotDir), Goat1ImportError> {
-    let dir = std::env::temp_dir().join(format!("goat2-goat1-import-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&dir).map_err(|e| io_error("make a private copy of the GOAT 1 database", &e))?;
+/// Copy the database and its WAL into a new folder of `scratch` and open the copy (SQLite folds
+/// the WAL in).
+fn open_copy(db: &Path, scratch: &Path) -> Result<(Connection, SnapshotDir), Goat1ImportError> {
+    let dir = scratch.join(format!("{SNAPSHOT_PREFIX}{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir)
+        .map_err(|e| io_error("make a private copy of the GOAT 1 database", &e))?;
     let snapshot = SnapshotDir(dir.clone());
     let copy = dir.join(DATABASE_FILE);
     copy_plain(db, &copy)?;

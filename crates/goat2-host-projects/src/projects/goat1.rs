@@ -1,5 +1,6 @@
 //! GOAT 1 projects as this host's projects (the GOAT 1 thread importer, #5518): the live project of
-//! the same folder, or a new one titled as in GOAT 1 when the folder still exists.
+//! the same folder, or a new one titled as in GOAT 1 when the folder still exists. The importer
+//! asks first ([Goat1Projects::find]) and creates only after it has read GOAT 1 unchanged.
 
 use std::path::Path;
 
@@ -8,26 +9,32 @@ use goat2_host_store::goat1_import::{Goat1Projects, ProjectChoice};
 
 use super::{ProjectCreate, Projects, infer_project_title_from_path};
 
+/// The GOAT 1 title, or one from the folder name when GOAT 1's is not a valid title.
+fn title_for(title: &str, root: &str) -> Option<ProjectText> {
+    ProjectText::parse(title)
+        .or_else(|_| ProjectText::parse(&infer_project_title_from_path(root)))
+        .ok()
+}
+
 impl Goat1Projects for &Projects {
-    fn project_for(&mut self, title: &str, root: &str, dry_run: bool) -> ProjectChoice {
+    fn find(&mut self, title: &str, root: &str) -> ProjectChoice {
         if let Ok(Some(existing)) = self.get_by_workspace_root(root, false) {
             return ProjectChoice::Matched(existing.id);
         }
-        if !Path::new(root).is_dir() {
+        if !Path::new(root).is_dir() || title_for(title, root).is_none() {
             return ProjectChoice::Missing;
         }
-        if dry_run {
-            return ProjectChoice::WouldCreate;
-        }
-        let title = ProjectText::parse(title)
-            .or_else(|_| ProjectText::parse(&infer_project_title_from_path(root)));
-        let Ok(title) = title else {
+        ProjectChoice::WouldCreate
+    }
+
+    fn create(&mut self, id: &ProjectId, title: &str, root: &str) -> ProjectChoice {
+        let Some(title) = title_for(title, root) else {
             return ProjectChoice::Missing;
         };
-        // bootstrap looks the folder up again under the operations lock, so a concurrent create
-        // of the same folder is matched rather than duplicated.
+        // bootstrap looks the folder up again under the operations lock: a project made for the
+        // same folder since find is matched, never duplicated.
         let create = ProjectCreate {
-            project_id: ProjectId::new(format!("project_{}", uuid::Uuid::new_v4().simple())),
+            project_id: id.clone(),
             title,
             workspace_root: root.to_owned(),
             create_workspace_root_if_missing: false,
