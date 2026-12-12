@@ -113,3 +113,117 @@ origin thread, 2026-12-12). Inferred from reading code at the baseline:
   `node scripts/bench/ademark/run.ts --mode app --dry-run`, `node scripts/prove-electron-fuses.ts` on the
   repository's Electron.app (macOS).
 
+## Decisions
+
+- **A-gate (Codex `xai/grok-4.7` xhigh, thr_b37f227fc4d4adc10ea590e33a80712c): FAIL, 5 P1s, all adopted.** The plan above
+  is amended as follows; where this section and the plan differ, this section wins.
+  1. *Bench mode is a new surface on the signed app.* It turns on only with `GOAT2_BENCH=1` and `GOAT2_BENCH_MARKS`
+     naming a sink that already exists as a FIFO (POSIX: `lstat` says FIFO, opened `O_WRONLY|O_NONBLOCK|O_NOFOLLOW`,
+     never created or truncated) or a Windows named pipe the harness serves; a regular file, a symlink or a missing
+     path refuses bench mode. It also needs `GOAT2_DATA_DIR` set to a folder other than the channel's default, so the
+     input driver can only type into a scratch data dir. `GOAT2_BENCH*` is deleted from the host's environment after
+     the spread. With any condition unmet the config is `null`: no module state, IPC handler, timer, listener or
+     host-info field, and the preload installs nothing.
+  2. *Receipt stamps cannot carry C8, A8, A3 or A4.* The preload measures them on one renderer clock and sends
+     durations in `data`: C8 keydown handler time, A8 keydown to the next frame, A3 `send` (the Enter keydown that
+     sends) to the first user row (`thread-created`), A4 `send` to the first non-empty assistant row (`first-word`).
+     Main-stamped `t` (decimal `process.hrtime.bigint()` ns, BigInt math in the harness) is used only for A1/A2.
+     Every sample checks clock calibration: `process-start.t - uptimeMs` must not precede the harness spawn time by
+     more than 50 ms, nor `process-start.t` precede it at all; a miss fails the sample.
+  3. *Harness open order and reaping.* POSIX: `mkfifo`, the harness opens the read end `O_RDWR` (never blocks, never
+     EOF) before spawning. Windows: the harness listens on the named pipe before spawning. The app is spawned in its own
+     process group (POSIX), stopped with SIGTERM (no quit prompt for a signal), and after a deadline its group and the
+     scratch `host.json` host's group are killed (the host is spawned detached, outside the app's group). Windows uses
+     `taskkill /T`, then `/F`, then the host pid. Every debugger spelling is refused: `--inspect*`,
+     `--remote-debugging-port`, `--remote-debugging-pipe`, `--js-flags`, `NODE_OPTIONS`, `ELECTRON_RUN_AS_NODE`,
+     `GOAT2_DEV_INSPECT`. Two builds run ABAB...: each build gets exactly `--runs` samples (7 by default), so the
+     medians are over equal counts; MAD is raw (unscaled), reported, never a gate.
+  4. *Schema v2 stays out of v1.* `schema.ts` and `diff.ts` are unchanged (a v1 fixture test pins that an existing
+     run file still diffs). v2 lives in `schema-v2.ts` with its own parser; absolute budgets live only in `gate.ts`.
+  5. *Presence is not a post-sign proof.* Signature presence (Mach-O `LC_CODE_SIGNATURE`, PE security directory) is
+     reported only. With signing required the audit runs `codesign --verify --strict` on the Electron Framework (not
+     ad-hoc; the team when given) or Get-AuthenticodeSignature through `windows-signing.ts`; a fuse byte patched after
+     signing fails it.
+- **Windows enforcement placement (deviation from the A-gate's suggestion, with reason).** The A-gate suggested passing
+  `GOAT2_SIGNPATH_ENABLED/REQUIRED` into the Windows verify step. That step runs before the evidence uploads, and
+  `docs/operations/windows-signpath.md` requires a leg that SignPath did not fully sign to keep its signed files as
+  evidence. So the verify step requires a valid signature only on an exe a signing step reported signed, and a new step
+  after the uploads ("Audit Electron fuses 7/7 on the signed desktop exe") runs the audit with `--signing-from-env`
+  (`isSigningEnforced`: SignPath on and a dry run, or `GOAT2_SIGNPATH_REQUIRED=on`). `goat2-release.yml`
+  (SignPath off) is unchanged: its Windows legs stay unsigned on purpose.
+- **Linux ASAR integrity exception.** Recorded in the report only while `EnableEmbeddedAsarIntegrityValidation` and
+  `OnlyLoadAppFromAsar` both read ENABLE; if either is off, its own fuse issue fails the audit.
+- **What `--mode app` measures now:** A1, A2, A3, A4, A5 (app tree plus the scratch host tree), A5b, A6 (Electron
+  processes over the idle window), A8, C8 and, with `--scenario soak`, A12. A7, A9, A10, A11 and B1/B2 have schema v2
+  rows and budgets; their producers are later slices and merge their medians into the v2 run.
+- **GOAT 1:** no bench harness and no fuse flip in app code (reported by the A-gate); this slice is new, not a port.
+- **Line budget (ratchet `file-lines-over-1000`, max 0).** `main.ts`, `preload.cts` and `verify-release-artifacts.ts` sat at
+  995, 999 and 997 lines. The bench wiring moved to `apps/desktop/src/bench/mainBench.ts` (5 lines left in `main.ts`) and
+  `apps/desktop/src/bench/benchProbe.ts` (one conditional `require` in `preload.cts`, bundled into `preload.cjs`); the
+  release calls stay on their original lines. No ratchet changed.
+- **Two main.ts invariants kept, two A-gate wishes bent.** `startupImportGraph.test.ts` requires every `ipcMain` handler
+  at `main.ts`'s top level, so `goat2:bench-renderer` is always registered and returns at once without bench mode (one
+  inert listener). `mainBootNoReload.test.ts` allows one `await` in the ready handler (the subsystem chunk), so nothing
+  waits for the bench chunk: `mainBench.ts` chains every use on its load and stamps marks with the event's own time.
+  `bootBundle`: the boot chunk grows by 115 bytes (149,427 to 149,542); `desktopBench.ts`, `benchConfig.ts` and
+  `benchSink.ts` load in their own chunk only when a `GOAT2_BENCH*` variable is set.
+- **C-gate round 1** on `9a2d58ba41`: R1 Codex `xai/grok-4.7` xhigh (thr_406cc99df963897795f961b45df83bdc) FAIL, R2
+  Codex `anthropic/claude-opus-5-5` xhigh (thr_406ac99df96306a095fb61b45df83bdc) FAIL; one P1 each, both fixed in
+  `2d766a42f4`:
+  - R2 P1: first-word fired when an assistant row mounted, on its hidden "GOAT" author heading
+    (`apps/web/src/components/chat/TimelineAssistantRows.tsx:141`). It now reads only the answer body
+    `[data-thread-find-text="true"]`, rendered once the message has text, and ignores "(empty response)".
+  - R1 P1: the data-dir guard compared resolved strings, so a symlink or junction to `~/.goat2`, or a `HOME` pointing
+    elsewhere, passed. It now compares folder identity (`dev:ino`) with every channel's data folder under `HOME` and
+    the account's home, requires the folder to exist, and refuses a folder whose `host.json` names a running host.
+  - P2/P3 also fixed: process-group leftovers after a clean exit fail the sample; the probe is no longer installed once
+    bench mode was refused; any `GOAT2_BENCH*` variable triggers the host scrub; renderer reports chain on the bench
+    load; pending keydowns are bounded; the sink closes a refused fd (`O_NOCTTY` added); typing stops after
+    scenario-error; zero budgets (A9, B2) are equalities and only A12 may be negative; fuse sentinels are deduplicated;
+    `prove-electron-fuses` `release-audit` also runs `codesign --verify --strict`.
+  - Not changed (R1 P3, inferred): a sentinel cannot be found twice across a chunk overlap (a match in chunk i starts
+    before chunk i+1); the dedupe and a straddling-sentinel test pin it anyway.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/a1e75d35` | P14-0 lane | this slice; `origin/goat2` `c7b8b1fd6d` merged in | see the PR head (2026-12-13) |
+
+## Verification Proofs
+
+Observed on `2d766a42f4` plus the `origin/goat2` merge (`07e6e95de6`), macOS 26 arm64:
+
+- `node --test scripts/bench/ademark/*.test.ts`: 88 pass, 0 fail (v1 fixture diff byte for byte; dry-run launches
+  through a real FIFO; host and process-group reaping; calibration miss; regular-file refusal; ABAB and soak runs).
+- `node --test scripts/release/*.test.ts scripts/verify-electron-fuses.test.ts`: 247 tests, 238 pass, 0 fail, 9 skipped
+  (existing Windows-only, `pwsh`, `actionlint` and scratch-binary skips).
+- `apps/desktop`: `node --test src/bench/*.test.ts` plus the IPC, startup-graph, boot, post-paint, preload and boot-bundle
+  suites: 89 pass, 0 fail. Full `pnpm --filter @goat2/desktop test` on `9a2d58ba41`: 1759 pass, 3 fail, 6 skipped; the
+  3 (`ScreenTabChromium` real-Chrome timing, two `applyVerifiedUpdate` macOS swap end-to-end) pass when rerun alone
+  (39/0 and green) and touch nothing this slice changed.
+- RED before GREEN: the universal-slice and post-sign `desktop-fuses` tests failed on the baseline `desktop-fuses.ts`; the
+  Windows workflow test failed without the new step; the first-word body test failed on the pre-fix probe; the
+  symlink/missing-folder bench test failed on the pre-fix controller.
+- `node scripts/prove-electron-fuses.ts --electron-app <Electron 45.5.0.app> --work <scratch>`: 15/15 PASS, including
+  `release-helper` (RunAsNode off ignores `ELECTRON_RUN_AS_NODE`), `control-run-as-node`, `release-audit` (7/7 and
+  `codesign --verify --strict`) and `control-audit` (0/7).
+- `node scripts/bench/ademark/run.ts --mode app --dry-run --scenario first-word --gate` and `--ab --scenario typing`:
+  schema-valid v2 runs, gate PASS (trend), ABAB table.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`: see the PR description
+  for the final-head results.
+
+NOT RUN: a packaged GOAT 2 app in `--mode app` (no release build on this lane machine, and launching a GUI app here would
+take over the person's screen); the Windows named-pipe path and the Windows/Linux packaged audits outside their unit
+fixtures; a real SignPath-signed or notarized artifact through the audit; `actionlint` (not installed here; the
+workflow-lint job checks the workflow change).
+
+## Open Gaps
+
+1. First packaged-app run of `--mode app` (owner or lane G on a release build): confirm the composer drive and the
+   timeline hooks on the real UI, seed a data dir past the first-run screens, and register an `official` machine in
+   `machines.json`.
+2. Producers for A7, A9, A10, A11 and B1/B2 (later Part 14 slices) merge their medians into v2 runs.
+
+
+
