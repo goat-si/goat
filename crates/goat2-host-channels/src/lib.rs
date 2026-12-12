@@ -1,8 +1,10 @@
 //! External messaging channels and pluggable sidecar integrations bridged into the GOAT 2 host.
 //! Moved out of goat2-host (PART_HOT Wave 1a); `goat2_host::channels::...` keeps resolving.
 
+pub mod agent_rule;
 pub mod attachments;
 pub mod bridge_client;
+pub mod channel_scope;
 pub mod discord;
 pub mod discord_passive;
 pub mod sidecar;

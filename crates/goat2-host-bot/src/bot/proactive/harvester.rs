@@ -743,7 +743,10 @@ async fn harvest_slack_passive(
     }
     batch.sources_scanned.push("slack".into());
     let tools = rt.tools();
-    let Some(lease_seq) = tools.lease_seq else {
+    let Some((connection_id, lease_seq)) = tools
+        .default_running()
+        .map(|c| (c.connection_id.clone(), c.lease_seq))
+    else {
         return;
     };
 
@@ -777,7 +780,7 @@ async fn harvest_slack_passive(
             let mut params = serde_json::Map::new();
             params.insert(
                 "connectionId".into(),
-                serde_json::Value::String(tools.connection_id.to_owned()),
+                serde_json::Value::String(connection_id.clone()),
             );
             params.insert("leaseSeq".into(), serde_json::Value::from(lease_seq));
             params.insert(

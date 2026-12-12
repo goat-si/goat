@@ -51,6 +51,7 @@ fn full_ctx(harness: &str) -> SessionInstructionsContext {
         artifacts_skill_path: None,
         memory_block: None,
         worktree_block: None,
+        channel_tools: None,
         final_confirm: false,
     }
 }

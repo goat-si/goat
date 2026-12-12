@@ -347,7 +347,13 @@ pub fn route_slack_event(
         .map(str::to_owned)
         .unwrap_or_else(|| rich_text(event.get("blocks")));
     let dm = s(event, "channel_type") == Some("im");
-    if !dm && config.channel_scope_listed && !config.allowed_channel_ids.contains(channel) {
+    if !crate::channel_scope::channel_in_scope(
+        config.channel_scope_listed,
+        &config.allowed_channel_ids,
+        dm,
+        channel,
+        None,
+    ) {
         return RoutingDecision::Ignore("channel_not_allowed");
     }
     if !dm && event_type == Some("message") && contains_bot_mention(&raw, &config.bot_user_id) {

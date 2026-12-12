@@ -714,6 +714,12 @@ impl Actor {
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
+                        channel_tools: goat2_host_channels::agent_rule::session_rule(
+                            crate::channels::slack_runtime::runtime(&host)
+                                .as_ref()
+                                .map(|rt| rt.tools()),
+                            host.bot_channels().as_deref(),
+                        ),
                         artifacts: session_skills
                             .built_in_skills
                             .iter()

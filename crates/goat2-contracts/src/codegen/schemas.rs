@@ -329,6 +329,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SlackOutboxEntry>(&mut files, "SlackOutboxEntry");
     schema_file::<SlackOutboxStatus>(&mut files, "SlackOutboxStatus");
     schema_file::<SlackToolOptIns>(&mut files, "SlackToolOptIns");
+    schema_file::<SlackScopeReport>(&mut files, "SlackScopeReport");
     schema_file::<ChannelPlatform>(&mut files, "ChannelPlatform");
     schema_file::<ChannelConnectionMode>(&mut files, "ChannelConnectionMode");
     schema_file::<ChannelConnectionStatus>(&mut files, "ChannelConnectionStatus");

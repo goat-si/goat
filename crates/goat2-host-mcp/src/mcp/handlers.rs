@@ -710,6 +710,14 @@ async fn run_handler(
                 None => host.slack_tool(caller, path, args).await,
             }
         }
+        // A Discord tool the host's Discord gate holds back (no enabled connection with a bot
+        // token) is refused here, after every fence, also when called by name.
+        _ if goat2_contracts::is_discord_tool_path(path) => {
+            match host.discord_tool_gate().refusal() {
+                Some(no) => SurfaceResult::err(ErrorCode::Unavailable, no.code, no.message, false),
+                None => host.discord_tool(caller, path, args).await,
+            }
+        }
         _ if part5_ops::is_part5_path(path) => {
             part5_ops::dispatch(service, caller, path, args, e).await
         }

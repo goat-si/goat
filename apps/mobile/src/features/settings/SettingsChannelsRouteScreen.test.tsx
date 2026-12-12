@@ -54,6 +54,7 @@ vi.mock("../goat-bot/MobileBotSvgChips", () => ({
 }));
 
 import { MobileBotChannelsBody, MobileSlackChannelBody } from "./SettingsChannelsRouteScreen";
+import { MobileSlackScopeNotice } from "./MobileSlackParts";
 import { parseBotChannelOAuthCallback } from "./mobileBotChannels";
 import type { MobileBotChannels } from "./useMobileBotChannels";
 import type { MobileSlackChannel } from "./useMobileSlackChannel";
@@ -92,6 +93,16 @@ const CONFIG = {
 const slack = (state: MobileSlackChannel["state"], run: MobileSlackChannel["run"] = vi.fn()): MobileSlackChannel => ({ state, refresh: vi.fn(), run });
 
 describe("Settings › Channels (Slack) on the phone", () => {
+  it("distinguishes unknown, required, feature and complete scope reports", async () => {
+    const unknown = await mount(<MobileSlackScopeNotice />);
+    expect(byTestId(unknown, "slack-scope-unknown")?.textContent).toContain("not checked yet");
+    const required = await mount(<MobileSlackScopeNotice report={{ granted: [], missingRequired: ["chat:write"], missingFeature: [] }} />);
+    expect(byTestId(required, "slack-scope-required")?.textContent).toContain("cannot answer");
+    const feature = await mount(<MobileSlackScopeNotice report={{ granted: [], missingRequired: [], missingFeature: ["users:read"] }} />);
+    expect(byTestId(feature, "slack-scope-feature")?.textContent).toContain("People lookup");
+    const complete = await mount(<MobileSlackScopeNotice report={{ granted: [], missingRequired: [], missingFeature: [] }} />);
+    expect(byTestId(complete, "slack-scope-complete")?.textContent).toContain("All permissions present");
+  });
   it("heads the screen with Slack's logo and says who may use the bot and with what mode (Full Access by default)", async () => {
     const linked = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: CONFIG, linkedUsers: [] })} />);
     expect(byTestId(linked, "slack-logo")?.hasAttribute("data-slack-logo")).toBe(true);
@@ -307,6 +318,15 @@ function makeUnified(
 }
 
 describe("Settings › Channels (3-platform unified Slack / Discord / Telegram)", () => {
+  it("shows each scope state on its unified Slack connection only", async () => {
+    const reports = [undefined, { granted: [], missingRequired: ["chat:write"], missingFeature: [] }, { granted: [], missingRequired: [], missingFeature: ["users:read"] }, { granted: [], missingRequired: [], missingFeature: [] }];
+    const connections = reports.map((scopeReport, index) => ({ ...UNIFIED_SLACK, connectionId: `scope-${index}`, ...(scopeReport ? { scopeReport } : {}) }));
+    const el = await mount(<MobileBotChannelsBody channels={makeUnified({ kind: "ready", computer: "Studio", connections: [...connections, UNIFIED_DISCORD], linkedUsersByConnection: {} })} />);
+    for (const [index, state] of ["unknown", "required", "feature", "complete"].entries()) {
+      expect(byTestId(el, `channel-connection-scope-${index}`)?.querySelector(`[data-testid="slack-scope-${state}"]`)).toBeTruthy();
+    }
+    expect(byTestId(el, "channel-connection-discord-guild-1")?.querySelector('[data-testid="slack-scope-unknown"]')).toBeNull();
+  });
   it("handles no_computer, offline, error + retry, and legacy_slack fallback cleanly", async () => {
     const noComp = await mount(<MobileBotChannelsBody channels={makeUnified({ kind: "no_computer" })} />);
     expect(byTestId(noComp, "channels-notice-no_computer")?.textContent).toContain("Slack, Discord, or Telegram");

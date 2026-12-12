@@ -787,6 +787,7 @@ impl DiscordChannelManager {
             attachment_capability: attachment_capability_for_mode(row.mode),
             last_error: row.last_error.clone(),
             remote_revoke_warning: row.remote_revoke_warning.clone(),
+            scope_report: None,
         })
     }
 }

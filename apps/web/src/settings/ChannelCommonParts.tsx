@@ -16,6 +16,7 @@ import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
 import { copySlackText } from "./slackManifest.ts";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
+import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED,
   boxStyle, choicePillStyle, codeChipStyle, colGap, disclosureBtnStyle, inputStyle, rowBetween, rowCenter,
@@ -564,6 +565,7 @@ export function ChannelConnectionCard({
         <ChannelStatusPill status={connection.status} />
       </div>
 
+      {connection.platform === "slack" ? <SlackScopeNotice report={connection.scopeReport} /> : null}
       <ChannelCapabilityNote platform={connection.platform} capability={connection.attachmentCapability} botHandle={connection.botHandle} />
       {connection.lastError ? <ChannelNotice tone="error" dataAttr={{ "data-channel-connection-error": "" }}><HostErrorText message={connection.lastError} /></ChannelNotice> : null}
       {connection.remoteRevokeWarning ? <ChannelNotice tone="muted">{connection.remoteRevokeWarning}</ChannelNotice> : null}

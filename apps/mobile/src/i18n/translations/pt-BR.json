@@ -3678,5 +3678,22 @@
   "f681d58ae03992a1": "Não foi possível revogar a sessão web.",
   "fa0ac0cea24517b9": "Muitas tentativas de aprovação por QR. Aguarde alguns minutos e tente novamente.",
   "fb159400e1b93773": "Origem do site verificada",
-  "fdbcba8f511cae6f": "Não foi possível revogar o dispositivo."
+  "fdbcba8f511cae6f": "Não foi possível revogar o dispositivo.",
+  "01b9e7aea224f7e1": "Faltam permissões obrigatórias: {scopes}. O bot não pode responder.",
+  "0df8611d9ab52b03": "Como corrigir",
+  "14dde593f6f374fb": "Permitir que pessoas no Slack procurem membros.",
+  "2b5dac1528fd9670": "Todas as permissões estão presentes.",
+  "2ceac946674b04dd": "Estas opções valem para quem escreve ao bot no Slack. Suas conversas no GOAT podem usar estas ferramentas; a busca ainda exige ativação e seu token de usuário.",
+  "320fd167d7364534": "Permissões ausentes para ferramentas do agente:",
+  "3aeefbb0053b2649": "nome do workspace",
+  "584c843d97d0907a": "publicar sem entrar",
+  "7208e96569c0f060": "Permitir que pessoas no Slack leiam os canais autorizados.",
+  "772c458fae1118f9": "busca de pessoas",
+  "8512162f7721b5fd": "Adicione os escopos em OAuth & Permissions > Bot Token Scopes ou atualize o app com o manifesto exibido aqui. Depois, reinstale o app no workspace; o Slack solicitará aprovação novamente.",
+  "88a05756f3987139": "mensagens diretas em grupo",
+  "9302a29a5e198197": "Nas suas conversas do GOAT, o bot pode listar canais, procurar membros, ler canais e conversas e enviar mensagens. Listas de membros exigem Server Members Intent; o texto das mensagens exige Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Quem escreve no Discord não pode usar essas ferramentas.",
+  "a45e6582cc56c734": "mensagens diretas",
+  "e7e31d6db8891721": "ler canais dos quais o bot não participa",
+  "e8188cfc4f6ed8be": "Permissões ainda não verificadas; elas aparecerão quando a conexão for executada.",
+  "424e9d370b3a1718": "Permitir a busca no Slack. Suas conversas no GOAT também precisam desta opção e do seu token de usuário."
 }

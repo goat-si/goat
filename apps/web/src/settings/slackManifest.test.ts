@@ -28,6 +28,8 @@ describe("Slack app manifest", () => {
     expect(manifest.oauth_config.scopes.bot).toEqual([
       "chat:write", "assistant:write", "im:history", "app_mentions:read", "channels:history", "groups:history",
       "channels:read", "groups:read", "reactions:write", "files:read", "files:write", "chat:write.customize",
+      "users:read", "users:read.email", "team:read", "im:read", "im:write", "mpim:read", "mpim:history",
+      "chat:write.public", "channels:join",
     ]);
     expect(manifest.settings.socket_mode_enabled).toBe(true);
     expect(manifest.settings.interactivity.is_enabled).toBe(true);
@@ -119,7 +121,11 @@ describe("Slack token checks", () => {
     expect(base.oauth_config.scopes.user).toBeUndefined();
     expect(slackToolOptInScopes({})).toEqual({ bot: [], user: [] });
     const members = buildSlackAppManifest("recommended", null, { members: true });
-    expect(members.oauth_config.scopes.bot).toEqual([...base.oauth_config.scopes.bot, "users:read", "users:read.email"]);
+    expect(members.oauth_config.scopes.bot).toEqual(base.oauth_config.scopes.bot);
+    expect(new Set(members.oauth_config.scopes.bot).size).toBe(members.oauth_config.scopes.bot.length);
+    expect(buildSlackAppManifest("minimal", null, { members: true }).oauth_config.scopes.bot).toEqual([
+      ...buildSlackAppManifest("minimal").oauth_config.scopes.bot, "users:read", "users:read.email",
+    ]);
     // The recommended preset already reads channel history; the minimal one gains it with the opt-in.
     expect(buildSlackAppManifest("recommended", null, { history: true }).oauth_config.scopes.bot).toEqual(base.oauth_config.scopes.bot);
     expect(buildSlackAppManifest("minimal", null, { history: true }).oauth_config.scopes.bot).toEqual([

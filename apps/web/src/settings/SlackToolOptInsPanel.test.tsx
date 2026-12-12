@@ -103,7 +103,7 @@ describe("SlackToolOptInsPanel", () => {
     const c = await mount(<SlackToolOptInsPanel config={config()} channels={[]} idPrefix="t" />);
     await click(c.querySelector<HTMLButtonElement>("[data-slack-tools-manifest-toggle]"));
     const href = () => c.querySelector<HTMLAnchorElement>("[data-slack-create-app]")?.href ?? "";
-    expect(decodeURIComponent(href())).not.toContain("users:read");
+    expect(decodeURIComponent(href())).toContain('"users:read"');
     await click(toggle(c, "Member lookup"));
     await click(toggle(c, "Search"));
     expect(decodeURIComponent(href())).toContain('"users:read.email"');

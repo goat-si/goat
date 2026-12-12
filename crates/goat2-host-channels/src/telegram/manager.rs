@@ -793,6 +793,7 @@ impl TelegramChannelManager {
             attachment_capability,
             last_error: stored.persisted.last_error.clone(),
             remote_revoke_warning: stored.persisted.remote_revoke_warning.clone(),
+            scope_report: None,
         })
     }
 }

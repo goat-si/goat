@@ -28,6 +28,7 @@ mod tests_support;
 #[cfg(test)]
 mod tool_opt_ins_tests;
 pub mod tools;
+mod tools_exec;
 #[cfg(test)]
 mod tools_tests;
 
@@ -493,10 +494,38 @@ pub struct SlackChannelManager {
     config_store: Option<Arc<SlackConfigStore>>,
     token_verifier: Option<Arc<dyn SlackTokenVerifier>>,
     connections: Mutex<BTreeMap<String, StoredSlackConnection>>,
+    granted_scopes: Mutex<BTreeMap<String, Vec<String>>>,
     last_maintenance_at_ms: AtomicU64,
 }
 
 impl SlackChannelManager {
+    /// Records scopes observed on a Web API response for this connection.
+    pub fn record_granted_scopes(&self, connection_id: &str, scopes: Vec<String>) {
+        self.granted_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(connection_id.to_owned(), scopes);
+    }
+
+    /// Forgets observations from an earlier connection instance.
+    pub fn clear_granted_scopes(&self, connection_id: &str) {
+        self.granted_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id);
+    }
+
+    /// Returns no report until a response carried the scopes header.
+    pub fn scope_report(&self, connection_id: &str) -> Option<goat2_contracts::SlackScopeReport> {
+        let scopes = self
+            .granted_scopes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        scopes
+            .get(connection_id)
+            .map(|values| goat2_contracts::SlackScopeReport::from_header(Some(&values.join(","))))
+    }
+
     pub fn new(
         secret_store: Arc<dyn SecretStore>,
         leases: Arc<SlackLeaseCoordinator>,
@@ -513,6 +542,7 @@ impl SlackChannelManager {
             config_store: None,
             token_verifier: None,
             connections: Mutex::new(BTreeMap::new()),
+            granted_scopes: Mutex::new(BTreeMap::new()),
             last_maintenance_at_ms: AtomicU64::new(0),
         }
     }
@@ -558,6 +588,7 @@ impl SlackChannelManager {
             config_store: Some(config_store),
             token_verifier: None,
             connections: Mutex::new(restored),
+            granted_scopes: Mutex::new(BTreeMap::new()),
             last_maintenance_at_ms: AtomicU64::new(0),
         })
     }
@@ -904,6 +935,7 @@ impl SlackChannelManager {
             lease,
             tool_opt_ins: stored.tool_opt_ins.clone(),
             has_user_token: stored.has_user_token,
+            scope_report: self.scope_report(&stored.connection_id),
         })
     }
 }
@@ -962,5 +994,26 @@ fn non_empty_trimmed(raw: String) -> Option<String> {
         None
     } else {
         Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod scope_report_tests {
+    use super::tests_support::{T0, configure_ready_connection, new_test_manager};
+
+    #[test]
+    fn scope_report_is_unknown_until_observed_and_is_connection_scoped() {
+        let (_dir, manager) = new_test_manager();
+        configure_ready_connection(&manager, "slack-scopes", None);
+        assert!(manager.scope_report("slack-scopes").is_none());
+        manager.record_granted_scopes("slack-scopes", vec!["chat:write".into()]);
+        let report = manager
+            .get_connection("slack-scopes", T0)
+            .unwrap()
+            .unwrap()
+            .scope_report
+            .unwrap();
+        assert_eq!(report.holds("chat:write"), Some(true));
+        assert!(manager.scope_report("another").is_none());
     }
 }

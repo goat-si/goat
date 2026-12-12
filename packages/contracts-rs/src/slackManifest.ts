@@ -27,6 +27,15 @@ const RECOMMENDED_BOT_SCOPES = [
   "files:read",
   "files:write",
   "chat:write.customize",
+  "users:read",
+  "users:read.email",
+  "team:read",
+  "im:read",
+  "im:write",
+  "mpim:read",
+  "mpim:history",
+  "chat:write.public",
+  "channels:join",
 ] as const;
 const MINIMAL_BOT_EVENTS = [
   "app_home_opened",

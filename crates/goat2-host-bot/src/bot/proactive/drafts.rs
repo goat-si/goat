@@ -221,7 +221,7 @@ async fn dispatch_slack_draft(
         );
         return Err(err.to_owned());
     };
-    let Some(lease_seq) = rt.tools().lease_seq else {
+    let Some(lease_seq) = rt.tools().default_running().map(|c| c.lease_seq) else {
         let err = "Slack bridge is not connected (no active lease)";
         let _ = store.update_draft_delivery(
             &claimed.draft.id,

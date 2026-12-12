@@ -19,6 +19,7 @@ import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slack
 import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
 import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
 import { SlackToolOptInsPanel } from "./SlackToolOptInsPanel.tsx";
+import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
 import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
 import { useSlackChannelList } from "./useSlackChannelList.ts";
 import {
@@ -490,6 +491,7 @@ export function SlackSettingsPage({
                   </div>
                 </div>
 
+                {config ? <SlackScopeNotice report={config.scopeReport} /> : null}
                 {liveStatus.lease ? (
                   <div data-slack-lease-info="" style={{ ...rowBetween, ...boxStyle(BORDER) }}>
                     <div style={{ ...colGap(2), minWidth: 0 }}>

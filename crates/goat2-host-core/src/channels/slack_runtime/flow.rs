@@ -49,6 +49,7 @@ pub(super) async fn event_loop(host: Host, rt: Rt, mut rx: Rx) {
                 connection_id: c,
                 event: e,
             } => {
+                rt.manager.note_sidecar_status(&c, &e);
                 rt.spawn_owned(async move { sidecar_event(&h, &r, &c, &e).await });
             }
             Sbe::Exited { reason } => helper_exited(&h, &r, &reason).await,

@@ -377,6 +377,21 @@ impl DiscordStateStore {
         Ok(stored)
     }
 
+    /// Bounded list of direct-message conversations for a connection.
+    pub fn list_dm_conversations(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<DiscordConversation>, DiscordStoreError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT connection_id, conversation_key, thread_id, pinned_bot_id, guild_id, channel_id, discord_thread_id, notified_seq, created_at_ms FROM discord_conversations WHERE connection_id = ?1 AND guild_id IS NULL ORDER BY created_at_ms DESC LIMIT ?2")?;
+        let rows = stmt.query_map(
+            params![connection_id, limit.min(1000) as i64],
+            row_to_conversation,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn get_conversation_by_key(
         &self,
         connection_id: &str,

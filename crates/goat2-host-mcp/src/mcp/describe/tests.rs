@@ -168,6 +168,7 @@ fn proposal_availability_tracks_host_switch() {
                     false,
                     &Switches {
                         slack: Default::default(),
+                        discord: Default::default(),
                         media: Default::default(),
                         proposals: enabled,
                         artifacts: true,
@@ -192,6 +193,7 @@ fn proposal_availability_tracks_host_switch() {
         false,
         &Switches {
             slack: Default::default(),
+            discord: Default::default(),
             media: Default::default(),
             proposals: false,
             artifacts: true,
@@ -513,6 +515,7 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
     // 1. Empty gate: media resource and all 3 media.* tools are completely hidden.
     let empty_switches = Switches {
         slack: Default::default(),
+        discord: Default::default(),
         media: MediaToolGate::empty(),
         proposals: false,
         artifacts: false,
@@ -567,6 +570,7 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
     };
     let image_only = Switches {
         slack: Default::default(),
+        discord: Default::default(),
         media: MediaToolGate {
             generate_image: MediaOpGate {
                 providers: vec!["codex_cli".into()],

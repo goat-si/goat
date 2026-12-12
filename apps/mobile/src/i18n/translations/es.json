@@ -3678,5 +3678,22 @@
   "f681d58ae03992a1": "No se pudo revocar la sesión web.",
   "fa0ac0cea24517b9": "Demasiados intentos de aprobación por QR. Espera unos minutos e inténtalo de nuevo.",
   "fb159400e1b93773": "Origen del sitio web verificado",
-  "fdbcba8f511cae6f": "No se pudo revocar el dispositivo."
+  "fdbcba8f511cae6f": "No se pudo revocar el dispositivo.",
+  "01b9e7aea224f7e1": "Faltan permisos obligatorios: {scopes}. El bot no puede responder.",
+  "0df8611d9ab52b03": "Cómo solucionarlo",
+  "14dde593f6f374fb": "Permite buscar miembros a quienes escriben en Slack.",
+  "2b5dac1528fd9670": "Todos los permisos están presentes.",
+  "2ceac946674b04dd": "Estos controles se aplican a quienes escriben al bot en Slack. En tus conversaciones de GOAT puedes usar estas herramientas; la búsqueda requiere activación y tu token de usuario.",
+  "320fd167d7364534": "Permisos que faltan para las herramientas del agente:",
+  "3aeefbb0053b2649": "nombre del espacio de trabajo",
+  "584c843d97d0907a": "publicar sin unirse",
+  "7208e96569c0f060": "Permite leer los canales autorizados a quienes escriben en Slack.",
+  "772c458fae1118f9": "búsqueda de personas",
+  "8512162f7721b5fd": "Añade los permisos en OAuth & Permissions > Bot Token Scopes o actualiza la aplicación con el manifiesto que aparece aquí. Después, reinstálala en el espacio de trabajo; Slack volverá a pedir aprobación.",
+  "88a05756f3987139": "mensajes directos de grupo",
+  "9302a29a5e198197": "En tus conversaciones de GOAT, el bot puede listar canales, buscar miembros, leer canales e hilos y enviar mensajes. Las listas de miembros requieren Server Members Intent y el texto de los mensajes requiere Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Quienes escriben en Discord no pueden usar estas herramientas.",
+  "a45e6582cc56c734": "mensajes directos",
+  "e7e31d6db8891721": "leer canales a los que no pertenece el bot",
+  "e8188cfc4f6ed8be": "Permisos aún sin comprobar; aparecerán cuando se ejecute la conexión.",
+  "424e9d370b3a1718": "Permite buscar en Slack. Tus conversaciones de GOAT también necesitan esta opción y tu token de usuario."
 }

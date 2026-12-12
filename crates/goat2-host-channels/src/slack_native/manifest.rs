@@ -17,9 +17,11 @@ const REC_SCOPES: &[&str] = &[
     "app_mentions:read",
     "assistant:write",
     "channels:history",
+    "channels:join",
     "channels:read",
     "chat:write",
     "chat:write.customize",
+    "chat:write.public",
     "files:read",
     "groups:history",
     "groups:read",
@@ -27,8 +29,11 @@ const REC_SCOPES: &[&str] = &[
     "im:read",
     "im:write",
     "mpim:history",
+    "mpim:read",
     "reactions:write",
+    "team:read",
     "users:read",
+    "users:read.email",
 ];
 const MIN_EVENTS: &[&str] = &[
     "app_mention",

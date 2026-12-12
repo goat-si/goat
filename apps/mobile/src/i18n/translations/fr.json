@@ -3678,5 +3678,22 @@
   "f681d58ae03992a1": "Impossible de révoquer la session web.",
   "fa0ac0cea24517b9": "Trop de tentatives d'approbation par code QR. Attendez quelques minutes et réessayez.",
   "fb159400e1b93773": "Origine du site web vérifiée",
-  "fdbcba8f511cae6f": "Impossible de révoquer l'appareil."
+  "fdbcba8f511cae6f": "Impossible de révoquer l'appareil.",
+  "01b9e7aea224f7e1": "Autorisations requises manquantes : {scopes}. Le bot ne peut pas répondre.",
+  "0df8611d9ab52b03": "Comment corriger",
+  "14dde593f6f374fb": "Autoriser les personnes sur Slack à rechercher des membres.",
+  "2b5dac1528fd9670": "Toutes les autorisations sont présentes.",
+  "2ceac946674b04dd": "Ces options concernent les personnes qui écrivent au bot dans Slack. Vos conversations GOAT peuvent utiliser ces outils ; la recherche exige son activation et votre jeton utilisateur.",
+  "320fd167d7364534": "Autorisations manquantes pour les outils de l’agent :",
+  "3aeefbb0053b2649": "nom de l’espace de travail",
+  "584c843d97d0907a": "publier sans rejoindre",
+  "7208e96569c0f060": "Autoriser les personnes sur Slack à lire les canaux autorisés.",
+  "772c458fae1118f9": "recherche de personnes",
+  "8512162f7721b5fd": "Ajoutez les autorisations dans OAuth & Permissions > Bot Token Scopes ou mettez l’application à jour avec le manifeste affiché ici. Réinstallez ensuite l’application dans l’espace de travail ; Slack demandera une nouvelle approbation.",
+  "88a05756f3987139": "messages directs de groupe",
+  "9302a29a5e198197": "Dans vos conversations GOAT, le bot peut lister les canaux, chercher des membres, lire les canaux et fils, et envoyer des messages. Les listes de membres exigent Server Members Intent ; le texte des messages exige Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Les personnes qui écrivent dans Discord ne peuvent pas utiliser ces outils.",
+  "a45e6582cc56c734": "messages directs",
+  "e7e31d6db8891721": "lire les canaux que le bot n’a pas rejoints",
+  "e8188cfc4f6ed8be": "Autorisations pas encore vérifiées ; elles apparaîtront après la connexion.",
+  "424e9d370b3a1718": "Autoriser la recherche Slack. Vos conversations GOAT exigent aussi cette option et votre jeton utilisateur."
 }

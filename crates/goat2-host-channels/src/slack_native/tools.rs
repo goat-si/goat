@@ -7,20 +7,24 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 
 use super::error::SlackError;
 use super::token::SecretToken;
-use super::validate::js_trim;
+use super::validate::{is_slack_id, js_trim};
 use super::web_api::{
     ApiCtx, Body, Customize, FILE_TIMEOUT, HttpMethod, net_error, require_slack_id, require_text,
     require_ts,
 };
 
 /// The tool methods (`SLACK_TOOL_METHODS`).
-pub const SLACK_TOOL_METHODS: [&str; 8] = [
+pub const SLACK_TOOL_METHODS: [&str; 13] = [
+    "slack/channels_list",
+    "slack/open_dm",
+    "slack/join",
+    "slack/channel_info",
+    "slack/member_ids",
     "slack/tool_post",
     "slack/delete_message",
     "slack/thread_read",
@@ -32,7 +36,7 @@ pub const SLACK_TOOL_METHODS: [&str; 8] = [
 ];
 
 const MAX_READ: u64 = 200;
-const USER_PAGES: usize = 5;
+const USER_PAGES: usize = 3;
 const LOOKUP_MATCHES: usize = 20;
 const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -138,6 +142,11 @@ fn next_cursor(record: &Map<String, Value>) -> Option<String> {
 /// Runs one tool method on the connection's lease-fenced context (`dispatchSlackTool`).
 pub async fn dispatch(ctx: &ApiCtx, method: &str, mut params: Params) -> Result<Value, SlackError> {
     let out = match method {
+        "slack/channels_list" => channels_list(ctx, &params).await?,
+        "slack/open_dm" | "slack/join" | "slack/channel_info" => {
+            channel_action(ctx, method, &params).await?
+        }
+        "slack/member_ids" => member_ids(ctx, &params).await?,
         "slack/tool_post" => post(ctx, &params).await?,
         "slack/delete_message" => delete_message(ctx, &params).await?,
         "slack/thread_read" => read_messages(ctx, &params, false).await?,
@@ -269,6 +278,100 @@ async fn read_messages(
     Ok(out.into_map())
 }
 
+fn cached_users(ctx: &ApiCtx) -> Vec<Map<String, Value>> {
+    let mut cache = ctx.user_cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(600));
+    cache.values().map(|(_, user)| user.clone()).collect()
+}
+
+fn cache_user(ctx: &ApiCtx, user: Map<String, Value>) {
+    let Some(id) = user.get("id").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    let mut cache = ctx.user_cache.lock().unwrap_or_else(|p| p.into_inner());
+    if cache.len() >= 5000
+        && !cache.contains_key(&id)
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, (at, _))| *at)
+            .map(|(id, _)| id.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(id, (std::time::Instant::now(), user));
+}
+
+async fn load_users(ctx: &ApiCtx) -> Result<bool, SlackError> {
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..USER_PAGES {
+        let answer = ctx
+            .call(
+                "users.list",
+                Body::new()
+                    .put("limit", 200)
+                    .opt("cursor", cursor.clone())
+                    .into_map(),
+                HttpMethod::Get,
+                None,
+            )
+            .await?;
+        for user in records(answer.get("members")) {
+            cache_user(ctx, tool_user(user));
+        }
+        cursor = next_cursor(&answer);
+        let Some(next) = &cursor else {
+            return Ok(false);
+        };
+        if !seen.insert(next.clone()) {
+            return Ok(true);
+        }
+    }
+    Ok(cursor.is_some())
+}
+
+async fn resolve_users(ctx: &ApiCtx, ids: &[&str]) -> Result<(Vec<Value>, bool), SlackError> {
+    let mut users = cached_users(ctx);
+    if ids.iter().any(|id| {
+        !users
+            .iter()
+            .any(|u| u.get("id").and_then(Value::as_str) == Some(id))
+    }) {
+        load_users(ctx).await?;
+        users = cached_users(ctx);
+    }
+    let mut calls = 0;
+    let mut partial = false;
+    let mut out = Vec::new();
+    for id in ids {
+        let cached = users
+            .iter()
+            .find(|u| u.get("id").and_then(Value::as_str) == Some(id))
+            .cloned();
+        let user = if cached.is_some() {
+            cached
+        } else if calls < 25 {
+            calls += 1;
+            let found = user_info(ctx, id).await?;
+            if let Some(user) = &found {
+                cache_user(ctx, user.clone());
+                users.push(user.clone());
+            }
+            found
+        } else {
+            None
+        };
+        out.push(match user {
+            Some(user) => Value::Object(user),
+            None => {
+                partial = true;
+                json!({"id": id, "mention": format!("<@{id}>")})
+            }
+        });
+    }
+    Ok((out, partial))
+}
+
 async fn user_info(ctx: &ApiCtx, user: &str) -> Result<Option<Map<String, Value>>, SlackError> {
     let body = Body::new().put("user", user);
     match ctx
@@ -301,18 +404,12 @@ async fn members(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sl
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let users = join_all(ids.iter().map(|id| user_info(ctx, id))).await;
-    let mut out = Vec::new();
-    for (id, user) in ids.iter().zip(users) {
-        out.push(match user? {
-            Some(user) => Value::Object(user),
-            None => json!({ "id": id, "mention": format!("<@{id}>") }),
-        });
-    }
+    let (out, partial) = resolve_users(ctx, &ids).await?;
     Ok(Body::new()
         .put("channelId", channel)
         .put("members", out)
         .opt("nextCursor", next_cursor(&answer))
+        .put("partial", partial)
         .into_map())
 }
 
@@ -364,40 +461,28 @@ async fn user_lookup(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>
         };
     }
     let needle = query.unwrap_or_default().to_lowercase();
-    let mut found = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut truncated = false;
-    for page in 0..USER_PAGES {
-        if found.len() >= LOOKUP_MATCHES {
-            break;
-        }
-        let body = Body::new().put("limit", 200).opt("cursor", cursor.clone());
-        let answer = ctx
-            .call("users.list", body.into_map(), HttpMethod::Get, None)
-            .await?;
-        for raw in records(answer.get("members")) {
-            let user = tool_user(raw);
-            if user.get("deleted") == Some(&Value::Bool(true)) {
-                continue;
-            }
-            let hit = ["name", "realName", "displayName"].iter().any(|key| {
-                user.get(*key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| name.to_lowercase().contains(&needle))
-            });
-            if hit {
-                found.push(Value::Object(user));
-                if found.len() >= LOOKUP_MATCHES {
-                    break;
-                }
-            }
-        }
-        cursor = next_cursor(&answer);
-        if cursor.is_none() {
-            break;
-        }
-        truncated = page == USER_PAGES - 1;
-    }
+    let truncated = load_users(ctx).await?;
+    let include_bots = params.get("includeBots") == Some(&Value::Bool(true));
+    let include_deleted = params.get("includeDeleted") == Some(&Value::Bool(true));
+    let mut found: Vec<_> = cached_users(ctx)
+        .into_iter()
+        .filter(|user| {
+            (include_bots || user.get("isBot") != Some(&Value::Bool(true)))
+                && (include_deleted || user.get("deleted") != Some(&Value::Bool(true)))
+                && ["name", "realName", "displayName"].iter().any(|key| {
+                    user.get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.to_lowercase().contains(&needle))
+                })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.get("id")
+            .and_then(Value::as_str)
+            .cmp(&b.get("id").and_then(Value::as_str))
+    });
+    let truncated = truncated || found.len() > LOOKUP_MATCHES;
+    found.truncate(LOOKUP_MATCHES);
     let mut out = Body::new().put("users", found);
     if truncated {
         out = out.put("truncated", true);
@@ -560,4 +645,231 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
         .put("fileId", file_id)
         .put("bytes", size)
         .into_map())
+}
+
+async fn channel_action(
+    ctx: &ApiCtx,
+    method: &str,
+    params: &Params,
+) -> Result<Map<String, Value>, SlackError> {
+    let (api, key, field) = match method {
+        "slack/open_dm" => ("conversations.open", "userId", "users"),
+        "slack/join" => ("conversations.join", "channelId", "channel"),
+        _ => ("conversations.info", "channelId", "channel"),
+    };
+    let id = require_slack_id(key, params.get(key))?;
+    let answer = ctx
+        .call(
+            api,
+            Body::new().put(field, id.as_str()).into_map(),
+            if method == "slack/channel_info" {
+                HttpMethod::Get
+            } else {
+                HttpMethod::Post
+            },
+            Some(&id),
+        )
+        .await?;
+    let channel = answer.get("channel").and_then(Value::as_object);
+    if method == "slack/open_dm" {
+        let channel_id = text_field(channel, "id")
+            .ok_or_else(|| SlackError::other("conversations.open response missing channel id"))?;
+        return Ok(Body::new().put("channelId", channel_id).into_map());
+    }
+    if method == "slack/join" {
+        return Ok(Body::new()
+            .put("channelId", id)
+            .put("joined", true)
+            .into_map());
+    }
+    let channel =
+        channel.ok_or_else(|| SlackError::other("conversations.info response missing channel"))?;
+    let flag = |key| channel.get(key) == Some(&Value::Bool(true));
+    Ok(Body::new()
+        .put("id", text_field(Some(channel), "id").unwrap_or(&id))
+        .put(
+            "name",
+            text_field(Some(channel), "name").unwrap_or_default(),
+        )
+        .put("isPrivate", flag("is_private"))
+        .put("isIm", flag("is_im"))
+        .put("isMpim", flag("is_mpim"))
+        .put("isMember", flag("is_member"))
+        .put("isArchived", flag("is_archived"))
+        .into_map())
+}
+
+async fn member_ids(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, SlackError> {
+    let channel = require_slack_id("channelId", params.get("channelId"))?;
+    let pages = limit(params, "maxPages", 10, 10)?;
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
+    let mut truncated = false;
+    // A page with no member array or a non-id entry cannot prove the list complete.
+    let mut malformed = false;
+    for _ in 0..pages {
+        let answer = ctx
+            .call(
+                "conversations.members",
+                Body::new()
+                    .put("channel", channel.as_str())
+                    .put("limit", 1000)
+                    .opt("cursor", cursor.clone())
+                    .into_map(),
+                HttpMethod::Get,
+                Some(&channel),
+            )
+            .await?;
+        match answer.get("members").and_then(Value::as_array) {
+            Some(members) => {
+                for member in members {
+                    match member.as_str().filter(|id| is_slack_id(id)) {
+                        Some(id) => ids.push(id.to_owned()),
+                        None => malformed = true,
+                    }
+                }
+            }
+            None => malformed = true,
+        }
+        cursor = next_cursor(&answer);
+        let Some(next) = &cursor else { break };
+        truncated = true;
+        if !seen.insert(next.clone()) {
+            break;
+        }
+    }
+    if cursor.is_none() {
+        truncated = false;
+    }
+    truncated |= malformed;
+    Ok(Body::new()
+        .put("channelId", channel)
+        .put("memberIds", ids)
+        .put("truncated", truncated)
+        .into_map())
+}
+
+async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, SlackError> {
+    let types = opt_text(params, "types", 100)?
+        .unwrap_or_else(|| "public_channel,private_channel,mpim,im".into());
+    if types
+        .split(',')
+        .any(|t| !["public_channel", "private_channel", "mpim", "im"].contains(&t.trim()))
+    {
+        return Err(SlackError::validation(
+            "types contains an invalid conversation type",
+        ));
+    }
+    let query = opt_text(params, "query", 100)?.map(|s| s.to_lowercase());
+    let max = limit(params, "limit", 200, 1000)? as usize;
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut raw = Vec::new();
+    for _ in 0..5 {
+        let answer = ctx
+            .call(
+                "conversations.list",
+                Body::new()
+                    .put("types", types.as_str())
+                    .put("exclude_archived", true)
+                    .put("limit", 200)
+                    .opt("cursor", cursor.clone())
+                    .into_map(),
+                HttpMethod::Get,
+                None,
+            )
+            .await?;
+        raw.extend(records(answer.get("channels")).into_iter().cloned());
+        cursor = next_cursor(&answer);
+        let Some(next) = &cursor else { break };
+        if !seen.insert(next.clone()) {
+            break;
+        }
+    }
+    let dm_ids: Vec<&str> = raw
+        .iter()
+        .filter(|c| c.get("is_im") == Some(&Value::Bool(true)))
+        .filter_map(|c| text_field(Some(c), "user"))
+        .collect();
+    let (users, partial) = if dm_ids.is_empty() {
+        (Vec::new(), false)
+    } else {
+        resolve_users(ctx, &dm_ids).await?
+    };
+    let mut channels = Vec::new();
+    let mut truncated = cursor.is_some();
+    for c in &raw {
+        let flag = |key| c.get(key) == Some(&Value::Bool(true));
+        let kind = if flag("is_im") {
+            "dm"
+        } else if flag("is_mpim") {
+            "group_dm"
+        } else if flag("is_private") {
+            "private"
+        } else {
+            "public"
+        };
+        let name = text_field(Some(c), "name").unwrap_or_default();
+        let topic = c
+            .get("topic")
+            .and_then(Value::as_object)
+            .and_then(|v| text_field(Some(v), "value"));
+        let purpose = c
+            .get("purpose")
+            .and_then(Value::as_object)
+            .and_then(|v| text_field(Some(v), "value"));
+        let user_id = text_field(Some(c), "user");
+        let user_name = user_id
+            .and_then(|id| {
+                users
+                    .iter()
+                    .find(|u| u.get("id").and_then(Value::as_str) == Some(id))
+            })
+            .and_then(|u| {
+                u.get("displayName")
+                    .or_else(|| u.get("realName"))
+                    .or_else(|| u.get("name"))
+            })
+            .and_then(Value::as_str);
+        // A direct message whose partner's name did not resolve stays in a filtered list (marked
+        // unresolved) rather than vanishing from it.
+        let unresolved = kind == "dm" && user_name.is_none();
+        if !unresolved
+            && query.as_ref().is_some_and(|q| {
+                ![Some(name), topic, purpose, user_name]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.to_lowercase().contains(q))
+            })
+        {
+            continue;
+        }
+        if channels.len() == max {
+            truncated = true;
+            break;
+        }
+        channels.push(Value::Object(
+            Body::new()
+                .put("id", text_field(Some(c), "id").unwrap_or_default())
+                .put("name", name)
+                .put("kind", kind)
+                .put("isMember", flag("is_member"))
+                .opt("isArchived", c.get("is_archived").and_then(Value::as_bool))
+                .opt("topic", topic)
+                .opt("purpose", purpose)
+                .opt("userId", user_id)
+                .opt("userName", user_name)
+                .opt("numMembers", c.get("num_members").and_then(Value::as_u64))
+                .opt("userNameUnresolved", unresolved.then_some(true))
+                .into_map(),
+        ));
+    }
+    let mut out = Body::new()
+        .put("channels", channels)
+        .put("truncated", truncated);
+    if partial {
+        out = out.put("partial", true);
+    }
+    Ok(out.into_map())
 }

@@ -127,6 +127,9 @@ impl Runtime {
             }
         };
         let mut answer = json!({ "teamId": info.team_id, "botUserId": info.bot_user_id });
+        if let Some(scopes) = info.granted_scopes {
+            answer["grantedScopes"] = json!(scopes);
+        }
         if let Some(team) = info.team {
             answer["teamName"] = json!(team);
         }

@@ -52,6 +52,7 @@
   "settings.channels.credentials.verifying": "Verificando…",
   "settings.channels.disconnected": "Conéctate al host para gestionar canales.",
   "settings.channels.discord.addAnotherCta": "Conectar otro servidor",
+  "settings.channels.discord.agentTools": "En tus conversaciones de GOAT, el bot puede listar canales, buscar miembros, leer canales e hilos y enviar mensajes. Las listas de miembros requieren Server Members Intent y el texto de los mensajes requiere Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Quienes escriben en Discord no pueden usar estas herramientas.",
   "settings.channels.discord.appIdDescription": "Opcional. Solo se usa para generar una URL de invitación OAuth2 con permisos mínimos.",
   "settings.channels.discord.appIdLabel": "Application ID (opcional)",
   "settings.channels.discord.appIdPlaceholder": "123456789012345678",

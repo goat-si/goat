@@ -45,9 +45,9 @@ pub use goat2_host_channels::slack_bridge::{
 };
 use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransportError};
 
-/// This host's one Slack connection (the settings page edits one workspace).
-pub const DEFAULT_CONNECTION_ID: &str = "slack-default";
 use goat2_host_channels::slack::SLACK_OWNER_ACCOUNT_ID as OWNER_ACCOUNT_ID;
+/// The default Slack connection (the settings page edits one workspace).
+pub use goat2_host_channels::slack_oauth::DEFAULT_SLACK_CONNECTION_ID as DEFAULT_CONNECTION_ID;
 const LINK_CODE_TTL_MS: u64 = 15 * 60 * 1000;
 const LEASE_RENEW_EVERY: Duration = Duration::from_secs(5);
 const FLUSH_EVERY: Duration = Duration::from_secs(2);
@@ -151,18 +151,11 @@ impl SlackRuntime {
         });
     }
 
-    /// The `slack.*` agent tools on this host's connection ([tools]).
+    /// The `slack.*` agent tools on this host's running connections ([tools]).
     pub fn tools(&self) -> tools::SlackToolRuntime<'_> {
-        let lease_seq = self.running_lease(DEFAULT_CONNECTION_ID);
-        let (manager, slot, agent) = (&*self.manager, &*self.slot, &*self.agent);
-        let connection_id = DEFAULT_CONNECTION_ID;
-        tools::SlackToolRuntime {
-            manager,
-            slot,
-            agent,
-            connection_id,
-            lease_seq,
-        }
+        let bridges = self.bridges.lock().expect("slack bridges");
+        let running = bridges.iter().map(|(id, b)| (id.clone(), b.lease_seq));
+        tools::SlackToolRuntime::new(&self.manager, &*self.slot, &self.agent, running)
     }
 
     fn closing(&self) -> bool {
@@ -231,11 +224,6 @@ impl SlackRuntime {
 /// The host's Slack runtime, when it opened.
 pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
     host.inner.bot.lock_slack().expect("slack runtime").clone()
-}
-
-/// Fail closed when a Slack sender is not currently linked or the link store is unavailable.
-pub(crate) fn sender_is_linked(host: &Host, connection: &str, team: &str, user: &str) -> bool {
-    runtime(host).is_some_and(|rt| rt.manager.is_linked_user(connection, team, user))
 }
 
 /// Hook (host start): open the Slack state, start the bridge of every enabled connection, and

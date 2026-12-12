@@ -89,6 +89,8 @@ pub struct UnifiedBotChannelsManager {
     pub(super) slack: Arc<SlackChannelManager>,
     pub(super) slack_oauth: Arc<SlackOAuthTokenStore>,
     discord: Arc<DiscordChannelManager>,
+    /// The Discord REST client the connections use, shared by the agent tools (one rate limiter).
+    discord_rest: Option<Arc<DiscordRestClient>>,
     telegram: Arc<TelegramChannelManager>,
     pending_oauth: Arc<PendingChannelOAuthStore>,
     bridge_http: BridgeHttpClient,
@@ -114,7 +116,7 @@ impl UnifiedBotChannelsManager {
             DiscordChannelManager::open_at(
                 &data_dir,
                 data_dir.join("channels/discord/secrets"),
-                d_api,
+                d_api.clone(),
                 Arc::new(InMemoryDiscordLeaseBackend::new()),
             )
             .map_err(|e| ie("discord", &e))?,
@@ -137,7 +139,7 @@ impl UnifiedBotChannelsManager {
             PendingChannelOAuthStore::open(data_dir.join("channels/pending_oauth.json"))
                 .map_err(|e| ie("pending oauth", &e))?,
         );
-        Ok(Self::with_parts(
+        let mut manager = Self::with_parts(
             slack,
             slack_oauth,
             discord,
@@ -145,7 +147,9 @@ impl UnifiedBotChannelsManager {
             pending_oauth,
             bridge_http,
             data_dir,
-        ))
+        );
+        manager.discord_rest = Some(d_api);
+        Ok(manager)
     }
 
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason dependency-injection constructor
@@ -172,6 +176,7 @@ impl UnifiedBotChannelsManager {
             holder_id.clone(),
         );
         Self {
+            discord_rest: None,
             slack,
             slack_oauth,
             discord,
@@ -208,6 +213,9 @@ impl UnifiedBotChannelsManager {
     }
     pub fn discord(&self) -> &Arc<DiscordChannelManager> {
         &self.discord
+    }
+    pub fn discord_tools(&self) -> crate::discord::tools::DiscordToolRuntime<'_> {
+        crate::discord::tools::DiscordToolRuntime::new(&self.discord, self.discord_rest.as_deref())
     }
     pub fn telegram(&self) -> &Arc<TelegramChannelManager> {
         &self.telegram

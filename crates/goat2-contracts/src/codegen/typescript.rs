@@ -316,6 +316,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SlackOutboxEntry>(&cfg)?;
         export::<SlackOutboxStatus>(&cfg)?;
         export::<SlackToolOptIns>(&cfg)?;
+        export::<SlackScopeReport>(&cfg)?;
         export::<ChannelPlatform>(&cfg)?;
         export::<ChannelConnectionMode>(&cfg)?;
         export::<ChannelConnectionStatus>(&cfg)?;

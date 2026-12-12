@@ -52,6 +52,7 @@
   "settings.channels.credentials.verifying": "Проверка…",
   "settings.channels.disconnected": "Подключитесь к хосту, чтобы управлять каналами.",
   "settings.channels.discord.addAnotherCta": "Подключить ещё один сервер",
+  "settings.channels.discord.agentTools": "В ваших беседах GOAT бот может показывать каналы, искать участников, читать каналы и ветки и отправлять сообщения. Для списка участников нужен Server Members Intent, для текста сообщений — Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Люди, пишущие в Discord, не могут использовать эти инструменты.",
   "settings.channels.discord.appIdDescription": "Необязательно. Используется только для генерации ссылки приглашения OAuth2 с минимальными правами.",
   "settings.channels.discord.appIdLabel": "Application ID (необязательно)",
   "settings.channels.discord.appIdPlaceholder": "123456789012345678",

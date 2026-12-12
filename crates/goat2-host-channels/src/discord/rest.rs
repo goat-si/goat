@@ -424,6 +424,133 @@ impl DiscordRestClient {
 }
 
 #[async_trait]
+pub trait DiscordToolApi: Send + Sync {
+    async fn request(
+        &self,
+        token: &SecretToken,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, DiscordRestError>;
+    async fn send(
+        &self,
+        token: &SecretToken,
+        req: &DiscordSendMessageRequest,
+        users: &[String],
+    ) -> SendOutcome;
+}
+
+impl DiscordRestClient {
+    async fn send_tool_message_inner(
+        &self,
+        token: &SecretToken,
+        req: &DiscordSendMessageRequest,
+        mentions: Value,
+    ) -> SendOutcome {
+        let channel_id = match validate_path_segment("channel_id", &req.channel_id) {
+            Ok(id) => id,
+            Err(err) => {
+                return SendOutcome::Permanent {
+                    status: 400,
+                    code: None,
+                    message: err.to_string(),
+                };
+            }
+        };
+        let Some(auth) = token.bot_auth_header() else {
+            return SendOutcome::Permanent {
+                status: 401,
+                code: None,
+                message: "invalid bot authorization token".into(),
+            };
+        };
+
+        let mut payload = json!({
+            "content": req.content,
+            "allowed_mentions": mentions,
+        });
+        if let Some(reply_id) = req
+            .reply_to_message_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload["message_reference"] = serde_json::to_value(MessageReference {
+                message_id: reply_id,
+                fail_if_not_exists: false,
+            })
+            .unwrap_or(Value::Null);
+        }
+        if let Some(components) = &req.components
+            && !components.is_empty()
+        {
+            payload["components"] = Value::Array(components.clone());
+        }
+
+        let route_key = format!("POST /channels/{channel_id}/messages");
+        self.rate_limiter.acquire(&route_key).await;
+        let url = format!("{}/channels/{channel_id}/messages", self.base_url);
+        let result = self
+            .http
+            .post(&url)
+            .header(AUTHORIZATION, auth)
+            .json(&payload)
+            .send()
+            .await;
+        self.classify_send_response(&route_key, result).await
+    }
+}
+
+pub(super) fn tool_allowed_mentions(users: &[String]) -> Value {
+    json!({"parse": [], "users": users, "replied_user": false})
+}
+
+#[async_trait]
+impl DiscordToolApi for DiscordRestClient {
+    async fn request(
+        &self,
+        token: &SecretToken,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, DiscordRestError> {
+        let auth = token
+            .bot_auth_header()
+            .ok_or(DiscordRestError::InvalidToken)?;
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| DiscordRestError::Parse(e.to_string()))?;
+        let route = format!("{} {}", method, path.split('?').next().unwrap_or(path));
+        self.rate_limiter.acquire(&route).await;
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base_url))
+            .header(AUTHORIZATION, auth);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| DiscordRestError::Network(e.without_url().to_string()))?;
+        if resp.status() == StatusCode::NO_CONTENT {
+            self.rate_limiter
+                .update_from_headers(&route, resp.headers());
+            return Ok(Value::Null);
+        }
+        self.handle_non_write_response(&route, resp).await
+    }
+    async fn send(
+        &self,
+        token: &SecretToken,
+        req: &DiscordSendMessageRequest,
+        users: &[String],
+    ) -> SendOutcome {
+        self.send_tool_message_inner(token, req, tool_allowed_mentions(users))
+            .await
+    }
+}
+
+#[async_trait]
 impl DiscordApiClient for DiscordRestClient {
     async fn verify_bot_token(
         &self,
@@ -499,57 +626,8 @@ impl DiscordApiClient for DiscordRestClient {
         token: &SecretToken,
         req: &DiscordSendMessageRequest,
     ) -> SendOutcome {
-        let channel_id = match validate_path_segment("channel_id", &req.channel_id) {
-            Ok(id) => id,
-            Err(err) => {
-                return SendOutcome::Permanent {
-                    status: 400,
-                    code: None,
-                    message: err.to_string(),
-                };
-            }
-        };
-        let Some(auth) = token.bot_auth_header() else {
-            return SendOutcome::Permanent {
-                status: 401,
-                code: None,
-                message: "invalid bot authorization token".into(),
-            };
-        };
-
-        let mut payload = json!({
-            "content": req.content,
-            "allowed_mentions": allowed_mentions_none(),
-        });
-        if let Some(reply_id) = req
-            .reply_to_message_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            payload["message_reference"] = serde_json::to_value(MessageReference {
-                message_id: reply_id,
-                fail_if_not_exists: false,
-            })
-            .unwrap_or(Value::Null);
-        }
-        if let Some(components) = &req.components
-            && !components.is_empty()
-        {
-            payload["components"] = Value::Array(components.clone());
-        }
-
-        let route_key = format!("POST /channels/{channel_id}/messages");
-        self.rate_limiter.acquire(&route_key).await;
-        let url = format!("{}/channels/{channel_id}/messages", self.base_url);
-        let result = self
-            .http
-            .post(&url)
-            .header(AUTHORIZATION, auth)
-            .json(&payload)
-            .send()
-            .await;
-        self.classify_send_response(&route_key, result).await
+        self.send_tool_message_inner(token, req, allowed_mentions_none())
+            .await
     }
 
     async fn send_message_with_file(

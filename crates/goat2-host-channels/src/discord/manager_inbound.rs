@@ -316,22 +316,18 @@ impl DiscordChannelManager {
         }
 
         // 4. Channel scope enforcement (`Listed` restricts non-DM guild channels).
-        if !event.is_direct_message && record.channel_scope == ChannelScope::Listed {
-            let thread_allowed = event
-                .discord_thread_id
-                .as_deref()
-                .is_some_and(|tid| record.allowed_scope_ids.iter().any(|id| id.trim() == tid));
-            let chan_allowed = record
-                .allowed_scope_ids
-                .iter()
-                .any(|id| id.trim() == channel_id);
-            if !chan_allowed && !thread_allowed {
-                return Ok(DiscordIngestOutcome::Denied {
-                    reason: DiscordAuthDenyReason::ChannelNotAllowed {
-                        channel_id: channel_id.to_owned(),
-                    },
-                });
-            }
+        if !crate::channel_scope::channel_in_scope(
+            record.channel_scope == ChannelScope::Listed,
+            &record.allowed_scope_ids,
+            event.is_direct_message,
+            channel_id,
+            event.discord_thread_id.as_deref(),
+        ) {
+            return Ok(DiscordIngestOutcome::Denied {
+                reason: DiscordAuthDenyReason::ChannelNotAllowed {
+                    channel_id: channel_id.to_owned(),
+                },
+            });
         }
 
         // 5. Identity authorization (`Linked` default; `Workspace` clamps unlinked ceiling).

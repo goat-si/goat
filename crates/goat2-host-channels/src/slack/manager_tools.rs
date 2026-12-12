@@ -11,6 +11,14 @@ use super::{
     user_token_secret_name,
 };
 
+/// A connection's tool settings read at call time ([SlackChannelManager::tool_connection]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackToolConnection {
+    pub opt_ins: SlackToolOptIns,
+    pub channel_scope: goat2_contracts::SlackChannelScope,
+    pub allowed_channel_ids: Vec<String>,
+}
+
 /// The GOAT account a link code links to: the owner of this host.
 pub const SLACK_OWNER_ACCOUNT_ID: &str = "owner";
 
@@ -144,6 +152,66 @@ impl SlackChannelManager {
         }
     }
 
+    /// What the tools read of a connection at call time; an unknown connection has every opt-in
+    /// off and answers only listed channels with none listed.
+    pub fn tool_connection(&self, connection_id: &str) -> SlackToolConnection {
+        let map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.get(connection_id) {
+            Some(conn) => SlackToolConnection {
+                opt_ins: conn.tool_opt_ins.clone(),
+                channel_scope: conn.channel_scope,
+                allowed_channel_ids: crate::channel_scope::normalized_scope_ids(
+                    &conn.allowed_channel_ids,
+                ),
+            },
+            None => SlackToolConnection {
+                opt_ins: SlackToolOptIns::default(),
+                channel_scope: goat2_contracts::SlackChannelScope::Listed,
+                allowed_channel_ids: Vec::new(),
+            },
+        }
+    }
+
+    /// Keeps the scopes a running connection's status reports (`grantedScopes`), and forgets them
+    /// when the connection starts again, so a report never outlives the token it describes.
+    pub fn note_sidecar_status(&self, connection_id: &str, event: &serde_json::Value) {
+        if event.get("type").and_then(serde_json::Value::as_str) != Some("status") {
+            return;
+        }
+        let scopes = event
+            .pointer("/status/grantedScopes")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|values| {
+                values
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            });
+        match scopes {
+            Some(scopes) => self.record_granted_scopes(connection_id, scopes),
+            None if event
+                .pointer("/status/state")
+                .and_then(serde_json::Value::as_str)
+                == Some("connecting") =>
+            {
+                self.clear_granted_scopes(connection_id)
+            }
+            None => {}
+        }
+    }
+
+    /// The workspace id of a connection, to tell connections apart in a message.
+    pub fn tool_team(&self, connection_id: &str) -> Option<String> {
+        let map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(connection_id).and_then(|conn| conn.team_id.clone())
+    }
+
     /// The saved opt-ins (all off for an unknown connection).
     pub fn tool_opt_ins(&self, connection_id: &str) -> SlackToolOptIns {
         let map = self
@@ -177,5 +245,14 @@ impl SlackChannelManager {
             .ok()
             .flatten()
             .is_some()
+    }
+
+    /// [Self::is_linked_user], or with `owner` [Self::is_owner_linked].
+    pub fn is_linked(&self, [connection, team, user]: [&String; 3], owner: bool) -> bool {
+        if owner {
+            self.is_owner_linked(connection, team, user)
+        } else {
+            self.is_linked_user(connection, team, user)
+        }
     }
 }

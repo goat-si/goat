@@ -3678,5 +3678,22 @@
   "f681d58ae03992a1": "Web-Sitzung konnte nicht widerrufen werden.",
   "fa0ac0cea24517b9": "Zu viele QR-Genehmigungsversuche. Warten Sie einige Minuten und versuchen Sie es erneut.",
   "fb159400e1b93773": "Verifizierter Website-Ursprung",
-  "fdbcba8f511cae6f": "Gerät konnte nicht widerrufen werden."
+  "fdbcba8f511cae6f": "Gerät konnte nicht widerrufen werden.",
+  "01b9e7aea224f7e1": "Erforderliche Berechtigungen fehlen: {scopes}. Der Bot kann nicht antworten.",
+  "0df8611d9ab52b03": "So behebst du das",
+  "14dde593f6f374fb": "Personen in Slack dürfen Mitglieder suchen.",
+  "2b5dac1528fd9670": "Alle Berechtigungen vorhanden.",
+  "2ceac946674b04dd": "Diese Schalter gelten für Personen, die dem Bot in Slack schreiben. In deinen GOAT-Gesprächen sind diese Werkzeuge verfügbar; die Suche braucht weiterhin die Freigabe und dein Benutzer-Token.",
+  "320fd167d7364534": "Fehlende Berechtigungen für Agentenwerkzeuge:",
+  "3aeefbb0053b2649": "Workspace-Name",
+  "584c843d97d0907a": "ohne Beitritt schreiben",
+  "7208e96569c0f060": "Personen in Slack dürfen erlaubte Kanäle lesen.",
+  "772c458fae1118f9": "Personensuche",
+  "8512162f7721b5fd": "Füge die Berechtigungen unter OAuth & Permissions > Bot Token Scopes hinzu oder aktualisiere die App mit dem hier angezeigten Manifest. Installiere die App danach erneut im Workspace; Slack fragt erneut nach Zustimmung.",
+  "88a05756f3987139": "Gruppen-Direktnachrichten",
+  "9302a29a5e198197": "In deinen GOAT-Gesprächen kann der Bot Kanäle auflisten, Mitglieder suchen, Kanäle und Threads lesen und Nachrichten senden. Für Mitgliederlisten ist Server Members Intent nötig, für Nachrichtentexte Message Content Intent (Developer Portal > Bot > Privileged Gateway Intents). Personen, die in Discord schreiben, können diese Werkzeuge nicht nutzen.",
+  "a45e6582cc56c734": "Direktnachrichten",
+  "e7e31d6db8891721": "Kanäle lesen, denen der Bot nicht angehört",
+  "e8188cfc4f6ed8be": "Berechtigungen noch nicht geprüft; sie erscheinen nach dem Verbindungsaufbau.",
+  "424e9d370b3a1718": "Slack-Suche erlauben. Auch deine GOAT-Gespräche brauchen diese Einstellung und dein Benutzer-Token."
 }

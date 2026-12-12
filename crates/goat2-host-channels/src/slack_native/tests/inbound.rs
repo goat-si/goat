@@ -571,3 +571,23 @@ async fn a_duplicate_delivered_during_a_handoff_is_never_handed_off_twice() {
         assert!((1..=2).contains(&count), "dup-{round} ACKed {count} times");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auth_test_reports_scopes_from_header() {
+    let mut h = Harness::new().await;
+    h.mock.answer(
+        "auth.test",
+        Answer::json(json!({"ok":true,"team_id":"T0123","user_id":"U0BOT"}))
+            .header("x-oauth-scopes", "chat:write, channels:read"),
+    );
+    let result = h
+        .ok(
+            "slack/auth_test",
+            json!({"appToken":APP_TOKEN,"botToken":BOT_TOKEN}),
+        )
+        .await;
+    assert_eq!(
+        result["grantedScopes"],
+        json!(["chat:write", "channels:read"])
+    );
+}
