@@ -406,6 +406,8 @@ export type * from "./HostPressureSignal.ts";
 export type * from "./HostSample.ts";
 export type * from "./HostSettings.ts";
 export type * from "./HostSettingsFile.ts";
+export type * from "./HostSettingsReadIssue.ts";
+export type * from "./HostSettingsReadIssueKind.ts";
 export type * from "./HtmlRenderReference.ts";
 export type * from "./IdentityAccountMode.ts";
 export type * from "./IdentityCapabilities.ts";

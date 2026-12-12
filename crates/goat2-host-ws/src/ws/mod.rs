@@ -148,6 +148,9 @@ pub struct WsOptions {
     /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
     /// P15-6); goat2-host sets it. None: this router serves neither.
     pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
+    /// What of this host's settings file was not read (#5720), sent on every `settings` frame. goat2-host sets it
+    /// from the settings store, which reads the file once per host start. None: the file read whole.
+    pub settings_read_issue: Option<goat2_contracts::HostSettingsReadIssue>,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -166,6 +169,7 @@ impl Default for WsOptions {
                 std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
             ),
             orchestration: None,
+            settings_read_issue: None,
         }
     }
 }
@@ -407,21 +411,17 @@ pub fn router_with_tickets_and_data_dir(
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
 ) -> Router {
-    router_with_tickets_data_dir_and_orchestration(host, tickets, data_dir, None)
+    router_with_tickets_data_dir_and_options(host, tickets, data_dir, WsOptions::default())
 }
-/// [router_with_tickets_and_data_dir] answering the person's thread group frames through `orchestration` (P15-6,
-/// [WsOptions::orchestration]).
-pub fn router_with_tickets_data_dir_and_orchestration(
+/// [router_with_tickets_and_data_dir] with `options` (goat2-host sets [WsOptions::orchestration], P15-6, and
+/// [WsOptions::settings_read_issue], #5720).
+pub fn router_with_tickets_data_dir_and_options(
     host: Arc<dyn WsHost>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
-    orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
+    options: WsOptions,
 ) -> Router {
     let sessions = crate::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
-    let options = WsOptions {
-        orchestration,
-        ..WsOptions::default()
-    };
     router_inner(host, options, Some(tickets), Some(sessions), None)
 }
 #[derive(Deserialize)]

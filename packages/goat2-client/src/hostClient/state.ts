@@ -10,7 +10,7 @@ import type { CardWatcherEntry } from "../snapshotCache.ts";
 import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer } from "./platform.ts";
 import type { TimerPort } from "../ports.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
-import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, HostSettings, HostSettingsReadIssue, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, SignInChangeKind, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator } from "../machineInterest.ts";
 import { RemoteThreadRecovery } from "../remoteThreadRecovery.ts";
@@ -200,6 +200,8 @@ export abstract class HostClientState {
   protected lastClientPresence: Omit<FrameOf<ClientFrame, "set_client_presence">, "type" | "seq"> | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
   protected lastExternalMcpInjectionEnabled = false;
+  /** What of the connected host's settings file was not read (#5720), or null when it read whole. */
+  protected lastSettingsReadIssue: HostSettingsReadIssue | null = null;
   readonly outbox: Outbox;
   protected outboxSending = false;
   protected outboxLastSendEnd = 0;

@@ -238,6 +238,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
+      this.lastSettingsReadIssue = null;
       this.notifySettingsWatchers(null);
       return;
     }
@@ -245,6 +246,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
+      this.lastSettingsReadIssue = frame.settingsReadIssue ?? null;
       this.notifySettingsWatchers(frame.settings);
       return;
     }

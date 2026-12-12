@@ -496,3 +496,44 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     ));
     server.abort();
 }
+
+/// #5720: every settings frame says what of the host's settings file was not read ([WsOptions::settings_read_issue]),
+/// also after a settings change, and a host whose file read whole sends no such field.
+#[tokio::test]
+async fn settings_frames_carry_the_settings_read_issue() {
+    let issue = goat2_contracts::HostSettingsReadIssue {
+        kind: goat2_contracts::HostSettingsReadIssueKind::McpServers,
+        mcp_servers: vec!["bad".into()],
+    };
+    for (read_issue, expected) in [
+        (
+            Some(issue),
+            json!({"kind": "mcp_servers", "mcpServers": ["bad"]}),
+        ),
+        (None, Value::Null),
+    ] {
+        let (_dir, store) = host::store();
+        let host = Arc::new(BudgetHost::new(store));
+        let options = goat2_host_ws::ws::WsOptions {
+            settings_read_issue: read_issue,
+            ..host::options()
+        };
+        let (url, server) = host::serve(host.clone(), options).await;
+        let mut ws = host::connect(&url).await;
+        send(
+            &mut ws,
+            json!({"type": "subscribe_settings", "subId": "settings"}),
+        )
+        .await;
+        let first = until(&mut ws, |v| v["type"] == "settings").await;
+        assert_eq!(first.last().unwrap().value["settingsReadIssue"], expected);
+        host.settings
+            .send_modify(|s| s.goat_bot_alerts = goat2_contracts::GoatBotAlerts::Off);
+        let changed = until(&mut ws, |v| {
+            v["type"] == "settings" && v["settings"]["goatBotAlerts"] == "off"
+        })
+        .await;
+        assert_eq!(changed.last().unwrap().value["settingsReadIssue"], expected);
+        server.abort();
+    }
+}

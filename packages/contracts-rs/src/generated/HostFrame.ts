@@ -33,6 +33,7 @@ import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
 import type { HostPressure } from "./HostPressure.ts";
 import type { HostSettings } from "./HostSettings.ts";
+import type { HostSettingsReadIssue } from "./HostSettingsReadIssue.ts";
 import type { InboxPart } from "./InboxPart.ts";
 import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
@@ -602,7 +603,12 @@ machine?: MachineRef, settings: HostSettings,
  * True when the host injects external MCP servers and `agentToolListing` into engine
  * sessions (W4-3 Slice 2). Absent or `false` in Slice 1 so the UI shows an honest notice.
  */
-externalMcpInjectionEnabled?: boolean, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+externalMcpInjectionEnabled?: boolean,
+/**
+ * Present while this host's settings file was not read as written (#5720): `settings` are then not
+ * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
+ */
+settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

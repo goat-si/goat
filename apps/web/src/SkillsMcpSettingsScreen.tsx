@@ -7,6 +7,7 @@ import type {
   AgentToolListing,
   BuiltInSkillName,
   GlobalSkillEntry,
+  HostSettingsReadIssue,
   McpServerConfig,
   McpServerInput,
 } from "@goat2/contracts-rs";
@@ -79,6 +80,27 @@ function HostInjectionNotice({ children }: { readonly children: string }) {
     >
       <Badge variant="outline">{t("settings.skillsMcp.injectionBadge")}</Badge>
       <span>{children}</span>
+    </div>
+  );
+}
+
+/** #5720: what of the host's settings file was not read, said where the person looks for their servers. */
+function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIssue }) {
+  const t = useWebT();
+  const message =
+    issue.kind === "mcp_servers"
+      ? t("settings.skillsMcp.readIssueMcpServers", { names: (issue.mcpServers ?? []).join(", ") })
+      : issue.kind === "newer"
+        ? t("settings.skillsMcp.readIssueNewer")
+        : t("settings.skillsMcp.readIssueUnreadable");
+  return (
+    <div
+      data-mcp-settings-read-issue={issue.kind}
+      role="status"
+      className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
+    >
+      <Badge variant="warning">{t("settings.skillsMcp.readIssueBadge")}</Badge>
+      <span>{message}</span>
     </div>
   );
 }
@@ -300,7 +322,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending}
+                  disabled={pending || host.settingsReadIssue !== null}
                   onClick={() => {
                     setError(null);
                     setEditing({});
@@ -311,7 +333,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               )
             }
           />
-          {serverEntries.length === 0 ? (
+          {host.settingsReadIssue ? <SettingsReadIssueNotice issue={host.settingsReadIssue} /> : null}
+          {serverEntries.length === 0 && !host.settingsReadIssue ? (
             <SettingsRow
               title={t("settings.skillsMcp.emptyServersTitle")}
               description={t("settings.skillsMcp.emptyServersDescription")}

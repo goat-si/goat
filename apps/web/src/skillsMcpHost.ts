@@ -8,6 +8,7 @@ import type {
   AgentToolListing,
   GlobalSkillsInventory,
   HostSettings,
+  HostSettingsReadIssue,
   MachineRef,
   McpServerInput,
 } from "@goat2/contracts-rs";
@@ -63,6 +64,9 @@ export interface HostSkillsMcpState {
   readonly targetLabel: string;
   /** True once the host advertises W4-3 Slice 2 external MCP & agentToolListing engine wiring. */
   readonly externalMcpInjectionEnabled: boolean;
+  /** What of the target host's settings file was not read (#5720): the servers listed are then not (all) the file's
+   * own and the host refuses every change. Null when it read whole. */
+  readonly settingsReadIssue: HostSettingsReadIssue | null;
   readonly saving: Readonly<Partial<Record<SkillsMcpSettingsField, boolean>>>;
   readonly errors: Readonly<Partial<Record<SkillsMcpSettingsField, string>>>;
   readonly skillsInventory: GlobalSkillsInventory | null;
@@ -92,6 +96,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     status,
     unavailableReason,
     externalMcpInjectionEnabled,
+    settingsReadIssue,
     isRemoteScope,
     isAllEnvironments,
     remoteMachine,
@@ -422,6 +427,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     remoteMcpEdit: remoteTarget !== null && remoteMcpEdit,
     targetLabel,
     externalMcpInjectionEnabled,
+    settingsReadIssue: status === "live" ? settingsReadIssue : null,
     saving,
     errors,
     ...(remoteTarget

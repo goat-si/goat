@@ -10680,6 +10680,40 @@
       },
       "type": "object"
     },
+    "HostSettingsReadIssue": {
+      "description": "The host refuses every settings change while it has one, so nothing it could not read is overwritten; it is read\nagain when the host starts.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/HostSettingsReadIssueKind"
+        },
+        "mcpServers": {
+          "description": "`mcp_servers`: the names of the MCP server entries this host could not read, sorted. Empty otherwise.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "HostSettingsReadIssueKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "unreadable",
+            "newer",
+            "mcp_servers"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HtmlRenderReference": {
       "additionalProperties": true,
       "description": "Clean-slate `HtmlRenderReference`: an html-render widget stored as a thread attachment.",
@@ -36002,6 +36036,10 @@
         },
         "settings": {
           "$ref": "#/$defs/HostSettings"
+        },
+        "settingsReadIssue": {
+          "$ref": "#/$defs/HostSettingsReadIssue",
+          "description": "Present while this host's settings file was not read as written (#5720): `settings` are then not\n(all) the file's own, and the host refuses every settings change. Absent from older hosts."
         },
         "subId": {
           "type": "string"

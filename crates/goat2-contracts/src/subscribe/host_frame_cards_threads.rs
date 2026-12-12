@@ -134,6 +134,16 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 external_mcp_injection_enabled: Option<bool>,
+                /// Present while this host's settings file was not read as written (#5720): `settings` are then not
+                /// (all) the file's own, and the host refuses every settings change. Absent from older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::HostSettingsReadIssue")]
+                settings_read_issue: Option<crate::HostSettingsReadIssue>,
             },
             /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
             /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the

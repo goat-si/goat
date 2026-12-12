@@ -322,6 +322,73 @@ describe("SkillsMcpSettingsScreen", () => {
     }
   });
 
+  // #5720: a host whose settings file was not read as written says so (settingsReadIssue on the settings frame). The
+  // screen names the MCP entries it could not read beside the servers it could, or says the whole file is unread,
+  // and never claims "No external MCP servers configured" for a file it could not read.
+  it("#5720 shows what of the settings file the host could not read instead of an empty server list", async () => {
+    const cases = [
+      {
+        issue: { kind: "mcp_servers", mcpServers: ["bad"] },
+        servers: { good: { transport: "stdio", enabled: true, command: "npx", args: [], env: {} } },
+        expected: ["good", "bad"],
+      },
+      { issue: { kind: "unreadable" }, servers: {}, expected: ["settings.json"] },
+      { issue: { kind: "newer" }, servers: {}, expected: ["newer version of GOAT"] },
+    ] as const;
+    for (const { issue, servers, expected } of cases) {
+      const fake = new FakeHost(demoWorld());
+      const transport: Transport = {
+        get state() {
+          return fake.state;
+        },
+        send: (frame) => fake.send(frame),
+        onState: (cb) => fake.onState(cb),
+        onFrame: (cb) =>
+          fake.onFrame((frame) => {
+            cb(
+              frame.type === "settings"
+                ? {
+                    ...frame,
+                    externalMcpInjectionEnabled: true,
+                    settings: { ...frame.settings, mcpServers: servers },
+                    settingsReadIssue: issue,
+                  }
+                : frame,
+            );
+          }),
+        close: () => fake.close(),
+      };
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(HostProvider, {
+              value: { client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: false, build: null },
+              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
+            }),
+          );
+          await flushMicrotasks();
+        });
+        const notice = container.querySelector<HTMLElement>("[data-mcp-settings-read-issue]");
+        expect(notice, JSON.stringify(issue)).not.toBeNull();
+        for (const text of expected) expect(container.textContent).toContain(text);
+        expect(container.textContent).not.toContain("No external MCP servers configured");
+        const add = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent === "Add server",
+        );
+        expect(add?.disabled, JSON.stringify(issue)).toBe(true);
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        client.close();
+        fake.close();
+      }
+    }
+  });
+
+
   it("supports AgentTools toggles, MCP server CRUD with reserved 'goat' inline rejection and secret sentinel preservation, and GlobalSkills rescan/toggle/remove", async () => {
     const initialSkills: GlobalSkillEntry[] = [
       {
