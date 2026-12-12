@@ -784,10 +784,12 @@ jobs:
         run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
-      # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent.
+      # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
+      # mobile-dev-client's fingerprint, cache, lock and Metro ownership rules (its real Expo fingerprint test needs
+      # node_modules and reports skipped here).
       - name: Test the browser and mobile e2e harnesses
         shell: bash
-        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts
+        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts scripts/mobile-dev-client.test.ts
 
       # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
       # built-ins only): the signing identity picker, the designated requirement comparison and
