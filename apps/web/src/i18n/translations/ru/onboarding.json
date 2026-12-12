@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "Использовать «{slug}»",
   "onboarding.j0.ownerHint": "Показывается на всех ваших машинах. Его можно изменить позже.",
   "onboarding.j0.ownerLabel": "Ваше имя",
+  "onboarding.j0.ownerTooLong": "Используйте не более {count} символов.",
   "onboarding.j0.save": "Сохранить",
   "onboarding.j0.saving": "Сохранение…",
   "onboarding.j0.sharedImage": "Так называется много машин: «{name}» — имя, которое облачный образ или образ контейнера даёт каждой машине. Выберите имя, которое есть только у этой машины.",

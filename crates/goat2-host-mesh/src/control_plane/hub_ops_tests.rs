@@ -61,6 +61,7 @@ fn machine(
         }),
         work: None,
         live_heads: None,
+        pen_node_id: None,
         cached: None,
     }
 }

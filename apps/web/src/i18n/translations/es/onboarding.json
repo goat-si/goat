@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "Usar \"{slug}\"",
   "onboarding.j0.ownerHint": "Se muestra en todos tus equipos. Puedes cambiarlo más tarde.",
   "onboarding.j0.ownerLabel": "Tu nombre",
+  "onboarding.j0.ownerTooLong": "Usa {count} caracteres como máximo.",
   "onboarding.j0.save": "Guardar",
   "onboarding.j0.saving": "Guardando…",
   "onboarding.j0.sharedImage": "Muchos equipos se llaman «{name}»: una imagen de nube o de contenedor da este nombre a todos sus equipos. Elige un nombre que solo tenga este equipo.",

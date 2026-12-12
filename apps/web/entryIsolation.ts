@@ -88,6 +88,11 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
   // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
   /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
+  // P15-6: the thread groups feature (its feed hook, section logic and board model, reached only from the thread
+  // sidebar), and the sections, their row menu and the Live Orchestration Board (orchestration/lazy.ts and
+  // OrchestrationBoardHost.tsx load them on demand). Named here so they stay guarded apart from the slot pattern above.
+  /[\\/]src[\\/]features[\\/]orchestration[\\/]/,
+  /[\\/]src[\\/]orchestration[\\/](ThreadGroupSections|sectionMenu|OrchestrationBoard)\.tsx?$/,
   // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
   // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
   /[\\/]src[\\/]features[\\/]stage[\\/]/,

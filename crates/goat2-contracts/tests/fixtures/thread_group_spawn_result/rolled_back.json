@@ -1,0 +1,11 @@
+{
+  "spawned": [],
+  "failed": [
+    {
+      "index": 0,
+      "code": "invalid_params",
+      "message": "task is empty"
+    }
+  ],
+  "rolledBack": true
+}

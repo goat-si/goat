@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "„{slug}“ verwenden",
   "onboarding.j0.ownerHint": "Wird auf all deinen Geräten angezeigt. Du kannst ihn später ändern.",
   "onboarding.j0.ownerLabel": "Dein Name",
+  "onboarding.j0.ownerTooLong": "Verwende höchstens {count} Zeichen.",
   "onboarding.j0.save": "Speichern",
   "onboarding.j0.saving": "Wird gespeichert…",
   "onboarding.j0.sharedImage": "Viele Geräte heißen „{name}“: Ein Cloud- oder Container-Image gibt jedem Gerät diesen Namen. Wähle einen Namen, den nur dieses Gerät hat.",

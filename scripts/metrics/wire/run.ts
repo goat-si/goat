@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pnpm report:wire: run the 30-scenario wire-budget test (crates/goat2-host-ws/tests/wire_budget.rs), check its
+// pnpm report:wire: run the 31-scenario wire-budget test (crates/goat2-host-ws/tests/wire_budget.rs), check its
 // report against scripts/metrics/wire/budgets.json (the four assertions again, independently of the Rust test) and
 // print the table.
 //

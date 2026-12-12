@@ -1564,7 +1564,7 @@ func (d *Daemon) AccountLoginCompleteDeviceWithOptions(ctx context.Context, prov
 		Account:         d.AccountStatus(),
 	}
 	deadline := time.Now().Add(time.Duration(st.ExpiresIn) * time.Second)
-	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), res, deadline, func(flightCtx context.Context) (AccountLoginResult, bool, error) {
+	return d.completeDeviceOnce(ctx, deviceLoginKey(loginURL, prov, st.DeviceCode), loginStartKey(st.DeviceCode), res, deadline, func(flightCtx context.Context) (AccountLoginResult, bool, error) {
 		return d.redeemDeviceCode(flightCtx, res, st, prov, loginURL, deadline, hasHostPhones)
 	})
 }
@@ -1736,9 +1736,22 @@ func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wa
 		}, nil
 	}
 	cl := login.New(loginURL)
+	// Read before the service is asked: a sign-out while it answers ends this sign-in (#5558).
+	fence := d.loginFlights.fenceNow()
 	st, err := cl.StartWithProvider(ctx, d.id, d.nodeName(), provider)
 	if err != nil {
 		return AccountLoginResult{}, err
+	}
+	st.DeviceCode = strings.TrimSpace(st.DeviceCode)
+	life := time.Duration(st.ExpiresIn) * time.Second
+	if life <= 0 {
+		life = loginStartDefaultLife
+	}
+	if err := d.loginFlights.noteStart(st.DeviceCode, fence, d.now().Add(life+loginStartGrace), d.now()); err != nil {
+		if errors.Is(err, errLoginFlightForgotten) {
+			return AccountLoginResult{}, err
+		}
+		d.opt.Logf("device login started, but not kept across a restart: %v", err)
 	}
 	prov := st.Provider
 	if prov == "" {
@@ -1810,6 +1823,10 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		return AccountLogoutResult{}, false, nil
 	}
 	gen := d.bumpAcctGenLocked()
+	// The fence first (#5558): once the sign-out has changed anything, no sign-in started before it may finish, even
+	// after a crash and a restart. It cancels the live flights under acctSave, so no racing redeemDeviceCode can clear
+	// account-signed-out or re-bind after this sign-out.
+	fenceErr := d.loginFlights.forget()
 	d.mu.Lock()
 	d.clearEntitlementCountsLocked()
 	if prev := d.localAcct; prev != nil {
@@ -1834,15 +1851,13 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 		_, tempWebErr = d.tempWeb.revokeAll(d.now())
 	}
 	d.setSignedOutMarker(true)
-	// Cancel and mark all live login flights and any background account-join worker BEFORE releasing
-	// acctSave or closing clients so no racing redeemDeviceCode or worker can clear account-signed-out
-	// or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
-	d.loginFlights.forget()
+	// Cancel any background account-join worker BEFORE releasing acctSave or closing clients so it cannot clear
+	// account-signed-out or re-bind after sign-out. Non-blocking under acctSave to prevent deadlock.
 	d.cancelAccountJoinNonBlocking(true)
 	d.acctSave.Unlock()
 	d.closeAccountVerifiedClients()
 	d.closeTempWebClients(nil)
-	persistErr := errors.Join(acctErr, entErr, roomKeyErr, qrErr, tempWebErr)
+	persistErr := errors.Join(fenceErr, acctErr, entErr, roomKeyErr, qrErr, tempWebErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
 			if v := d.view(); v != nil && v.Account != nil {
@@ -2057,7 +2072,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	intentSaveErr := d.saveDeleteIntent(intent)
 	d.acctSave.Lock()
 	d.bumpAcctGenLocked()
-	d.loginFlights.forget()
+	fenceErr := d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	d.phoneAdmits.clearAll()
 	var tempWebFreezeErr error
@@ -2070,7 +2085,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
 	clearedSvcInvites := d.clearServiceInvites()
-	if err := errors.Join(intentLoadErr, intentSaveErr, tempWebFreezeErr, pendErr, invErr); err != nil {
+	if err := errors.Join(fenceErr, intentLoadErr, intentSaveErr, tempWebFreezeErr, pendErr, invErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "freeze_admissions",
@@ -2264,7 +2279,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.mu.Unlock()
 	d.clearVouchesLocked()
 	acctFileErr := d.persistLocalAccountState(nil)
-	d.loginFlights.forget()
+	fenceErr2 := d.loginFlights.forget()
 	d.cancelAccountJoinNonBlocking(true)
 	entFileErr := d.persistEntitlementToken(nil)
 	roomKeyErr := d.roomKeys.clear()
@@ -2286,7 +2301,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	if intent.RemoteDeleted && acctFileErr == nil && entFileErr == nil {
 		intentRmErr = d.removeDeleteIntent()
 	}
-	if err := errors.Join(forgetErr, pendErr2, acctFileErr, entFileErr, roomKeyErr, tempWebClearErr, loginFileErr, intentRmErr); err != nil {
+	if err := errors.Join(forgetErr, fenceErr2, pendErr2, acctFileErr, entFileErr, roomKeyErr, tempWebClearErr, loginFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",

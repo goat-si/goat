@@ -1,3 +1,4 @@
+import { ThreadGroupsFeedController } from "../threadGroups.ts";
 // HostClient layer 0: every piece of client state (fields in their original order) and the transport, cache and outbox.
 import { HostCapabilityFeed } from "../computerUsePermissions.ts";
 import { RemoteSettingsFeedRegistry } from "../remoteSettingsFeeds.ts";
@@ -135,6 +136,7 @@ export abstract class HostClientState {
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */
   protected readonly attentionFeed = new AttentionFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
+  protected readonly threadGroupsFeed = new ThreadGroupsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   protected readonly remoteProjectsFeed = new RemoteProjectsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({

@@ -77,7 +77,7 @@ export function CodeJoinDock() {
       {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
-          request={{ id: request.id, machineName: request.name, platform: "", source: "tailnet", sasCode: request.code }}
+          request={{ id: request.id, machineName: request.name, platform: "", sasCode: request.code }}
           pendingAction={answered[request.id] ?? null}
           onAllow={(id) => void answer(id, true)}
           onDeny={(id) => void answer(id, false)}

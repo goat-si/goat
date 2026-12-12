@@ -1069,6 +1069,29 @@ impl StorageCleanArgs {
     }
 }
 
+/// What the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`, P15-6) need from
+/// the host. goat2-host-mcp-dispatch's `McpSurface` implements it; goat2-host hands it to the WebSocket router
+/// (goat2-host-ws `WsOptions::orchestration`).
+#[async_trait]
+pub trait OrchestrationUi: Send + Sync + 'static {
+    /// This host's thread groups, the store `thread_group.*` and the frames share; `Err` says why there is none.
+    fn thread_group_store(
+        &self,
+    ) -> Result<Arc<goat2_host_store::thread_groups::ThreadGroupStore>, String>;
+    /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
+    /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
+    async fn person_orchestration(
+        &self,
+        client_request_id: &str,
+        request: goat2_contracts::OrchestrationRequest,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError>;
+}
+
+/// What the person's thread group frames answer on a router without [OrchestrationUi].
+pub fn thread_groups_not_served() -> goat2_contracts::CommandError {
+    command_error(Reason::NotAvailable, "this host keeps no thread groups")
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.

@@ -1,0 +1,15 @@
+{
+  "threadId": "thr_ci",
+  "status": "stopped",
+  "audit": {
+    "auditId": "fsa_1",
+    "at": "2026-12-12T10:06:00Z",
+    "threadId": "thr_ci",
+    "by": "person",
+    "reason": "wedged engine",
+    "status": "stopped",
+    "hadRun": true,
+    "hadSession": true,
+    "stoppedRunId": "run_7"
+  }
+}

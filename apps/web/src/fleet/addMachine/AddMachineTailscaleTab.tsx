@@ -5,6 +5,7 @@ import type { MachineInvite, MachineRef, TailnetPeer, TailscaleState } from "@go
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import type { TailscaleOffKey } from "../../identity/tailscaleReach.ts";
+import { isWindowsPlatform } from "../../lib/utils.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
 import { ChevronIcon, CopyIcon, LaptopIcon, SearchIcon } from "./icons.tsx";
 import {
@@ -188,7 +189,22 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
     return (
       <div className="add-machine-section" data-add-machine-tailnet-unavailable="">
         <div role="note" data-add-machine-tailscale-off="" className="add-machine-notice">
-          {props.tailnetError ? <HostErrorText message={props.tailnetError} /> : <span>{webT(key)}</span>}
+          <span>
+            {props.tailnetError ? <HostErrorText message={props.tailnetError} /> : webT(key)}
+            {key === "fleet.add.tailscaleMissing" ? (
+              <>
+                {" "}
+                <a
+                  className="add-machine-help-link"
+                  href={isWindowsPlatform(navigator.platform) ? "https://tailscale.com/download/windows" : "https://tailscale.com/download"}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {webT("fleet.add.tailscaleDownload")}
+                </a>
+              </>
+            ) : null}
+          </span>
         </div>
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           <Button disabled={props.scanning} onClick={props.onRescan}>

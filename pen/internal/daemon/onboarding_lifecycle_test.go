@@ -261,9 +261,12 @@ func TestLoginFlightsForgetCancelsActiveFlight(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 
-	f, lead := flights.acquire(key, time.Now())
-	if !lead {
-		t.Fatal("expected leader")
+	if err := flights.noteStart("dev_cancel_1", flights.fenceNow(), time.Now().Add(time.Minute), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f, lead, err := flights.acquire(key, loginStartKey("dev_cancel_1"), time.Now())
+	if err != nil || !lead {
+		t.Fatalf("expected leader: %v", err)
 	}
 	flightCtx, cancel := context.WithCancel(context.Background())
 	flights.attachCancel(f, cancel)
@@ -286,9 +289,12 @@ func TestOnboardingLoginFlightForgetStopsWaitersAndPreAttachCancel(t *testing.T)
 	// 1. forget() racing between acquire() and attachCancel() cancels immediately.
 	var flights deviceLoginFlights
 	key1 := deviceLoginKey("https://auth.example.com", "google", "dev_race_attach")
-	f, lead := flights.acquire(key1, time.Now())
-	if !lead {
-		t.Fatal("expected leader")
+	if err := flights.noteStart("dev_race_attach", flights.fenceNow(), time.Now().Add(time.Minute), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f, lead, err := flights.acquire(key1, loginStartKey("dev_race_attach"), time.Now())
+	if err != nil || !lead {
+		t.Fatalf("expected leader: %v", err)
 	}
 	flights.forget()
 	ctx1, cancel1 := context.WithCancel(context.Background())
@@ -302,6 +308,10 @@ func TestOnboardingLoginFlightForgetStopsWaitersAndPreAttachCancel(t *testing.T)
 	// 2. Concurrent waiter on completeDeviceOnce does NOT restart redeem after forget().
 	a := bootTestNode(t, "mac-flight-waiter", nil)
 	key2 := deviceLoginKey("https://auth.example.com", "google", "dev_waiter_stop")
+	start2 := loginStartKey("dev_waiter_stop")
+	if err := a.d.loginFlights.noteStart("dev_waiter_stop", a.d.loginFlights.fenceNow(), time.Now().Add(time.Minute), time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	var redeemCalls atomic.Int32
 	leaderEntered := make(chan struct{})
 	leaderDone := make(chan error, 1)
@@ -315,14 +325,14 @@ func TestOnboardingLoginFlightForgetStopsWaitersAndPreAttachCancel(t *testing.T)
 		return AccountLoginResult{}, false, flightCtx.Err()
 	}
 	go func() {
-		_, err := a.d.completeDeviceOnce(context.Background(), key2, AccountLoginResult{}, deadline, redeemFn)
+		_, err := a.d.completeDeviceOnce(context.Background(), key2, start2, AccountLoginResult{}, deadline, redeemFn)
 		leaderDone <- err
 	}()
 	<-leaderEntered
 	waiterStarted := make(chan struct{})
 	go func() {
 		close(waiterStarted)
-		_, err := a.d.completeDeviceOnce(context.Background(), key2, AccountLoginResult{}, deadline, redeemFn)
+		_, err := a.d.completeDeviceOnce(context.Background(), key2, start2, AccountLoginResult{}, deadline, redeemFn)
 		waiterDone <- err
 	}()
 	<-waiterStarted
@@ -339,8 +349,8 @@ func TestOnboardingLoginFlightForgetStopsWaitersAndPreAttachCancel(t *testing.T)
 	}
 
 	// 3. A late completeDeviceOnce for the SAME device code (e.g. OAuth callback arriving after logout)
-	// must NOT become a new leader; it joins the kept forgotten flight and returns errLoginFlightForgotten.
-	if _, err := a.d.completeDeviceOnce(context.Background(), key2, AccountLoginResult{}, deadline, redeemFn); !errors.Is(err, errLoginFlightForgotten) {
+	// must NOT become a new leader: the fence refuses its code (#5558) and it returns errLoginFlightForgotten.
+	if _, err := a.d.completeDeviceOnce(context.Background(), key2, start2, AccountLoginResult{}, deadline, redeemFn); !errors.Is(err, errLoginFlightForgotten) {
 		t.Fatalf("late caller err = %v, want errLoginFlightForgotten", err)
 	}
 	if got := redeemCalls.Load(); got != 1 {
