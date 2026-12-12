@@ -170,6 +170,29 @@ private fun testWebViewIsolation() {
   }
 }
 
+private fun testTrimMemoryPressure() {
+  // ComponentCallbacks2 levels: RUNNING_MODERATE 5, RUNNING_LOW 10, RUNNING_CRITICAL 15, UI_HIDDEN 20,
+  // BACKGROUND 40, MODERATE 60, COMPLETE 80. Hidden or worse releases every WebView.
+  val expected = mapOf(
+    5 to null, 10 to WebViewPressure.MEMORY_WARNING, 15 to WebViewPressure.MEMORY_WARNING,
+    20 to WebViewPressure.BACKGROUND, 40 to WebViewPressure.BACKGROUND, 60 to WebViewPressure.BACKGROUND,
+    80 to WebViewPressure.BACKGROUND,
+  )
+  for ((level, pressure) in expected) {
+    check(webViewPressureForTrimLevel(level) == pressure) { "trim level " + level + " -> " + webViewPressureForTrimLevel(level) }
+  }
+}
+
+private fun testStreamingFollowsTail() {
+  // A streamed append grows the tail row: the pinned feed must follow it, like an insert.
+  val model = FeedModel()
+  model.apply(JsonValue.parse("""{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[{"id":"a","kind":"assistant","text":{"base":0,"value":"Hel"}}]}]}"""))
+  val outcome = model.apply(JsonValue.parse("""{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"appendText","id":"a","lane":"text","offset":3,"text":"lo","base":0}]}"""))
+  val diff = (outcome as FeedBatchOutcome.Applied).diff
+  check(diff.changesContentSize) { "text-only diff changes content size: " + diff }
+  check(!FeedDiff().changesContentSize) { "empty diff changes nothing" }
+}
+
 fun main(args: Array<String>) {
   fixtures = File(args[0])
   testRowBatches()
@@ -177,6 +200,8 @@ fun main(args: Array<String>) {
   testMarkdown()
   testInsertionOrder()
   testWebViewIsolation()
+  testTrimMemoryPressure()
+  testStreamingFollowsTail()
   println("goat-thread-feed (Kotlin core): " + (checks - failures) + "/" + checks + " checks passed")
   exitProcess(if (failures == 0) 0 else 1)
 }
